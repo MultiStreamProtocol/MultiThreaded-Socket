@@ -56,7 +56,7 @@ void RunFuseClient(std::stop_token stop, std::string_view bindAddress, uint16_t 
     RemoteFileSystem filesystem(mountPoint);
     RemoteFileSystem::scheduler = &destinationScheduler;
     filesystem.Init();
-    RemoteFileSystem::session = filesystem.GetSession();
+    RemoteFileSystem::notifier = filesystem.GetNotifier();
     filesystem.Start(stop);
 
     destinationScheduler.Wait(stop);

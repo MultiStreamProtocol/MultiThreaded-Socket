@@ -1,8 +1,10 @@
 #pragma once
 
+#include <atomic>
 #include <string_view>
 
 #include "FileSystem.hpp"
+#include "FuseNotifier.hpp"
 #include "ITaskScheduler.hpp"
 
 namespace FastTransport::TaskQueue {
@@ -11,7 +13,9 @@ class RemoteFileSystem : public FileSystem::FileSystem {
 public:
     explicit RemoteFileSystem(std::string_view mountPoint);
     static ITaskScheduler* scheduler; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
-    static fuse_session* session; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+    // Set to the mounted filesystem's notifier after Init(); jobs use it to
+    // queue kernel cache invalidations (never notify from a job queue directly).
+    static std::atomic<FastTransport::FileSystem::FuseNotifier*> notifier; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
 private:
     static void FuseGetattr(fuse_req_t req, fuse_ino_t inode, fuse_file_info* fileInfo);

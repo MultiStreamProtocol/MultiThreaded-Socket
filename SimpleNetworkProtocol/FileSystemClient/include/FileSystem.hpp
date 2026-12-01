@@ -13,6 +13,7 @@
 
 #include "File.hpp"
 #include "FileTree.hpp"
+#include "FuseNotifier.hpp"
 
 struct stat;
 
@@ -35,6 +36,10 @@ public:
     void Init();
     void Start(std::stop_token stop);
     [[nodiscard]] fuse_session* GetSession() const noexcept { return _session; }
+    // Kernel cache invalidations must go through this (never call
+    // fuse_lowlevel_notify_* from a job queue — see FuseNotifier.hpp).
+    // Valid after Init(); nullptr before.
+    [[nodiscard]] FuseNotifier* GetNotifier() const noexcept { return _notifier.get(); }
     // Stop the FUSE session loop and wait for the fuse thread to exit.
     // Must be called before destroying the scheduler that handles FUSE callbacks,
     // otherwise the fuse_session_loop thread races against the scheduler's destructor
@@ -88,6 +93,7 @@ private:
     FileTree _tree;
     std::string _mountpoint;
     fuse_session* _session = nullptr;
+    std::unique_ptr<FuseNotifier> _notifier;
     std::jthread _fuseThread;
 };
 

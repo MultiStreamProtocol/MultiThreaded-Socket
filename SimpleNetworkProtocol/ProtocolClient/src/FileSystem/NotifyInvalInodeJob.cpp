@@ -27,7 +27,7 @@ ResponseInFuseNetworkJob::Message NotifyInvalInodeJob::ExecuteResponse(ITaskSche
         // multi-thread access).
         const auto clientInode = GetINode(*leaf);
         dynamic_cast<IClientTaskScheduler&>(scheduler).ScheduleCacheTreeJob(std::make_unique<InvalidateCacheLeafJob>(
-            std::move(leaf), clientInode, RemoteFileSystem::session));
+            std::move(leaf), clientInode, RemoteFileSystem::notifier.load()));
     }
 
     return GetFreeReadPackets();

@@ -129,6 +129,41 @@ TEST(NotifyInvalEntryJobTest, CreateDirectoryAddsDirectoryLeaf)
     EXPECT_EQ(children.at("newdir")->GetServerInode(), NewDirServerInode);
 }
 
+// Regression: a Created event for a name whose client Leaf still exists
+// (file deleted and recreated on the server before the client dropped it)
+// used to re-point the existing Leaf at the new server inode. Kernel forgets
+// for the old client inode were then released on the new server Leaf and its
+// nlookup underflowed. The stale Leaf must keep its server inode and a fresh
+// Leaf must take over the name.
+TEST(NotifyInvalEntryJobTest, CreateOverExistingNameWithNewServerInodeReplacesLeaf)
+{
+    FileTree tree("/tmp/test", "/tmp/test/cache");
+    Leaf& root = tree.GetRoot();
+    Leaf& parentDir = root.AddChild("parentDir", std::filesystem::file_type::directory, 0);
+    const std::uint64_t parentServerInode = parentDir.GetServerInode();
+    constexpr std::uint64_t OldServerInode = 1111;
+    constexpr std::uint64_t NewServerInode = 2222;
+
+    const Leaf& stale = parentDir.AddOrReplaceChild("file", std::filesystem::file_type::regular, 1, OldServerInode);
+    stale.AddRef(); // kernel still references the old client inode
+    const auto stalePin = stale.shared_from_this();
+
+    auto job = std::make_unique<NotifyInvalEntryJob>();
+    job->InitReader(EncodeEntry(WatchEventType::Created, parentServerInode, "file", NewServerInode, 2, false));
+    StubScheduler scheduler;
+    const std::stop_source stopSource;
+    job->ExecuteResponse(scheduler, stopSource.get_token(), tree);
+
+    const auto fresh = parentDir.FindChild("file");
+    ASSERT_NE(fresh, nullptr);
+    EXPECT_NE(fresh.get(), &stale);
+    EXPECT_EQ(fresh->GetServerInode(), NewServerInode);
+    EXPECT_EQ(stale.GetServerInode(), OldServerInode);
+    EXPECT_EQ(tree.FindLeafByServerInode(NewServerInode), fresh);
+
+    stale.ReleaseRef();
+}
+
 } // namespace
 
 #endif // __linux__

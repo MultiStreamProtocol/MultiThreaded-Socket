@@ -7,11 +7,13 @@
 
 namespace FastTransport::FileSystem {
 class Leaf;
+class FuseNotifier;
 } // namespace FastTransport::FileSystem
 
 namespace FastTransport::TaskQueue {
 
-// Clears a Leaf's block cache and notifies the FUSE kernel to evict its page cache.
+// Clears a Leaf's block cache and queues a FUSE kernel notification to evict
+// its page cache (via FuseNotifier — never inline, see FuseNotifier.hpp).
 // Runs on the _cacheTreeQueue (same thread as all other Leaf data operations) so no
 // mutex is needed on Leaf::_data.
 //
@@ -23,7 +25,7 @@ namespace FastTransport::TaskQueue {
 // (which would force _selfPin into multi-threaded territory).
 class InvalidateCacheLeafJob : public CacheTreeJob {
 public:
-    InvalidateCacheLeafJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, fuse_session* session);
+    InvalidateCacheLeafJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, FileSystem::FuseNotifier* notifier);
 
     void ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_token stop, FileTree& tree) override;
     [[nodiscard]] fuse_ino_t GetInode() const noexcept override { return _clientInode; }
@@ -31,7 +33,7 @@ public:
 private:
     std::shared_ptr<FileSystem::Leaf> _leaf;
     fuse_ino_t _clientInode;
-    fuse_session* _session;
+    FileSystem::FuseNotifier* _notifier;
 };
 
 } // namespace FastTransport::TaskQueue

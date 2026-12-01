@@ -89,6 +89,26 @@ void Leaf::RemoveChild(const std::string& name)
     children.erase(entry);
 }
 
+Leaf& Leaf::AddOrReplaceChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size, std::uint64_t serverInode)
+{
+    const std::string key = name.native();
+    auto existing = children.find(key);
+    if (existing != children.end()) {
+        Leaf& child = *existing->second;
+        if (child._serverInode == serverInode) {
+            return child;
+        }
+        if (child._serverInode == 0) {
+            child.SetServerInode(serverInode);
+            return child;
+        }
+        RemoveChild(key);
+    }
+    Leaf& child = AddChild(std::move(name), type, size);
+    child.SetServerInode(serverInode);
+    return child;
+}
+
 void Leaf::SetServerInode(std::uint64_t inode)
 {
     if (_tree != nullptr) {

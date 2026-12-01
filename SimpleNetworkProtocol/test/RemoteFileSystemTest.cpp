@@ -913,12 +913,12 @@ void RunClientWithNotify(std::stop_token stop, uint16_t port, const char* mountP
     scheduler->Schedule(ClientMessageTypeReadJob::Create(fileTree, IPacket::List()));
     RemoteFileSystem::scheduler = scheduler.get();
     filesystem->Init();
-    RemoteFileSystem::session = filesystem->GetSession();
+    RemoteFileSystem::notifier = filesystem->GetNotifier();
     filesystem->Start(stop);
 
     result = std::forward<Body>(body)(stop, fileTree, mountPoint);
 
-    RemoteFileSystem::session = nullptr;
+    RemoteFileSystem::notifier = nullptr;
     stopSource.request_stop();
     UnmountAt(mountPoint);
     scheduler->Wait(stop);

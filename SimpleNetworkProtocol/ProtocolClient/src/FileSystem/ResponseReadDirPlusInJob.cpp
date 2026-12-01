@@ -31,19 +31,16 @@ fuse_ino_t ResolveClientInode(std::string_view name, fuse_ino_t parentInode, Fas
             : reinterpret_cast<fuse_ino_t>(grandparent); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
     }
     // readdirplus may be issued repeatedly for the same directory. Reuse the
-    // existing Leaf if we have already learned about this name — otherwise the
-    // kernel-visible inode (= Leaf*) would change between readdirplus calls and
-    // invalidate previously handed-out references.
-    const std::string nameStr(name);
-    auto childLeaf = parentLeaf.FindChild(nameStr);
-    FastTransport::FileSystem::Leaf* childPtr = childLeaf.get();
-    if (childPtr == nullptr) {
-        const auto type = (S_ISDIR(entry.entry_out.attr.mode) != 0)
-            ? std::filesystem::file_type::directory
-            : std::filesystem::file_type::regular;
-        childPtr = &parentLeaf.AddChild(std::filesystem::path(nameStr), type, entry.entry_out.attr.size);
-        childPtr->SetServerInode(entry.entry_out.nodeid);
-    }
+    // existing Leaf while the name still refers to the same server Leaf —
+    // otherwise the kernel-visible inode (= Leaf*) would change between
+    // readdirplus calls and invalidate previously handed-out references. If
+    // the server Leaf changed (file deleted and recreated), a new client Leaf
+    // is created; see Leaf::AddOrReplaceChild.
+    const auto type = (S_ISDIR(entry.entry_out.attr.mode) != 0)
+        ? std::filesystem::file_type::directory
+        : std::filesystem::file_type::regular;
+    const FastTransport::FileSystem::Leaf* childPtr = &parentLeaf.AddOrReplaceChild(
+        std::filesystem::path(name), type, entry.entry_out.attr.size, entry.entry_out.nodeid);
     // Each direntplus entry given to the kernel increments its nlookup; track
     // that locally so the Leaf survives until the matching forget arrives.
     childPtr->AddRef();

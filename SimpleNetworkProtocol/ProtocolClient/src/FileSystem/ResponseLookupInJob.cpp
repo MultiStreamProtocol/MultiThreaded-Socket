@@ -58,8 +58,7 @@ ResponseInFuseNetworkJob::Message ResponseLookupInJob::ExecuteResponse(ITaskSche
         return {};
     }
 
-    Leaf& newLeaf = parentLeaf->AddChild(name, type, size);
-    newLeaf.SetServerInode(entry.attr.st_ino);
+    Leaf& newLeaf = parentLeaf->AddOrReplaceChild(std::filesystem::path(name), type, size, entry.attr.st_ino);
     entry.ino = reinterpret_cast<fuse_ino_t>(&newLeaf); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     entry.attr.st_ino = entry.ino;
 

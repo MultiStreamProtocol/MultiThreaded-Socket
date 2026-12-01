@@ -58,6 +58,17 @@ public:
     Leaf& AddChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size);
     Leaf& AddChild(std::shared_ptr<Leaf> leaf);
     void RemoveChild(const std::string& name);
+    // Client side: binds `name` to the server Leaf identified by
+    // `serverInode`. Reuses the existing child only if it already refers to
+    // that server Leaf (or has no server inode yet). If the name now refers
+    // to a different server Leaf (deleted and recreated on the server), the
+    // stale child is detached — it stays alive via _selfPin while the kernel
+    // still references it — and a fresh child is added. This keeps every
+    // client inode mapped to exactly one server Leaf, so the nlookup counts
+    // the kernel forgets are released on the server Leaf that was actually
+    // referenced (re-pointing an existing child made the server's nlookup
+    // underflow).
+    Leaf& AddOrReplaceChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size, std::uint64_t serverInode);
 
     void AddRef() const;
     void ReleaseRef() const;

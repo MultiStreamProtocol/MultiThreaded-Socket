@@ -4,15 +4,16 @@
 #include <stop_token>
 
 #include "FileTree.hpp"
+#include "FuseNotifier.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
 
 namespace FastTransport::TaskQueue {
 
-InvalidateCacheLeafJob::InvalidateCacheLeafJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, fuse_session* session)
+InvalidateCacheLeafJob::InvalidateCacheLeafJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, FileSystem::FuseNotifier* notifier)
     : _leaf(std::move(leaf))
     , _clientInode(clientInode)
-    , _session(session)
+    , _notifier(notifier)
 {
 }
 
@@ -23,8 +24,8 @@ void InvalidateCacheLeafJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, st
     // meantime cannot free us. Touch only the data-cache state which is
     // shard-affine on this cacheTreeQueue worker.
     _leaf->InvalidateDataCache();
-    if (_session != nullptr) {
-        fuse_lowlevel_notify_inval_inode(_session, _clientInode, 0, 0);
+    if (_notifier != nullptr) {
+        _notifier->InvalidateInode(_clientInode);
     }
 }
 

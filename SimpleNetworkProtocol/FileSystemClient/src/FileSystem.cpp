@@ -119,6 +119,8 @@ void FileSystem::Init()
         _session = nullptr;
         throw std::runtime_error("Failed to fuse_session_mount");
     }
+
+    _notifier = std::make_unique<FuseNotifier>(_session);
 }
 
 void FileSystem::Start(std::stop_token stop)
@@ -153,6 +155,9 @@ void FileSystem::Start(std::stop_token stop)
 
 FileSystem::~FileSystem()
 {
+    // The notifier uses _session, so it has to stop before the session is
+    // destroyed.
+    _notifier.reset();
     if (_session != nullptr) {
         fuse_session_unmount(_session);
         fuse_session_destroy(_session);
