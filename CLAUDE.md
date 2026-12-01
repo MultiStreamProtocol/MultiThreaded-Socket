@@ -81,7 +81,9 @@ Custom `std::pmr::memory_resource` implementations: `PoolAllocator` (global, thr
 |--------|---------|---------|
 | `ENABLE_PRECOMPILE_HEADERS` | ON | Speed up builds |
 | `ENABLE_TRACY` | OFF | Tracy profiler integration |
-| `ENABLE_TSAN` | OFF | Thread sanitizer for tests |
+| `ENABLE_TSAN` | ON | Thread sanitizer (Debug builds only; ~4x RSS per allocation) |
+| `ENABLE_ASAN` | OFF | Address sanitizer (Debug only; mutually exclusive with TSan) |
+| `ENABLE_UBSAN` | ON | Undefined behavior sanitizer (Debug only) |
 | `ENABLE_TESTS` | ON | Build test binary |
 
 ## Code Style
