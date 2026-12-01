@@ -3,8 +3,11 @@
 
 #ifdef __linux__
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
@@ -13,6 +16,7 @@
 #include <random>
 #include <spawn.h>
 #include <stop_token>
+#include <string>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -149,17 +153,61 @@ void CreateTestTree()
 // a fork() from a non-main thread deadlocks against ScopedErrorReportLock if a
 // data-race report is in flight on another thread. posix_spawn goes through
 // clone3+CLONE_VFORK and skips the at-fork handlers entirely.
+//
+// The process environment must NOT be read here: libfuse (>= 3.17) calls
+// setenv("_FUSE_COMMFD", ...) on the mounting thread, so passing ::environ
+// (or using posix_spawnp, which reads PATH via getenv) from another thread
+// races with that setenv — TSan reports it from the deadline/LazyUnmountAt
+// path. Instead, fusermount3's absolute path and a minimal envp are
+// resolved once during static initialisation, before any thread exists.
+struct FusermountSpawnInfo {
+    std::string path;
+    std::string pathEnv;
+} __attribute__((aligned(64)));
+
+FusermountSpawnInfo ResolveFusermount()
+{
+    FusermountSpawnInfo info;
+    const char* pathVar = std::getenv("PATH"); // NOLINT(concurrency-mt-unsafe) — runs during static init, single-threaded
+    const std::string searchPath = pathVar != nullptr ? pathVar : "/usr/local/bin:/usr/bin:/bin";
+    info.pathEnv = "PATH=" + searchPath;
+    info.path = "fusermount3";
+    std::size_t begin = 0;
+    while (begin <= searchPath.size()) {
+        const std::size_t end = std::min(searchPath.find(':', begin), searchPath.size());
+        const std::filesystem::path candidate = std::filesystem::path(searchPath.substr(begin, end - begin)) / "fusermount3";
+        if (access(candidate.c_str(), X_OK) == 0) {
+            info.path = candidate.string();
+            break;
+        }
+        begin = end + 1;
+    }
+    return info;
+}
+
+const FusermountSpawnInfo& Fusermount()
+{
+    static const FusermountSpawnInfo Info = ResolveFusermount();
+    return Info;
+}
+
+// Force resolution during static initialisation (single-threaded), so the
+// first Fusermount() call from a test thread never touches the environment.
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization,cert-err58-cpp) — only std::bad_alloc; failing at startup is fine for a test binary.
+[[maybe_unused]] const FusermountSpawnInfo& FusermountAtStartup = Fusermount();
+
 void RunFusermount(const char* mountPoint, const char* flag)
 {
-    std::string prog = "fusermount3";
+    const auto& fusermount = Fusermount();
+    std::string prog = fusermount.path;
     std::string arg1 = flag;
     std::string arg2 = mountPoint;
     std::array<char*, 4> args = { prog.data(), arg1.data(), arg2.data(), nullptr };
+    std::string pathEnv = fusermount.pathEnv;
+    std::array<char*, 2> envp = { pathEnv.data(), nullptr };
 
     pid_t pid = 0;
-    // ::environ is declared in <unistd.h>; we leave envp as the parent's
-    // environment so PATH is inherited and fusermount3 is found.
-    const int spawnResult = posix_spawnp(&pid, args[0], nullptr, nullptr, args.data(), ::environ);
+    const int spawnResult = posix_spawn(&pid, args[0], nullptr, nullptr, args.data(), envp.data());
     if (spawnResult != 0) {
         return;
     }
