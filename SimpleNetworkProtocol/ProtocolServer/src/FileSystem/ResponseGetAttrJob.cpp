@@ -23,7 +23,7 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
     fuse_req_t request = nullptr;
     fuse_ino_t clientInode = 0;
     fuse_ino_t inode = 0;
-    FileSystem::RemoteFileHandle* remoteFile = nullptr;
+    FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     reader >> request;
     reader >> clientInode;
     reader >> inode;
@@ -47,8 +47,11 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
         return {};
     }
 
-    if (remoteFile != nullptr) {
-        error = remoteFile->file2->Stat(stbuf);
+    auto handleOwner = remoteFile != FileSystem::RemoteFileId::Invalid
+        ? fileTree.GetRemoteFileHandleRegistry().Acquire(remoteFile)
+        : nullptr;
+    if (handleOwner != nullptr) {
+        error = handleOwner->file2->Stat(stbuf);
     } else {
         error = stat(GetLeaf(inode, fileTree).GetFullPath().c_str(), &stbuf);
     }

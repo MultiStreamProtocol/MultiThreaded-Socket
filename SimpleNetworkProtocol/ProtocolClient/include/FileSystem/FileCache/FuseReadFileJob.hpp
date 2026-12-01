@@ -9,8 +9,8 @@ namespace FastTransport::FileCache {
 
 class FuseReadFileJob : public TaskQueue::CacheTreeJob {
 public:
-    FuseReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileHandle* remoteFile);
-    FuseReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileHandle* remoteFile,
+    FuseReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileId remoteFile);
+    FuseReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileId remoteFile,
         FileSystem::FileCache::RangePin arrivedBlockPin, FileSystem::FileCache::RangePin requestBlockPin);
     ~FuseReadFileJob() override;
     FuseReadFileJob(const FuseReadFileJob&) = delete;
@@ -27,7 +27,7 @@ private:
     fuse_ino_t _inode;
     size_t _size;
     off_t _offset;
-    FileSystem::RemoteFileHandle* _remoteFile;
+    FileSystem::RemoteFileId _remoteFile;
     // Pins to prevent eviction before ExecuteCachedTree runs.
     // _arrivedBlockPin: the block that just arrived (triggered scheduling this job).
     // _requestBlockPin: the block containing _offset (may differ from arrived block).

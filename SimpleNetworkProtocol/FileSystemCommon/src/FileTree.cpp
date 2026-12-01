@@ -53,6 +53,7 @@ FileTree::FileTree(FileTree&& that) noexcept
     , _cachePerShard(std::move(that._cachePerShard))
     , _grandTotalCachedPackets(that._grandTotalCachedPackets.load())
     , _fileCache(std::move(that._fileCache))
+    , _remoteFileHandleRegistry(std::move(that._remoteFileHandleRegistry))
 {
     if (_root != nullptr) {
         RebindSubtreeTree(*_root, this);
@@ -70,6 +71,7 @@ FileTree& FileTree::operator=(FileTree&& that) noexcept
     _cachePerShard = std::move(that._cachePerShard);
     _grandTotalCachedPackets = that._grandTotalCachedPackets.load();
     _fileCache = std::move(that._fileCache);
+    _remoteFileHandleRegistry = std::move(that._remoteFileHandleRegistry);
     if (_root != nullptr) {
         RebindSubtreeTree(*_root, this);
     }

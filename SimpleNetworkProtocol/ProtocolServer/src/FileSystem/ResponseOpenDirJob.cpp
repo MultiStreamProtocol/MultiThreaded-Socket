@@ -44,7 +44,7 @@ ResponseFuseNetworkJob::Message ResponseOpenDirJob::ExecuteResponse(std::stop_to
 
     writer << 0; // No error
     writer << fileInfo;
-    auto* remoteFile = fileTree.GetRemoteFileHandleRegistry().Register(
+    const auto remoteFile = fileTree.GetRemoteFileHandleRegistry().Register(
         std::make_shared<FileSystem::RemoteFileHandle>(std::move(file)));
     writer << remoteFile;
 

@@ -25,11 +25,9 @@ ResponseInFuseNetworkJob::Message ResponseReleaseDirInJob::ExecuteResponse(ITask
     TRACER() << "Execute"
              << " request: " << request;
 
-    if (error != 0) {
-        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
-        return {};
-    }
-
+    // Release is final from the kernel's point of view: it never retries,
+    // so the client-side handle is freed even when the server reports an
+    // error (e.g. EBADF for an unknown remote handle).
     delete handle; // NOLINT(cppcoreguidelines-owning-memory)
 
     FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));

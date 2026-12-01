@@ -2,8 +2,11 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "IPacket.hpp"
@@ -181,5 +184,47 @@ TEST(MessageWriter, WriteBigSpan)
     std::vector<std::byte> testData(2000, std::byte { 31 });
 
     writer << std::span(testData);
+}
+
+// Regression: when write() crossed a packet boundary, the next chunk was
+// copied into the previous packet at offset 0 (the reference to the current
+// packet was assigned to, not rebound), corrupting the header and leaving the
+// next packet empty.
+TEST(MessageWriter, WriteAcrossPacketBoundaryKeepsDataInOrder)
+{
+    IPacket::List freePackets;
+    for (int i = 0; i < 10; i++) {
+        freePackets.push_back(std::make_unique<Packet>(1500));
+    }
+
+    MessageWriter writer(std::move(freePackets));
+
+    std::vector<std::byte> testData(5000);
+    for (std::size_t i = 0; i < testData.size(); i++) {
+        testData[i] = static_cast<std::byte>(i % 251);
+    }
+
+    writer.write(testData.data(), testData.size());
+
+    auto writedPackets = writer.GetWritedPackets();
+    ASSERT_GT(writedPackets.size(), 2);
+
+    std::uint32_t packetsSize = 0;
+    std::memcpy(&packetsSize, writedPackets.front()->GetPayload().data(), sizeof(packetsSize));
+    EXPECT_EQ(packetsSize, writedPackets.size());
+
+    std::vector<std::byte> readData;
+    bool first = true;
+    for (auto& packet : writedPackets) {
+        auto payload = packet->GetPayload();
+        if (first) {
+            payload = payload.subspan(sizeof(std::uint32_t));
+            first = false;
+        }
+        const auto readSize = std::min(payload.size(), testData.size() - readData.size());
+        readData.insert(readData.end(), payload.begin(), payload.begin() + static_cast<std::ptrdiff_t>(readSize));
+    }
+
+    EXPECT_EQ(readData, testData);
 }
 } // namespace FastTransport::Protocol

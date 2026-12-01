@@ -10,7 +10,7 @@ using Writer = Protocol::MessageWriter;
 
 class RequestReadFileJob : public FuseNetworkJob {
 public:
-    RequestReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, off_t skipped, FileSystem::RemoteFileHandle* remoteFile);
+    RequestReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, off_t skipped, FileSystem::RemoteFileId remoteFile);
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:
@@ -19,6 +19,6 @@ private:
     size_t _size;
     off_t _offset;
     off_t _skipped;
-    FileSystem::RemoteFileHandle* _remoteFile;
+    FileSystem::RemoteFileId _remoteFile;
 };
 } // namespace FastTransport::TaskQueue

@@ -1,6 +1,7 @@
 #include "ResponseReleaseDirJob.hpp"
 #include <Tracy.hpp>
 
+#include <cerrno>
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 
@@ -21,12 +22,11 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
     auto& reader = GetReader();
     fuse_req_t request = nullptr;
     fuse_ino_t inode = 0;
-    FileSystem::RemoteFileHandle* remoteFile = nullptr;
+    FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     const FileSystem::FileHandle* fileHandle = nullptr;
     reader >> request;
     reader >> inode;
     reader >> remoteFile;
-    ;
     reader >> fileHandle;
 
     writer << MessageType::ResponseReleaseDir;
@@ -37,10 +37,9 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
     auto& leaf = GetLeaf(inode, fileTree);
     leaf.ReleaseRef();
 
-    // Take the registry's owning shared_ptr. Even though dir handles are
-    // never used off the main queue today, going through the registry keeps
-    // ownership symmetric with file handles and avoids a double-free if a
-    // disk path is ever added for directories.
+    // Take the registry's owning shared_ptr. A duplicate or stale
+    // ReleaseDir (ID already taken, or never issued) gets nullptr back and
+    // must not touch the handle: reply EBADF instead.
     auto owner = fileTree.GetRemoteFileHandleRegistry().Take(remoteFile);
 
     if (inode == FUSE_ROOT_ID) {
@@ -49,9 +48,18 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
         return {};
     }
 
-    if (remoteFile->file2->Close() == -1) {
+    if (owner == nullptr) {
+        TRACER() << "unknown handle " << remoteFile << ", replying EBADF";
+        error = EBADF;
+        writer << error;
+        writer << fileHandle;
+        return {};
+    }
+
+    if (owner->file2->Close() == -1) {
         error = errno;
         writer << error;
+        writer << fileHandle;
         return {};
     }
 

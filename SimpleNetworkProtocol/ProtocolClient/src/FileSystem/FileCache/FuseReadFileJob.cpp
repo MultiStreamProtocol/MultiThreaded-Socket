@@ -27,7 +27,7 @@ namespace {
 class FuseReadFilePendingJob : public FastTransport::FileSystem::IPendingJob {
 public:
     FuseReadFilePendingJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset,
-        FastTransport::FileSystem::RemoteFileHandle* remoteFile, size_t arrivedBlockIndex,
+        FastTransport::FileSystem::RemoteFileId remoteFile, size_t arrivedBlockIndex,
         FastTransport::FileSystem::Leaf* leaf, FastTransport::TaskQueue::ITaskScheduler* scheduler)
         : _request(request)
         , _inode(inode)
@@ -65,7 +65,7 @@ private:
     fuse_ino_t _inode;
     size_t _size;
     off_t _offset;
-    FastTransport::FileSystem::RemoteFileHandle* _remoteFile;
+    FastTransport::FileSystem::RemoteFileId _remoteFile;
     size_t _arrivedBlockIndex;
     FastTransport::FileSystem::Leaf* _leaf;
     FastTransport::TaskQueue::ITaskScheduler* _scheduler;
@@ -75,7 +75,7 @@ private:
 
 namespace FastTransport::FileCache {
 
-FuseReadFileJob::FuseReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileHandle* remoteFile)
+FuseReadFileJob::FuseReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileId remoteFile)
     : _request(request)
     , _inode(inode)
     , _size(size)
@@ -84,7 +84,7 @@ FuseReadFileJob::FuseReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t si
 {
 }
 
-FuseReadFileJob::FuseReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileHandle* remoteFile,
+FuseReadFileJob::FuseReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileId remoteFile,
     FileSystem::FileCache::RangePin arrivedBlockPin, FileSystem::FileCache::RangePin requestBlockPin)
     : _request(request)
     , _inode(inode)

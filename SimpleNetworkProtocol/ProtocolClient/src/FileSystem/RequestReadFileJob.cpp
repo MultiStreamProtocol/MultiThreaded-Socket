@@ -12,7 +12,7 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestReadFileJob::RequestReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, off_t skipped, FileSystem::RemoteFileHandle* remoteFile)
+RequestReadFileJob::RequestReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, off_t skipped, FileSystem::RemoteFileId remoteFile)
     : _request(request)
     , _inode(inode)
     , _size(size)

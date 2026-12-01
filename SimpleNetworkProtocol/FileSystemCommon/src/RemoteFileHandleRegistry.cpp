@@ -4,30 +4,32 @@
 #include <mutex>
 #include <utility>
 
+#include "RemoteFileHandle.hpp"
+
 namespace FastTransport::FileSystem {
 
-RemoteFileHandle* RemoteFileHandleRegistry::Register(std::shared_ptr<RemoteFileHandle> handle)
+RemoteFileId RemoteFileHandleRegistry::Register(std::shared_ptr<RemoteFileHandle> handle)
 {
-    auto* raw = handle.get();
     const std::scoped_lock lock(_mutex);
-    _handles.emplace(raw, std::move(handle));
-    return raw;
+    const auto handleId = static_cast<RemoteFileId>(_nextId++);
+    _handles.emplace(handleId, std::move(handle));
+    return handleId;
 }
 
-std::shared_ptr<RemoteFileHandle> RemoteFileHandleRegistry::Acquire(RemoteFileHandle* raw)
+std::shared_ptr<RemoteFileHandle> RemoteFileHandleRegistry::Acquire(RemoteFileId handleId)
 {
     const std::scoped_lock lock(_mutex);
-    auto entry = _handles.find(raw);
+    auto entry = _handles.find(handleId);
     if (entry == _handles.end()) {
         return nullptr;
     }
     return entry->second;
 }
 
-std::shared_ptr<RemoteFileHandle> RemoteFileHandleRegistry::Take(RemoteFileHandle* raw)
+std::shared_ptr<RemoteFileHandle> RemoteFileHandleRegistry::Take(RemoteFileId handleId)
 {
     const std::scoped_lock lock(_mutex);
-    auto entry = _handles.find(raw);
+    auto entry = _handles.find(handleId);
     if (entry == _handles.end()) {
         return nullptr;
     }

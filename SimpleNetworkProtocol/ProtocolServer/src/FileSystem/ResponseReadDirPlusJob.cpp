@@ -24,7 +24,7 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
     fuse_ino_t inode = 0;
     size_t size = 0;
     off_t offset = 0;
-    const FileSystem::RemoteFileHandle* remoteFile = nullptr;
+    FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     reader >> request;
     reader >> clientInode;
     reader >> inode;

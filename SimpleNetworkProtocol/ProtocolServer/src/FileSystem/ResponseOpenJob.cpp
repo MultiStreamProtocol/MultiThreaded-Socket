@@ -43,9 +43,9 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
 
     writer << 0; // No error
     writer << fileInfo;
-    // The registry owns the handle; the raw pointer goes on the wire as an
-    // opaque ID. See RemoteFileHandleRegistry.hpp for the UAF this avoids.
-    auto* remoteFile = fileTree.GetRemoteFileHandleRegistry().Register(
+    // The registry owns the handle; a never-reused RemoteFileId goes on the
+    // wire. See RemoteFileHandleRegistry.hpp for the hazards this avoids.
+    const auto remoteFile = fileTree.GetRemoteFileHandleRegistry().Register(
         std::make_shared<FileSystem::RemoteFileHandle>(std::move(file)));
     writer << remoteFile;
 

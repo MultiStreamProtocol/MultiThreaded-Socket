@@ -6,8 +6,8 @@
 namespace FastTransport::FileSystem {
 
 struct FileHandle {
-    LocalFileHandle localFile;
-    RemoteFileHandle* remoteFile;
+    LocalFileHandle localFile {};
+    RemoteFileId remoteFile { RemoteFileId::Invalid };
 } __attribute__((aligned(16)));
 
 } // namespace FastTransport::FileSystem

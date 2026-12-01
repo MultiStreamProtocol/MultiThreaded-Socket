@@ -53,7 +53,7 @@ void RemoteFileSystem::FuseGetattr(fuse_req_t req, fuse_ino_t inode, fuse_file_i
              << " request: " << req
              << " inode: " << inode;
 
-    const FastTransport::FileSystem::RemoteFileHandle* const remoteFile = fileInfo != nullptr ? GetFileHandle(fileInfo).remoteFile : nullptr;
+    const FastTransport::FileSystem::RemoteFileId remoteFile = fileInfo != nullptr ? GetFileHandle(fileInfo).remoteFile : FastTransport::FileSystem::RemoteFileId::Invalid;
     scheduler->Schedule(std::make_unique<RequestGetAttrJob>(req, inode, remoteFile));
 }
 

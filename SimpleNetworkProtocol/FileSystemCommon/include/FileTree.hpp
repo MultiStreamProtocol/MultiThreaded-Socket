@@ -81,7 +81,9 @@ public:
     // shared_ptr. Unused on the client side (client never opens server-side
     // file handles). Kept here rather than on the scheduler because file
     // handles are filesystem-level state — peers of the inode index.
-    RemoteFileHandleRegistry& GetRemoteFileHandleRegistry() noexcept { return _remoteFileHandleRegistry; }
+    // Held through unique_ptr so that moving a FileTree carries the open
+    // handles along (the registry itself is pinned: it owns a mutex).
+    RemoteFileHandleRegistry& GetRemoteFileHandleRegistry() noexcept { return *_remoteFileHandleRegistry; }
 
     // Returns nullptr if the inode is unknown OR if the corresponding Leaf has
     // already been destroyed (the index holds weak_ptrs, so a stale entry that
@@ -119,7 +121,7 @@ private:
     std::array<std::unordered_map<std::uint64_t, int>, ShardCount> _cachePerShard;
     std::atomic<int> _grandTotalCachedPackets { 0 };
     FileCachePtr _fileCache;
-    RemoteFileHandleRegistry _remoteFileHandleRegistry;
+    std::unique_ptr<RemoteFileHandleRegistry> _remoteFileHandleRegistry { std::make_unique<RemoteFileHandleRegistry>() };
 
     void Scan(const std::filesystem::path& directoryPath, Leaf& root);
 };

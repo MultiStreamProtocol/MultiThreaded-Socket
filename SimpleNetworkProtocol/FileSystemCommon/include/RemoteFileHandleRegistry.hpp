@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -10,19 +11,21 @@ namespace FastTransport::FileSystem {
 
 // Server-side ownership registry for RemoteFileHandle.
 //
-// The wire protocol identifies an open file/dir by the raw RemoteFileHandle*
-// the server allocated in ResponseOpenJob and echoed back to the client.
-// The hazard: read jobs hop to the disk thread, while release jobs run on
-// the main queue. If a Release happens before a queued Read reaches the
-// disk thread, the handle is freed and the disk thread dereferences a
-// dangling pointer (heap-use-after-free reported by TSAN in
-// ResponseReadFileJob.cpp:68).
+// The wire protocol identifies an open file/dir by a RemoteFileId the server
+// issued in ResponseOpenJob/ResponseOpenDirJob and the client echoes back.
+// Two hazards drive the design:
 //
-// The registry keeps a shared_ptr per live handle. Read jobs Acquire a
-// shared_ptr copy on the disk thread; Release jobs Take the registry's
-// owning copy. If a Read still holds a copy, the handle survives until the
-// Read finishes — no UAF, and the wire-level raw pointer keeps working as
-// an opaque ID.
+// 1. Read jobs hop to the disk thread while Release jobs run on the main
+//    queue. If a Release happens before a queued Read reaches the disk
+//    thread, the Read must not touch freed memory. The registry keeps a
+//    shared_ptr per live handle; Read jobs Acquire a copy, Release jobs Take
+//    the registry's owning copy, so the handle survives until the Read ends.
+//
+// 2. A stale ID must never resolve to a *different* handle. IDs therefore
+//    come from a monotonically increasing 64-bit counter and are never
+//    reused (an earlier version keyed by the raw pointer, and the allocator
+//    could hand a released handle's address to the next Open, so a late Read
+//    for file A would silently read file B).
 //
 // Owned per-instance by FileTree — no global state, so multiple servers in
 // the same process (e.g. tests) keep their handle namespaces isolated.
@@ -36,23 +39,23 @@ public:
     RemoteFileHandleRegistry& operator=(RemoteFileHandleRegistry&&) = delete;
     ~RemoteFileHandleRegistry() = default;
 
-    // Inserts a new handle and returns the raw pointer used as the wire ID.
-    RemoteFileHandle* Register(std::shared_ptr<RemoteFileHandle> handle);
+    // Inserts a new handle and returns a fresh, never-reused wire ID.
+    RemoteFileId Register(std::shared_ptr<RemoteFileHandle> handle);
 
-    // Returns the shared_ptr for `raw` if still registered, or nullptr if it
-    // has already been Take-n by a Release. Call this on the worker thread
-    // that is about to dereference the handle.
-    std::shared_ptr<RemoteFileHandle> Acquire(RemoteFileHandle* raw);
+    // Returns the shared_ptr for `handleId` if still registered, or nullptr if it
+    // was never issued or has already been Take-n by a Release. Call this on
+    // the worker thread that is about to dereference the handle.
+    std::shared_ptr<RemoteFileHandle> Acquire(RemoteFileId handleId);
 
-    // Removes `raw` from the registry and returns the registry's owning
+    // Removes `handleId` from the registry and returns the registry's owning
     // shared_ptr (which may still be aliased by an in-flight Acquire'd
-    // copy). Callers can drop the returned shared_ptr to allow destruction
-    // once all in-flight references are gone.
-    std::shared_ptr<RemoteFileHandle> Take(RemoteFileHandle* raw);
+    // copy), or nullptr if `handleId` is unknown (duplicate/stale Release).
+    std::shared_ptr<RemoteFileHandle> Take(RemoteFileId handleId);
 
 private:
     std::mutex _mutex;
-    std::unordered_map<RemoteFileHandle*, std::shared_ptr<RemoteFileHandle>> _handles;
+    std::uint64_t _nextId { 1 };
+    std::unordered_map<RemoteFileId, std::shared_ptr<RemoteFileHandle>> _handles;
 };
 
 } // namespace FastTransport::FileSystem

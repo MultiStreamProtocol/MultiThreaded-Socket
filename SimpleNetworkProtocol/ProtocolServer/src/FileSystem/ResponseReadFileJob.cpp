@@ -35,7 +35,7 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
     size_t size = 0;
     off_t offset = 0;
     off_t skipped = 0;
-    FileSystem::RemoteFileHandle* remoteFile = nullptr;
+    FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     auto& reader = GetReader();
     reader >> request;
     reader >> inode;

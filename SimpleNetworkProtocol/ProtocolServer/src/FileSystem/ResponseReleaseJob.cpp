@@ -1,6 +1,8 @@
 #include "ResponseReleaseJob.hpp"
 #include <Tracy.hpp>
 
+#include <cassert>
+#include <cerrno>
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 
@@ -21,7 +23,7 @@ ResponseFuseNetworkJob::Message ResponseReleaseJob::ExecuteResponse(std::stop_to
     auto& reader = GetReader();
     fuse_req_t request = nullptr;
     fuse_ino_t inode = 0;
-    FileSystem::RemoteFileHandle* remoteFile = nullptr;
+    FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     const FileSystem::FileHandle* handle = nullptr;
     reader >> request;
     reader >> inode;
@@ -31,7 +33,7 @@ ResponseFuseNetworkJob::Message ResponseReleaseJob::ExecuteResponse(std::stop_to
     writer << MessageType::ResponseRelease;
     writer << request;
 
-    const int error = 0;
+    int error = 0;
 
     auto& leaf = GetLeaf(inode, fileTree);
     leaf.ReleaseRef();
@@ -47,7 +49,15 @@ ResponseFuseNetworkJob::Message ResponseReleaseJob::ExecuteResponse(std::stop_to
     // disk thread still holds an Acquire'd copy, ~RemoteFileHandle is
     // deferred until that copy drops. Dropping `owner` here is the normal
     // path that closes the underlying file descriptor via ~NativeFile.
+    // A duplicate or stale Release (unknown ID) is reported as EBADF.
     auto owner = fileTree.GetRemoteFileHandleRegistry().Take(remoteFile);
+    if (owner == nullptr) {
+        TRACER() << "unknown handle " << remoteFile << ", replying EBADF";
+        error = EBADF;
+        writer << error;
+        writer << handle;
+        return {};
+    }
 
     writer << error;
     writer << handle;

@@ -87,13 +87,13 @@ MessageWriter& MessageWriter::write(const void* data, std::size_t size)
 {
     auto src = std::span(static_cast<const std::byte*>(data), size);
     while (!src.empty()) {
-        auto& packet = GetPacket();
-        if (_offset == packet.GetPayload().size()) {
-            packet = GetNextPacket();
+        IPacket* packet = &GetPacket();
+        if (_offset == packet->GetPayload().size()) {
+            packet = &GetNextPacket();
         }
 
-        auto writeSize = std::min(src.size(), packet.GetPayload().size() - _offset);
-        std::memcpy(packet.GetPayload().subspan(_offset).data(), src.data(), writeSize);
+        auto writeSize = std::min(src.size(), packet->GetPayload().size() - _offset);
+        std::memcpy(packet->GetPayload().subspan(_offset).data(), src.data(), writeSize);
         _offset += writeSize;
         src = src.subspan(writeSize);
     }
