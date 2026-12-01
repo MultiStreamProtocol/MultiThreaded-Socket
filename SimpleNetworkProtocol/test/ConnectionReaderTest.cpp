@@ -1,4 +1,5 @@
 #include "ConnectionReader.hpp"
+#include "TestPacketBuffers.hpp"
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -80,8 +81,8 @@ TEST(ConnectionReaderIntegrated, ReadTrivial)
 
         const IConnection::Ptr srcConnection = src.Connect(dstAddr);
 
-        IPacket::List recvPackets = UDPQueue::CreateBuffers(260000);
-        IPacket::List sendPackets = UDPQueue::CreateBuffers(200000);
+        IPacket::List recvPackets = UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount);
+        IPacket::List sendPackets = UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount);
         srcConnection->AddFreeRecvPackets(std::move(recvPackets));
         srcConnection->AddFreeSendPackets(std::move(sendPackets));
 
@@ -117,8 +118,8 @@ TEST(ConnectionReaderIntegrated, ReadTrivial)
             throw std::runtime_error("Accept return nullptr");
         }
 
-        IPacket::List recvPackets = UDPQueue::CreateBuffers(260000);
-        IPacket::List sendPackets = UDPQueue::CreateBuffers(200000);
+        IPacket::List recvPackets = UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount);
+        IPacket::List sendPackets = UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount);
         dstConnection->AddFreeRecvPackets(std::move(recvPackets));
         dstConnection->AddFreeSendPackets(std::move(sendPackets));
 
