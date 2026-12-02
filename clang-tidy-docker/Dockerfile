@@ -1,6 +1,6 @@
 FROM fedora:44
 
-LABEL org.opencontainers.image.source=https://github.com/DrLk/MultiThreaded-Socket
+LABEL org.opencontainers.image.source=https://github.com/MultiStreamProtocol/MultiThreaded-Socket
 
 RUN dnf upgrade -y && dnf clean all
 
@@ -9,6 +9,9 @@ RUN dnf install -y \
     gcc \
     gcc-c++ \
     libstdc++-static \
+    libtsan \
+    libasan \
+    libubsan \
     clang \
     clang-tools-extra \
     lld \

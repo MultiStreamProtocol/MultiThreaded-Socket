@@ -1,0 +1,91 @@
+#include "ResponseReadDirPlusJob.hpp"
+#include <Tracy.hpp>
+
+#include <fuse3/fuse_lowlevel.h>
+#include <stop_token>
+#include <sys/stat.h>
+
+#include "DirectoryEntryWriter.hpp"
+#include "Logger.hpp"
+#include "MessageType.hpp"
+#include "RemoteFileHandle.hpp"
+#include "ResponseFuseNetworkJob.hpp"
+
+#define TRACER() LOGGER() << "[ResponseReadDirPlusJob] " // NOLINT(cppcoreguidelines-macro-usage)
+
+namespace FastTransport::TaskQueue {
+
+ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::stop_token /*stop*/, Writer& writer, FileTree& fileTree)
+{
+    ZoneScopedN("ResponseReadDirPlusJob::ExecuteResponse");
+    auto& reader = GetReader();
+    fuse_req_t request = nullptr;
+    fuse_ino_t clientInode = 0;
+    fuse_ino_t inode = 0;
+    size_t size = 0;
+    off_t offset = 0;
+    FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
+    reader >> request;
+    reader >> clientInode;
+    reader >> inode;
+    reader >> size;
+    reader >> offset;
+    reader >> remoteFile;
+
+    TRACER() << "Execute"
+             << " request: " << request
+             << " inode: " << inode
+             << " size: " << size
+             << " offset: " << offset
+             << " file: " << remoteFile;
+
+    writer << MessageType::ResponseReadDirPlus;
+    writer << request;
+    writer << clientInode;
+
+    Protocol::DirectoryEntryWriter direcotoryWriter(writer.GetDataPackets(99));
+
+    auto& parent = GetLeaf(inode, fileTree);
+    size_t writedSize = 0;
+    if (offset < 1) {
+        struct stat stbuf {};
+        memset(&stbuf, 0, sizeof(stbuf));
+        stat(parent.GetFullPath().c_str(), &stbuf);
+        stbuf.st_ino = inode;
+        writedSize += direcotoryWriter.AddDirectoryEntryPlus(".", &stbuf, 1);
+    }
+
+    if (offset < 2) {
+        struct stat stbuf {};
+        memset(&stbuf, 0, sizeof(stbuf));
+        stbuf.st_ino = 1;
+        writedSize += direcotoryWriter.AddDirectoryEntryPlus("..", &stbuf, 2);
+    }
+
+    parent.Rescan();
+    const auto& children = parent.GetChildren();
+
+    auto child = children.begin();
+    off_t inodeIndex = 3;
+    for (; inodeIndex <= offset && child != children.end(); ++inodeIndex, ++child) {
+    }
+
+    for (; child != children.end() && writedSize + direcotoryWriter.GetEntryPlusSize(child->first) < size; ++inodeIndex, ++child) {
+        if (child->second->IsDeleted()) {
+            continue;
+        }
+
+        struct stat stbuf {};
+        stat(child->second->GetFullPath().c_str(), &stbuf);
+        stbuf.st_ino = GetINode(*child->second);
+        writedSize += direcotoryWriter.AddDirectoryEntryPlus(child->first, &stbuf, inodeIndex);
+        child->second->AddRef();
+    }
+
+    writer << direcotoryWriter.GetWritedPackets();
+    writer.AddFreePackets(direcotoryWriter.GetPackets());
+
+    return {};
+}
+
+} // namespace FastTransport::TaskQueue

@@ -1,0 +1,74 @@
+#include "ResponseGetAttrJob.hpp"
+#include <Tracy.hpp>
+
+#include <fuse3/fuse_lowlevel.h>
+#include <stop_token>
+#include <sys/stat.h>
+
+#include "Logger.hpp"
+#include "MessageType.hpp"
+#include "RemoteFileHandle.hpp"
+#include "ResponseFuseNetworkJob.hpp"
+
+#define TRACER() LOGGER() << "[ResponseGetAttrJob] " // NOLINT(cppcoreguidelines-macro-usage)
+
+namespace FastTransport::TaskQueue {
+
+ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_token /*stop*/, Writer& writer, FileTree& fileTree)
+{
+    ZoneScopedN("ResponseGetAttrJob::ExecuteResponse");
+    TRACER() << "Execute";
+
+    auto& reader = GetReader();
+    fuse_req_t request = nullptr;
+    fuse_ino_t clientInode = 0;
+    fuse_ino_t inode = 0;
+    FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
+    reader >> request;
+    reader >> clientInode;
+    reader >> inode;
+    reader >> remoteFile;
+
+    writer << MessageType::ResponseGetAttr;
+    writer << request;
+
+    int error = 0;
+    struct stat stbuf {};
+
+    if (inode == FUSE_ROOT_ID) {
+        writer << error;
+        writer << clientInode;
+        writer << (S_IFDIR | 0755);
+        writer << 2;
+        writer << stbuf.st_size;
+        writer << stbuf.st_uid;
+        writer << stbuf.st_gid;
+        writer << stbuf.st_mtim;
+        return {};
+    }
+
+    auto handleOwner = remoteFile != FileSystem::RemoteFileId::Invalid
+        ? fileTree.GetRemoteFileHandleRegistry().Acquire(remoteFile)
+        : nullptr;
+    if (handleOwner != nullptr) {
+        error = handleOwner->file2->Stat(stbuf);
+    } else {
+        error = stat(GetLeaf(inode, fileTree).GetFullPath().c_str(), &stbuf);
+    }
+
+    writer << error;
+
+    if (error == 0) {
+        writer << clientInode;
+        writer << stbuf.st_mode;
+        writer << stbuf.st_nlink;
+        writer << stbuf.st_size;
+        writer << stbuf.st_uid;
+        writer << stbuf.st_gid;
+        writer << stbuf.st_mtim;
+    }
+
+    return {};
+}
+
+} // namespace FastTransport::TaskQueue

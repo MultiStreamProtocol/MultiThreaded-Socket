@@ -3,9 +3,11 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <filesystem>
 #include <sstream>
 
 #include "ByteStream.hpp"
+#include "FileTree.hpp"
 #include "LeafSerializer.hpp"
 #include "Packet.hpp"
 
@@ -552,6 +554,43 @@ TEST(LeafTest, RemoveChildTest)
 
     root.RemoveChild("nonexistent");
     EXPECT_EQ(root.GetChildren().size(), 1U);
+}
+
+// Regression: re-pointing an existing client Leaf at a recreated server Leaf
+// made the server's nlookup underflow (kernel forgets for the old client inode
+// were released on the new server Leaf).
+TEST(LeafTest, AddOrReplaceChildReusesLeafForSameServerInode)
+{
+    FileTree tree("/tmp/test", "/tmp/test/cache");
+    Leaf& root = tree.GetRoot();
+
+    const Leaf& first = root.AddOrReplaceChild("file", std::filesystem::file_type::regular, 10, 1001);
+    const Leaf& second = root.AddOrReplaceChild("file", std::filesystem::file_type::regular, 10, 1001);
+
+    EXPECT_EQ(&first, &second);
+    EXPECT_EQ(first.GetServerInode(), 1001U);
+    EXPECT_EQ(tree.FindLeafByServerInode(1001).get(), &first);
+}
+
+TEST(LeafTest, AddOrReplaceChildReplacesLeafWhenServerInodeChanges)
+{
+    FileTree tree("/tmp/test", "/tmp/test/cache");
+    Leaf& root = tree.GetRoot();
+
+    Leaf& stale = root.AddOrReplaceChild("file", std::filesystem::file_type::regular, 10, 1001);
+    stale.AddRef(); // the kernel still references the old client inode
+    const auto stalePin = stale.shared_from_this();
+
+    const Leaf& fresh = root.AddOrReplaceChild("file", std::filesystem::file_type::regular, 20, 2002);
+
+    EXPECT_NE(&stale, &fresh);
+    EXPECT_EQ(stale.GetServerInode(), 1001U); // forgets for the old inode still go to the old server Leaf
+    EXPECT_EQ(fresh.GetServerInode(), 2002U);
+    EXPECT_EQ(root.FindChild("file").get(), &fresh);
+    EXPECT_EQ(tree.FindLeafByServerInode(2002).get(), &fresh);
+    EXPECT_EQ(tree.FindLeafByServerInode(1001), nullptr);
+
+    stale.ReleaseRef();
 }
 
 } // namespace FastTransport::FileSystem
