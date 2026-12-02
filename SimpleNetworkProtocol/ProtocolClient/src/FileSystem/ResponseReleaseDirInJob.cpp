@@ -30,7 +30,10 @@ ResponseInFuseNetworkJob::Message ResponseReleaseDirInJob::ExecuteResponse(ITask
     // error (e.g. EBADF for an unknown remote handle).
     delete handle; // NOLINT(cppcoreguidelines-owning-memory)
 
-    FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
+    // The kernel sends release asynchronously after close(), so nothing keeps
+    // the mount busy while it round-trips to the server: the filesystem may
+    // already be unmounted and the reply then fails with -ENOENT.
+    FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(request), error));
 
     return {};
 }

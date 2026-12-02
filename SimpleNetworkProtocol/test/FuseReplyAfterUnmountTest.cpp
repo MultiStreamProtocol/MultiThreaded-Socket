@@ -1,0 +1,284 @@
+#include <gtest/gtest.h>
+
+#ifdef __linux__
+
+#include <array>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
+#include <filesystem>
+#include <fuse3/fuse_lowlevel.h>
+#include <memory>
+#include <mutex>
+#include <spawn.h>
+#include <stop_token>
+#include <string>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+
+#include "FileHandle.hpp"
+#include "FileSystem/ResponseReleaseDirInJob.hpp"
+#include "FileSystem/ResponseReleaseInJob.hpp"
+#include "FileTree.hpp"
+#include "ITaskScheduler.hpp"
+#include "MessageReader.hpp"
+#include "MessageWriter.hpp"
+#include "Packet.hpp"
+
+// The kernel sends RELEASE/RELEASEDIR asynchronously, after close() has
+// already returned. Nothing keeps the mount busy at that point, so the mount
+// can be unmounted while the request is still waiting for its network round
+// trip. When the server's response finally arrives, fuse_reply_err() fails
+// (the kernel aborted the connection on unmount) and the reply must not
+// assert. This reproduces CI crashes in RemoteFileSystemTest teardown:
+//   FuseRequestTracker: 1 unreplied request(s) at session exit: op=releasedir
+//   ResponseReleaseDirInJob ... Assertion `result == 0' failed.
+
+namespace {
+
+using FastTransport::FileSystem::FileHandle;
+using FastTransport::FileSystem::FileTree;
+using FastTransport::Protocol::IPacket;
+using FastTransport::Protocol::MessageReader;
+using FastTransport::Protocol::MessageWriter;
+using FastTransport::Protocol::Packet;
+using FastTransport::TaskQueue::ITaskScheduler;
+
+constexpr fuse_ino_t RootInode = FUSE_ROOT_ID;
+constexpr fuse_ino_t FileInode = 2;
+constexpr const char* FileName = "file";
+
+// NOLINTBEGIN(cppcoreguidelines-rvalue-reference-param-not-moved)
+class StubScheduler : public ITaskScheduler {
+public:
+    void Schedule(std::unique_ptr<FastTransport::TaskQueue::Job>&& /*job*/) override { }
+    void Wait(std::stop_token /*stop*/) override { }
+    void ScheduleMainJob(std::unique_ptr<FastTransport::TaskQueue::MainJob>&& /*job*/) override { }
+    void ScheduleMainReadJob(std::unique_ptr<FastTransport::TaskQueue::MainReadJob>&& /*job*/) override { }
+    void ScheduleWriteNetworkJob(std::unique_ptr<FastTransport::TaskQueue::WriteNetworkJob>&& /*job*/) override { }
+    void ScheduleReadNetworkJob(std::unique_ptr<FastTransport::TaskQueue::ReadNetworkJob>&& /*job*/) override { }
+    void ScheduleDiskJob(std::unique_ptr<FastTransport::TaskQueue::DiskJob>&& /*job*/) override { }
+    void ScheduleCacheTreeJob(std::unique_ptr<FastTransport::TaskQueue::CacheTreeJob>&& /*job*/) override { }
+    void ReturnFreeDiskPackets(IPacket::List&& /*packets*/) override { }
+};
+// NOLINTEND(cppcoreguidelines-rvalue-reference-param-not-moved)
+
+// Release requests the daemon has received but not replied to yet — the
+// state a client is in while the release round-trips to the server.
+struct HeldReleases {
+    std::mutex mutex;
+    std::condition_variable changed;
+    fuse_req_t dir { nullptr };
+    fuse_req_t file { nullptr };
+} __attribute__((aligned(128)));
+
+HeldReleases& Held(fuse_req_t request)
+{
+    return *static_cast<HeldReleases*>(fuse_req_userdata(request));
+}
+
+void FillAttr(fuse_ino_t inode, struct stat& attr)
+{
+    attr = {};
+    attr.st_ino = inode;
+    if (inode == RootInode) {
+        attr.st_mode = S_IFDIR | 0755; // NOLINT(hicpp-signed-bitwise)
+        attr.st_nlink = 2;
+    } else {
+        attr.st_mode = S_IFREG | 0444; // NOLINT(hicpp-signed-bitwise)
+        attr.st_nlink = 1;
+    }
+}
+
+void Lookup(fuse_req_t request, fuse_ino_t parent, const char* name)
+{
+    if (parent != RootInode || std::strcmp(name, FileName) != 0) {
+        fuse_reply_err(request, ENOENT);
+        return;
+    }
+    fuse_entry_param entry {};
+    entry.ino = FileInode;
+    FillAttr(FileInode, entry.attr);
+    fuse_reply_entry(request, &entry);
+}
+
+void GetAttr(fuse_req_t request, fuse_ino_t inode, fuse_file_info* /*fileInfo*/)
+{
+    if (inode != RootInode && inode != FileInode) {
+        fuse_reply_err(request, ENOENT);
+        return;
+    }
+    struct stat attr {};
+    FillAttr(inode, attr);
+    fuse_reply_attr(request, &attr, 0);
+}
+
+void Open(fuse_req_t request, fuse_ino_t /*inode*/, fuse_file_info* fileInfo)
+{
+    fuse_reply_open(request, fileInfo);
+}
+
+void Release(fuse_req_t request, fuse_ino_t /*inode*/, fuse_file_info* /*fileInfo*/)
+{
+    auto& held = Held(request);
+    const std::scoped_lock lock(held.mutex);
+    held.file = request;
+    held.changed.notify_all();
+}
+
+void ReleaseDir(fuse_req_t request, fuse_ino_t /*inode*/, fuse_file_info* /*fileInfo*/)
+{
+    auto& held = Held(request);
+    const std::scoped_lock lock(held.mutex);
+    held.dir = request;
+    held.changed.notify_all();
+}
+
+// fusermount3 -u from a child process, the same way the integration tests
+// unmount. Called on the thread that mounted, after mounting, so reading the
+// environment does not race with libfuse's setenv("_FUSE_COMMFD").
+void Unmount(const char* mountPoint)
+{
+    std::string prog = "fusermount3";
+    std::string flag = "-u";
+    std::string path = mountPoint;
+    std::array<char*, 4> args = { prog.data(), flag.data(), path.data(), nullptr };
+    pid_t pid = 0;
+    if (posix_spawnp(&pid, args[0], nullptr, nullptr, args.data(), environ) != 0) { // NOLINT(misc-include-cleaner)
+        return;
+    }
+    waitpid(pid, nullptr, 0);
+}
+
+MessageReader EncodeReleaseResponse(fuse_req_t request)
+{
+    IPacket::List packets;
+    for (int i = 0; i < 4; i++) {
+        packets.push_back(std::make_unique<Packet>(1500));
+    }
+    MessageWriter writer(std::move(packets));
+    writer << request;
+    writer << 0; // error
+    writer << new FileHandle(); // NOLINT(cppcoreguidelines-owning-memory) — owned and deleted by the job
+    return MessageReader(writer.GetWritedPackets());
+}
+
+// Mounts a minimal FUSE filesystem whose release/releasedir handlers hold
+// the request instead of replying.
+class HeldReleaseMount {
+public:
+    explicit HeldReleaseMount(const char* mountPoint)
+        : _mountPoint(mountPoint)
+    {
+        Unmount(mountPoint); // leftover from a crashed run
+        std::filesystem::create_directories(mountPoint);
+
+        _operations.lookup = Lookup;
+        _operations.getattr = GetAttr;
+        _operations.open = Open;
+        _operations.release = Release;
+        _operations.opendir = Open;
+        _operations.releasedir = ReleaseDir;
+
+        std::string program = "FuseReplyAfterUnmountTest";
+        std::array<char*, 1> argv = { program.data() };
+        fuse_args args = FUSE_ARGS_INIT(static_cast<int>(argv.size()), argv.data());
+        _session = fuse_session_new(&args, &_operations, sizeof(_operations), &_held);
+        if (_session == nullptr || fuse_session_mount(_session, mountPoint) != 0) {
+            throw std::runtime_error("HeldReleaseMount: failed to mount");
+        }
+        _loop = std::jthread([session = _session]() { fuse_session_loop(session); });
+    }
+
+    HeldReleaseMount(const HeldReleaseMount&) = delete;
+    HeldReleaseMount(HeldReleaseMount&&) = delete;
+    HeldReleaseMount& operator=(const HeldReleaseMount&) = delete;
+    HeldReleaseMount& operator=(HeldReleaseMount&&) = delete;
+
+    ~HeldReleaseMount()
+    {
+        if (_loop.joinable()) {
+            UnmountAndStopLoop();
+        }
+        fuse_session_destroy(_session);
+    }
+
+    // Waits until the kernel has delivered a release (or releasedir) request.
+    fuse_req_t WaitHeld(fuse_req_t HeldReleases::* slot)
+    {
+        std::unique_lock lock(_held.mutex);
+        _held.changed.wait_for(lock, std::chrono::seconds(10), [this, slot]() { return _held.*slot != nullptr; });
+        return _held.*slot;
+    }
+
+    // Unmounts the way the test teardown does; the loop sees ENODEV and returns.
+    void UnmountAndStopLoop()
+    {
+        Unmount(_mountPoint.c_str());
+        _loop.join();
+    }
+
+private:
+    HeldReleases _held;
+    fuse_session* _session { nullptr };
+    std::jthread _loop;
+    std::string _mountPoint;
+    fuse_lowlevel_ops _operations {};
+};
+
+template <class Job>
+void ReplyFromNetwork(fuse_req_t request)
+{
+    FileTree tree("/tmp/test", "/tmp/test/cache");
+    StubScheduler scheduler;
+    const std::stop_source stopSource;
+    Job job;
+    job.InitReader(EncodeReleaseResponse(request));
+    job.ExecuteResponse(scheduler, stopSource.get_token(), tree);
+}
+
+} // namespace
+
+TEST(FuseReplyAfterUnmountTest, ReleaseDirResponseAfterUnmount)
+{
+    constexpr const char* MountPoint = "/tmp/mnt_reply_after_unmount_dir";
+    HeldReleaseMount mount(MountPoint);
+
+    DIR* dir = opendir(MountPoint);
+    ASSERT_NE(dir, nullptr) << std::strerror(errno); // NOLINT(concurrency-mt-unsafe)
+    closedir(dir);
+
+    fuse_req_t request = mount.WaitHeld(&HeldReleases::dir);
+    ASSERT_NE(request, nullptr) << "kernel never sent RELEASEDIR";
+
+    // Nothing holds the mount any more, so unmount succeeds while the
+    // releasedir is still "on the network".
+    mount.UnmountAndStopLoop();
+
+    // The server's response arrives after the session is gone. Must not abort.
+    ReplyFromNetwork<FastTransport::TaskQueue::ResponseReleaseDirInJob>(request);
+}
+
+TEST(FuseReplyAfterUnmountTest, ReleaseResponseAfterUnmount)
+{
+    constexpr const char* MountPoint = "/tmp/mnt_reply_after_unmount_file";
+    HeldReleaseMount mount(MountPoint);
+
+    const std::string path = std::string(MountPoint) + "/" + FileName;
+    const int fileDescriptor = open(path.c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    ASSERT_GE(fileDescriptor, 0) << std::strerror(errno); // NOLINT(concurrency-mt-unsafe)
+    close(fileDescriptor);
+
+    fuse_req_t request = mount.WaitHeld(&HeldReleases::file);
+    ASSERT_NE(request, nullptr) << "kernel never sent RELEASE";
+
+    mount.UnmountAndStopLoop();
+
+    ReplyFromNetwork<FastTransport::TaskQueue::ResponseReleaseInJob>(request);
+}
+
+#endif // __linux__

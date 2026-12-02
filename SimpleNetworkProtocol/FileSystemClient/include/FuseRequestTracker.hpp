@@ -71,7 +71,9 @@ inline int FuseReplyAssert(int result)
 }
 
 // Like FuseReplyAssert but tolerates -ENOENT (kernel freed the request because
-// the requesting process was killed). Use only in Cancel()/destructor shutdown paths.
+// the requesting process was killed, or the filesystem was unmounted). Use only
+// in Cancel()/destructor shutdown paths and for release/releasedir replies,
+// which the kernel does not wait for and which can outlive the mount.
 inline int FuseReplyShutdown(int result)
 {
     assert(result == 0 || result == -ENOENT);
