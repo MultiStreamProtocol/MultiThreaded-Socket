@@ -61,6 +61,13 @@ endif()
 if(UBSAN_ACTIVE)
   add_compile_options(-fsanitize=undefined -fno-omit-frame-pointer)
   add_link_options(-fsanitize=undefined)
+  # GCC links TSan and UBSan as separate shared runtimes. UBSan's vptr check
+  # probes memory via pipe() in IsAccessibleMemoryRange, libtsan intercepts that
+  # call and reports bogus races on every polymorphic make_shared/copy.
+  if(TSAN_ACTIVE AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    add_compile_options(-fno-sanitize=vptr)
+    add_link_options(-fno-sanitize=vptr)
+  endif()
 endif()
 
 if(LINUX)
