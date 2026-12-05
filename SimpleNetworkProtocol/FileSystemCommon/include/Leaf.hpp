@@ -91,8 +91,17 @@ public:
 
     Data AddData(off_t offset, size_t size, Data&& data);
     FileCache::BufferView GetData(off_t offset, size_t size) const;
-    std::pair<off_t, Data> ExtractBlock(size_t index);
+    struct ExtractedBlock {
+        off_t offset; // offset of the first range
+        size_t contiguousSize; // bytes from `offset` without holes or overlaps; 0 if the ranges are not one run
+        Data data;
+    } __attribute__((aligned(64)));
+    ExtractedBlock ExtractBlock(size_t index);
     size_t GetFirstBlockIndex() const;
+    // Packets of retired ranges (see _retiredRanges) whose pins are released,
+    // for the caller to give back to the pool. They still count as cached
+    // until then.
+    Data TakeReleasedRetiredPackets();
     static constexpr ssize_t BlockSize = static_cast<const size_t>(1000 * 1300U);
 
     std::shared_ptr<PiecesStatus> GetPiecesStatus();
@@ -163,6 +172,16 @@ private:
     std::unordered_map<size_t, std::set<std::shared_ptr<FileCache::Range>, FileCache::RangePtrLess>> _data;
     std::shared_ptr<PiecesStatus> _piecesStatus;
     std::unordered_map<size_t, std::vector<std::unique_ptr<IPendingJob>>> _pendingJobs;
+    // Ranges replaced by newer data while a reply still pointed into them. Out
+    // of _data, so never read or evicted; their packets go back to the pool
+    // (through AddData's return value or FileTree::GetFreeData) once the pins
+    // are released.
+    std::vector<std::shared_ptr<FileCache::Range>> _retiredRanges;
+
+    Data AddRange(off_t offset, size_t size, Data&& data);
+    // Removes `range` from the cache. Returns its packets, or nothing if it is
+    // pinned: then it is retired until the pin is released.
+    Data DropRange(std::shared_ptr<FileCache::Range> range);
 };
 
 } // namespace FastTransport::FileSystem

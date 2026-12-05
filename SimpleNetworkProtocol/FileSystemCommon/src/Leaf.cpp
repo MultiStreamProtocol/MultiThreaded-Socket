@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -262,6 +263,35 @@ std::filesystem::path Leaf::GetCachePath() const
 
 Leaf::Data Leaf::AddData(off_t offset, size_t size, Data&& data)
 {
+    auto freePackets = AddRange(offset, size, std::move(data));
+    freePackets.splice(TakeReleasedRetiredPackets());
+    return freePackets;
+}
+
+Leaf::Data Leaf::DropRange(std::shared_ptr<FileCache::Range> range)
+{
+    if (range->IsPinned()) {
+        _retiredRanges.push_back(std::move(range));
+        return {};
+    }
+    return std::move(range->GetPackets());
+}
+
+Leaf::Data Leaf::TakeReleasedRetiredPackets()
+{
+    Data freePackets;
+    std::erase_if(_retiredRanges, [&freePackets](const std::shared_ptr<FileCache::Range>& range) {
+        if (range->IsPinned()) {
+            return false;
+        }
+        freePackets.splice(std::move(range->GetPackets()));
+        return true;
+    });
+    return freePackets;
+}
+
+Leaf::Data Leaf::AddRange(off_t offset, size_t size, Data&& data)
+{
     auto block = _data.find(offset / BlockSize);
     if (block == _data.end()) {
         std::set<std::shared_ptr<FileCache::Range>, FileCache::RangePtrLess> blocks;
@@ -274,31 +304,49 @@ Leaf::Data Leaf::AddData(off_t offset, size_t size, Data&& data)
     auto& blocks = block->second;
     auto oldData = blocks.upper_bound(FileCache::Range(offset, size, Data {}));
 
+    // A pinned Range (see GetData) has a reply pointing into its packets: they
+    // must stay in that Range object, which keeps the block from being evicted
+    // and the packets from being reused until the pin is released.
     if (oldData != blocks.end() && (*oldData)->GetOffset() == offset + size) {
+        auto& nextRange = **oldData;
+        Data replaced;
+        bool canPrepend = true;
         if (oldData != blocks.begin()) {
-            auto& nextRange = **oldData;
-            data.splice(std::move(nextRange.GetPackets()));
-            auto prevIt = oldData;
-            --prevIt;
-            if ((*prevIt)->GetOffset() + (*prevIt)->GetSize() == offset) {
-                auto& prevRange = **prevIt;
+            auto prevIt = std::prev(oldData);
+            auto& prevRange = **prevIt;
+            if (prevRange.GetOffset() + prevRange.GetSize() == offset) {
                 prevRange.GetPackets().splice(std::move(data));
-                prevRange.SetSize(prevRange.GetSize() + size + nextRange.GetSize());
-                blocks.erase(oldData);
+                prevRange.SetSize(prevRange.GetSize() + size);
+                if (!nextRange.IsPinned()) {
+                    prevRange.GetPackets().splice(std::move(nextRange.GetPackets()));
+                    prevRange.SetSize(prevRange.GetSize() + nextRange.GetSize());
+                    blocks.erase(oldData);
+                }
                 return {};
             }
+            if (prevRange.GetOffset() == offset) {
+                // Moving the following range to `offset` would give two ranges
+                // the same key. If the previous range lies within the new data,
+                // drop it; otherwise it already holds all of the new data.
+                canPrepend = prevRange.GetOffset() + prevRange.GetSize() <= nextRange.GetOffset() + nextRange.GetSize();
+                if (canPrepend) {
+                    replaced = DropRange(std::move(blocks.extract(prevIt).value()));
+                }
+            }
         }
-        auto& nextRange = **oldData;
-        data.splice(std::move(nextRange.GetPackets()));
-        nextRange.GetPackets() = std::move(data);
-        nextRange.SetSize(nextRange.GetSize() + size);
-        nextRange.SetOffset(offset);
-        return {};
+        if (canPrepend) {
+            // Prepend to the following range: its packets stay in the same Range.
+            data.splice(std::move(nextRange.GetPackets()));
+            nextRange.GetPackets() = std::move(data);
+            nextRange.SetSize(nextRange.GetSize() + size);
+            nextRange.SetOffset(offset);
+            return replaced;
+        }
     }
 
     if (oldData == blocks.begin()) {
         blocks.insert(std::make_shared<FileCache::Range>(offset, size, std::move(data)));
-        if ((*oldData)->GetOffset() >= offset && (*oldData)->GetOffset() + (*oldData)->GetSize() <= offset + size) {
+        if (!(*oldData)->IsPinned() && (*oldData)->GetOffset() >= offset && (*oldData)->GetOffset() + (*oldData)->GetSize() <= offset + size) {
             auto removedNode = blocks.extract(oldData);
             return std::move(removedNode.value()->GetPackets());
         }
@@ -318,27 +366,45 @@ Leaf::Data Leaf::AddData(off_t offset, size_t size, Data&& data)
         assert(prevRange.GetOffset() + prevRange.GetSize() > offset);
 
         const size_t skipSize = prevRange.GetOffset() + prevRange.GetSize() - offset;
-        if (prevRange.GetPackets().size() > 1) {
-            const size_t blockSize = prevRange.GetPackets().front()->GetPayload().size();
-            auto skipData = data.TryGenerate((skipSize + blockSize - 1) / blockSize);
+        if (skipSize >= size) {
+            // Already cached in full.
+            return std::move(data);
+        }
 
+        // Drop the overlapping packets and append the rest, but only when the
+        // overlap ends on a packet boundary: a packet cannot be cut at the front
+        // without copying. Otherwise keep the new data as its own, overlapping
+        // range; GetData reads every offset from the range that starts last
+        // before it, which holds the right bytes either way.
+        const size_t packetSize = data.front()->GetPayload().size();
+        if (skipSize % packetSize == 0) {
+            auto skipData = data.TryGenerate(skipSize / packetSize);
             prevRange.GetPackets().splice(std::move(data));
             prevRange.SetSize(prevRange.GetSize() + size - skipSize);
             return skipData;
         }
     }
 
-    blocks.insert(std::make_shared<FileCache::Range>(offset, size, std::move(data)));
+    auto range = std::make_shared<FileCache::Range>(offset, size, std::move(data));
+    auto [existing, inserted] = blocks.insert(range);
+    if (!inserted) {
+        // A range already starts at `offset` and is shorter than the new data
+        // by a partial packet. Replace it, or the bytes past its end are lost
+        // while the block counts as cached.
+        auto replaced = DropRange(std::move(blocks.extract(existing).value()));
+        blocks.insert(std::move(range));
+        return replaced;
+    }
     return {};
 }
 
-std::pair<off_t, Leaf::Data> Leaf::ExtractBlock(size_t index)
+Leaf::ExtractedBlock Leaf::ExtractBlock(size_t index)
 {
     Leaf::Data extractedData;
     auto block = _data.find(index);
 
     if (block == _data.end()) {
-        return { 0, {} };
+        return { .offset = 0, .contiguousSize = 0, .data = {} };
     }
 
     _piecesStatus->SetStatus(index, PieceStatus::NotFound);
@@ -346,12 +412,16 @@ std::pair<off_t, Leaf::Data> Leaf::ExtractBlock(size_t index)
     auto& ranges = block->second;
 
     const off_t offset = (*ranges.begin())->GetOffset();
+    off_t end = offset;
+    bool contiguous = true;
     for (const auto& range : ranges) {
+        contiguous = contiguous && range->GetOffset() == end;
+        end = range->GetOffset() + static_cast<off_t>(range->GetSize());
         extractedData.splice(std::move(range->GetPackets()));
     }
 
     _data.erase(block);
-    return { offset, std::move(extractedData) };
+    return { .offset = offset, .contiguousSize = contiguous ? static_cast<size_t>(end - offset) : 0, .data = std::move(extractedData) };
 }
 
 size_t Leaf::GetFirstBlockIndex() const

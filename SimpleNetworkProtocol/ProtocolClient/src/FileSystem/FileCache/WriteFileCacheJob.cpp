@@ -1,6 +1,7 @@
 #include "WriteFileCacheJob.hpp"
 #include <Tracy.hpp>
 
+#include <cerrno>
 #include <cstdint>
 #include <memory>
 
@@ -34,11 +35,17 @@ void WriteFileCacheJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, 
              << " offset=" << _offset
              << " data.size=" << _data.size();
 
-    Leaf& leaf = GetLeaf(_inode, fileTree);
-    const FileSystem::NativeFile::Ptr file = fileTree.GetFileCache().GetFile(fileTree.GetCacheFolder() / leaf.GetCachePath());
-    file->Write(_data, _size, _offset);
     assert(_size <= Leaf::BlockSize);
-    leaf.GetPiecesStatus()->SetStatus(_offset / Leaf::BlockSize, FileSystem::PieceStatus::OnDisk);
+    if (_size != 0) {
+        Leaf& leaf = GetLeaf(_inode, fileTree);
+        const FileSystem::NativeFile::Ptr file = fileTree.GetFileCache().GetFile(fileTree.GetCacheFolder() / leaf.GetCachePath());
+        if (file != nullptr && file->Write(_data, _size, _offset)) {
+            leaf.GetPiecesStatus()->SetStatus(_offset / Leaf::BlockSize, FileSystem::PieceStatus::OnDisk);
+        } else {
+            // Leave the block NotFound: it is fetched again instead of served from a bad cache file.
+            TRACER() << "cache write failed, inode=" << _inode << " offset=" << _offset << " errno=" << errno;
+        }
+    }
     scheduler.ScheduleReadNetworkJob(std::make_unique<TaskQueue::FreeRecvPacketsJob>(std::move(_data)));
 }
 

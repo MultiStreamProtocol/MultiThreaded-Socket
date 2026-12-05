@@ -90,10 +90,10 @@ void FileSystem::Init()
         .opendir = *_opendir.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
         /* .readdir = *_readDir.target<void (*)(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)>(), */
         .releasedir = *_releaseDir.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
-        .write_buf = FuseWriteBuf,
+        .write_buf = *_writeBuf.target<void (*)(fuse_req_t, fuse_ino_t, fuse_bufvec*, off_t, fuse_file_info*)>(),
         .forget_multi = *_forgetMulti.target<void (*)(fuse_req_t, size_t, fuse_forget_data*)>(),
         .readdirplus = *_readDirPlus.target<void (*)(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)>(),
-        .copy_file_range = FuseCopyFileRange,
+        .copy_file_range = *_copyFileRange.target<void (*)(fuse_req_t, fuse_ino_t, off_t, fuse_file_info*, fuse_ino_t, off_t, fuse_file_info*, size_t, int)>(),
     };
 
     fuse_args args = FUSE_ARGS_INIT(0, nullptr);

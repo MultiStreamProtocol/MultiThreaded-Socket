@@ -27,8 +27,10 @@ TaskQueue::DiskJob::Data EvictLeafBlockJob::ExecuteDisk(TaskQueue::ITaskSchedule
         return std::move(free);
     }
 
-    _file->Write(_data, _size, _offset);
-    scheduler.Schedule(std::make_unique<SetPieceOnDiskJob>(_piecesStatus, _index));
+    // Size 0 marks an incomplete block: its packets are only freed.
+    if (_size != 0 && _file->Write(_data, _size, _offset)) {
+        scheduler.Schedule(std::make_unique<SetPieceOnDiskJob>(_piecesStatus, _index));
+    }
 
     free.splice(std::move(_data));
     return std::move(free);

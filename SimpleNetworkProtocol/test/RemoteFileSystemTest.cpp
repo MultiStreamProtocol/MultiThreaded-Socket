@@ -8,7 +8,6 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
@@ -1425,6 +1424,93 @@ TEST(RemoteFileSystemTest, ReadReleaseRaceUnderChurn)
     serverThread.join();
 
     EXPECT_TRUE(testResult) << "Read/Release race churn test did not complete cleanly";
+}
+
+// The mount is read-only in practice: the server opens every file O_RDONLY and
+// the client has no remote write path. Opening for write used to succeed anyway,
+// and a later write went to the local passthrough FuseWriteBuf, which treats
+// fileInfo->fh as an fd although for the remote mount it holds a FileHandle*.
+// Opens for writing must fail with EROFS; read-only opens keep working.
+namespace {
+
+constexpr uint16_t ServerPort9 = 32700;
+constexpr uint16_t ClientPort9 = 32800;
+constexpr const char* MountPoint9 = "/tmp/mnt_write_open";
+constexpr const char* CacheDir9 = "/tmp/write_open_cache";
+constexpr const char* ServerRoot9 = "/tmp/write_open_server";
+
+bool WriteOpenBody(const char* mountPoint)
+{
+    const std::string mountFile = std::string(mountPoint) + "/file.txt";
+    bool result = true;
+    for (const int flags : { O_WRONLY, O_RDWR }) {
+        errno = 0;
+        const int fileDescriptor = open(mountFile.c_str(), flags | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+        const int error = errno;
+        if (fileDescriptor >= 0) {
+            std::cerr << "[test] open for write succeeded, flags=" << flags << "\n";
+            close(fileDescriptor); // no write: it would go to a bogus fd
+            result = false;
+        } else if (error != EROFS) {
+            std::cerr << "[test] open for write: expected EROFS, got " << std::strerror(error) << "\n"; // NOLINT(concurrency-mt-unsafe)
+            result = false;
+        }
+    }
+
+    const int fileDescriptor = open(mountFile.c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    if (fileDescriptor < 0) {
+        std::cerr << "[test] read-only open failed: " << std::strerror(errno) << "\n"; // NOLINT(concurrency-mt-unsafe)
+        return false;
+    }
+    std::array<char, 5> buffer {};
+    const ssize_t got = read(fileDescriptor, buffer.data(), buffer.size());
+    close(fileDescriptor);
+    result = result && got == 5 && std::string(buffer.data(), buffer.size()) == "hello";
+
+    std::this_thread::sleep_for(500ms); // let the release reply drain before unmount
+    return result;
+}
+
+} // namespace
+
+TEST(RemoteFileSystemTest, OpenForWriteFailsWithErofs)
+{
+    std::filesystem::remove_all(ServerRoot9);
+    std::filesystem::create_directories(ServerRoot9);
+    std::ofstream(std::filesystem::path(ServerRoot9) / "file.txt") << "hello";
+    PrepareTestDirectories(MountPoint9, CacheDir9);
+
+    std::atomic<bool> testResult { false };
+    std::stop_source stopSource;
+
+    std::jthread serverThread([](std::stop_token stop) {
+        RunServer(stop, ServerPort9, ServerRoot9, CacheDir9);
+    });
+
+    std::this_thread::sleep_for(50ms);
+
+    std::jthread clientThread([&testResult, &stopSource](std::stop_token stop) {
+        RunClientWithNotify(stop, ClientPort9, MountPoint9, CacheDir9, ServerRoot9, stopSource, testResult,
+            [](std::stop_token /*stop*/, FastTransport::FileSystem::FileTree& /*tree*/, const char* mountPoint) -> bool {
+                return WriteOpenBody(mountPoint);
+            });
+    });
+
+    const auto deadline = std::chrono::steady_clock::now() + 60s;
+    while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(100ms);
+    }
+    if (!stopSource.stop_requested()) {
+        std::cerr << "[shutdown] write_open deadline exceeded\n";
+        stopSource.request_stop();
+        LazyUnmountAt(MountPoint9);
+    }
+    serverThread.request_stop();
+    clientThread.request_stop();
+    clientThread.join();
+    serverThread.join();
+
+    EXPECT_TRUE(testResult) << "open for write on the remote mount must fail with EROFS";
 }
 
 #endif // __linux__

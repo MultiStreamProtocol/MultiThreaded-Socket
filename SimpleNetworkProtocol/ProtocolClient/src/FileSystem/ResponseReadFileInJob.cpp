@@ -7,6 +7,8 @@
 #include <sys/types.h>
 
 #include "ApplyBlockCacheJob.hpp"
+#include "EofBlockCacheJob.hpp"
+#include "FailBlockCacheJob.hpp"
 #include "FuseRequestTracker.hpp"
 #include "IClientTaskScheduler.hpp"
 #include "ITaskScheduler.hpp"
@@ -26,11 +28,13 @@ ResponseInFuseNetworkJob::Message ResponseReadFileInJob::ExecuteResponse(ITaskSc
     size_t size = 0;
     off_t offset = 0;
     off_t skipped = 0;
+    FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     reader >> request;
     reader >> inode;
     reader >> size;
     reader >> offset;
     reader >> skipped;
+    reader >> remoteFile;
     reader >> error;
 
     TRACER() << "Execute"
@@ -39,17 +43,29 @@ ResponseInFuseNetworkJob::Message ResponseReadFileInJob::ExecuteResponse(ITaskSc
              << " size=" << size
              << " offset=" << offset
              << " skipped=" << skipped
+             << " remoteFile=" << remoteFile
              << " error=" << error;
 
     if (error != 0) {
         if (request != nullptr) {
             FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
+        } else {
+            // A block fetch failed: its block is InFlight with reads waiting on it.
+            dynamic_cast<IClientTaskScheduler&>(scheduler).ScheduleCacheTreeJob(std::make_unique<FailBlockCacheJob>(
+                inode, offset + skipped, error, remoteFile));
         }
         return {};
     }
 
     Message data;
     reader >> data;
+
+    if (data.empty()) {
+        // The server read 0 bytes: offset + skipped is at or past its EOF.
+        dynamic_cast<IClientTaskScheduler&>(scheduler).ScheduleCacheTreeJob(std::make_unique<EofBlockCacheJob>(
+            request, inode, offset, skipped));
+        return {};
+    }
 
     // Hand the leaf/tree work off to the cacheTreeQueue so this mainQueue
     // thread is immediately free to process the next incoming response.

@@ -47,7 +47,11 @@ TaskQueue::DiskJob::Data PrefixDiskReadFileCacheJob::ExecuteDisk(TaskQueue::ITas
     combined->buf[prefixCount].fd = _file->GetHandle(); // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
     combined->buf[prefixCount].pos = _diskOffset; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
 
-    FUSE_ASSERT_REPLY(fuse_reply_data(FUSE_UNTRACK(_request), combined.get(), fuse_buf_copy_flags::FUSE_BUF_NO_SPLICE));
+    // Splice like ReadFileCacheJob: the disk part goes file -> pipe -> /dev/fuse
+    // without passing through user space. NO_SPLICE made libfuse allocate a
+    // bounce buffer for the whole reply, pread the disk part into it and memcpy
+    // the memory parts after it.
+    FUSE_ASSERT_REPLY(fuse_reply_data(FUSE_UNTRACK(_request), combined.get(), FUSE_BUF_SPLICE_MOVE));
     // _prefixData destructs here: pin unpins Ranges → blocks can now be evicted to disk.
     return std::move(free);
 }

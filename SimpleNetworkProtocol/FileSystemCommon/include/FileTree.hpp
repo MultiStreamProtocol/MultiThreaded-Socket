@@ -24,7 +24,7 @@ namespace FileCache {
 struct FreeData {
     std::uint64_t inode;
     off_t offset;
-    size_t size;
+    size_t size; // bytes to write at `offset`; 0: the block is incomplete, only free `data`
     Containers::MultiList<std::unique_ptr<Protocol::IPacket>> data;
 } __attribute__((aligned(64)));
 

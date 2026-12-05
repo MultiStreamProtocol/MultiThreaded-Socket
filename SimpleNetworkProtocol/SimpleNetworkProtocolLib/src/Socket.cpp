@@ -250,16 +250,23 @@ int Socket::RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr
             packetIterator++;
         }
 
-        // TODO: Can splice several packets at once
-        for (size_t i = packetNumber; i < message.msg_hdr.msg_iovlen; i++) {
-            freePackets.push_back(std::move(*packetIterator));
-            packetIterator = packets.erase(packetIterator);
+        // Move the unused buffers of this message out with one splice instead of
+        // a push_back + erase (list node malloc/free) per packet.
+        const size_t unusedNumber = message.msg_hdr.msg_iovlen - packetNumber;
+        if (unusedNumber > 0) {
+            auto unusedEnd = packetIterator;
+            for (size_t i = 0; i < unusedNumber; i++) {
+                ++unusedEnd;
+            }
+            freePackets.splice(packets, packetIterator, unusedEnd);
+            packetIterator = unusedEnd;
         }
     }
 
-    while (packetIterator != packets.end()) {
-        freePackets.push_back(std::move(*packetIterator));
-        packetIterator = packets.erase(packetIterator);
+    // Buffers of messages recvmmsg did not fill (usually most of them: MSG_WAITFORONE
+    // returns after the first datagram) go back in one splice as well.
+    if (packetIterator != packets.end()) {
+        freePackets.splice(packets, packetIterator, packets.end());
     }
 
     return freePackets;

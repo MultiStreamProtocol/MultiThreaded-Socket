@@ -17,6 +17,8 @@ class FileCache {
     static constexpr int CleanupFiles = 50;
 
 public:
+    // The cache file at `path`, created if missing. nullptr if it cannot be
+    // opened (errno set); such a failure is not cached.
     std::shared_ptr<NativeFile> GetFile(const std::filesystem::path& path);
 
 private:

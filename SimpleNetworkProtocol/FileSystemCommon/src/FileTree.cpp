@@ -163,22 +163,39 @@ FreeData FileTree::GetFreeData(size_t shardIdx)
     auto entry = shardCache.begin();
     const std::uint64_t inode = entry->first;
     auto& leaf = inode == RootInode ? GetRoot() : *(reinterpret_cast<Leaf*>(inode)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+    const auto uncount = [&](size_t packets) {
+        const int extracted = static_cast<int>(packets);
+        entry->second -= extracted;
+        assert(entry->second >= 0);
+        if (entry->second == 0) {
+            shardCache.erase(entry);
+        }
+        _grandTotalCachedPackets.fetch_sub(extracted, std::memory_order_relaxed);
+    };
+
+    // Retired ranges are out of every block, so ExtractBlock never reaches
+    // them: hand their packets back here, or a Leaf that is not written to
+    // again keeps them counted forever and stalls this shard's eviction.
+    auto retired = leaf.TakeReleasedRetiredPackets();
+    if (!retired.empty()) {
+        uncount(retired.size());
+        return { .inode = inode, .offset = 0, .size = 0, .data = std::move(retired) };
+    }
+
     const size_t blockIndex = leaf.GetFirstBlockIndex();
     if (blockIndex == SIZE_MAX) {
         return {};
     }
-    auto [offset, data] = leaf.ExtractBlock(blockIndex);
-    const int extracted = static_cast<int>(data.size());
-    entry->second -= extracted;
-    assert(entry->second >= 0);
-    if (entry->second == 0) {
-        shardCache.erase(entry);
-    }
-    _grandTotalCachedPackets.fetch_sub(extracted, std::memory_order_relaxed);
+    auto [offset, contiguousSize, data] = leaf.ExtractBlock(blockIndex);
+    uncount(data.size());
 
+    // Block status is all-or-nothing, so only a block held as one run covering
+    // all of it can go to disk. Anything else is just dropped (size 0) and will
+    // be fetched again when read.
     const size_t blockStart = blockIndex * static_cast<size_t>(Leaf::BlockSize);
-    const size_t size = static_cast<size_t>(std::min(Leaf::BlockSize, static_cast<ssize_t>(leaf.GetSize()) - static_cast<ssize_t>(blockStart)));
-    return { .inode = inode, .offset = offset, .size = size, .data = std::move(data) };
+    const size_t blockSize = static_cast<size_t>(std::min(Leaf::BlockSize, static_cast<ssize_t>(leaf.GetSize()) - static_cast<ssize_t>(blockStart)));
+    const bool complete = std::cmp_equal(offset, blockStart) && contiguousSize >= blockSize;
+    return { .inode = inode, .offset = offset, .size = complete ? blockSize : 0, .data = std::move(data) };
 }
 
 bool FileTree::NeedsEviction() const
