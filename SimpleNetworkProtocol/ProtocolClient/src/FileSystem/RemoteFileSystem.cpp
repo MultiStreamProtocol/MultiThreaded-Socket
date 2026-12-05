@@ -1,6 +1,8 @@
 #include "RemoteFileSystem.hpp"
 
+#include <cerrno>
 #include <cstdint>
+#include <fcntl.h>
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <string_view>
@@ -44,6 +46,8 @@ RemoteFileSystem::RemoteFileSystem(std::string_view mountPoint)
     _read = &RemoteFileSystem::FuseRead;
     _readDir = &RemoteFileSystem::FuseReadDir;
     _readDirPlus = &RemoteFileSystem::FuseReadDirPlus;
+    _writeBuf = &RemoteFileSystem::FuseWriteBuf;
+    _copyFileRange = &RemoteFileSystem::FuseCopyFileRange;
 }
 
 void RemoteFileSystem::FuseGetattr(fuse_req_t req, fuse_ino_t inode, fuse_file_info* fileInfo)
@@ -86,6 +90,12 @@ void RemoteFileSystem::FuseOpen(fuse_req_t request, fuse_ino_t inode, fuse_file_
              << " request: " << request
              << " inode: " << inode
              << " fileInfo: " << fileInfo;
+
+    // There is no remote write path (the server opens files O_RDONLY).
+    if ((fileInfo->flags & O_ACCMODE) != O_RDONLY || (fileInfo->flags & O_TRUNC) != 0) { // NOLINT(hicpp-signed-bitwise)
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EROFS));
+        return;
+    }
 
     scheduler->Schedule(std::make_unique<RequestOpenJob>(request, inode, fileInfo));
 }
@@ -186,5 +196,18 @@ void RemoteFileSystem::FuseReadDirPlus(fuse_req_t request, fuse_ino_t inode, siz
 
 ITaskScheduler* RemoteFileSystem::scheduler = nullptr; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 std::atomic<FastTransport::FileSystem::FuseNotifier*> RemoteFileSystem::notifier = nullptr; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+
+void RemoteFileSystem::FuseWriteBuf(fuse_req_t request, fuse_ino_t /*inode*/, fuse_bufvec* /*bufv*/, off_t /*offset*/, fuse_file_info* /*fileInfo*/)
+{
+    FUSE_TRACK(request, "write_buf");
+    FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EROFS));
+}
+
+void RemoteFileSystem::FuseCopyFileRange(fuse_req_t request, fuse_ino_t /*inodeIn*/, off_t /*offsetIn*/, fuse_file_info* /*fileInfoIn*/,
+    fuse_ino_t /*inodeOut*/, off_t /*offsetOut*/, fuse_file_info* /*fileInfoOut*/, size_t /*length*/, int /*flags*/)
+{
+    FUSE_TRACK(request, "copy_file_range");
+    FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EROFS));
+}
 
 } // namespace FastTransport::TaskQueue

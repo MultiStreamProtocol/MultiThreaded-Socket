@@ -26,7 +26,7 @@ public:
     int Close() override;
     int Stat(struct stat& stat) override;
     IPacket::List Read(IPacket::List& packets, size_t size, off_t offset) override;
-    void Write(Protocol::IPacket::List& packets, size_t size, off_t offset) override;
+    [[nodiscard]] bool Write(Protocol::IPacket::List& packets, size_t size, off_t offset) override;
     void Write(Protocol::IPacket::List&& packets, size_t size, off_t offset) override;
 
 private:

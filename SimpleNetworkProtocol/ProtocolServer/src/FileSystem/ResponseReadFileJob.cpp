@@ -58,11 +58,21 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
     writer << size;
     writer << offset;
     writer << skipped;
+    // Lets the client tell, on EBADF, which waiting reads used this handle.
+    writer << remoteFile;
 
     Message dataPackets;
     {
         ZoneScopedN("ResponseReadFileJob::GetDataPackets");
         dataPackets = writer.GetDataPackets(1000);
+    }
+    if (dataPackets.empty()) {
+        // ScheduleResponseReadDiskJob hands over enough packets for a block;
+        // never dereference an empty list if that ever fails to hold.
+        TRACER() << "no free packets for data";
+        const int error = ENOBUFS;
+        writer << error;
+        return dataPackets;
     }
     assert(size <= dataPackets.size() * dataPackets.front()->GetPayload().size());
 
@@ -77,13 +87,19 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
         return dataPackets;
     }
 
+    errno = 0;
     Message readed = handleOwner->file2->Read(dataPackets, dataPackets.size() * dataPackets.front()->GetPayload().size(), offset + skipped);
     int error = 0;
     if (readed.empty()) {
-        TRACER() << "preadv failed";
-        error = errno;
-        writer << error;
-        return {};
+        if (errno != 0) {
+            error = errno;
+            TRACER() << "preadv failed, error=" << error;
+            writer << error;
+            return dataPackets;
+        }
+        // preadv returned 0: offset is at/after EOF, i.e. the file shrank since
+        // the client learned its size. That is a successful read of 0 bytes.
+        TRACER() << "offset at or past EOF";
     }
 
     writer << error;

@@ -44,7 +44,7 @@ CachedFile::IPacket::List CachedFile::Read(Protocol::IPacket::List& /*packets*/,
     return {};
 }
 
-void CachedFile::Write(Protocol::IPacket::List& /*packets*/, size_t /*size*/, off_t /*offset*/)
+bool CachedFile::Write(Protocol::IPacket::List& /*packets*/, size_t /*size*/, off_t /*offset*/)
 {
     throw std::runtime_error("Not implemented");
 }

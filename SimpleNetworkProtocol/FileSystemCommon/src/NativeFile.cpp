@@ -9,7 +9,11 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <cassert>
+#include <cerrno>
+#include <climits>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -36,14 +40,14 @@ int NativeFile::GetHandle() const
 
 void NativeFile::Open()
 {
+    // Failure (errno set) is reported through IsOpened().
     _file = open(_name.c_str(), O_CLOEXEC); // NOLINT(hicpp-vararg, cppcoreguidelines-pro-type-vararg)
-    assert(_file != -1);
 }
 
 void NativeFile::Create()
 {
+    // Failure (errno set) is reported through IsOpened().
     _file = open(_name.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR); // NOLINT(hicpp-vararg, cppcoreguidelines-pro-type-vararg)
-    assert(_file != -1);
 }
 
 bool NativeFile::IsOpened() const
@@ -86,11 +90,16 @@ NativeFile::IPacket::List NativeFile::Read(IPacket::List& packets, std::size_t s
         ++packet;
     }
 
-    std::size_t readed = 0;
+    ssize_t result = 0;
     {
         ZoneScopedN("NativeFile::preadv");
-        readed = preadv(_file, iovecs.data(), blocks, offset);
-    } // NOLINT (cppcoreguidelines-pro-type-cstyle-cast)
+        result = preadv(_file, iovecs.data(), blocks, offset);
+    }
+    if (result <= 0) {
+        // Error (errno set) or EOF: nothing was read, all packets stay with the caller.
+        return {};
+    }
+    const auto readed = static_cast<std::size_t>(result);
 
     if (blockSize * packets.size() != readed) {
         auto readPackets = packets.TryGenerate((readed + blockSize - 1) / blockSize);
@@ -104,28 +113,54 @@ NativeFile::IPacket::List NativeFile::Read(IPacket::List& packets, std::size_t s
     return std::move(packets);
 }
 
-void NativeFile::Write(IPacket::List& packets, size_t size, off_t offset)
+bool NativeFile::Write(IPacket::List& packets, size_t size, off_t offset)
 {
 #ifdef __linux__
-    if (packets.empty()) {
-        throw std::runtime_error("No packets to read into");
+    // Each packet contributes its own payload (the last one usually only partly),
+    // never more than `size` bytes in total.
+    std::vector<iovec> iovecs;
+    size_t remaining = size;
+    for (auto packet = packets.begin(); packet != packets.end() && remaining != 0; ++packet) {
+        const auto payload = (*packet)->GetPayload();
+        const size_t length = std::min(payload.size(), remaining);
+        iovecs.push_back({ .iov_base = payload.data(), .iov_len = length });
+        remaining -= length;
     }
-    const std::size_t blockSize = packets.front()->GetPayload().size();
-    int blocks = static_cast<int>(size / blockSize);
-    if (size % blockSize != 0) {
-        blocks++;
-    }
-
-    std::vector<iovec> iovecs(blocks);
-    auto packet = packets.begin();
-    for (int i = 0; i < blocks; i++) {
-        iovecs[i].iov_base = (*packet)->GetPayload().data();
-        iovecs[i].iov_len = blockSize;
-        ++packet;
+    if (remaining != 0) {
+        return false;
     }
 
-    const ssize_t error = pwritev(_file, iovecs.data(), blocks, offset);
-    assert(error != -1);
+    // pwritev may write less than asked; continue from where it stopped.
+    auto pending = std::span(iovecs);
+    while (!pending.empty()) {
+        const auto count = static_cast<int>(std::min<size_t>(pending.size(), IOV_MAX));
+        const ssize_t written = pwritev(_file, pending.data(), count, offset);
+        if (written < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (written == 0) {
+            return false;
+        }
+        offset += written;
+        auto left = static_cast<size_t>(written);
+        while (!pending.empty() && left >= pending.front().iov_len) {
+            left -= pending.front().iov_len;
+            pending = pending.subspan(1);
+        }
+        if (left != 0) {
+            pending.front().iov_base = static_cast<std::byte*>(pending.front().iov_base) + left; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+            pending.front().iov_len -= left;
+        }
+    }
+    return true;
+#else
+    (void)packets;
+    (void)size;
+    (void)offset;
+    return false;
 #endif // __linux__
 }
 

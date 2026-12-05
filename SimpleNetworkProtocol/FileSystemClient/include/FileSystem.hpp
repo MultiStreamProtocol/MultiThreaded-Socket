@@ -59,6 +59,8 @@ protected:
     std::function<void(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)> _read;
     std::function<void(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)> _readDir;
     std::function<void(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)> _readDirPlus;
+    std::function<void(fuse_req_t, fuse_ino_t, fuse_bufvec*, off_t, fuse_file_info*)> _writeBuf = &FileSystem::FuseWriteBuf;
+    std::function<void(fuse_req_t, fuse_ino_t, off_t, fuse_file_info*, fuse_ino_t, off_t, fuse_file_info*, size_t, int)> _copyFileRange = &FileSystem::FuseCopyFileRange;
     // NOLINTEND
 
 private:

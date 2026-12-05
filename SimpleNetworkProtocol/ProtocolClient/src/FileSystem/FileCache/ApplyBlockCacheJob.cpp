@@ -4,6 +4,7 @@
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
 
+#include "FileCache/FuseReplyBufVec.hpp"
 #include "FileCache/PinnedFuseBufVec.hpp"
 #include "FileTree.hpp"
 #include "FreeRecvPacketsJob.hpp"
@@ -49,7 +50,7 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
         auto bufView = tree.GetData(_inode, _offset, replySize);
         auto buffVector = FileSystem::FileCache::buildPinnedBufVec(std::move(bufView));
         TRACER() << "reply replySize=" << replySize << " buffCount=" << buffVector->count;
-        FUSE_ASSERT_REPLY(fuse_reply_data(FUSE_UNTRACK(_request), buffVector.get(), fuse_buf_copy_flags::FUSE_BUF_NO_SPLICE));
+        FUSE_ASSERT_REPLY(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(_request), buffVector.get()));
     }
 
     const size_t blockIndex = static_cast<size_t>(_offset + _skipped) / static_cast<size_t>(FileSystem::Leaf::BlockSize);

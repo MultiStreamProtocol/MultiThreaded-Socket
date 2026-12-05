@@ -18,9 +18,13 @@ std::shared_ptr<NativeFile> FileCache::GetFile(const std::filesystem::path& path
         CleanupOldFiles();
     }
 
-    _lruList.push_front(path);
     auto file = std::make_shared<NativeFile>(path);
     file->Create();
+    if (!file->IsOpened()) {
+        // Not cached, so a later call tries again (e.g. once space is freed).
+        return nullptr;
+    }
+    _lruList.push_front(path);
     _openedFiles[path] = { file, _lruList.begin() };
     return file;
 }

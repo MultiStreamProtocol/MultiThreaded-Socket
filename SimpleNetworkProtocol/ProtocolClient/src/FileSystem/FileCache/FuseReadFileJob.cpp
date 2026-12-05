@@ -1,9 +1,12 @@
 #include "FuseReadFileJob.hpp"
 #include <Tracy.hpp>
 
+#include <algorithm>
+#include <cerrno>
 #include <memory>
 
 #include "FileCache/FileCache.hpp"
+#include "FileCache/FuseReplyBufVec.hpp"
 #include "FileCache/PinnedFuseBufVec.hpp"
 #include "FuseRequestTracker.hpp"
 #include "IClientTaskScheduler.hpp"
@@ -59,6 +62,32 @@ public:
             _request = nullptr;
         }
     }
+
+    void Fail(int error) override
+    {
+        if (_request != nullptr) {
+            LOGGER() << "FuseReadFilePendingJob: block fetch failed, error=" << error;
+            FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), error));
+        }
+    }
+
+    void Eof(off_t eofOffset) override
+    {
+        if (_request == nullptr) {
+            return;
+        }
+        if (eofOffset <= _offset) {
+            LOGGER() << "FuseReadFilePendingJob: read at or past server EOF " << eofOffset << ", replying 0 bytes";
+            FUSE_ASSERT_REPLY(fuse_reply_buf(FUSE_UNTRACK(std::exchange(_request, nullptr)), nullptr, 0));
+            return;
+        }
+        // Part of the read lies before EOF (in blocks before the awaited one):
+        // run it again for just that part.
+        const size_t sizeBeforeEof = std::min(_size, static_cast<size_t>(eofOffset - _offset));
+        dynamic_cast<FastTransport::TaskQueue::IClientTaskScheduler&>(*_scheduler).ScheduleCacheTreeJob(std::make_unique<FastTransport::FileCache::FuseReadFileJob>(std::exchange(_request, nullptr), _inode, sizeBeforeEof, _offset, _remoteFile));
+    }
+
+    [[nodiscard]] FastTransport::FileSystem::RemoteFileId GetRemoteFile() const override { return _remoteFile; }
 
 private:
     fuse_req_t _request;
@@ -152,6 +181,18 @@ void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex,
     }
 }
 
+// The cache file holding OnDisk block blockIndex. If it cannot be opened, the
+// block is marked NotFound so it is fetched from the server instead.
+FileSystem::NativeFile::Ptr FuseReadFileJob::OpenCacheFile(FileSystem::Leaf& leaf, size_t blockIndex, FileTree& tree)
+{
+    auto file = tree.GetFileCache().GetFile(tree.GetCacheFolder() / leaf.GetCachePath());
+    if (file == nullptr) {
+        TRACER() << "cache file cannot be opened, errno=" << errno << ", fetching block " << blockIndex << " again";
+        leaf.GetPiecesStatus()->SetStatus(blockIndex, FileSystem::PieceStatus::NotFound);
+    }
+    return file;
+}
+
 void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, std::stop_token stop, FileTree& tree)
 {
     ZoneScopedN("FuseReadFileJob::ExecuteCachedTree");
@@ -170,8 +211,10 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
     auto& leaf = _inode == FUSE_ROOT_ID ? tree.GetRoot() : *(reinterpret_cast<Leaf*>(_inode)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
     if (leaf.GetSize() <= _offset) {
-        TRACER() << "File size is less than offset";
-        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), EIO));
+        // At or past EOF: 0 bytes, not an error. Reachable when the kernel's
+        // size is ahead of the Leaf's (e.g. the file shrank on the server).
+        TRACER() << "offset at or past EOF";
+        FUSE_ASSERT_REPLY(fuse_reply_buf(FUSE_UNTRACK(std::exchange(_request, nullptr)), nullptr, 0));
         return;
     }
 
@@ -185,8 +228,10 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
     if (!buffer.HasData()) {
         const size_t blockIndex = static_cast<size_t>(_offset) / static_cast<size_t>(Leaf::BlockSize);
 
-        if (leaf.GetPiecesStatus()->GetStatus(blockIndex) == FileSystem::PieceStatus::OnDisk) {
-            const FileSystem::NativeFile::Ptr file = tree.GetFileCache().GetFile(tree.GetCacheFolder() / leaf.GetCachePath());
+        const FileSystem::NativeFile::Ptr file = leaf.GetPiecesStatus()->GetStatus(blockIndex) == FileSystem::PieceStatus::OnDisk
+            ? OpenCacheFile(leaf, blockIndex, tree)
+            : nullptr;
+        if (file != nullptr) {
 
             const size_t blockEnd = (blockIndex + 1) * static_cast<size_t>(Leaf::BlockSize);
             if (static_cast<size_t>(_offset) + _size > blockEnd) {
@@ -248,11 +293,13 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
         TRACER() << "[partial] totalBytes=" << totalBytes << " _size=" << _size << " _offset=" << _offset;
         const auto skipped = static_cast<off_t>(totalBytes);
         const size_t nextBlockIndex = static_cast<size_t>(_offset + skipped) / static_cast<size_t>(Leaf::BlockSize);
-        if (leaf.GetPiecesStatus()->GetStatus(nextBlockIndex) == FileSystem::PieceStatus::OnDisk) {
+        const FileSystem::NativeFile::Ptr file = leaf.GetPiecesStatus()->GetStatus(nextBlockIndex) == FileSystem::PieceStatus::OnDisk
+            ? OpenCacheFile(leaf, nextBlockIndex, tree)
+            : nullptr;
+        if (file != nullptr) {
             // Block B is InCache (buffer holds it) and B+1 is OnDisk.
             // Do NOT read from disk at _offset: block B is not on disk, so the disk cache at
             // _offset is stale/empty. Use buffer as a prefix and read only the B+1 portion from disk.
-            const FileSystem::NativeFile::Ptr file = tree.GetFileCache().GetFile(tree.GetCacheFolder() / leaf.GetCachePath());
             const size_t secondPartSize = _size - totalBytes;
             const auto diskOffset = static_cast<off_t>(nextBlockIndex * static_cast<size_t>(Leaf::BlockSize));
             scheduler.Schedule(std::make_unique<PrefixDiskReadFileCacheJob>(std::exchange(_request, nullptr), buildPinnedBufVec(std::move(buffer)), file, diskOffset, secondPartSize));
@@ -269,7 +316,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
     TriggerPrefetch(leaf, blockIndex, scheduler);
 
     auto pinned = buildPinnedBufVec(std::move(buffer));
-    FUSE_ASSERT_REPLY(fuse_reply_data(FUSE_UNTRACK(std::exchange(_request, nullptr)), pinned.get(), fuse_buf_copy_flags::FUSE_BUF_NO_SPLICE));
+    FUSE_ASSERT_REPLY(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), pinned.get()));
 }
 
 } // namespace FastTransport::FileCache
