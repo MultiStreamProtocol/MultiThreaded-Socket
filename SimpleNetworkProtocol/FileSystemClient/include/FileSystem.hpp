@@ -22,7 +22,10 @@ class FileSystem {
     using FilePtr = std::unique_ptr<File>;
 
 public:
+    // mountOptions: optional comma-separated FUSE mount options (as for
+    // `-o`), e.g. "fsname=snp". Empty means libfuse defaults.
     explicit FileSystem(std::string_view mountpoint);
+    FileSystem(std::string_view mountpoint, std::string_view mountOptions);
     FileSystem(const FileSystem&) = delete;
     FileSystem(FileSystem&&) = delete;
     FileSystem& operator=(const FileSystem&) = delete;
@@ -94,6 +97,7 @@ private:
     fuse_lowlevel_ops _fuseOperations;
     FileTree _tree;
     std::string _mountpoint;
+    std::string _mountOptions;
     fuse_session* _session = nullptr;
     std::unique_ptr<FuseNotifier> _notifier;
     std::jthread _fuseThread;

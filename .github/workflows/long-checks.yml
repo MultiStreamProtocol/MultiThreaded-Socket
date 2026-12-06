@@ -86,3 +86,45 @@ jobs:
                   -w /workspace \
                   ghcr.io/drlk/clang-tidy-image:v16 \
                   bash -c "cd SimpleNetworkProtocol/build && CC=gcc CXX=g++ cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug -DENABLE_TSAN=OFF -DENABLE_ASAN=ON .. && cmake --build . -- -j\$(nproc) && ASAN_OPTIONS='halt_on_error=0:abort_on_error=0:exitcode=66' UBSAN_OPTIONS='halt_on_error=0:print_stacktrace=1:exitcode=66' ./SimpleNetworkProtocolTest"
+
+    # xfstests on the FUSE filesystem (SimpleNetworkProtocol/xfstests). Fails only on
+    # failures missing from expected-failures.list, so known gaps do not break it.
+    xfstests-job:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v3
+              with:
+                submodules: true
+
+            - name: Install and load FUSE
+              run: |
+                sudo apt-get update
+                sudo apt-get install -y fuse3
+                sudo modprobe fuse
+
+            - name: Configure kernel network parameters
+              run: |
+                sudo sysctl -p ${{ github.workspace }}/SimpleNetworkProtocol/sysctl.conf
+                sudo tc qdisc replace dev lo root fq
+
+            - name: Login to container registry
+              uses: docker/login-action@v3
+              with:
+                registry: ghcr.io
+                username: drlk
+                password: ${{ secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
+
+            # run.sh builds the server and client itself (RelWithDebInfo, no sanitizers).
+            - name: Run xfstests (basic.list)
+              run: BASE_IMAGE=ghcr.io/drlk/clang-tidy-image:v16 SimpleNetworkProtocol/xfstests/run.sh
+
+            - name: Upload xfstests results
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                name: xfstests-results
+                path: |
+                  SimpleNetworkProtocol/build-xfstests/xfstests-results
+                  SimpleNetworkProtocol/build-xfstests/build.log

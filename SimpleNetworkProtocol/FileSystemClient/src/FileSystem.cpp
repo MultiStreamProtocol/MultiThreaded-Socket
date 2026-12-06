@@ -49,6 +49,11 @@ namespace {
 } // namespace
 
 FileSystem::FileSystem(std::string_view mountpoint)
+    : FileSystem(mountpoint, {})
+{
+}
+
+FileSystem::FileSystem(std::string_view mountpoint, std::string_view mountOptions)
     : _fuseOperations {
         .init = FuseInit,
         .lookup = FuseLookup,
@@ -69,6 +74,7 @@ FileSystem::FileSystem(std::string_view mountpoint)
     }
     , _tree(FileTree::GetTestFileTree())
     , _mountpoint(mountpoint)
+    , _mountOptions(mountOptions)
 
 {
 }
@@ -99,6 +105,9 @@ void FileSystem::Init()
     fuse_args args = FUSE_ARGS_INIT(0, nullptr);
     fuse_opt_add_arg(&args, _mountpoint.c_str());
     fuse_opt_add_arg(&args, "-oauto_unmount");
+    if (!_mountOptions.empty()) {
+        fuse_opt_add_arg(&args, ("-o" + _mountOptions).c_str());
+    }
 
     _session = fuse_session_new(&args, &_fuseOperations, sizeof(_fuseOperations), &_tree);
     fuse_opt_free_args(&args);

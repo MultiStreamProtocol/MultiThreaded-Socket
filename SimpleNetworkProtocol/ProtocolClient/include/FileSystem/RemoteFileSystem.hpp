@@ -12,6 +12,8 @@ namespace FastTransport::TaskQueue {
 class RemoteFileSystem : public FileSystem::FileSystem {
 public:
     explicit RemoteFileSystem(std::string_view mountPoint);
+    // mountOptions: comma-separated FUSE mount options, see FileSystem.
+    RemoteFileSystem(std::string_view mountPoint, std::string_view mountOptions);
     static ITaskScheduler* scheduler; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
     // Set to the mounted filesystem's notifier after Init(); jobs use it to
     // queue kernel cache invalidations (never notify from a job queue directly).

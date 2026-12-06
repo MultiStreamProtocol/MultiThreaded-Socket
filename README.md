@@ -70,6 +70,20 @@ SimpleNetworkProtocol/build/SimpleNetworkProtocolTest --gtest_filter='<Suite>.<T
 
 Some tests use FUSE, so they need access to `/dev/fuse` and `fusermount3`.
 
+### Run xfstests
+
+[xfstests](https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git) runs against the FUSE filesystem through a server + client pair on `127.0.0.1`, all inside Docker:
+
+```bash
+SimpleNetworkProtocol/xfstests/run.sh                 # basic, fast tests from basic.list (~3 min)
+SimpleNetworkProtocol/xfstests/run.sh -g quick        # the whole "quick" group (slow)
+SimpleNetworkProtocol/xfstests/run.sh generic/001     # specific tests
+```
+
+The script builds the `snp-xfstests-image` image (`clang-tidy-image` plus a pinned xfstests build) on first use. The container runs `--privileged` because it mounts FUSE as root. It first builds the server and client in `SimpleNetworkProtocol/build-xfstests` as RelWithDebInfo without sanitizers: ThreadSanitizer makes every request about 20 times slower. Results go to `SimpleNetworkProtocol/build-xfstests/xfstests-results/`. Set `BUILD_DIR` (e.g. `SimpleNetworkProtocol/build`) to run on the binaries of an existing build instead, without building.
+
+The filesystem does not support writes yet, so many tests fail. `SimpleNetworkProtocol/xfstests/expected-failures.list` lists the known failures. `run.sh` exits with an error only when a test fails that is not on that list, and it prints the tests from the list that now pass. After a change fixes tests, run `run.sh --update-baseline` to rewrite the list.
+
 ### CMake options
 
 | Option | Default | Purpose |

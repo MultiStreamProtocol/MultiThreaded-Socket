@@ -33,7 +33,12 @@ FastTransport::FileSystem::FileHandle& GetFileHandle(fuse_file_info* fileInfo)
 
 namespace FastTransport::TaskQueue {
 RemoteFileSystem::RemoteFileSystem(std::string_view mountPoint)
-    : FileSystem(std::move(mountPoint))
+    : RemoteFileSystem(mountPoint, {})
+{
+}
+
+RemoteFileSystem::RemoteFileSystem(std::string_view mountPoint, std::string_view mountOptions)
+    : FileSystem(mountPoint, mountOptions)
 {
     _getattr = &RemoteFileSystem::FuseGetattr;
     _lookup = &RemoteFileSystem::FuseLookup;

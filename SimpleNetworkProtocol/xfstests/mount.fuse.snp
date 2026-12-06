@@ -1,0 +1,125 @@
+#!/bin/bash
+# mount(8) helper for `mount -t fuse.snp <source> <mountpoint> [-o opts]`.
+#
+# xfstests mounts and unmounts TEST_DEV/SCRATCH_DEV between tests, so every
+# mount has to bring up a fresh SimpleNetworkProtocol server + client pair:
+#   SimpleNetworkProtocolServer  exports  $SNP_STATE_DIR/<source>/share
+#   SimpleNetworkProtocolClient  mounts   <mountpoint>  (fsname=<source>)
+# The client mounts as plain type "fuse" with source "<source>", which is what
+# xfstests' _check_mounted_on expects for FSTYP=fuse and TEST_DEV=<source>.
+#
+# Unmounting is plain umount(8); the daemons of an unmounted source are
+# stopped by the next mount of that source or by `mount.fuse.snp --stop-all`.
+#
+# Config comes from /etc/snp-xfstests.conf (written by run-in-container.sh):
+#   SNP_BIN_DIR    directory with SimpleNetworkProtocolServer/Client
+#   SNP_STATE_DIR  per-source state: share dir, caches, pid files
+#   SNP_LOG_DIR    daemon logs
+set -euo pipefail
+
+CONF=/etc/snp-xfstests.conf
+# shellcheck source=/dev/null
+. "$CONF"
+
+log() { echo "mount.fuse.snp: $*" >&2; }
+
+stop_source() {
+    local state="$SNP_STATE_DIR/$1"
+    local pidfile pid
+    for pidfile in "$state"/client.pid "$state"/server.pid; do
+        [ -f "$pidfile" ] || continue
+        pid=$(cat "$pidfile")
+        kill -TERM "$pid" 2>/dev/null || true
+    done
+    for pidfile in "$state"/client.pid "$state"/server.pid; do
+        [ -f "$pidfile" ] || continue
+        pid=$(cat "$pidfile")
+        for _ in $(seq 50); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.1
+        done
+        kill -KILL "$pid" 2>/dev/null || true
+        rm -f "$pidfile"
+    done
+}
+
+if [ "${1:-}" = "--stop-all" ]; then
+    for dir in "$SNP_STATE_DIR"/*/; do
+        [ -d "$dir" ] && stop_source "$(basename "$dir")"
+    done
+    exit 0
+fi
+
+if [ $# -lt 2 ]; then
+    log "usage: mount.fuse.snp <source> <mountpoint> [-o options]"
+    exit 1
+fi
+
+SOURCE=$1
+MNT=$2
+shift 2
+OPTS=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+    -o) OPTS=$2; shift 2 ;;
+    -o*) OPTS=${1#-o}; shift ;;
+    *) shift ;; # -s -f -n -v -t: nothing to do
+    esac
+done
+
+# Each source gets its own ports, so TEST and SCRATCH can be mounted at once.
+# A transport binds one UDP port per thread starting at the given port, so
+# keep the bases far apart.
+case "$SOURCE" in
+snp-test) PORT_BASE=11000 ;;
+snp-scratch) PORT_BASE=21000 ;;
+*)
+    log "unknown source '$SOURCE' (expected snp-test or snp-scratch)"
+    exit 32
+    ;;
+esac
+SERVER_PORT=$((PORT_BASE + 100))
+CLIENT_PORT=$((PORT_BASE + 200))
+
+STATE="$SNP_STATE_DIR/$SOURCE"
+mkdir -p "$STATE/share" "$SNP_LOG_DIR"
+
+stop_source "$SOURCE"
+if mountpoint -q "$MNT"; then
+    umount -l "$MNT" 2>/dev/null || true
+fi
+
+# Caches belong to one mount: start every mount with empty ones.
+rm -rf "$STATE/client-cache" "$STATE/server-cache"
+mkdir -p "$STATE/client-cache" "$STATE/server-cache"
+
+LOG="$SNP_LOG_DIR/$SOURCE.log"
+echo "=== $(date '+%F %T') mount $SOURCE on $MNT (options: ${OPTS:-none}) ===" >>"$LOG"
+
+# The daemons must not inherit mount's stdout/stderr: xfstests captures them
+# through pipes and would wait for the daemons to exit.
+FUSE_OPTS="fsname=$SOURCE"
+setsid "$SNP_BIN_DIR/SimpleNetworkProtocolClient" 127.0.0.1 "$CLIENT_PORT" "$MNT" "$STATE/client-cache" "$FUSE_OPTS" \
+    </dev/null >>"$SNP_LOG_DIR/$SOURCE-client.out" 2>&1 &
+echo $! >"$STATE/client.pid"
+setsid "$SNP_BIN_DIR/SimpleNetworkProtocolServer" 127.0.0.1 "$SERVER_PORT" 127.0.0.1 "$CLIENT_PORT" "$STATE/share" "$STATE/server-cache" \
+    </dev/null >>"$SNP_LOG_DIR/$SOURCE-server.out" 2>&1 &
+echo $! >"$STATE/server.pid"
+
+TIMEOUT=${SNP_MOUNT_TIMEOUT:-60}
+for _ in $(seq $((TIMEOUT * 10))); do
+    if [ "$(findmnt -rn -M "$MNT" -o SOURCE 2>/dev/null)" = "$SOURCE" ]; then
+        echo "mounted" >>"$LOG"
+        exit 0
+    fi
+    if ! kill -0 "$(cat "$STATE/client.pid")" 2>/dev/null || ! kill -0 "$(cat "$STATE/server.pid")" 2>/dev/null; then
+        log "$SOURCE: a daemon exited before the mount appeared, see $SNP_LOG_DIR/$SOURCE-*.out"
+        stop_source "$SOURCE"
+        exit 32
+    fi
+    sleep 0.1
+done
+
+log "$SOURCE: not mounted on $MNT after ${TIMEOUT}s, see $SNP_LOG_DIR/$SOURCE-*.out"
+stop_source "$SOURCE"
+exit 32

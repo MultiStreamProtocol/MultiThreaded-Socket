@@ -1,0 +1,41 @@
+# Default xfstests set: basic, fast POSIX tests from the "quick" group.
+# One test per line; '#' starts a comment. Run the whole group with
+# `run.sh -g quick`.
+
+# Files and directories
+generic/001 # random file copier, diff copies
+generic/002 # inode link count of a regular file
+generic/005 # symlinks and ELOOP
+generic/006 # permname: many file names
+generic/007 # nametest: open(O_CREAT)/unlink/stat
+generic/011 # dirstress
+generic/013 # fsstress
+generic/014 # truncfile
+generic/023 # renameat2 without flags
+generic/035 # rename over an existing file/dir
+generic/245 # rename a dir onto a non-empty dir fails
+generic/184 # mknod makes working nodes
+
+# Directory reading
+generic/257 # unique, seekable readdir d_off
+generic/401 # d_type in readdir
+generic/471 # rewinddir sees new names
+generic/637 # new fd sees directory changes
+
+# Metadata: times, attributes, permissions
+generic/020 # extended attributes
+generic/087 # utimes(NULL) permission checks
+generic/088 # CAP_DAC_OVERRIDE / CAP_DAC_SEARCH
+generic/221 # ctime update on futimens
+generic/236 # ctime update on link
+generic/313 # c/mtime update on truncate
+generic/423 # statx
+
+# Data I/O
+generic/080 # mtime update on mmap write
+generic/246 # truncate after failed write
+generic/308 # write at the maximum file offset
+generic/434 # copy_file_range error checks
+
+# VFS
+generic/028 # getcwd race
