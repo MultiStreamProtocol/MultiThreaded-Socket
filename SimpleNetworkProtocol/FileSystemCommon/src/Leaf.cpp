@@ -607,8 +607,47 @@ std::vector<std::unique_ptr<IPendingJob>> Leaf::TakePendingJobs(size_t blockInde
 
 Leaf::Data Leaf::Resize(std::uintmax_t size)
 {
+    if (size == _size) {
+        return {};
+    }
+    const auto block = [](std::uintmax_t offset) { return static_cast<std::size_t>(offset / BlockSize); };
+    // The block holding the old end has no data past it, and the block holding
+    // the new end may have data past it: both are dropped, with the blocks in
+    // between.
+    const std::size_t first = block(std::min<std::uintmax_t>(size, _size));
+    const std::size_t last = block(std::max<std::uintmax_t>(size, _size));
     _size = size;
-    return InvalidateDataCache();
+    _piecesStatus->Grow(block(size) + 1);
+    return DropBlocks(first, last);
+}
+
+Leaf::Data Leaf::ApplyWrite(off_t offset, std::size_t length, std::uintmax_t size)
+{
+    Data freePackets;
+    if (length > 0) {
+        const auto first = static_cast<std::size_t>(offset / BlockSize);
+        const auto last = static_cast<std::size_t>((offset + static_cast<off_t>(length) - 1) / BlockSize);
+        _piecesStatus->Grow(last + 1);
+        freePackets = DropBlocks(first, last);
+    }
+    freePackets.splice(Resize(size));
+    return freePackets;
+}
+
+Leaf::Data Leaf::DropBlocks(std::size_t first, std::size_t last)
+{
+    Data freePackets;
+    for (std::size_t index = first; index <= last && index < _piecesStatus->Size(); ++index) {
+        if (auto block = _data.find(index); block != _data.end()) {
+            for (const auto& range : block->second) {
+                freePackets.splice(DropRange(range));
+            }
+            _data.erase(block);
+        }
+        // A block on disk or in flight is stale as well: fetch it again.
+        _piecesStatus->SetStatus(index, PieceStatus::NotFound);
+    }
+    return freePackets;
 }
 
 Leaf::Data Leaf::InvalidateDataCache()

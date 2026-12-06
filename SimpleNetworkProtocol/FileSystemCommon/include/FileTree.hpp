@@ -70,8 +70,10 @@ public:
     // freed packets out of the eviction counts. Returns them: the caller gives
     // them back to the receive pool. Call on the inode's cacheTreeQueue shard.
     [[nodiscard]] FileTree::Data InvalidateData(std::uint64_t inode);
-    // Same, for a file that was written or truncated to `size`.
+    // Same, for a file that was truncated or extended to `size` (Leaf::Resize).
     [[nodiscard]] FileTree::Data ResizeData(std::uint64_t inode, std::uintmax_t size);
+    // Same, for `length` bytes written at `offset` (Leaf::ApplyWrite).
+    [[nodiscard]] FileTree::Data WriteData(std::uint64_t inode, off_t offset, std::size_t length, std::uintmax_t size);
     // A Leaf is being destroyed with packets still cached: keeps them until
     // GetFreeData hands them back to the receive pool. Any thread.
     void ReturnOrphanPackets(Data&& data);

@@ -214,6 +214,50 @@ TEST(FileTreeCacheTest, ResizeDataReturnsPacketsAndSetsSize)
     EXPECT_EQ(tree.GetFreeData(FileTree::ShardForInode(inode)).data.size(), 0);
 }
 
+// Regression: every write and truncate dropped the whole file's cache, so a
+// read after a small write fetched again blocks the write never touched.
+TEST(FileTreeCacheTest, WriteDataDropsOnlyTheBlocksItOverlaps)
+{
+    FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
+    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
+    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+
+    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 1));
+    tree.AddData(inode, 2 * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 2));
+
+    auto freePackets = tree.WriteData(inode, (2 * Leaf::BlockSize) + 100, 10, 3LL * Leaf::BlockSize);
+
+    EXPECT_EQ(freePackets.size(), 4);
+    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(0), PieceStatus::InCache);
+    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(2), PieceStatus::NotFound);
+    EXPECT_EQ(file.GetSize(), 3LL * Leaf::BlockSize);
+    // Block 0 is still cached and counted for eviction.
+    EXPECT_EQ(tree.GetFreeData(FileTree::ShardForInode(inode)).data.size(), 10);
+}
+
+TEST(FileTreeCacheTest, ResizeDataKeepsTheBlocksBeforeTheNewEnd)
+{
+    FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
+    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
+    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+
+    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 1));
+    tree.AddData(inode, 2 * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 2));
+
+    // Truncate into block 1: blocks 1 and 2 go, block 0 stays.
+    auto freePackets = tree.ResizeData(inode, Leaf::BlockSize + 5);
+    EXPECT_EQ(freePackets.size(), 4);
+    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(0), PieceStatus::InCache);
+    EXPECT_EQ(file.GetSize(), Leaf::BlockSize + 5);
+
+    // Extend past the old piece count: the status covers the new blocks.
+    freePackets = tree.ResizeData(inode, 6LL * Leaf::BlockSize);
+    EXPECT_EQ(freePackets.size(), 0);
+    EXPECT_GE(file.GetPiecesStatus()->Size(), 7U);
+    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(6), PieceStatus::NotFound);
+    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(0), PieceStatus::InCache);
+}
+
 TEST(FileTreeCacheTest, GetFreeDataSetsStatusNotFound)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");

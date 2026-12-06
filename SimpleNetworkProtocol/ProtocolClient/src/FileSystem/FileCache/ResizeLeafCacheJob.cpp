@@ -17,10 +17,11 @@
 
 namespace FastTransport::TaskQueue {
 
-ResizeLeafCacheJob::ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, fuse_req_t request, Reply reply)
+ResizeLeafCacheJob::ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, Written written, fuse_req_t request, Reply reply)
     : _leaf(std::move(leaf))
     , _clientInode(clientInode)
     , _size(size)
+    , _written(written)
     , _request(request)
     , _reply(std::move(reply))
 {
@@ -39,7 +40,9 @@ void ResizeLeafCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
 {
     ZoneScopedN("ResizeLeafCacheJob::ExecuteCachedTree");
     TRACER() << "inode: " << _clientInode << " size: " << _size;
-    auto freePackets = tree.ResizeData(_clientInode, _size);
+    auto freePackets = _written.length > 0
+        ? tree.WriteData(_clientInode, _written.offset, _written.length, _size)
+        : tree.ResizeData(_clientInode, _size);
     if (!freePackets.empty()) {
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
     }

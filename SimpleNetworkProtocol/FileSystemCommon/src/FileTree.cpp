@@ -216,6 +216,13 @@ FileTree::Data FileTree::ResizeData(std::uint64_t inode, std::uintmax_t size)
     return freePackets;
 }
 
+FileTree::Data FileTree::WriteData(std::uint64_t inode, off_t offset, std::size_t length, std::uintmax_t size)
+{
+    auto freePackets = GetLeaf(inode).ApplyWrite(offset, length, size);
+    UncountCachedPackets(inode, freePackets.size());
+    return freePackets;
+}
+
 FreeData FileTree::GetFreeData(size_t shardIdx)
 {
     // Packets of Leaves that died while cached: their counts are dropped

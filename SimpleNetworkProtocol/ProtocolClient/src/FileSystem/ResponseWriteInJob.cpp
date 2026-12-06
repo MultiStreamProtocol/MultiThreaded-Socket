@@ -39,12 +39,14 @@ ResponseInFuseNetworkJob::Message ResponseWriteInJob::ExecuteResponse(ITaskSched
 
     std::size_t written = 0;
     off_t size = 0;
+    off_t offset = 0;
     reader >> written;
     reader >> size;
+    reader >> offset;
 
     // The kernel holds a reference to the inode for the whole request.
     Leaf& leaf = GetLeaf(inode, fileTree);
-    scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, static_cast<std::uintmax_t>(size), request,
+    scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, static_cast<std::uintmax_t>(size), ResizeLeafCacheJob::Written { .offset = offset, .length = written }, request,
         [written](fuse_req_t req) { return fuse_reply_write(req, written); }));
 
     return GetFreeReadPackets();

@@ -63,6 +63,7 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     if (error == 0) {
         writer << data.size();
         writer << stbuf.st_size;
+        writer << offset;
     }
 
     return {};
