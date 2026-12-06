@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <stop_token>
@@ -22,6 +23,11 @@ class FileSystem {
     using FilePtr = std::unique_ptr<File>;
 
 public:
+    // Set by FuseInit when the kernel caches writes (FUSE_CAP_WRITEBACK_CACHE):
+    // it then may read through a handle opened write-only, so such handles
+    // are opened read-write.
+    static inline std::atomic<bool> writebackCache { false }; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+
     // mountOptions: optional comma-separated FUSE mount options (as for
     // `-o`), e.g. "fsname=snp". Empty means libfuse defaults.
     explicit FileSystem(std::string_view mountpoint);

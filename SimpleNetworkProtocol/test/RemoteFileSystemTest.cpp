@@ -1677,6 +1677,8 @@ bool WriteOpsBody(const char* mountPoint) // NOLINT(readability-function-cogniti
     result = result && SameContent(ReadWhole(mountFile), "hello world", "read back through the mount");
     // The data is cached on the client now; overwrite part of it.
     result = result && Check(WriteAll(file, "HELLO", 0), "overwrite");
+    // With the writeback cache the kernel sends the data on fsync or close.
+    result = result && Check(fsync(file) == 0, "fsync");
     result = result && SameContent(ReadWhole(serverFile), "HELLO world", "server sees the overwrite");
     result = result && SameContent(ReadWhole(mountFile), "HELLO world", "mount sees the overwrite, not cached data");
 
@@ -1685,6 +1687,7 @@ bool WriteOpsBody(const char* mountPoint) // NOLINT(readability-function-cogniti
         large[i] = static_cast<char>('a' + (i % 26));
     }
     result = result && Check(WriteAll(file, large, 0), "large write");
+    result = result && Check(fsync(file) == 0, "fsync after the large write");
     result = result && SameContent(ReadWhole(serverFile), large, "server has the large write");
     result = result && SameContent(ReadWhole(mountFile), large, "mount reads the large write");
     if (file >= 0) {
