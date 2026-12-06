@@ -1,6 +1,9 @@
 #include "ClientTaskScheduler.hpp"
 #include <Tracy.hpp>
 
+#include <algorithm>
+#include <cassert>
+#include <cstddef>
 #include <memory>
 #include <stop_token>
 
@@ -36,12 +39,14 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
 {
     PostToMainQueue([job = std::move(job), this](std::stop_token stop) mutable {
         ZoneScopedN("TaskScheduler::ScheduleFuseNetworkJob");
-        if (FreeSendPackets().empty()) {
+        static constexpr size_t MaxWriterPackets = 1100;
+        const size_t neededPackets = std::max<size_t>(job->GetWriterPacketsNeeded(), 1);
+        assert(neededPackets <= MaxWriterPackets);
+        while (FreeSendPackets().size() < neededPackets && !stop.stop_requested()) {
             auto freePackets = Connection().Send2(stop, IPacket::List());
             FreeSendPackets().splice(std::move(freePackets));
         }
         assert(!FreeSendPackets().empty());
-        static constexpr size_t MaxWriterPackets = 1100;
         auto writerPackets = FreeSendPackets().TryGenerate(MaxWriterPackets);
         Protocol::MessageWriter writer(std::move(writerPackets));
         Message freePackets = job->ExecuteMain(stop, writer);

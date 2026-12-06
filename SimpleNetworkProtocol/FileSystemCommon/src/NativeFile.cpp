@@ -50,6 +50,22 @@ void NativeFile::Open(int flags)
     _file = open(_name.c_str(), flags | O_CLOEXEC); // NOLINT(hicpp-vararg, cppcoreguidelines-pro-type-vararg, hicpp-signed-bitwise)
 }
 
+int NativeFile::Write(std::span<const std::byte> data, off_t offset) const
+{
+    while (!data.empty()) {
+        const ssize_t written = pwrite(_file, data.data(), data.size(), offset);
+        if (written < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return errno;
+        }
+        data = data.subspan(static_cast<size_t>(written));
+        offset += written;
+    }
+    return 0;
+}
+
 void NativeFile::Create()
 {
     // Failure (errno set) is reported through IsOpened().

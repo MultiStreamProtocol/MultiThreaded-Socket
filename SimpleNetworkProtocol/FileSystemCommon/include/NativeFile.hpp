@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <span>
 
 #include "File.hpp"
 #include "IPacket.hpp"
@@ -33,6 +34,8 @@ public:
     IPacket::List Read(IPacket::List& packets, std::size_t size, off_t offset) override;
     [[nodiscard]] bool Write(IPacket::List& packets, size_t size, off_t offset) override;
     void Write(IPacket::List&& packets, size_t size, off_t offset) override;
+    // Writes all of `data` at `offset`. Returns 0 or an errno.
+    [[nodiscard]] int Write(std::span<const std::byte> data, off_t offset) const;
 
 private:
     std::filesystem::path _name;

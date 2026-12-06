@@ -54,6 +54,10 @@ public:
     const std::filesystem::path& GetName() const;
     std::filesystem::file_type GetType() const;
     std::uintmax_t GetSize() const;
+    // The file was written or truncated: takes the new size and drops the
+    // cached data. Runs on the Leaf's cacheTreeQueue shard, like every other
+    // data-cache operation.
+    void Resize(std::uintmax_t size);
     bool IsDeleted() const;
     Leaf& AddChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size);
     Leaf& AddChild(std::shared_ptr<Leaf> leaf);
@@ -149,7 +153,8 @@ private:
     std::map<std::string, std::shared_ptr<Leaf>> children;
     std::filesystem::path _name;
     std::filesystem::file_type _type;
-    uintmax_t _size;
+    // Read on the main queue too (getattr replies compare it).
+    std::atomic<uintmax_t> _size;
     Leaf* _parent;
     // Kernel-side reference count. AddRef is called whenever we hand a
     // newly-resolved client inode to the kernel (fuse_reply_entry from a

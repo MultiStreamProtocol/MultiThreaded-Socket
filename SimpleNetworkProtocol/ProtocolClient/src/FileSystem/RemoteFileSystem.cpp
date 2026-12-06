@@ -1,6 +1,7 @@
 #include "RemoteFileSystem.hpp"
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <fcntl.h>
 #include <fuse3/fuse_lowlevel.h>
@@ -8,6 +9,7 @@
 #include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 #include "FuseReadFileJob.hpp"
 #include "FuseRequestTracker.hpp"
@@ -26,6 +28,7 @@
 #include "RequestReleaseJob.hpp"
 #include "RequestSetAttrJob.hpp"
 #include "RequestUnlinkJob.hpp"
+#include "RequestWriteJob.hpp"
 
 #define TRACER() LOGGER() << "[RemoteFileSystem] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -106,12 +109,6 @@ void RemoteFileSystem::FuseOpen(fuse_req_t request, fuse_ino_t inode, fuse_file_
              << " request: " << request
              << " inode: " << inode
              << " fileInfo: " << fileInfo;
-
-    // There is no remote write path (the server opens files O_RDONLY).
-    if ((fileInfo->flags & O_ACCMODE) != O_RDONLY || (fileInfo->flags & O_TRUNC) != 0) { // NOLINT(hicpp-signed-bitwise)
-        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EROFS));
-        return;
-    }
 
     scheduler->Schedule(std::make_unique<RequestOpenJob>(request, inode, fileInfo));
 }
@@ -290,17 +287,37 @@ void RemoteFileSystem::FuseCreate(fuse_req_t request, fuse_ino_t parent, const c
         RequestCreateJob::Params { .mode = mode, .uid = context->uid, .gid = context->gid }));
 }
 
-void RemoteFileSystem::FuseWriteBuf(fuse_req_t request, fuse_ino_t /*inode*/, fuse_bufvec* /*bufv*/, off_t /*offset*/, fuse_file_info* /*fileInfo*/)
+void RemoteFileSystem::FuseWriteBuf(fuse_req_t request, fuse_ino_t inode, fuse_bufvec* bufv, off_t offset, fuse_file_info* fileInfo)
 {
     FUSE_TRACK(request, "write_buf");
-    FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EROFS));
+    const size_t size = fuse_buf_size(bufv);
+    TRACER() << "[write_buf]"
+             << " request: " << request
+             << " inode: " << inode
+             << " size: " << size
+             << " off: " << offset;
+
+    // The buffers may be a pipe (splice): copy the data out before replying
+    // asynchronously.
+    std::vector<std::byte> data(size);
+    fuse_bufvec destination = FUSE_BUFVEC_INIT(size);
+    destination.buf[0].mem = data.data(); // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
+    const ssize_t copied = fuse_buf_copy(&destination, bufv, static_cast<fuse_buf_copy_flags>(0));
+    if (copied < 0) {
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), static_cast<int>(-copied)));
+        return;
+    }
+    data.resize(static_cast<size_t>(copied));
+
+    scheduler->Schedule(std::make_unique<RequestWriteJob>(request, inode, GetFileHandle(fileInfo).remoteFile, offset, std::move(data)));
 }
 
 void RemoteFileSystem::FuseCopyFileRange(fuse_req_t request, fuse_ino_t /*inodeIn*/, off_t /*offsetIn*/, fuse_file_info* /*fileInfoIn*/,
     fuse_ino_t /*inodeOut*/, off_t /*offsetOut*/, fuse_file_info* /*fileInfoOut*/, size_t /*length*/, int /*flags*/)
 {
     FUSE_TRACK(request, "copy_file_range");
-    FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EROFS));
+    // ENOSYS makes the kernel copy through read and write instead.
+    FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), ENOSYS));
 }
 
 } // namespace FastTransport::TaskQueue

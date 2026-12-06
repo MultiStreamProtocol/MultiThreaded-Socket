@@ -20,6 +20,7 @@
 #include "FileSystem/ResponseReleaseJob.hpp"
 #include "FileSystem/ResponseSetAttrJob.hpp"
 #include "FileSystem/ResponseUnlinkJob.hpp"
+#include "FileSystem/ResponseWriteJob.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -116,6 +117,12 @@ bool ServerMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     }
     case MessageType::RequestSetAttr: {
         auto job = std::make_unique<ResponseSetAttrJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestWrite: {
+        auto job = std::make_unique<ResponseWriteJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

@@ -1,6 +1,7 @@
 #include "ResponseOpenJob.hpp"
 #include <Tracy.hpp>
 
+#include <fcntl.h>
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 
@@ -32,8 +33,11 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
     writer << MessageType::ResponseOpen;
     writer << request;
 
+    // The kernel strips O_CREAT/O_EXCL and handles O_TRUNC with a setattr;
+    // only the access mode matters here. Writes come at explicit offsets, so
+    // O_APPEND is not used either (the kernel computes the append offset).
     auto file = std::make_unique<FileSystem::NativeFile>(leaf.GetFullPath());
-    file->Open();
+    file->Open(fileInfo.flags & O_ACCMODE); // NOLINT(hicpp-signed-bitwise)
     if (!file->IsOpened()) {
         writer << errno;
         return {};

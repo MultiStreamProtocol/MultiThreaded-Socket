@@ -447,7 +447,7 @@ FileCache::BufferView Leaf::GetData(off_t offset, size_t size) const
     std::vector<FileCache::Span> spans;
     std::vector<std::shared_ptr<const FileCache::Range>> pinnedRanges;
 
-    if (std::cmp_greater_equal(offset, _size)) {
+    if (std::cmp_greater_equal(offset, _size.load())) {
         return {};
     }
     size_t readed = std::min(size, _size - static_cast<size_t>(offset));
@@ -539,6 +539,12 @@ std::vector<std::unique_ptr<IPendingJob>> Leaf::TakePendingJobs(size_t blockInde
     auto result = std::move(iter->second);
     _pendingJobs.erase(iter);
     return result;
+}
+
+void Leaf::Resize(std::uintmax_t size)
+{
+    _size = size;
+    InvalidateDataCache();
 }
 
 void Leaf::InvalidateDataCache()

@@ -35,4 +35,6 @@ enum class MessageType {
     ResponseUnlink = 35,
     // The reply is a ResponseGetAttr message.
     RequestSetAttr = 36,
+    RequestWrite = 37,
+    ResponseWrite = 38,
 };

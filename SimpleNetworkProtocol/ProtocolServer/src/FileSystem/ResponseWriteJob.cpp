@@ -1,0 +1,70 @@
+#include "ResponseWriteJob.hpp"
+#include <Tracy.hpp>
+
+#include <cerrno>
+#include <cstddef>
+#include <fuse3/fuse_lowlevel.h>
+#include <span>
+#include <stop_token>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <vector>
+
+#include "Logger.hpp"
+#include "MessageType.hpp"
+#include "NativeFile.hpp"
+#include "RemoteFileHandle.hpp"
+#include "RemoteFileHandleRegistry.hpp"
+
+#define TRACER() LOGGER() << "[ResponseWriteJob] " // NOLINT(cppcoreguidelines-macro-usage)
+
+namespace FastTransport::TaskQueue {
+
+ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_token /*stop*/, Writer& writer, FileTree& fileTree)
+{
+    ZoneScopedN("ResponseWriteJob::ExecuteResponse");
+    auto& reader = GetReader();
+    fuse_req_t request = nullptr;
+    fuse_ino_t clientInode = 0;
+    FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
+    off_t offset = 0;
+    std::vector<std::byte> data;
+    reader >> request;
+    reader >> clientInode;
+    reader >> remoteFile;
+    reader >> offset;
+    reader >> data;
+
+    TRACER() << "Execute"
+             << " request: " << request
+             << " remoteFile: " << remoteFile
+             << " offset: " << offset
+             << " size: " << data.size();
+
+    writer << MessageType::ResponseWrite;
+    writer << request;
+    writer << clientInode;
+
+    auto handleOwner = fileTree.GetRemoteFileHandleRegistry().Acquire(remoteFile);
+    const auto* file = handleOwner != nullptr ? dynamic_cast<const FileSystem::NativeFile*>(handleOwner->file2.get()) : nullptr;
+    if (file == nullptr) {
+        TRACER() << "unknown handle " << remoteFile << ", replying EBADF";
+        writer << EBADF;
+        return {};
+    }
+
+    int error = file->Write(std::span<const std::byte>(data), offset);
+    struct stat stbuf {};
+    if (error == 0 && fstat(file->GetHandle(), &stbuf) != 0) {
+        error = errno;
+    }
+    writer << error;
+    if (error == 0) {
+        writer << data.size();
+        writer << stbuf.st_size;
+    }
+
+    return {};
+}
+
+} // namespace FastTransport::TaskQueue
