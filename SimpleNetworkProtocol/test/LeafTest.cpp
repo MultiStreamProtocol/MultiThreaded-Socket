@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 
 #include "ByteStream.hpp"
@@ -660,3 +661,30 @@ TEST(LeafTest, ExchangeChildrenSwapsLeaves)
 }
 
 } // namespace FastTransport::FileSystem
+
+// Regression: the cache file was named by the Leaf's name alone, so files with
+// the same name in different directories wrote their blocks into one file and
+// read each other's data (xfstests generic/001 with the writeback cache:
+// "corruption for big").
+TEST(LeafTest, CacheFileIsPerLeafAndRemovedWithIt)
+{
+    const std::filesystem::path cacheFolder = "/tmp/leaf_cache_path_test";
+    std::filesystem::remove_all(cacheFolder);
+    std::filesystem::create_directories(cacheFolder);
+    FastTransport::FileSystem::FileTree tree("/tmp/test", std::filesystem::path(cacheFolder));
+    FastTransport::FileSystem::Leaf& root = tree.GetRoot();
+
+    FastTransport::FileSystem::Leaf& first = root.AddChild("a", std::filesystem::file_type::directory, 0);
+    FastTransport::FileSystem::Leaf& second = root.AddChild("b", std::filesystem::file_type::directory, 0);
+    const FastTransport::FileSystem::Leaf& firstBig = first.AddChild("big", std::filesystem::file_type::regular, 0);
+    const FastTransport::FileSystem::Leaf& secondBig = second.AddChild("big", std::filesystem::file_type::regular, 0);
+    EXPECT_NE(firstBig.GetCachePath(), secondBig.GetCachePath());
+
+    const std::filesystem::path cacheFile = cacheFolder / firstBig.GetCachePath();
+    std::ofstream(cacheFile) << "cached";
+    ASSERT_TRUE(std::filesystem::exists(cacheFile));
+    first.RemoveChild("big");
+    EXPECT_FALSE(std::filesystem::exists(cacheFile));
+
+    std::filesystem::remove_all(cacheFolder);
+}

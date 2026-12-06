@@ -1,11 +1,13 @@
 #include "Leaf.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -17,11 +19,16 @@
 
 namespace FastTransport::FileSystem {
 
+namespace {
+    std::atomic<std::uint64_t> nextCacheId { 0 }; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+} // namespace
+
 Leaf::Leaf(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size, Leaf* parent)
     : _name(std::move(name))
     , _type(type)
     , _size(size)
     , _parent(parent)
+    , _cacheId(++nextCacheId)
     , _piecesStatus(std::make_shared<PiecesStatus>((size / BlockSize) + 1))
 {
 }
@@ -34,6 +41,12 @@ Leaf::~Leaf()
     // range a reply still pins is freed with its last pin instead.
     if (_tree == nullptr) {
         return;
+    }
+    if (_hasCacheFile) {
+        // The file cache may still hold it open; the space is freed when it
+        // closes the file.
+        std::error_code errCode;
+        std::filesystem::remove(_tree->GetCacheFolder() / GetCachePath(), errCode);
     }
     Data freePackets = InvalidateDataCache();
     freePackets.splice(TakeReleasedRetiredPackets());
@@ -310,8 +323,8 @@ std::filesystem::path Leaf::GetFullPath() const
 
 std::filesystem::path Leaf::GetCachePath() const
 {
-    std::filesystem::path path = GetName();
-    return path;
+    _hasCacheFile = true;
+    return "leaf-" + std::to_string(_cacheId);
 }
 
 Leaf::Data Leaf::AddData(off_t offset, size_t size, Data&& data)

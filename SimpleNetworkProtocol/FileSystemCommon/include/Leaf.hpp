@@ -100,6 +100,10 @@ public:
     std::shared_ptr<Leaf> FindChild(const std::string& name);
 
     std::filesystem::path GetFullPath() const;
+    // The file in the cache folder that holds this Leaf's cached blocks: one
+    // per Leaf, named by a number no other Leaf of this process gets, so files
+    // with the same name in different directories (or a file deleted and
+    // created again) never share cached data. ~Leaf deletes it.
     std::filesystem::path GetCachePath() const;
 
     Data AddData(off_t offset, size_t size, Data&& data);
@@ -189,6 +193,9 @@ private:
     mutable std::shared_ptr<const Leaf> _selfPin;
     std::uint64_t _serverInode = 0;
     FileTree* _tree = nullptr;
+    const std::uint64_t _cacheId;
+    // Set once GetCachePath was asked, i.e. a cache file may exist.
+    mutable std::atomic<bool> _hasCacheFile { false };
 
     std::unordered_map<size_t, std::set<std::shared_ptr<FileCache::Range>, FileCache::RangePtrLess>> _data;
     std::shared_ptr<PiecesStatus> _piecesStatus;

@@ -19,8 +19,8 @@
 namespace FastTransport::FileSystem {
 
 FileTree::FileTree(std::filesystem::path&& name, std::filesystem::path&& cacheFolder)
-    : _root(std::make_shared<Leaf>(std::move(name), std::filesystem::file_type::directory, 0, nullptr))
-    , _cacheFolder(std::move(cacheFolder))
+    : _cacheFolder(std::move(cacheFolder))
+    , _root(std::make_shared<Leaf>(std::move(name), std::filesystem::file_type::directory, 0, nullptr))
     , _fileCache(std::make_unique<FileCache::FileCache>())
 {
     _root->SetTree(this);
@@ -50,9 +50,9 @@ namespace {
 FileTree::FileTree(FileTree&& that) noexcept
     : _orphanPackets(std::move(that._orphanPackets))
     , _ownChanges(std::move(that._ownChanges))
+    , _cacheFolder(std::move(that._cacheFolder))
     , _serverInodeIndex(std::move(that._serverInodeIndex))
     , _root(std::move(that._root))
-    , _cacheFolder(std::move(that._cacheFolder))
     , _cachePerShard(std::move(that._cachePerShard))
     , _grandTotalCachedPackets(that._grandTotalCachedPackets.load())
     , _fileCache(std::move(that._fileCache))

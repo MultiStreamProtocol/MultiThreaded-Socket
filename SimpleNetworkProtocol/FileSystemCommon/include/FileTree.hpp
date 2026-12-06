@@ -138,6 +138,8 @@ private:
     } __attribute__((aligned(128)));
     std::unique_ptr<OrphanPackets> _orphanPackets { std::make_unique<OrphanPackets>() };
     std::unique_ptr<OwnChanges> _ownChanges { std::make_unique<OwnChanges>() };
+    // Before _root too: ~Leaf deletes its cache file in this folder.
+    std::filesystem::path _cacheFolder;
 
     // _serverInodeIndex must outlive _root: when ~FileTree destroys _root,
     // the cascading Leaf destructors (RemoveChild paths) still need a live
@@ -148,7 +150,6 @@ private:
     // nullptr from FindLeafByServerInode) rather than a dangling raw pointer.
     std::unordered_map<std::uint64_t, std::weak_ptr<Leaf>> _serverInodeIndex;
     LeafPtr _root;
-    std::filesystem::path _cacheFolder;
 
     // Per-shard cache index; each shard is owned exclusively by its
     // corresponding cacheTreeQueue worker, so no cross-shard locking is
