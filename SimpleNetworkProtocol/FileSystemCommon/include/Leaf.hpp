@@ -128,6 +128,9 @@ public:
         return reinterpret_cast<std::uint64_t>(this); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
     }
 
+    // Whether SetServerInode gave this Leaf the inode of a server Leaf.
+    [[nodiscard]] bool HasServerInode() const noexcept { return _serverInode != 0; }
+
     void SetTree(FileTree* tree) noexcept { _tree = tree; }
 
     [[nodiscard]] std::uint64_t GetNlookup() const noexcept

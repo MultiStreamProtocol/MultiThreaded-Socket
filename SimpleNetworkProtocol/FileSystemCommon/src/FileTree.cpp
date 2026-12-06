@@ -245,12 +245,24 @@ std::shared_ptr<Leaf> FileTree::FindLeafByServerInode(std::uint64_t serverInode)
 
 void FileTree::RegisterLeaf(std::uint64_t serverInode, const std::shared_ptr<Leaf>& leaf)
 {
-    _serverInodeIndex[serverInode] = leaf;
+    auto& slot = _serverInodeIndex[serverInode];
+    const auto current = slot.lock();
+    if (current != nullptr && current != leaf && current->HasServerInode() && !leaf->HasServerInode()) {
+        return;
+    }
+    slot = leaf;
 }
 
-void FileTree::UnregisterLeaf(std::uint64_t serverInode)
+void FileTree::UnregisterLeaf(std::uint64_t serverInode, const Leaf& leaf)
 {
-    _serverInodeIndex.erase(serverInode);
+    auto entry = _serverInodeIndex.find(serverInode);
+    if (entry == _serverInodeIndex.end()) {
+        return;
+    }
+    const auto current = entry->second.lock();
+    if (current == nullptr || current.get() == &leaf) {
+        _serverInodeIndex.erase(entry);
+    }
 }
 
 void FileTree::CancelAllPendingJobs()

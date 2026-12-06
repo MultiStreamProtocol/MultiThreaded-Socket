@@ -77,7 +77,7 @@ void Leaf::RemoveChild(const std::string& name)
         while (!queue.empty()) {
             Leaf* current = queue.back();
             queue.pop_back();
-            _tree->UnregisterLeaf(current->GetServerInode());
+            _tree->UnregisterLeaf(current->GetServerInode(), *current);
             for (auto& [childName, grandchild] : current->children) {
                 queue.push_back(grandchild.get());
             }
@@ -105,15 +105,17 @@ Leaf& Leaf::AddOrReplaceChild(std::filesystem::path&& name, std::filesystem::fil
         }
         RemoveChild(key);
     }
-    Leaf& child = AddChild(std::move(name), type, size);
-    child.SetServerInode(serverInode);
-    return child;
+    // Set the server inode before the Leaf enters the tree, so the index never
+    // holds it under its own address (see FileTree::RegisterLeaf).
+    auto leaf = std::make_shared<Leaf>(std::move(name), type, size, this);
+    leaf->_serverInode = serverInode;
+    return AddChild(std::move(leaf));
 }
 
 void Leaf::SetServerInode(std::uint64_t inode)
 {
     if (_tree != nullptr) {
-        _tree->UnregisterLeaf(GetServerInode());
+        _tree->UnregisterLeaf(GetServerInode(), *this);
     }
     _serverInode = inode;
     if (_tree != nullptr) {

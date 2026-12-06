@@ -95,8 +95,15 @@ public:
     // RegisterLeaf inserts the (serverInode, leaf) pair; UnregisterLeaf removes
     // by the inode the leaf currently reports. Callers must invoke them with
     // matching pre/post values when SetServerInode rekeys an entry.
+    //
+    // A Leaf with no server inode is keyed by its own address (see
+    // Leaf::GetServerInode). On the client that address can equal the server
+    // inode of another Leaf, because server inodes are addresses in the server
+    // process. So a Leaf registered under its real server inode keeps the slot
+    // against an address-keyed one, and UnregisterLeaf only removes the entry
+    // if it belongs to `leaf`.
     void RegisterLeaf(std::uint64_t serverInode, const std::shared_ptr<Leaf>& leaf);
-    void UnregisterLeaf(std::uint64_t serverInode);
+    void UnregisterLeaf(std::uint64_t serverInode, const Leaf& leaf);
 
     // Cancel all pending jobs across the entire file tree. Must be called after
     // stopping the scheduler (so no new jobs are being added) and before destroying

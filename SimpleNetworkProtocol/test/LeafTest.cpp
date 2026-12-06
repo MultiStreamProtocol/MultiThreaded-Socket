@@ -593,4 +593,27 @@ TEST(LeafTest, AddOrReplaceChildReplacesLeafWhenServerInodeChanges)
     stale.ReleaseRef();
 }
 
+// Regression: on the client a Leaf without a server inode is indexed by its own
+// address, which can equal the server inode of another Leaf (server inodes are
+// server-process addresses). Removing the address-keyed Leaf erased the other
+// Leaf's index entry, so replies for its children failed with ENOENT
+// (xfstests generic/471: "Failed to create file number 460: 2").
+TEST(LeafTest, ServerInodeIndexSurvivesAddressKeyCollision)
+{
+    FileTree tree("/tmp/test", "/tmp/test/cache");
+    Leaf& root = tree.GetRoot();
+
+    // Indexed by its own address: it has no server inode.
+    const Leaf& local = root.AddChild("local", std::filesystem::file_type::regular, 0);
+    const std::uint64_t collidingInode = local.GetServerInode();
+
+    // A directory whose server inode happens to equal that address.
+    const Leaf& directory = root.AddOrReplaceChild("dir", std::filesystem::file_type::directory, 0, collidingInode);
+    EXPECT_EQ(tree.FindLeafByServerInode(collidingInode).get(), &directory);
+
+    // Removing the address-keyed Leaf must not drop the directory's entry.
+    root.RemoveChild("local");
+    EXPECT_EQ(tree.FindLeafByServerInode(collidingInode).get(), &directory);
+}
+
 } // namespace FastTransport::FileSystem
