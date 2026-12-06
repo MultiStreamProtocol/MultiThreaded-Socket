@@ -37,4 +37,7 @@ enum class MessageType {
     RequestSetAttr = 36,
     RequestWrite = 37,
     ResponseWrite = 38,
+    // rename(2), with renameat2 flags.
+    RequestRename = 39,
+    ResponseRename = 40,
 };

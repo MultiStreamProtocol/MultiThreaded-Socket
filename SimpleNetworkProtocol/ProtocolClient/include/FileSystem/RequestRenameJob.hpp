@@ -1,0 +1,30 @@
+#pragma once
+
+#include <cstdint>
+#include <fuse3/fuse_lowlevel.h>
+#include <string>
+
+#include "FuseNetworkJob.hpp"
+
+namespace FastTransport::TaskQueue {
+using Writer = Protocol::MessageWriter;
+
+// rename(2) / renameat2(2). The server replies with ResponseRename.
+class RequestRenameJob : public FuseNetworkJob {
+public:
+    struct Names {
+        fuse_ino_t parent;
+        std::string name;
+        fuse_ino_t newParent;
+        std::string newName;
+    } __attribute__((aligned(128)));
+
+    RequestRenameJob(fuse_req_t request, Names&& names, std::uint32_t flags);
+    Message ExecuteMain(std::stop_token stop, Writer& writer) override;
+
+private:
+    fuse_req_t _request;
+    Names _names;
+    std::uint32_t _flags;
+};
+} // namespace FastTransport::TaskQueue

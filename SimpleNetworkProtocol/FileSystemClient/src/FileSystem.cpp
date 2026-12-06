@@ -103,6 +103,7 @@ void FileSystem::Init()
         .mkdir = Target(_mkdir),
         .unlink = Target(_unlink),
         .rmdir = Target(_rmdir),
+        .rename = Target(_rename),
         .open = *_open.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
         .read = *_read.target<void (*)(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)>(),
         .release = *_release.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),

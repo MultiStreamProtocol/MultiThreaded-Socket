@@ -26,6 +26,7 @@
 #include "RequestReadDirPlusJob.hpp"
 #include "RequestReleaseDirJob.hpp"
 #include "RequestReleaseJob.hpp"
+#include "RequestRenameJob.hpp"
 #include "RequestSetAttrJob.hpp"
 #include "RequestUnlinkJob.hpp"
 #include "RequestWriteJob.hpp"
@@ -66,6 +67,7 @@ RemoteFileSystem::RemoteFileSystem(std::string_view mountPoint, std::string_view
     _mkdir = &RemoteFileSystem::FuseMkdir;
     _unlink = &RemoteFileSystem::FuseUnlink;
     _rmdir = &RemoteFileSystem::FuseRmdir;
+    _rename = &RemoteFileSystem::FuseRename;
     _create = &RemoteFileSystem::FuseCreate;
 }
 
@@ -270,6 +272,20 @@ void RemoteFileSystem::FuseRmdir(fuse_req_t request, fuse_ino_t parent, const ch
              << " name: " << name;
 
     scheduler->Schedule(std::make_unique<RequestUnlinkJob>(request, parent, name, true));
+}
+
+void RemoteFileSystem::FuseRename(fuse_req_t request, fuse_ino_t parent, const char* name, fuse_ino_t newParent, const char* newName, unsigned int flags)
+{
+    FUSE_TRACK(request, "rename");
+    TRACER() << "[rename]"
+             << " request: " << request
+             << " parent: " << parent
+             << " name: " << name
+             << " newParent: " << newParent
+             << " newName: " << newName
+             << " flags: " << flags;
+
+    scheduler->Schedule(std::make_unique<RequestRenameJob>(request, RequestRenameJob::Names { .parent = parent, .name = name, .newParent = newParent, .newName = newName }, flags));
 }
 
 void RemoteFileSystem::FuseCreate(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode, fuse_file_info* fileInfo)

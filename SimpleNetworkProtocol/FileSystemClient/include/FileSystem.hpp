@@ -69,6 +69,7 @@ protected:
     std::function<void(fuse_req_t, fuse_ino_t, const char*, mode_t)> _mkdir;
     std::function<void(fuse_req_t, fuse_ino_t, const char*)> _unlink;
     std::function<void(fuse_req_t, fuse_ino_t, const char*)> _rmdir;
+    std::function<void(fuse_req_t, fuse_ino_t, const char*, fuse_ino_t, const char*, unsigned int)> _rename;
     std::function<void(fuse_req_t, fuse_ino_t, const char*, mode_t, fuse_file_info*)> _create;
     std::function<void(fuse_req_t, fuse_ino_t, off_t, fuse_file_info*, fuse_ino_t, off_t, fuse_file_info*, size_t, int)> _copyFileRange = &FileSystem::FuseCopyFileRange;
     // NOLINTEND

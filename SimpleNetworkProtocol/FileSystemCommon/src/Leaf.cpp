@@ -102,6 +102,45 @@ void Leaf::RemoveChild(const std::string& name)
     children.erase(entry);
 }
 
+std::shared_ptr<Leaf> Leaf::MoveChild(const std::string& name, Leaf& newParent, const std::string& newName)
+{
+    if (&newParent == this && name == newName) {
+        return FindChild(name);
+    }
+    auto entry = children.find(name);
+    if (entry == children.end()) {
+        // Not loaded here, but the old target is gone on disk all the same.
+        newParent.RemoveChild(newName);
+        return nullptr;
+    }
+    std::shared_ptr<Leaf> leaf = std::move(entry->second);
+    children.erase(entry);
+    newParent.RemoveChild(newName);
+    leaf->_name = newName;
+    leaf->_parent = &newParent;
+    newParent.children[newName] = leaf;
+    return leaf;
+}
+
+std::pair<std::shared_ptr<Leaf>, std::shared_ptr<Leaf>> Leaf::ExchangeChildren(const std::string& name, Leaf& otherParent, const std::string& otherName)
+{
+    const std::shared_ptr<Leaf> first = FindChild(name);
+    const std::shared_ptr<Leaf> second = otherParent.FindChild(otherName);
+    children.erase(name);
+    otherParent.children.erase(otherName);
+    if (first != nullptr) {
+        first->_name = otherName;
+        first->_parent = &otherParent;
+        otherParent.children[otherName] = first;
+    }
+    if (second != nullptr) {
+        second->_name = name;
+        second->_parent = this;
+        children[name] = second;
+    }
+    return { first, second };
+}
+
 Leaf& Leaf::AddOrReplaceChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size, std::uint64_t serverInode)
 {
     const std::string key = name.native();

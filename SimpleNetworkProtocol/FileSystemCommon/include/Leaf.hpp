@@ -11,6 +11,7 @@
 #include <string>
 #include <sys/types.h>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "FileCache/BufferView.hpp"
@@ -63,6 +64,13 @@ public:
     Leaf& AddChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size);
     Leaf& AddChild(std::shared_ptr<Leaf> leaf);
     void RemoveChild(const std::string& name);
+    // rename(2): moves child `name` to `newParent` as `newName`, replacing what
+    // was there. The Leaf keeps its identity (and so its client inode).
+    // Returns the moved Leaf, or nullptr if `name` is not in the tree.
+    std::shared_ptr<Leaf> MoveChild(const std::string& name, Leaf& newParent, const std::string& newName);
+    // rename(2) with RENAME_EXCHANGE: swaps the two children. Returns them
+    // (either may be nullptr if it is not in the tree).
+    std::pair<std::shared_ptr<Leaf>, std::shared_ptr<Leaf>> ExchangeChildren(const std::string& name, Leaf& otherParent, const std::string& otherName);
     // Client side: binds `name` to the server Leaf identified by
     // `serverInode`. Reuses the existing child only if it already refers to
     // that server Leaf (or has no server inode yet). If the name now refers

@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
@@ -1751,6 +1752,105 @@ TEST(RemoteFileSystemTest, WritesReachServer)
     serverThread.join();
 
     EXPECT_TRUE(testResult) << "writes, appends and truncates through the mount must reach the server and read back";
+}
+
+// rename through the mount: to another directory, over an existing file,
+// RENAME_NOREPLACE and RENAME_EXCHANGE. The server directory must change the
+// same way, and the mount must read the data under the new names, even data
+// it had cached under the old one.
+namespace {
+constexpr uint16_t ServerPort12 = 33300;
+constexpr uint16_t ClientPort12 = 33400;
+constexpr const char* MountPoint12 = "/tmp/mnt_rename_ops";
+constexpr const char* CacheDir12 = "/tmp/rename_ops_cache";
+constexpr const char* ServerRoot12 = "/tmp/rename_ops_server";
+
+bool CreateWith(const std::filesystem::path& path, const std::string& data)
+{
+    constexpr mode_t FileMode = 0644;
+    const int file = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, FileMode); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+    if (file < 0) {
+        return false;
+    }
+    const bool written = WriteAll(file, data, 0);
+    close(file);
+    return written;
+}
+
+bool RenameOpsBody(const char* mountPoint) // NOLINT(readability-function-cognitive-complexity)
+{
+    const std::filesystem::path mount = mountPoint;
+    const std::filesystem::path server = ServerRoot12;
+    constexpr mode_t DirMode = 0755;
+
+    bool result = Check(mkdir((mount / "a").c_str(), DirMode) == 0 && mkdir((mount / "b").c_str(), DirMode) == 0, "mkdir");
+    result = result && Check(CreateWith(mount / "a" / "f", "first"), "create a/f");
+    result = result && SameContent(ReadWhole(mount / "a" / "f"), "first", "read a/f (now cached)");
+
+    result = result && Check(rename((mount / "a" / "f").c_str(), (mount / "b" / "g").c_str()) == 0, "rename a/f -> b/g");
+    result = result && Check(!std::filesystem::exists(server / "a" / "f"), "server a/f gone");
+    result = result && SameContent(ReadWhole(server / "b" / "g"), "first", "server b/g");
+    struct stat mountStat {};
+    result = result && Check(stat((mount / "a" / "f").c_str(), &mountStat) != 0 && errno == ENOENT, "mount a/f gone");
+    result = result && SameContent(ReadWhole(mount / "b" / "g"), "first", "mount reads b/g");
+    result = result && Check(!ListsName(mount / "a", "f") && ListsName(mount / "b", "g"), "readdir sees the move");
+
+    result = result && Check(CreateWith(mount / "b" / "h", "second"), "create b/h");
+    result = result && Check(rename((mount / "b" / "g").c_str(), (mount / "b" / "h").c_str()) == 0, "rename over b/h");
+    result = result && SameContent(ReadWhole(server / "b" / "h"), "first", "server b/h replaced");
+    result = result && SameContent(ReadWhole(mount / "b" / "h"), "first", "mount reads the replaced b/h");
+
+    result = result && Check(CreateWith(mount / "b" / "x", "third"), "create b/x");
+    result = result && Check(renameat2(AT_FDCWD, (mount / "b" / "x").c_str(), AT_FDCWD, (mount / "b" / "h").c_str(), RENAME_NOREPLACE) != 0 && errno == EEXIST, "RENAME_NOREPLACE fails with EEXIST");
+    result = result && Check(renameat2(AT_FDCWD, (mount / "b" / "x").c_str(), AT_FDCWD, (mount / "b" / "h").c_str(), RENAME_EXCHANGE) == 0, "RENAME_EXCHANGE");
+    result = result && SameContent(ReadWhole(server / "b" / "h"), "third", "server b/h exchanged");
+    result = result && SameContent(ReadWhole(server / "b" / "x"), "first", "server b/x exchanged");
+    result = result && SameContent(ReadWhole(mount / "b" / "h"), "third", "mount b/h exchanged");
+    result = result && SameContent(ReadWhole(mount / "b" / "x"), "first", "mount b/x exchanged");
+
+    std::this_thread::sleep_for(500ms); // let the release/forget replies drain before unmount
+    return result;
+}
+
+} // namespace
+
+TEST(RemoteFileSystemTest, RenameReachesServer)
+{
+    std::filesystem::remove_all(ServerRoot12);
+    std::filesystem::create_directories(ServerRoot12);
+    PrepareTestDirectories(MountPoint12, CacheDir12);
+
+    std::atomic<bool> testResult { false };
+    std::stop_source stopSource;
+
+    std::jthread serverThread([](std::stop_token stop) {
+        RunServerWithInotify(stop, ServerPort12, ServerRoot12, CacheDir12);
+    });
+
+    std::this_thread::sleep_for(50ms);
+
+    std::jthread clientThread([&testResult, &stopSource](std::stop_token stop) {
+        RunClientWithNotify(stop, ClientPort12, MountPoint12, CacheDir12, ServerRoot12, stopSource, testResult,
+            [](std::stop_token /*stop*/, FastTransport::FileSystem::FileTree& /*tree*/, const char* mountPoint) -> bool {
+                return RenameOpsBody(mountPoint);
+            });
+    });
+
+    const auto deadline = std::chrono::steady_clock::now() + 60s;
+    while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(100ms);
+    }
+    if (!stopSource.stop_requested()) {
+        std::cerr << "[shutdown] rename_ops deadline exceeded\n";
+        stopSource.request_stop();
+        LazyUnmountAt(MountPoint12);
+    }
+    serverThread.request_stop();
+    clientThread.request_stop();
+    clientThread.join();
+    serverThread.join();
+
+    EXPECT_TRUE(testResult) << "rename through the mount must move the server file and read back under the new name";
 }
 
 #endif // __linux__

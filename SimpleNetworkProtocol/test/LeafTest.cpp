@@ -616,4 +616,47 @@ TEST(LeafTest, ServerInodeIndexSurvivesAddressKeyCollision)
     EXPECT_EQ(tree.FindLeafByServerInode(collidingInode).get(), &directory);
 }
 
+// rename moves the Leaf itself, so the client inode (its address) stays valid,
+// and replaces what was at the new name.
+TEST(LeafTest, MoveChildKeepsLeafAndReplacesTarget)
+{
+    FileTree tree("/tmp/test_rename_tree", "/tmp/test_rename_tree/cache");
+    Leaf& dirA = tree.GetRoot().AddChild("a", std::filesystem::file_type::directory, 0);
+    Leaf& dirB = tree.GetRoot().AddChild("b", std::filesystem::file_type::directory, 0);
+    const Leaf& file = dirA.AddChild("f", std::filesystem::file_type::regular, 5);
+    dirB.AddChild("g", std::filesystem::file_type::regular, 7);
+
+    auto moved = dirA.MoveChild("f", dirB, "g");
+
+    EXPECT_EQ(moved.get(), &file);
+    EXPECT_FALSE(dirA.Find("f").has_value());
+    const auto target = dirB.Find("g");
+    ASSERT_TRUE(target.has_value());
+    EXPECT_EQ(&target->get(), &file); // NOLINT(bugprone-unchecked-optional-access)
+    EXPECT_EQ(file.GetName(), "g");
+    EXPECT_EQ(file.GetParent(), &dirB);
+    EXPECT_EQ(file.GetFullPath(), std::filesystem::path("/tmp/test_rename_tree/b/g"));
+    EXPECT_EQ(dirA.MoveChild("missing", dirB, "x"), nullptr);
+}
+
+TEST(LeafTest, ExchangeChildrenSwapsLeaves)
+{
+    FileTree tree("/tmp/test_rename_tree", "/tmp/test_rename_tree/cache");
+    Leaf& dir = tree.GetRoot().AddChild("d", std::filesystem::file_type::directory, 0);
+    const Leaf& first = dir.AddChild("x", std::filesystem::file_type::regular, 1);
+    const Leaf& second = tree.GetRoot().AddChild("y", std::filesystem::file_type::regular, 2);
+
+    dir.ExchangeChildren("x", tree.GetRoot(), "y");
+
+    // Each name now holds the other Leaf.
+    const auto atX = dir.Find("x");
+    const auto atY = tree.GetRoot().Find("y");
+    ASSERT_TRUE(atX.has_value() && atY.has_value());
+    EXPECT_EQ(&atX->get(), &second); // NOLINT(bugprone-unchecked-optional-access)
+    EXPECT_EQ(&atY->get(), &first); // NOLINT(bugprone-unchecked-optional-access)
+    EXPECT_EQ(first.GetParent(), &tree.GetRoot());
+    EXPECT_EQ(first.GetFullPath(), std::filesystem::path("/tmp/test_rename_tree/y"));
+    EXPECT_EQ(second.GetFullPath(), std::filesystem::path("/tmp/test_rename_tree/d/x"));
+}
+
 } // namespace FastTransport::FileSystem

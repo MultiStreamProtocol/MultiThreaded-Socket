@@ -18,6 +18,7 @@
 #include "FileSystem/ResponseReadFileJob.hpp"
 #include "FileSystem/ResponseReleaseDirJob.hpp"
 #include "FileSystem/ResponseReleaseJob.hpp"
+#include "FileSystem/ResponseRenameJob.hpp"
 #include "FileSystem/ResponseSetAttrJob.hpp"
 #include "FileSystem/ResponseUnlinkJob.hpp"
 #include "FileSystem/ResponseWriteJob.hpp"
@@ -105,6 +106,12 @@ bool ServerMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     }
     case MessageType::RequestCreate: {
         auto job = std::make_unique<ResponseCreateJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestRename: {
+        auto job = std::make_unique<ResponseRenameJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;
