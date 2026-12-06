@@ -17,6 +17,7 @@
 #include <spawn.h>
 #include <stop_token>
 #include <string>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -1511,6 +1512,111 @@ TEST(RemoteFileSystemTest, OpenForWriteFailsWithErofs)
     serverThread.join();
 
     EXPECT_TRUE(testResult) << "open for write on the remote mount must fail with EROFS";
+}
+
+namespace {
+
+constexpr uint16_t ServerPort10 = 32900;
+constexpr uint16_t ClientPort10 = 33000;
+constexpr const char* MountPoint10 = "/tmp/mnt_metadata_ops";
+constexpr const char* CacheDir10 = "/tmp/metadata_ops_cache";
+constexpr const char* ServerRoot10 = "/tmp/metadata_ops_server";
+
+bool Check(bool condition, const char* what)
+{
+    if (!condition) {
+        std::cerr << "[test] " << what << " failed: " << std::strerror(errno) << "\n"; // NOLINT(concurrency-mt-unsafe)
+    }
+    return condition;
+}
+
+bool ListsName(const std::string& directory, const std::string& name)
+{
+    std::error_code error;
+    return std::ranges::any_of(std::filesystem::directory_iterator(directory, error), [&name](const auto& entry) { return entry.path().filename() == name; });
+}
+
+// mkdir, create, setattr, readdir, unlink and rmdir through the mount; each
+// change must reach the server's directory.
+bool MetadataOpsBody(const char* mountPoint) // NOLINT(readability-function-cognitive-complexity)
+{
+    const std::filesystem::path mount(mountPoint);
+    const std::filesystem::path server(ServerRoot10);
+    constexpr mode_t DirMode = 0750;
+    constexpr mode_t FileMode = 0640;
+    constexpr mode_t PermissionBits = 07777;
+    constexpr time_t MTime = 2000;
+
+    bool result = Check(mkdir((mount / "dir").c_str(), DirMode) == 0, "mkdir");
+    struct stat serverStat {};
+    result = result && Check(stat((server / "dir").c_str(), &serverStat) == 0 && S_ISDIR(serverStat.st_mode), "server dir exists"); // NOLINT(hicpp-signed-bitwise)
+    result = result && Check((serverStat.st_mode & PermissionBits) == DirMode, "server dir mode"); // NOLINT(hicpp-signed-bitwise)
+
+    const int file = open((mount / "dir" / "file").c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, FileMode); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+    result = result && Check(file >= 0, "create");
+    if (file >= 0) {
+        close(file);
+    }
+    result = result && Check(stat((server / "dir" / "file").c_str(), &serverStat) == 0 && S_ISREG(serverStat.st_mode), "server file exists"); // NOLINT(hicpp-signed-bitwise)
+    result = result && Check((serverStat.st_mode & PermissionBits) == FileMode, "server file mode"); // NOLINT(hicpp-signed-bitwise)
+    result = result && Check(ListsName(mount / "dir", "file"), "readdir lists the new file");
+
+    const std::array<timespec, 2> times { timespec { .tv_sec = 1000, .tv_nsec = 0 }, timespec { .tv_sec = MTime, .tv_nsec = 0 } };
+    result = result && Check(utimensat(AT_FDCWD, (mount / "dir" / "file").c_str(), times.data(), 0) == 0, "utimensat");
+    result = result && Check(stat((server / "dir" / "file").c_str(), &serverStat) == 0 && serverStat.st_mtim.tv_sec == MTime, "server mtime");
+
+    result = result && Check(unlink((mount / "dir" / "file").c_str()) == 0, "unlink");
+    result = result && Check(!std::filesystem::exists(server / "dir" / "file"), "server file removed");
+    struct stat mountStat {};
+    result = result && Check(stat((mount / "dir" / "file").c_str(), &mountStat) != 0 && errno == ENOENT, "unlinked file is gone");
+    result = result && Check(!ListsName(mount / "dir", "file"), "readdir drops the unlinked file");
+
+    result = result && Check(rmdir((mount / "dir").c_str()) == 0, "rmdir");
+    result = result && Check(!std::filesystem::exists(server / "dir"), "server dir removed");
+
+    std::this_thread::sleep_for(500ms); // let the release/forget replies drain before unmount
+    return result;
+}
+
+} // namespace
+
+TEST(RemoteFileSystemTest, MetadataOperationsReachServer)
+{
+    std::filesystem::remove_all(ServerRoot10);
+    std::filesystem::create_directories(ServerRoot10);
+    PrepareTestDirectories(MountPoint10, CacheDir10);
+
+    std::atomic<bool> testResult { false };
+    std::stop_source stopSource;
+
+    std::jthread serverThread([](std::stop_token stop) {
+        RunServerWithInotify(stop, ServerPort10, ServerRoot10, CacheDir10);
+    });
+
+    std::this_thread::sleep_for(50ms);
+
+    std::jthread clientThread([&testResult, &stopSource](std::stop_token stop) {
+        RunClientWithNotify(stop, ClientPort10, MountPoint10, CacheDir10, ServerRoot10, stopSource, testResult,
+            [](std::stop_token /*stop*/, FastTransport::FileSystem::FileTree& /*tree*/, const char* mountPoint) -> bool {
+                return MetadataOpsBody(mountPoint);
+            });
+    });
+
+    const auto deadline = std::chrono::steady_clock::now() + 60s;
+    while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(100ms);
+    }
+    if (!stopSource.stop_requested()) {
+        std::cerr << "[shutdown] metadata_ops deadline exceeded\n";
+        stopSource.request_stop();
+        LazyUnmountAt(MountPoint10);
+    }
+    serverThread.request_stop();
+    clientThread.request_stop();
+    clientThread.join();
+    serverThread.join();
+
+    EXPECT_TRUE(testResult) << "mkdir/create/setattr/unlink/rmdir through the mount must change the server directory";
 }
 
 #endif // __linux__

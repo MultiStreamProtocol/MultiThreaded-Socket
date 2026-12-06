@@ -8,6 +8,7 @@
 
 #include "FileSystem/NotifyInvalEntryJob.hpp"
 #include "FileSystem/NotifyInvalInodeJob.hpp"
+#include "FileSystem/ResponseCreateInJob.hpp"
 #include "FileSystem/ResponseForgetMultiInJob.hpp"
 #include "FileSystem/ResponseGetAttrInJob.hpp"
 #include "FileSystem/ResponseLookupInJob.hpp"
@@ -18,6 +19,7 @@
 #include "FileSystem/ResponseReadFileInJob.hpp"
 #include "FileSystem/ResponseReleaseDirInJob.hpp"
 #include "FileSystem/ResponseReleaseInJob.hpp"
+#include "FileSystem/ResponseUnlinkInJob.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -102,6 +104,18 @@ bool ClientMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     }
     case MessageType::NotifyInvalEntry: {
         auto job = std::make_unique<NotifyInvalEntryJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::ResponseCreate: {
+        auto job = std::make_unique<ResponseCreateInJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::ResponseUnlink: {
+        auto job = std::make_unique<ResponseUnlinkInJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

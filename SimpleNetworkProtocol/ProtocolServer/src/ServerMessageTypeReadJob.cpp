@@ -6,9 +6,11 @@
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
 
+#include "FileSystem/ResponseCreateJob.hpp"
 #include "FileSystem/ResponseForgetMultiJob.hpp"
 #include "FileSystem/ResponseGetAttrJob.hpp"
 #include "FileSystem/ResponseLookupJob.hpp"
+#include "FileSystem/ResponseMknodJob.hpp"
 #include "FileSystem/ResponseOpenDirJob.hpp"
 #include "FileSystem/ResponseOpenJob.hpp"
 #include "FileSystem/ResponseReadDirJob.hpp"
@@ -16,6 +18,8 @@
 #include "FileSystem/ResponseReadFileJob.hpp"
 #include "FileSystem/ResponseReleaseDirJob.hpp"
 #include "FileSystem/ResponseReleaseJob.hpp"
+#include "FileSystem/ResponseSetAttrJob.hpp"
+#include "FileSystem/ResponseUnlinkJob.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -88,6 +92,30 @@ bool ServerMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     }
     case MessageType::RequestReadDirPlus: {
         auto job = std::make_unique<ResponseReadDirPlusJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestMknod: {
+        auto job = std::make_unique<ResponseMknodJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestCreate: {
+        auto job = std::make_unique<ResponseCreateJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestUnlink: {
+        auto job = std::make_unique<ResponseUnlinkJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestSetAttr: {
+        auto job = std::make_unique<ResponseSetAttrJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

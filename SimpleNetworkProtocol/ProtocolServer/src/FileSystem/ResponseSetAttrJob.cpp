@@ -1,0 +1,127 @@
+#include "ResponseSetAttrJob.hpp"
+#include <Tracy.hpp>
+
+#include <array>
+#include <cerrno>
+#include <fcntl.h>
+#include <filesystem>
+#include <fuse3/fuse_lowlevel.h>
+#include <stop_token>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#include "Logger.hpp"
+#include "MessageType.hpp"
+
+#define TRACER() LOGGER() << "[ResponseSetAttrJob] " // NOLINT(cppcoreguidelines-macro-usage)
+
+namespace FastTransport::TaskQueue {
+
+namespace {
+    struct Attributes {
+        int toSet;
+        mode_t mode;
+        uid_t uid;
+        gid_t gid;
+        off_t size;
+        timespec atime;
+        timespec mtime;
+    } __attribute__((aligned(64)));
+
+    timespec TimeToSet(int toSet, int setFlag, int nowFlag, const timespec& time)
+    {
+        if ((toSet & nowFlag) != 0) { // NOLINT(hicpp-signed-bitwise)
+            return { .tv_sec = 0, .tv_nsec = UTIME_NOW };
+        }
+        if ((toSet & setFlag) != 0) { // NOLINT(hicpp-signed-bitwise)
+            return time;
+        }
+        return { .tv_sec = 0, .tv_nsec = UTIME_OMIT };
+    }
+
+    // Applies the attributes in `toSet`. Returns 0 or the errno of the first
+    // change that failed.
+    int ApplyAttributes(const std::filesystem::path& path, const Attributes& attr)
+    {
+        const int toSet = attr.toSet;
+        // chown first: it may clear the set-user-ID bits that chmod sets.
+        if ((toSet & (FUSE_SET_ATTR_UID | FUSE_SET_ATTR_GID)) != 0) { // NOLINT(hicpp-signed-bitwise)
+            const uid_t uid = (toSet & FUSE_SET_ATTR_UID) != 0 ? attr.uid : static_cast<uid_t>(-1); // NOLINT(hicpp-signed-bitwise)
+            const gid_t gid = (toSet & FUSE_SET_ATTR_GID) != 0 ? attr.gid : static_cast<gid_t>(-1); // NOLINT(hicpp-signed-bitwise)
+            if (lchown(path.c_str(), uid, gid) != 0) {
+                return errno;
+            }
+        }
+        if ((toSet & FUSE_SET_ATTR_MODE) != 0 && chmod(path.c_str(), attr.mode) != 0) { // NOLINT(hicpp-signed-bitwise)
+            return errno;
+        }
+        if ((toSet & FUSE_SET_ATTR_SIZE) != 0 && truncate(path.c_str(), attr.size) != 0) { // NOLINT(hicpp-signed-bitwise)
+            return errno;
+        }
+        if ((toSet & (FUSE_SET_ATTR_ATIME | FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_ATIME_NOW | FUSE_SET_ATTR_MTIME_NOW)) != 0) { // NOLINT(hicpp-signed-bitwise)
+            const std::array<timespec, 2> times {
+                TimeToSet(toSet, FUSE_SET_ATTR_ATIME, FUSE_SET_ATTR_ATIME_NOW, attr.atime),
+                TimeToSet(toSet, FUSE_SET_ATTR_MTIME, FUSE_SET_ATTR_MTIME_NOW, attr.mtime),
+            };
+            if (utimensat(AT_FDCWD, path.c_str(), times.data(), 0) != 0) {
+                return errno;
+            }
+        }
+        return 0;
+    }
+} // namespace
+
+ResponseFuseNetworkJob::Message ResponseSetAttrJob::ExecuteResponse(std::stop_token /*stop*/, Writer& writer, FileTree& fileTree)
+{
+    ZoneScopedN("ResponseSetAttrJob::ExecuteResponse");
+    auto& reader = GetReader();
+    fuse_req_t request = nullptr;
+    fuse_ino_t clientInode = 0;
+    fuse_ino_t inode = 0;
+    FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
+    Attributes attr {};
+    reader >> request;
+    reader >> clientInode;
+    reader >> inode;
+    reader >> remoteFile;
+    reader >> attr.toSet;
+    reader >> attr.mode;
+    reader >> attr.uid;
+    reader >> attr.gid;
+    reader >> attr.size;
+    reader >> attr.atime;
+    reader >> attr.mtime;
+
+    TRACER() << "Execute"
+             << " request: " << request
+             << " toSet: " << attr.toSet;
+
+    const std::filesystem::path path = GetLeaf(inode, fileTree).GetFullPath();
+
+    // Same message as a getattr: the client handles both the same way.
+    writer << MessageType::ResponseGetAttr;
+    writer << request;
+
+    int error = ApplyAttributes(path, attr);
+    struct stat stbuf {};
+    if (error == 0 && stat(path.c_str(), &stbuf) != 0) {
+        error = errno;
+    }
+    writer << error;
+    if (error == 0) {
+        writer << clientInode;
+        writer << stbuf.st_mode;
+        writer << stbuf.st_nlink;
+        writer << stbuf.st_size;
+        writer << stbuf.st_uid;
+        writer << stbuf.st_gid;
+        writer << stbuf.st_mtim;
+        writer << stbuf.st_atim;
+        writer << stbuf.st_ctim;
+    }
+
+    return {};
+}
+
+} // namespace FastTransport::TaskQueue

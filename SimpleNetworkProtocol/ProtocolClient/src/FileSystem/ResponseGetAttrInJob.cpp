@@ -36,6 +36,8 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
     reader >> stbuf.st_uid;
     reader >> stbuf.st_gid;
     reader >> stbuf.st_mtim;
+    reader >> stbuf.st_atim;
+    reader >> stbuf.st_ctim;
 
     error = FUSE_ASSERT_REPLY(fuse_reply_attr(FUSE_UNTRACK(request), &stbuf, 1.0));
 

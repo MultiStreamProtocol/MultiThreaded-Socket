@@ -38,12 +38,16 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
     if (inode == FUSE_ROOT_ID) {
         writer << error;
         writer << clientInode;
-        writer << (S_IFDIR | 0755);
-        writer << 2;
+        // The exact types the client reads: an int here would shift every
+        // field after it.
+        writer << static_cast<mode_t>(S_IFDIR | 0755); // NOLINT(hicpp-signed-bitwise)
+        writer << static_cast<nlink_t>(2);
         writer << stbuf.st_size;
         writer << stbuf.st_uid;
         writer << stbuf.st_gid;
         writer << stbuf.st_mtim;
+        writer << stbuf.st_atim;
+        writer << stbuf.st_ctim;
         return {};
     }
 
@@ -66,6 +70,8 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
         writer << stbuf.st_uid;
         writer << stbuf.st_gid;
         writer << stbuf.st_mtim;
+        writer << stbuf.st_atim;
+        writer << stbuf.st_ctim;
     }
 
     return {};

@@ -44,6 +44,12 @@ void NativeFile::Open()
     _file = open(_name.c_str(), O_CLOEXEC); // NOLINT(hicpp-vararg, cppcoreguidelines-pro-type-vararg)
 }
 
+void NativeFile::Open(int flags)
+{
+    // Failure (errno set) is reported through IsOpened().
+    _file = open(_name.c_str(), flags | O_CLOEXEC); // NOLINT(hicpp-vararg, cppcoreguidelines-pro-type-vararg, hicpp-signed-bitwise)
+}
+
 void NativeFile::Create()
 {
     // Failure (errno set) is reported through IsOpened().

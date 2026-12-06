@@ -6,21 +6,26 @@
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <string_view>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "FuseReadFileJob.hpp"
 #include "FuseRequestTracker.hpp"
 #include "Logger.hpp"
 #include "ReleaseLeafRefJob.hpp"
+#include "RequestCreateJob.hpp"
 #include "RequestForgetMultiJob.hpp"
 #include "RequestGetAttrJob.hpp"
 #include "RequestLookupJob.hpp"
+#include "RequestMknodJob.hpp"
 #include "RequestOpenDirJob.hpp"
 #include "RequestOpenJob.hpp"
 #include "RequestReadDirJob.hpp"
 #include "RequestReadDirPlusJob.hpp"
 #include "RequestReleaseDirJob.hpp"
 #include "RequestReleaseJob.hpp"
+#include "RequestSetAttrJob.hpp"
+#include "RequestUnlinkJob.hpp"
 
 #define TRACER() LOGGER() << "[RemoteFileSystem] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -53,6 +58,12 @@ RemoteFileSystem::RemoteFileSystem(std::string_view mountPoint, std::string_view
     _readDirPlus = &RemoteFileSystem::FuseReadDirPlus;
     _writeBuf = &RemoteFileSystem::FuseWriteBuf;
     _copyFileRange = &RemoteFileSystem::FuseCopyFileRange;
+    _setattr = &RemoteFileSystem::FuseSetattr;
+    _mknod = &RemoteFileSystem::FuseMknod;
+    _mkdir = &RemoteFileSystem::FuseMkdir;
+    _unlink = &RemoteFileSystem::FuseUnlink;
+    _rmdir = &RemoteFileSystem::FuseRmdir;
+    _create = &RemoteFileSystem::FuseCreate;
 }
 
 void RemoteFileSystem::FuseGetattr(fuse_req_t req, fuse_ino_t inode, fuse_file_info* fileInfo)
@@ -201,6 +212,83 @@ void RemoteFileSystem::FuseReadDirPlus(fuse_req_t request, fuse_ino_t inode, siz
 
 ITaskScheduler* RemoteFileSystem::scheduler = nullptr; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 std::atomic<FastTransport::FileSystem::FuseNotifier*> RemoteFileSystem::notifier = nullptr; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+
+void RemoteFileSystem::FuseSetattr(fuse_req_t request, fuse_ino_t inode, struct stat* attr, int toSet, fuse_file_info* fileInfo)
+{
+    FUSE_TRACK(request, "setattr");
+    TRACER() << "[setattr]"
+             << " request: " << request
+             << " inode: " << inode
+             << " toSet: " << toSet;
+
+    const FastTransport::FileSystem::RemoteFileId remoteFile = fileInfo != nullptr ? GetFileHandle(fileInfo).remoteFile : FastTransport::FileSystem::RemoteFileId::Invalid;
+    scheduler->Schedule(std::make_unique<RequestSetAttrJob>(request, inode, *attr, toSet, remoteFile));
+}
+
+void RemoteFileSystem::FuseMknod(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode, dev_t rdev)
+{
+    FUSE_TRACK(request, "mknod");
+    TRACER() << "[mknod]"
+             << " request: " << request
+             << " parent: " << parent
+             << " name: " << name
+             << " mode: " << mode;
+
+    const fuse_ctx* const context = fuse_req_ctx(request);
+    scheduler->Schedule(std::make_unique<RequestMknodJob>(request, parent, name,
+        RequestMknodJob::Params { .mode = mode, .rdev = rdev, .uid = context->uid, .gid = context->gid }));
+}
+
+void RemoteFileSystem::FuseMkdir(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode)
+{
+    FUSE_TRACK(request, "mkdir");
+    TRACER() << "[mkdir]"
+             << " request: " << request
+             << " parent: " << parent
+             << " name: " << name
+             << " mode: " << mode;
+
+    const fuse_ctx* const context = fuse_req_ctx(request);
+    scheduler->Schedule(std::make_unique<RequestMknodJob>(request, parent, name,
+        RequestMknodJob::Params { .mode = mode | S_IFDIR, .rdev = 0, .uid = context->uid, .gid = context->gid })); // NOLINT(hicpp-signed-bitwise)
+}
+
+void RemoteFileSystem::FuseUnlink(fuse_req_t request, fuse_ino_t parent, const char* name)
+{
+    FUSE_TRACK(request, "unlink");
+    TRACER() << "[unlink]"
+             << " request: " << request
+             << " parent: " << parent
+             << " name: " << name;
+
+    scheduler->Schedule(std::make_unique<RequestUnlinkJob>(request, parent, name, false));
+}
+
+void RemoteFileSystem::FuseRmdir(fuse_req_t request, fuse_ino_t parent, const char* name)
+{
+    FUSE_TRACK(request, "rmdir");
+    TRACER() << "[rmdir]"
+             << " request: " << request
+             << " parent: " << parent
+             << " name: " << name;
+
+    scheduler->Schedule(std::make_unique<RequestUnlinkJob>(request, parent, name, true));
+}
+
+void RemoteFileSystem::FuseCreate(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode, fuse_file_info* fileInfo)
+{
+    FUSE_TRACK(request, "create");
+    TRACER() << "[create]"
+             << " request: " << request
+             << " parent: " << parent
+             << " name: " << name
+             << " mode: " << mode
+             << " flags: " << fileInfo->flags;
+
+    const fuse_ctx* const context = fuse_req_ctx(request);
+    scheduler->Schedule(std::make_unique<RequestCreateJob>(request, parent, name, *fileInfo,
+        RequestCreateJob::Params { .mode = mode, .uid = context->uid, .gid = context->gid }));
+}
 
 void RemoteFileSystem::FuseWriteBuf(fuse_req_t request, fuse_ino_t /*inode*/, fuse_bufvec* /*bufv*/, off_t /*offset*/, fuse_file_info* /*fileInfo*/)
 {

@@ -63,6 +63,13 @@ protected:
     std::function<void(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)> _readDir;
     std::function<void(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)> _readDirPlus;
     std::function<void(fuse_req_t, fuse_ino_t, fuse_bufvec*, off_t, fuse_file_info*)> _writeBuf = &FileSystem::FuseWriteBuf;
+    // Optional: left empty, the operation is not offered to the kernel (ENOSYS).
+    std::function<void(fuse_req_t, fuse_ino_t, struct stat*, int, fuse_file_info*)> _setattr;
+    std::function<void(fuse_req_t, fuse_ino_t, const char*, mode_t, dev_t)> _mknod;
+    std::function<void(fuse_req_t, fuse_ino_t, const char*, mode_t)> _mkdir;
+    std::function<void(fuse_req_t, fuse_ino_t, const char*)> _unlink;
+    std::function<void(fuse_req_t, fuse_ino_t, const char*)> _rmdir;
+    std::function<void(fuse_req_t, fuse_ino_t, const char*, mode_t, fuse_file_info*)> _create;
     std::function<void(fuse_req_t, fuse_ino_t, off_t, fuse_file_info*, fuse_ino_t, off_t, fuse_file_info*, size_t, int)> _copyFileRange = &FileSystem::FuseCopyFileRange;
     // NOLINTEND
 

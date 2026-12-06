@@ -1,8 +1,11 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <stop_token>
+#include <string>
+#include <sys/types.h>
 
 #include "FileTree.hpp"
 #include "IPacket.hpp"
@@ -32,6 +35,16 @@ public:
 protected:
     Leaf& GetLeaf(std::uint64_t inode, FileTree& fileTree);
     std::uint64_t GetINode(const Leaf& leaf);
+    // Writes the tail of a ResponseLookup/ResponseCreate message for `name` in
+    // `parent`: the error, then on success the inode and attributes. Takes a
+    // kernel lookup reference on the Leaf, which the client's forget releases.
+    // With `replace`, a Leaf already in the tree for `name` is dropped first:
+    // the name was just created, so that Leaf is stale. Returns the Leaf, or
+    // nullptr if the error is not 0.
+    Leaf* WriteEntry(Writer& writer, Leaf& parent, const std::string& name, bool replace);
+    // Gives a new file the exact mode bits (the server's umask must not apply)
+    // and, when the server runs as root, the caller's owner.
+    static void SetCreatorAttributes(const std::filesystem::path& path, mode_t mode, uid_t uid, gid_t gid);
 
 private:
     Reader _reader;

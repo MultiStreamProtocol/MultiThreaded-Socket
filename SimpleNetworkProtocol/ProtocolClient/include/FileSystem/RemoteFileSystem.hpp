@@ -31,6 +31,12 @@ private:
     static void FuseRead(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, fuse_file_info* fileInfo);
     static void FuseReadDir(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, fuse_file_info* fileInfo);
     static void FuseReadDirPlus(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, fuse_file_info* fileInfo);
+    static void FuseSetattr(fuse_req_t request, fuse_ino_t inode, struct stat* attr, int toSet, fuse_file_info* fileInfo);
+    static void FuseMknod(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode, dev_t rdev);
+    static void FuseMkdir(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode);
+    static void FuseUnlink(fuse_req_t request, fuse_ino_t parent, const char* name);
+    static void FuseRmdir(fuse_req_t request, fuse_ino_t parent, const char* name);
+    static void FuseCreate(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode, fuse_file_info* fileInfo);
     static void FuseWriteBuf(fuse_req_t request, fuse_ino_t inode, fuse_bufvec* bufv, off_t offset, fuse_file_info* fileInfo);
     static void FuseCopyFileRange(fuse_req_t request, fuse_ino_t inodeIn, off_t offsetIn, fuse_file_info* fileInfoIn,
         fuse_ino_t inodeOut, off_t offsetOut, fuse_file_info* fileInfoOut, size_t length, int flags);
