@@ -8,9 +8,11 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <span>
 #include <string>
 #include <sys/types.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -62,10 +64,20 @@ public:
     // dropped packets: give them back to the receive pool (see
     // InvalidateDataCache).
     [[nodiscard]] Data Resize(std::uintmax_t size);
-    // `length` bytes were written at `offset` and the file is now `size` long:
-    // drops the cached blocks the write overlaps, then resizes. Same rules as
-    // Resize.
-    [[nodiscard]] Data ApplyWrite(off_t offset, std::size_t length, std::uintmax_t size);
+    // A write of `data` at `offset` is on its way to the server. Cached blocks
+    // that hold the whole written range in memory, unpinned, take the new
+    // bytes; the other blocks it touches are dropped. Until FinishWrite, the
+    // touched blocks count as being written: a block fetched meanwhile may
+    // predate the write on the server, so it is dropped when the last write
+    // to it ends (NoteBlockArrived).
+    [[nodiscard]] Data ApplyWriteToCache(off_t offset, std::span<const std::byte> data);
+    // The server answered that write: it failed (the touched blocks are
+    // dropped, they may hold bytes the server does not have), or the file is
+    // now `size` long (Resize).
+    [[nodiscard]] Data FinishWrite(off_t offset, std::size_t length, bool failed, std::uintmax_t size);
+    [[nodiscard]] bool HasPendingWrite(std::size_t blockIndex) const;
+    // A fetched block was added to the cache (see ApplyWriteToCache).
+    void NoteBlockArrived(std::size_t blockIndex);
     bool IsDeleted() const;
     Leaf& AddChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size);
     Leaf& AddChild(std::shared_ptr<Leaf> leaf);
@@ -128,6 +140,13 @@ public:
     // Drops the cached data of blocks first..last and marks them NotFound, so
     // the next read fetches them again. Returns the free packets.
     [[nodiscard]] Data DropBlocks(std::size_t first, std::size_t last);
+
+private:
+    // Copies `data` into the cached ranges of block `index` if they hold all
+    // of [offset, offset + data.size()) and none is pinned.
+    bool OverwriteCachedBlock(std::size_t index, off_t offset, std::span<const std::byte> data);
+
+public:
     static constexpr ssize_t BlockSize = static_cast<const size_t>(1000 * 1300U);
 
     std::shared_ptr<PiecesStatus> GetPiecesStatus();
@@ -209,6 +228,10 @@ private:
     std::unordered_map<size_t, std::set<std::shared_ptr<FileCache::Range>, FileCache::RangePtrLess>> _data;
     std::shared_ptr<PiecesStatus> _piecesStatus;
     std::unordered_map<size_t, std::vector<std::unique_ptr<IPendingJob>>> _pendingJobs;
+    // Block index -> writes sent to the server and not answered yet.
+    std::unordered_map<size_t, int> _pendingWrites;
+    // Blocks fetched while a write to them was pending: dropped when it ends.
+    std::unordered_set<size_t> _arrivedDuringWrite;
     // Ranges replaced by newer data while a reply still pointed into them. Out
     // of _data, so never read or evicted; their packets go back to the pool
     // (through AddData's return value or FileTree::GetFreeData) once the pins

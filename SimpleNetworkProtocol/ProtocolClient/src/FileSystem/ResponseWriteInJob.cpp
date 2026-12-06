@@ -23,31 +23,38 @@ ResponseInFuseNetworkJob::Message ResponseWriteInJob::ExecuteResponse(ITaskSched
     auto& reader = GetReader();
     fuse_req_t request = nullptr;
     fuse_ino_t inode = 0;
+    off_t offset = 0;
+    std::size_t length = 0;
     int error = 0;
     reader >> request;
     reader >> inode;
+    reader >> offset;
+    reader >> length;
     reader >> error;
 
     TRACER() << "Execute"
              << " request: " << request
              << " error: " << error;
 
-    if (error != 0) {
-        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
-        return GetFreeReadPackets();
-    }
-
     std::size_t written = 0;
     off_t size = 0;
-    off_t offset = 0;
-    reader >> written;
-    reader >> size;
-    reader >> offset;
+    if (error == 0) {
+        reader >> written;
+        reader >> size;
+    }
 
-    // The kernel holds a reference to the inode for the whole request.
+    // The kernel holds a reference to the inode for the whole request. The
+    // reply goes out after the cache shard ended the write (FinishWrite): on
+    // failure the bytes ApplyWriteToCacheJob put into the cache are dropped.
     Leaf& leaf = GetLeaf(inode, fileTree);
-    scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, static_cast<std::uintmax_t>(size), ResizeLeafCacheJob::Written { .offset = offset, .length = written }, request,
-        [written](fuse_req_t req) { return fuse_reply_write(req, written); }));
+    const ResizeLeafCacheJob::Written finished { .offset = offset, .length = length, .failed = error != 0 };
+    if (error != 0) {
+        scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, leaf.GetSize(), finished, request,
+            [error](fuse_req_t req) { return fuse_reply_err(req, error); }));
+    } else {
+        scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, static_cast<std::uintmax_t>(size), finished, request,
+            [written](fuse_req_t req) { return fuse_reply_write(req, written); }));
+    }
 
     return GetFreeReadPackets();
 }

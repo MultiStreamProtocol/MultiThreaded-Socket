@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <iterator>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -621,17 +623,115 @@ Leaf::Data Leaf::Resize(std::uintmax_t size)
     return DropBlocks(first, last);
 }
 
-Leaf::Data Leaf::ApplyWrite(off_t offset, std::size_t length, std::uintmax_t size)
+Leaf::Data Leaf::ApplyWriteToCache(off_t offset, std::span<const std::byte> data)
+{
+    Data freePackets;
+    while (!data.empty()) {
+        const auto index = static_cast<std::size_t>(offset / BlockSize);
+        const auto blockEnd = static_cast<off_t>((index + 1) * static_cast<std::size_t>(BlockSize));
+        const std::size_t chunk = std::min(data.size(), static_cast<std::size_t>(blockEnd - offset));
+        _piecesStatus->Grow(index + 1);
+        ++_pendingWrites[index];
+        if (!OverwriteCachedBlock(index, offset, data.first(chunk))) {
+            freePackets.splice(DropBlocks(index, index));
+        }
+        offset += static_cast<off_t>(chunk);
+        data = data.subspan(chunk);
+    }
+    return freePackets;
+}
+
+Leaf::Data Leaf::FinishWrite(off_t offset, std::size_t length, bool failed, std::uintmax_t size)
 {
     Data freePackets;
     if (length > 0) {
         const auto first = static_cast<std::size_t>(offset / BlockSize);
         const auto last = static_cast<std::size_t>((offset + static_cast<off_t>(length) - 1) / BlockSize);
-        _piecesStatus->Grow(last + 1);
-        freePackets = DropBlocks(first, last);
+        for (std::size_t index = first; index <= last; ++index) {
+            if (auto pending = _pendingWrites.find(index); pending != _pendingWrites.end() && --pending->second == 0) {
+                _pendingWrites.erase(pending);
+                if (_arrivedDuringWrite.erase(index) != 0 && !failed) {
+                    freePackets.splice(DropBlocks(index, index));
+                }
+            }
+        }
+        if (failed) {
+            freePackets.splice(DropBlocks(first, last));
+        }
     }
-    freePackets.splice(Resize(size));
+    if (!failed) {
+        freePackets.splice(Resize(size));
+    }
     return freePackets;
+}
+
+bool Leaf::HasPendingWrite(std::size_t blockIndex) const
+{
+    return _pendingWrites.contains(blockIndex);
+}
+
+void Leaf::NoteBlockArrived(std::size_t blockIndex)
+{
+    if (HasPendingWrite(blockIndex)) {
+        _arrivedDuringWrite.insert(blockIndex);
+    }
+}
+
+bool Leaf::OverwriteCachedBlock(std::size_t index, off_t offset, std::span<const std::byte> data)
+{
+    if (_piecesStatus->GetStatus(index) != PieceStatus::InCache) {
+        return false;
+    }
+    const auto block = _data.find(index);
+    if (block == _data.end()) {
+        return false;
+    }
+
+    // First check that the ranges hold every written byte and none is pinned
+    // (a reply in flight points into its packets): only then copy.
+    const off_t end = offset + static_cast<off_t>(data.size());
+    std::vector<FileCache::Range*> touched;
+    off_t covered = offset;
+    for (const auto& range : block->second) {
+        const off_t rangeEnd = range->GetOffset() + static_cast<off_t>(range->GetSize());
+        if (rangeEnd <= covered) {
+            continue;
+        }
+        if (range->GetOffset() > covered || range->IsPinned()) {
+            return false;
+        }
+        touched.push_back(range.get());
+        covered = rangeEnd;
+        if (covered >= end) {
+            break;
+        }
+    }
+    if (covered < end) {
+        return false;
+    }
+
+    for (FileCache::Range* range : touched) {
+        const off_t from = std::max(offset, range->GetOffset());
+        const off_t until = std::min(end, range->GetOffset() + static_cast<off_t>(range->GetSize()));
+        // Walk the packets to the first byte, then copy across them.
+        auto skip = static_cast<std::size_t>(from - range->GetOffset());
+        auto source = data.subspan(static_cast<std::size_t>(from - offset), static_cast<std::size_t>(until - from));
+        for (auto& packet : range->GetPackets()) {
+            if (source.empty()) {
+                break;
+            }
+            const auto payload = packet->GetPayload();
+            if (skip >= payload.size()) {
+                skip -= payload.size();
+                continue;
+            }
+            const std::size_t count = std::min(payload.size() - skip, source.size());
+            std::memcpy(payload.data() + skip, source.data(), count); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+            source = source.subspan(count);
+            skip = 0;
+        }
+    }
+    return true;
 }
 
 Leaf::Data Leaf::DropBlocks(std::size_t first, std::size_t last)

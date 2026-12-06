@@ -22,11 +22,13 @@ namespace FastTransport::TaskQueue {
 class ResizeLeafCacheJob : public CacheTreeJob {
 public:
     using Reply = std::function<int(fuse_req_t)>;
-    // The bytes a write changed; empty (length 0) for a plain size change.
+    // The write this reply ends (Leaf::FinishWrite); length 0 for a plain
+    // size change (getattr, setattr).
     struct Written {
         off_t offset = 0;
         std::size_t length = 0;
-    } __attribute__((aligned(16)));
+        bool failed = false;
+    } __attribute__((aligned(32)));
 
     ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, Written written, fuse_req_t request, Reply reply);
     ResizeLeafCacheJob(const ResizeLeafCacheJob&) = delete;

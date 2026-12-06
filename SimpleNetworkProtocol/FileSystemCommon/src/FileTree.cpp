@@ -216,9 +216,23 @@ FileTree::Data FileTree::ResizeData(std::uint64_t inode, std::uintmax_t size)
     return freePackets;
 }
 
-FileTree::Data FileTree::WriteData(std::uint64_t inode, off_t offset, std::size_t length, std::uintmax_t size)
+FileTree::Data FileTree::ApplyWriteToCache(std::uint64_t inode, off_t offset, std::span<const std::byte> data)
 {
-    auto freePackets = GetLeaf(inode).ApplyWrite(offset, length, size);
+    auto freePackets = GetLeaf(inode).ApplyWriteToCache(offset, data);
+    UncountCachedPackets(inode, freePackets.size());
+    return freePackets;
+}
+
+FileTree::Data FileTree::FinishWrite(std::uint64_t inode, off_t offset, std::size_t length, bool failed, std::uintmax_t size)
+{
+    auto freePackets = GetLeaf(inode).FinishWrite(offset, length, failed, size);
+    UncountCachedPackets(inode, freePackets.size());
+    return freePackets;
+}
+
+FileTree::Data FileTree::DropBlock(std::uint64_t inode, std::size_t blockIndex)
+{
+    auto freePackets = GetLeaf(inode).DropBlocks(blockIndex, blockIndex);
     UncountCachedPackets(inode, freePackets.size());
     return freePackets;
 }

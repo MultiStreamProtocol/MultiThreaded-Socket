@@ -44,6 +44,9 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     writer << MessageType::ResponseWrite;
     writer << request;
     writer << clientInode;
+    // Also on failure: the client drops what it cached for this range.
+    writer << offset;
+    writer << data.size();
 
     auto handleOwner = fileTree.GetRemoteFileHandleRegistry().Acquire(remoteFile);
     const auto* file = handleOwner != nullptr ? dynamic_cast<const FileSystem::NativeFile*>(handleOwner->file2.get()) : nullptr;
@@ -63,7 +66,6 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     if (error == 0) {
         writer << data.size();
         writer << stbuf.st_size;
-        writer << offset;
     }
 
     return {};

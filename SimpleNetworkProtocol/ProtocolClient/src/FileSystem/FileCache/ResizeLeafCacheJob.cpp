@@ -41,7 +41,7 @@ void ResizeLeafCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
     ZoneScopedN("ResizeLeafCacheJob::ExecuteCachedTree");
     TRACER() << "inode: " << _clientInode << " size: " << _size;
     auto freePackets = _written.length > 0
-        ? tree.WriteData(_clientInode, _written.offset, _written.length, _size)
+        ? tree.FinishWrite(_clientInode, _written.offset, _written.length, _written.failed, _size)
         : tree.ResizeData(_clientInode, _size);
     if (!freePackets.empty()) {
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
