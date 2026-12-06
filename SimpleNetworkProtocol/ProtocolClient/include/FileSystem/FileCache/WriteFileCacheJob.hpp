@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 
 #include "CacheTreeJob.hpp"
 #include "IPacket.hpp"
@@ -10,7 +11,8 @@ class WriteFileCacheJob : public TaskQueue::CacheTreeJob {
 public:
     using Message = Protocol::IPacket::List;
 
-    WriteFileCacheJob(std::uint64_t inode, size_t size, off_t offset, Message&& data);
+    // `leaf` keeps the Leaf alive until the block is written; needed when size != 0.
+    WriteFileCacheJob(std::uint64_t inode, size_t size, off_t offset, Message&& data, std::shared_ptr<FileSystem::Leaf> leaf);
     void ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, std::stop_token stop, FileTree& fileTree) override;
 
     [[nodiscard]] std::uint64_t GetInode() const noexcept override { return _inode; }
@@ -20,5 +22,6 @@ private:
     size_t _size;
     off_t _offset;
     Message _data;
+    std::shared_ptr<FileSystem::Leaf> _leaf;
 };
 } // namespace FastTransport::FileCache

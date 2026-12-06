@@ -26,7 +26,19 @@ Leaf::Leaf(std::filesystem::path&& name, std::filesystem::file_type type, uintma
 {
 }
 
-Leaf::~Leaf() = default;
+Leaf::~Leaf()
+{
+    // Cached packets belong to the receive pool: give them to the FileTree,
+    // which hands them back (GetFreeData). Deleting them would shrink the pool
+    // for good, and a client that keeps deleting cached files runs dry. A
+    // range a reply still pins is freed with its last pin instead.
+    if (_tree == nullptr) {
+        return;
+    }
+    Data freePackets = InvalidateDataCache();
+    freePackets.splice(TakeReleasedRetiredPackets());
+    _tree->ReturnOrphanPackets(std::move(freePackets));
+}
 
 Leaf& Leaf::AddChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size)
 {
@@ -541,16 +553,23 @@ std::vector<std::unique_ptr<IPendingJob>> Leaf::TakePendingJobs(size_t blockInde
     return result;
 }
 
-void Leaf::Resize(std::uintmax_t size)
+Leaf::Data Leaf::Resize(std::uintmax_t size)
 {
     _size = size;
-    InvalidateDataCache();
+    return InvalidateDataCache();
 }
 
-void Leaf::InvalidateDataCache()
+Leaf::Data Leaf::InvalidateDataCache()
 {
+    Data freePackets;
+    for (auto& [blockIndex, ranges] : _data) {
+        for (const auto& range : ranges) {
+            freePackets.splice(DropRange(range));
+        }
+    }
     _data.clear();
     _piecesStatus = std::make_shared<PiecesStatus>((_size / BlockSize) + 1);
+    return freePackets;
 }
 
 void Leaf::CancelAllPendingJobs()

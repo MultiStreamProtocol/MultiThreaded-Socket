@@ -61,12 +61,12 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
 
     const size_t shardIdx = FileSystem::FileTree::ShardForInode(_inode);
     while (tree.NeedsEviction()) {
-        auto [evictInode, evictOffset, evictSize, evictData] = tree.GetFreeData(shardIdx);
+        auto [evictInode, evictOffset, evictSize, evictData, evictLeaf] = tree.GetFreeData(shardIdx);
         if (evictData.empty()) {
             break;
         }
         scheduler.Schedule(std::make_unique<FileCache::WriteFileCacheJob>(
-            evictInode, evictSize, evictOffset, std::move(evictData)));
+            evictInode, evictSize, evictOffset, std::move(evictData), std::move(evictLeaf)));
     }
 
     if (!freePackets.empty()) {

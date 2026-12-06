@@ -17,11 +17,12 @@
 #define TRACER() LOGGER() << "[WriteFileCacheJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::FileCache {
-WriteFileCacheJob::WriteFileCacheJob(std::uint64_t inode, size_t size, off_t offset, Message&& data)
+WriteFileCacheJob::WriteFileCacheJob(std::uint64_t inode, size_t size, off_t offset, Message&& data, std::shared_ptr<FileSystem::Leaf> leaf)
     : _inode(inode)
     , _size(size)
     , _offset(offset)
     , _data(std::move(data))
+    , _leaf(std::move(leaf))
 {
     assert(!_data.empty());
 }
@@ -37,7 +38,7 @@ void WriteFileCacheJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, 
 
     assert(_size <= Leaf::BlockSize);
     if (_size != 0) {
-        Leaf& leaf = GetLeaf(_inode, fileTree);
+        Leaf& leaf = _leaf != nullptr ? *_leaf : GetLeaf(_inode, fileTree);
         const FileSystem::NativeFile::Ptr file = fileTree.GetFileCache().GetFile(fileTree.GetCacheFolder() / leaf.GetCachePath());
         if (file != nullptr && file->Write(_data, _size, _offset)) {
             leaf.GetPiecesStatus()->SetStatus(_offset / Leaf::BlockSize, FileSystem::PieceStatus::OnDisk);

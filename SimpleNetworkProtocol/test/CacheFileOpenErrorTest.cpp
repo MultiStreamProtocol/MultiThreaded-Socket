@@ -96,7 +96,7 @@ TEST(CacheFileOpenErrorTest, WriteWithoutCacheFileLeavesBlockNotFound)
     const auto inode = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&leaf)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 
     StubScheduler scheduler;
-    FastTransport::FileCache::WriteFileCacheJob job(inode, 1300, 0, MakePackets(1));
+    FastTransport::FileCache::WriteFileCacheJob job(inode, 1300, 0, MakePackets(1), nullptr);
     const std::stop_source stopSource;
     job.ExecuteCachedTree(scheduler, stopSource.get_token(), tree);
 

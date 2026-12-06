@@ -56,8 +56,9 @@ public:
     std::uintmax_t GetSize() const;
     // The file was written or truncated: takes the new size and drops the
     // cached data. Runs on the Leaf's cacheTreeQueue shard, like every other
-    // data-cache operation.
-    void Resize(std::uintmax_t size);
+    // data-cache operation. Returns the dropped packets: give them back to the
+    // receive pool (see InvalidateDataCache).
+    [[nodiscard]] Data Resize(std::uintmax_t size);
     bool IsDeleted() const;
     Leaf& AddChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size);
     Leaf& AddChild(std::shared_ptr<Leaf> leaf);
@@ -113,7 +114,11 @@ public:
     bool SetInFlight(size_t blockIndex);
     void AddPendingJob(size_t blockIndex, std::unique_ptr<IPendingJob> job);
     std::vector<std::unique_ptr<IPendingJob>> TakePendingJobs(size_t blockIndex);
-    void InvalidateDataCache();
+    // Drops all cached data. Returns the packets that are free now; the caller
+    // must give them back to the receive pool, or the pool shrinks and the
+    // client stops receiving. Ranges a reply still points into are retired
+    // instead (see _retiredRanges).
+    [[nodiscard]] Data InvalidateDataCache();
     // Cancel all pending jobs in this leaf and all descendant leaves.
     // Call this before destroying the FUSE session so that held fuse_req_t handles
     // receive an EIO reply instead of being abandoned silently.

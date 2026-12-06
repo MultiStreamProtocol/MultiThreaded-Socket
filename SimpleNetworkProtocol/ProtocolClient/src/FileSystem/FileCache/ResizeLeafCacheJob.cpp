@@ -3,10 +3,13 @@
 
 #include <cerrno>
 #include <fuse3/fuse_lowlevel.h>
+#include <memory>
 #include <stop_token>
 #include <utility>
 
+#include "FreeRecvPacketsJob.hpp"
 #include "FuseRequestTracker.hpp"
+#include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
 
@@ -32,11 +35,14 @@ ResizeLeafCacheJob::~ResizeLeafCacheJob() // NOLINT(bugprone-exception-escape)
     }
 }
 
-void ResizeLeafCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& /*tree*/)
+void ResizeLeafCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& tree)
 {
     ZoneScopedN("ResizeLeafCacheJob::ExecuteCachedTree");
     TRACER() << "inode: " << _clientInode << " size: " << _size;
-    _leaf->Resize(_size);
+    auto freePackets = tree.ResizeData(_clientInode, _size);
+    if (!freePackets.empty()) {
+        scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
+    }
     FUSE_ASSERT_REPLY(_reply(FUSE_UNTRACK(std::exchange(_request, nullptr))));
 }
 
