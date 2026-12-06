@@ -48,9 +48,8 @@ TEST(StatisticaTest, BasicStatisticaTest)
         IPacket::List dataPackets;
         dataPackets.push_back(std::make_unique<Packet>(1500));
         connection.SendDataPackets(std::move(dataPackets));
-        auto packets = connection.GetPacketsToSend();
         now = std::chrono::steady_clock::now();
-        packets = connection.GetPacketsToSend();
+        auto packets = connection.GetPacketsToSend();
         while (packets.empty()) {
             if (now + TestTimeout < std::chrono::steady_clock::now()) {
                 EXPECT_FALSE(packets.empty());

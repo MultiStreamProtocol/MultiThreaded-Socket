@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstddef>
 #include <future>
+#include <iostream>
 #include <stdexcept>
 #include <stop_token>
 #include <thread>
@@ -250,6 +251,144 @@ TEST(FastTransportProtocolTest, PayloadTest)
     });
 
     pongThread.join();
+}
+
+// Request/response traffic (one small packet each way, as for filesystem
+// metadata operations) must not wait for the next send interval of the speed
+// controller. It used to drop the quota to 0 after every data packet, so each
+// packet waited for the next 25 ms interval: ~30 ms per round trip on loopback.
+// Now ~0.3 ms in a release build and ~5 ms under ThreadSanitizer.
+TEST(FastTransportProtocolTest, PingPongLatency) // NOLINT(readability-function-cognitive-complexity)
+{
+    static constexpr int RoundTrips = 100;
+    static constexpr auto MaxAverageRoundTrip = 15ms;
+    static constexpr auto TestTimeout = 30s;
+    static constexpr std::array<IPacket::ElementType, 8> Payload {};
+
+    std::stop_source stopSource;
+
+    std::jthread pongThread([&stopSource](std::stop_token stop) {
+        FastTransportContext dst(ConnectionAddr("127.0.0.1", 23200));
+        const IConnection::Ptr dstConnection = dst.Accept(stop);
+        if (dstConnection == nullptr) {
+            return;
+        }
+        IPacket::List freePackets = UDPQueue::CreateBuffers(10);
+        for (int i = 0; i < RoundTrips && !stop.stop_requested() && !stopSource.stop_requested(); ++i) {
+            IPacket::List ping;
+            while (ping.empty() && !stop.stop_requested() && !stopSource.stop_requested()) {
+                ping = dstConnection->Recv(stop, std::exchange(freePackets, IPacket::List()));
+            }
+            freePackets = UDPQueue::CreateBuffers(ping.size());
+            dstConnection->Send(std::move(ping)); // echo
+        }
+    });
+
+    std::chrono::steady_clock::duration elapsed {};
+    int completed = 0;
+    {
+        FastTransportContext src(ConnectionAddr("127.0.0.1", 23100));
+        const IConnection::Ptr srcConnection = src.Connect(ConnectionAddr("127.0.0.1", 23200));
+        const auto deadline = std::chrono::steady_clock::now() + TestTimeout;
+        while (!srcConnection->IsConnected() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(10ms);
+        }
+
+        IPacket::List freePackets = UDPQueue::CreateBuffers(10);
+        const auto start = std::chrono::steady_clock::now();
+        for (; completed < RoundTrips && std::chrono::steady_clock::now() < deadline; ++completed) {
+            IPacket::List ping = UDPQueue::CreateBuffers(1);
+            ping.front()->SetPayload(Payload);
+            srcConnection->Send(std::move(ping));
+
+            IPacket::List pong;
+            while (pong.empty() && std::chrono::steady_clock::now() < deadline) {
+                pong = srcConnection->Recv(stopSource.get_token(), std::exchange(freePackets, IPacket::List()));
+            }
+            freePackets = std::move(pong);
+        }
+        elapsed = std::chrono::steady_clock::now() - start;
+        stopSource.request_stop();
+        pongThread.request_stop();
+        pongThread.join();
+    }
+
+    ASSERT_EQ(completed, RoundTrips);
+    const auto average = elapsed / RoundTrips;
+    std::cout << "[latency] average round trip: " << std::chrono::duration_cast<std::chrono::microseconds>(average).count() << " us\n";
+    EXPECT_LT(average, MaxAverageRoundTrip);
+}
+
+// Bulk data in both directions at once, as when a filesystem client writes
+// files while it reads others. Each side must receive everything the other
+// sent.
+TEST(FastTransportProtocolTest, BidirectionalBulkTransfer) // NOLINT(readability-function-cognitive-complexity)
+{
+    static constexpr std::size_t PacketsPerSide = 100000;
+    static constexpr std::size_t Batch = 1000;
+    static constexpr auto TestTimeout = 60s;
+
+    const auto deadline = std::chrono::steady_clock::now() + TestTimeout;
+    std::atomic<std::size_t> receivedBySource { 0 };
+    std::atomic<std::size_t> receivedByDestination { 0 };
+
+    // Both sides are done when each has all the packets of the other. A side
+    // must keep its connection until then: its own packets may still need a
+    // retransmit.
+    auto bothDone = [&]() { return receivedBySource >= PacketsPerSide && receivedByDestination >= PacketsPerSide; };
+
+    // Sends PacketsPerSide packets and, on another thread, receives until the
+    // other side's PacketsPerSide arrived.
+    auto run = [&deadline, &bothDone](std::stop_token stop, const IConnection::Ptr& connection, std::atomic<std::size_t>& received) {
+        std::jthread receiver([&](std::stop_token receiverStop) {
+            IPacket::List freePackets = UDPQueue::CreateBuffers(Batch);
+            while (received < PacketsPerSide && !receiverStop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+                IPacket::List packets = connection->Recv(receiverStop, std::move(freePackets));
+                received += packets.size();
+                freePackets = std::move(packets);
+                if (freePackets.empty()) {
+                    freePackets = UDPQueue::CreateBuffers(Batch);
+                }
+            }
+        });
+        for (std::size_t sent = 0; sent < PacketsPerSide && !stop.stop_requested() && std::chrono::steady_clock::now() < deadline; sent += Batch) {
+            IPacket::List packets = UDPQueue::CreateBuffers(Batch);
+            for (auto& packet : packets) {
+                packet->SetPayloadSize(MaxPayloadSize);
+            }
+            connection->Send(std::move(packets));
+        }
+        while (!bothDone() && !stop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(10ms);
+        }
+        receiver.request_stop();
+    };
+
+    std::jthread destinationThread([&](std::stop_token stop) {
+        FastTransportContext destination(ConnectionAddr("127.0.0.1", 23400));
+        const IConnection::Ptr connection = destination.Accept(stop);
+        if (connection != nullptr) {
+            run(stop, connection, receivedByDestination);
+        }
+    });
+
+    {
+        FastTransportContext source(ConnectionAddr("127.0.0.1", 23300));
+        const IConnection::Ptr connection = source.Connect(ConnectionAddr("127.0.0.1", 23400));
+        while (!connection->IsConnected() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(10ms);
+        }
+        const std::stop_source stopSource;
+        run(stopSource.get_token(), connection, receivedBySource);
+        while (receivedByDestination < PacketsPerSide && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(10ms);
+        }
+        destinationThread.request_stop();
+        destinationThread.join();
+    }
+
+    EXPECT_EQ(receivedBySource, PacketsPerSide);
+    EXPECT_EQ(receivedByDestination, PacketsPerSide);
 }
 
 } // namespace FastTransport::Protocol

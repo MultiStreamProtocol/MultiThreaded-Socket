@@ -245,7 +245,9 @@ OutgoingPacket::List Connection::GetPacketsToSend()
     OutgoingPacket::List dataPackets = _sendQueue->GetPacketsToSend(size);
     assert(size >= dataPackets.size());
     size -= dataPackets.size();
-    _inFlightQueue->RevertNumberPacketToSend(dataPackets.empty() ? size : 0);
+    // Keep the rest of this interval's quota: dropping it made every packet
+    // after the first wait for the next interval (up to 25 ms per request).
+    _inFlightQueue->RevertNumberPacketToSend(size);
     _statistics.AddSendPackets(dataPackets.size());
     servicePackets.splice(std::move(dataPackets));
     return servicePackets;
