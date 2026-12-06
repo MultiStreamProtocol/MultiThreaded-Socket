@@ -54,6 +54,8 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
         return {};
     }
     SetCreatorAttributes(path, mode, uid, gid);
+    // After the last change to the file: see OwnChanges.
+    fileTree.GetOwnChanges().Add(path);
     WriteEntry(writer, parent, name, true);
 
     return {};

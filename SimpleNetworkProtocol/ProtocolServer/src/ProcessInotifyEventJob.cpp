@@ -74,6 +74,12 @@ ProcessInotifyEventJob::ProcessInotifyEventJob(FileSystem::WatchEvent event, Fil
 void ProcessInotifyEventJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskScheduler& scheduler)
 {
     FileSystem::FileTree& fileTree = _fileTree.get();
+    // The echo of a change the client made: its tree and its kernel already
+    // have it (see FileSystem::OwnChanges).
+    if (fileTree.GetOwnChanges().IsOwnChange(_event.path)) {
+        TRACER() << "Own change, ignored: " << _event.path;
+        return;
+    }
     switch (_event.type) {
     case FileSystem::WatchEventType::Modified: {
         const FileSystem::Leaf* const leaf = ResolvePath(fileTree, _event.path);

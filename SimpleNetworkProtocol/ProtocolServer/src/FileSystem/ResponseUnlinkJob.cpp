@@ -42,6 +42,7 @@ ResponseFuseNetworkJob::Message ResponseUnlinkJob::ExecuteResponse(std::stop_tok
     const int result = directory != 0 ? rmdir(path.c_str()) : unlink(path.c_str());
     const int error = result == 0 ? 0 : errno;
     if (error == 0) {
+        fileTree.GetOwnChanges().Add(path);
         // The Leaf stays alive while the client still references it; the
         // client's forget releases it (see Leaf).
         parent.RemoveChild(name);

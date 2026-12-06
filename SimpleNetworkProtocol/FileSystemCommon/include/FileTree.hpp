@@ -14,6 +14,7 @@
 
 #include "FileCache/BufferView.hpp"
 #include "IPacket.hpp"
+#include "OwnChanges.hpp"
 #include "RemoteFileHandleRegistry.hpp"
 
 namespace FastTransport::FileSystem {
@@ -99,6 +100,9 @@ public:
     // handles along (the registry itself is pinned: it owns a mutex).
     RemoteFileHandleRegistry& GetRemoteFileHandleRegistry() noexcept { return *_remoteFileHandleRegistry; }
 
+    // Server only: see OwnChanges.
+    OwnChanges& GetOwnChanges() noexcept { return *_ownChanges; }
+
     // Returns nullptr if the inode is unknown OR if the corresponding Leaf has
     // already been destroyed (the index holds weak_ptrs, so a stale entry that
     // somehow outlived the Leaf surfaces cleanly as expired weak_ptr instead
@@ -133,6 +137,7 @@ private:
         Data data;
     } __attribute__((aligned(128)));
     std::unique_ptr<OrphanPackets> _orphanPackets { std::make_unique<OrphanPackets>() };
+    std::unique_ptr<OwnChanges> _ownChanges { std::make_unique<OwnChanges>() };
 
     // _serverInodeIndex must outlive _root: when ~FileTree destroys _root,
     // the cascading Leaf destructors (RemoveChild paths) still need a live

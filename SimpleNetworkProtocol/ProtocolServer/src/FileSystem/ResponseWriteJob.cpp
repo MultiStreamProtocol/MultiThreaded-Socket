@@ -54,6 +54,7 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     }
 
     int error = file->Write(std::span<const std::byte>(data), offset);
+    fileTree.GetOwnChanges().Add(file->GetPath());
     struct stat stbuf {};
     if (error == 0 && fstat(file->GetHandle(), &stbuf) != 0) {
         error = errno;

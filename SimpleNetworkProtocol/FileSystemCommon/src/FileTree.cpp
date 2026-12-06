@@ -49,6 +49,7 @@ namespace {
 
 FileTree::FileTree(FileTree&& that) noexcept
     : _orphanPackets(std::move(that._orphanPackets))
+    , _ownChanges(std::move(that._ownChanges))
     , _serverInodeIndex(std::move(that._serverInodeIndex))
     , _root(std::move(that._root))
     , _cacheFolder(std::move(that._cacheFolder))
@@ -75,6 +76,7 @@ FileTree& FileTree::operator=(FileTree&& that) noexcept
     _fileCache = std::move(that._fileCache);
     _remoteFileHandleRegistry = std::move(that._remoteFileHandleRegistry);
     _orphanPackets = std::move(that._orphanPackets);
+    _ownChanges = std::move(that._ownChanges);
     if (_root != nullptr) {
         RebindSubtreeTree(*_root, this);
     }

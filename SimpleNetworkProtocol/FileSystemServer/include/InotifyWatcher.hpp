@@ -18,10 +18,20 @@ struct WatchEvent {
 } __attribute__((aligned(128)));
 
 using WatchCallback = std::function<void(const WatchEvent&)>;
+// Optional hooks around each pass that reads the inotify queue until it is
+// empty. passStart runs before the first read and drained after the read that
+// found the queue empty: by then every event of a change made before
+// passStart has been passed to the WatchCallback. If drainFd is not -1, the
+// watcher also runs a pass when it becomes readable (passStart must reset it).
+struct DrainHooks {
+    std::function<void()> passStart;
+    std::function<void()> drained;
+    int drainFd = -1;
+} __attribute__((aligned(128)));
 
 class InotifyWatcher {
 public:
-    explicit InotifyWatcher(std::filesystem::path root, WatchCallback callback);
+    InotifyWatcher(std::filesystem::path root, WatchCallback callback, DrainHooks drainHooks);
     ~InotifyWatcher();
 
     InotifyWatcher(const InotifyWatcher&) = delete;
@@ -38,6 +48,7 @@ private:
 
     std::filesystem::path _root;
     WatchCallback _callback;
+    DrainHooks _drainHooks;
     int _inotifyFd = -1;
     int _stopFd = -1;
     std::unordered_map<int, std::filesystem::path> _wdToPath;
