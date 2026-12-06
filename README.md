@@ -75,7 +75,7 @@ Some tests use FUSE, so they need access to `/dev/fuse` and `fusermount3`.
 [xfstests](https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git) runs against the FUSE filesystem through a server + client pair on `127.0.0.1`, all inside Docker:
 
 ```bash
-SimpleNetworkProtocol/xfstests/run.sh                 # basic, fast tests from basic.list (~3 min)
+SimpleNetworkProtocol/xfstests/run.sh                 # basic, fast tests from basic.list (~8 min)
 SimpleNetworkProtocol/xfstests/run.sh -g quick        # the whole "quick" group (slow)
 SimpleNetworkProtocol/xfstests/run.sh generic/001     # specific tests
 ```

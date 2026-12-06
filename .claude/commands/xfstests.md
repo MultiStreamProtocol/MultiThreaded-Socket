@@ -19,7 +19,7 @@ Run xfstests against the SimpleNetworkProtocol FUSE filesystem inside Docker (`s
    - Do not attempt to fix failures unless the user asks.
 
 ## Notes
-- No arguments: the basic, fast tests in `SimpleNetworkProtocol/xfstests/basic.list` (about 3 minutes, plus the first build).
+- No arguments: the basic, fast tests in `SimpleNetworkProtocol/xfstests/basic.list` (about 8 minutes, plus the first build).
 - Other arguments go to xfstests `./check`: `-g quick` (whole quick group, slow), `generic/001 generic/257`.
 - `--update-baseline` (first argument) rewrites `expected-failures.list` from the run. Use it only when the user asks to accept the new results.
 - `BUILD_DIR=SimpleNetworkProtocol/build SimpleNetworkProtocol/xfstests/run.sh ...` runs on an existing build (e.g. Debug + TSan) without building. Much slower: TSan costs ~20x per request.

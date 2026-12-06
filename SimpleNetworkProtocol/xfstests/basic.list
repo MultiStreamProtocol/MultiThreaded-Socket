@@ -14,6 +14,8 @@ generic/014 # truncfile
 generic/023 # renameat2 without flags
 generic/035 # rename over an existing file/dir
 generic/245 # rename a dir onto a non-empty dir fails
+generic/309 # dir mtime/ctime on rename over a file
+generic/394 # RLIMIT_FSIZE is honored
 generic/184 # mknod makes working nodes
 
 # Directory reading
@@ -30,12 +32,22 @@ generic/221 # ctime update on futimens
 generic/236 # ctime update on link
 generic/313 # c/mtime update on truncate
 generic/423 # statx
+generic/215 # c/mtime update on mmap write
 
 # Data I/O
 generic/080 # mtime update on mmap write
 generic/246 # truncate after failed write
 generic/308 # write at the maximum file offset
 generic/434 # copy_file_range error checks
+generic/029 # mmap writes vs truncate down/up
+generic/141 # mmap read after write
+generic/169 # size after append survives remount
+generic/248 # pwrite from an mmap of the same file
+generic/393 # small truncates drop cached data
+
+# Locks
+generic/131 # POSIX advisory locks
+generic/478 # OFD locks
 
 # VFS
 generic/028 # getcwd race
