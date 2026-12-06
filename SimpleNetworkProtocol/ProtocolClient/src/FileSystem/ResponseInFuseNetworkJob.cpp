@@ -52,6 +52,11 @@ ResponseInFuseNetworkJob::FileHandle& ResponseInFuseNetworkJob::GetFileHandle(fu
 
 std::uint64_t ResponseInFuseNetworkJob::GetINode(const Leaf& leaf)
 {
+    // The kernel knows the root as FUSE_ROOT_ID, not by its address; only the
+    // root has no parent.
+    if (leaf.GetParent() == nullptr) {
+        return FastTransport::FileSystem::RootInode;
+    }
     return reinterpret_cast<std::uint64_t>(&leaf); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 }
 

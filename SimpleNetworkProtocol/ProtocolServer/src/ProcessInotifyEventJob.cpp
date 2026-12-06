@@ -11,6 +11,7 @@
 #include "FileSystem/SendNotifyInvalInodeJob.hpp"
 #include "FileTree.hpp"
 #include "ITaskScheduler.hpp"
+#include "Inode.hpp"
 #include "InotifyWatcher.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
@@ -55,6 +56,13 @@ namespace {
         return std::filesystem::symlink_status(path, errCode).type() != std::filesystem::file_type::not_found;
     }
 
+    // The client knows the root as RootInode, the other Leaves by their
+    // server inode.
+    std::uint64_t WireInode(FileSystem::FileTree& fileTree, const FileSystem::Leaf& leaf)
+    {
+        return &leaf == &fileTree.GetRoot() ? FileSystem::RootInode : leaf.GetServerInode();
+    }
+
 } // namespace
 
 ProcessInotifyEventJob::ProcessInotifyEventJob(FileSystem::WatchEvent event, FileSystem::FileTree& fileTree)
@@ -71,7 +79,7 @@ void ProcessInotifyEventJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskSche
         const FileSystem::Leaf* const leaf = ResolvePath(fileTree, _event.path);
         if (leaf != nullptr) {
             TRACER() << "Modified: " << _event.path;
-            scheduler.Schedule(std::make_unique<SendNotifyInvalInodeJob>(leaf->GetServerInode()));
+            scheduler.Schedule(std::make_unique<SendNotifyInvalInodeJob>(WireInode(fileTree, *leaf)));
         }
         break;
     }
@@ -92,7 +100,7 @@ void ProcessInotifyEventJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskSche
         const std::uintmax_t resolvedSize = errCode ? 0 : size;
         const FileSystem::Leaf& newLeaf = parentLeaf->AddChild(std::filesystem::path(_event.name), fileType, resolvedSize);
         const std::uint64_t newServerInode = newLeaf.GetServerInode();
-        const std::uint64_t parentServerInode = parentLeaf->GetServerInode();
+        const std::uint64_t parentServerInode = WireInode(fileTree, *parentLeaf);
         scheduler.Schedule(std::make_unique<SendNotifyInvalEntryJob>(
             _event.type, parentServerInode, _event.name.string(), newServerInode, resolvedSize, _event.isDir));
         scheduler.Schedule(std::make_unique<SendNotifyInvalInodeJob>(parentServerInode));
@@ -109,7 +117,7 @@ void ProcessInotifyEventJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskSche
             break;
         }
         TRACER() << "Deleted: " << _event.path;
-        const std::uint64_t parentServerInode = parentLeaf->GetServerInode();
+        const std::uint64_t parentServerInode = WireInode(fileTree, *parentLeaf);
         auto nameStr = _event.name.string();
         parentLeaf->RemoveChild(nameStr);
         scheduler.Schedule(std::make_unique<SendNotifyInvalEntryJob>(
