@@ -22,13 +22,15 @@ MessageReader& MessageReader::read(void* data, std::size_t size)
 {
     auto dest = std::span(static_cast<std::byte*>(data), size);
     while (!dest.empty()) {
-        auto& packet = GetPacket();
-        if (_offset == packet.GetPayload().size()) {
-            packet = GetNextPacket();
+        // A pointer, not a reference: assigning GetNextPacket() to a
+        // reference would copy-assign the packet object instead of moving on.
+        IPacket* packet = &GetPacket();
+        if (_offset == packet->GetPayload().size()) {
+            packet = &GetNextPacket();
         }
 
-        auto readSize = std::min(dest.size(), packet.GetPayload().size() - _offset);
-        std::memcpy(dest.data(), packet.GetPayload().subspan(_offset).data(), readSize);
+        auto readSize = std::min(dest.size(), packet->GetPayload().size() - _offset);
+        std::memcpy(dest.data(), packet->GetPayload().subspan(_offset).data(), readSize);
         _offset += readSize;
         dest = dest.subspan(readSize);
     }

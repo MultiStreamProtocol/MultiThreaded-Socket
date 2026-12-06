@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <sys/types.h>
 #include <unordered_map>
 
@@ -21,15 +22,19 @@ namespace FileCache {
     class FileCache;
 } // namespace FileCache
 
+class Leaf;
+
 struct FreeData {
     std::uint64_t inode;
     off_t offset;
     size_t size; // bytes to write at `offset`; 0: the block is incomplete, only free `data`
     Containers::MultiList<std::unique_ptr<Protocol::IPacket>> data;
-} __attribute__((aligned(64)));
+    // Keeps the Leaf alive until `data` is written to its cache file; null
+    // when there is nothing to write.
+    std::shared_ptr<Leaf> leaf;
+} __attribute__((aligned(128)));
 
 class File;
-class Leaf;
 
 class FileTree {
     using FilePtr = std::unique_ptr<File>;
@@ -60,6 +65,15 @@ public:
 
     FileCache::BufferView GetData(std::uint64_t inode, off_t offset, size_t size) const;
     FileTree::Data AddData(std::uint64_t inode, off_t offset, size_t size, Data&& data);
+    // Drops the Leaf's cached data (Leaf::InvalidateDataCache) and takes the
+    // freed packets out of the eviction counts. Returns them: the caller gives
+    // them back to the receive pool. Call on the inode's cacheTreeQueue shard.
+    [[nodiscard]] FileTree::Data InvalidateData(std::uint64_t inode);
+    // Same, for a file that was written or truncated to `size`.
+    [[nodiscard]] FileTree::Data ResizeData(std::uint64_t inode, std::uintmax_t size);
+    // A Leaf is being destroyed with packets still cached: keeps them until
+    // GetFreeData hands them back to the receive pool. Any thread.
+    void ReturnOrphanPackets(Data&& data);
 
     // Eviction is sharded by inode to keep all mutations of a given Leaf on the
     // same cacheTreeQueue worker. Callers pass their own shard index (the one
@@ -95,8 +109,15 @@ public:
     // RegisterLeaf inserts the (serverInode, leaf) pair; UnregisterLeaf removes
     // by the inode the leaf currently reports. Callers must invoke them with
     // matching pre/post values when SetServerInode rekeys an entry.
+    //
+    // A Leaf with no server inode is keyed by its own address (see
+    // Leaf::GetServerInode). On the client that address can equal the server
+    // inode of another Leaf, because server inodes are addresses in the server
+    // process. So a Leaf registered under its real server inode keeps the slot
+    // against an address-keyed one, and UnregisterLeaf only removes the entry
+    // if it belongs to `leaf`.
     void RegisterLeaf(std::uint64_t serverInode, const std::shared_ptr<Leaf>& leaf);
-    void UnregisterLeaf(std::uint64_t serverInode);
+    void UnregisterLeaf(std::uint64_t serverInode, const Leaf& leaf);
 
     // Cancel all pending jobs across the entire file tree. Must be called after
     // stopping the scheduler (so no new jobs are being added) and before destroying
@@ -104,6 +125,15 @@ public:
     void CancelAllPendingJobs();
 
 private:
+    // Packets of Leaves that died with data in the cache (see
+    // ReturnOrphanPackets). Before _root, so it outlives the Leaves that
+    // ~FileTree destroys.
+    struct OrphanPackets {
+        std::mutex mutex;
+        Data data;
+    } __attribute__((aligned(128)));
+    std::unique_ptr<OrphanPackets> _orphanPackets { std::make_unique<OrphanPackets>() };
+
     // _serverInodeIndex must outlive _root: when ~FileTree destroys _root,
     // the cascading Leaf destructors (RemoveChild paths) still need a live
     // index to update. All mutations and lookups go through _mainQueue
@@ -118,7 +148,17 @@ private:
     // Per-shard cache index; each shard is owned exclusively by its
     // corresponding cacheTreeQueue worker, so no cross-shard locking is
     // required. _grandTotal is summed across shards for NeedsEviction().
-    std::array<std::unordered_map<std::uint64_t, int>, ShardCount> _cachePerShard;
+    // The weak_ptr tells a live Leaf from a dead one whose address (its inode)
+    // may even have been reused: a dead Leaf must never be touched.
+    struct CachedLeaf { // NOLINT(altera-struct-pack-align): packing a weak_ptr would misalign it
+        std::weak_ptr<Leaf> leaf;
+        int packets = 0;
+    };
+    std::array<std::unordered_map<std::uint64_t, CachedLeaf>, ShardCount> _cachePerShard;
+
+    Leaf& GetLeaf(std::uint64_t inode);
+    void UncountCachedPackets(std::uint64_t inode, size_t packets);
+    Data TakeOrphanPackets();
     std::atomic<int> _grandTotalCachedPackets { 0 };
     FileCachePtr _fileCache;
     std::unique_ptr<RemoteFileHandleRegistry> _remoteFileHandleRegistry { std::make_unique<RemoteFileHandleRegistry>() };

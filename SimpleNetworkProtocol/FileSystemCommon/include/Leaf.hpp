@@ -11,6 +11,7 @@
 #include <string>
 #include <sys/types.h>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "FileCache/BufferView.hpp"
@@ -54,10 +55,22 @@ public:
     const std::filesystem::path& GetName() const;
     std::filesystem::file_type GetType() const;
     std::uintmax_t GetSize() const;
+    // The file was written or truncated: takes the new size and drops the
+    // cached data. Runs on the Leaf's cacheTreeQueue shard, like every other
+    // data-cache operation. Returns the dropped packets: give them back to the
+    // receive pool (see InvalidateDataCache).
+    [[nodiscard]] Data Resize(std::uintmax_t size);
     bool IsDeleted() const;
     Leaf& AddChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size);
     Leaf& AddChild(std::shared_ptr<Leaf> leaf);
     void RemoveChild(const std::string& name);
+    // rename(2): moves child `name` to `newParent` as `newName`, replacing what
+    // was there. The Leaf keeps its identity (and so its client inode).
+    // Returns the moved Leaf, or nullptr if `name` is not in the tree.
+    std::shared_ptr<Leaf> MoveChild(const std::string& name, Leaf& newParent, const std::string& newName);
+    // rename(2) with RENAME_EXCHANGE: swaps the two children. Returns them
+    // (either may be nullptr if it is not in the tree).
+    std::pair<std::shared_ptr<Leaf>, std::shared_ptr<Leaf>> ExchangeChildren(const std::string& name, Leaf& otherParent, const std::string& otherName);
     // Client side: binds `name` to the server Leaf identified by
     // `serverInode`. Reuses the existing child only if it already refers to
     // that server Leaf (or has no server inode yet). If the name now refers
@@ -109,7 +122,11 @@ public:
     bool SetInFlight(size_t blockIndex);
     void AddPendingJob(size_t blockIndex, std::unique_ptr<IPendingJob> job);
     std::vector<std::unique_ptr<IPendingJob>> TakePendingJobs(size_t blockIndex);
-    void InvalidateDataCache();
+    // Drops all cached data. Returns the packets that are free now; the caller
+    // must give them back to the receive pool, or the pool shrinks and the
+    // client stops receiving. Ranges a reply still points into are retired
+    // instead (see _retiredRanges).
+    [[nodiscard]] Data InvalidateDataCache();
     // Cancel all pending jobs in this leaf and all descendant leaves.
     // Call this before destroying the FUSE session so that held fuse_req_t handles
     // receive an EIO reply instead of being abandoned silently.
@@ -127,6 +144,9 @@ public:
         }
         return reinterpret_cast<std::uint64_t>(this); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
     }
+
+    // Whether SetServerInode gave this Leaf the inode of a server Leaf.
+    [[nodiscard]] bool HasServerInode() const noexcept { return _serverInode != 0; }
 
     void SetTree(FileTree* tree) noexcept { _tree = tree; }
 
@@ -146,7 +166,8 @@ private:
     std::map<std::string, std::shared_ptr<Leaf>> children;
     std::filesystem::path _name;
     std::filesystem::file_type _type;
-    uintmax_t _size;
+    // Read on the main queue too (getattr replies compare it).
+    std::atomic<uintmax_t> _size;
     Leaf* _parent;
     // Kernel-side reference count. AddRef is called whenever we hand a
     // newly-resolved client inode to the kernel (fuse_reply_entry from a

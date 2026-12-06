@@ -148,14 +148,17 @@ TEST(TimeRangedStatsTest, UpdateStats1)
 
 TEST(TimeRangedStatsTest, UpdateStats2)
 {
-    TimeRangedStats finalStats;
-    auto now = std::chrono::steady_clock::now();
+    // Every object gets the same window start. The default constructor reads
+    // the clock on each call, so a loop that crosses a second boundary gave
+    // later objects a window after the packet time and the packets were lost.
+    const auto now = std::chrono::steady_clock::time_point(std::chrono::seconds(1000));
+    TimeRangedStats finalStats(now);
 
     const int packetCount = 200;
     auto packetInterval = TimeRangedStats::Interval / 200;
 
     for (int i = 0; i < packetCount; i++) {
-        TimeRangedStats stats;
+        TimeRangedStats stats(now);
         stats.AddPacket(i % 2 == 1, now + i * packetInterval, 10ms * i);
 
         finalStats.UpdateStats(stats);
@@ -174,6 +177,7 @@ TEST(TimeRangedStatsTest, UpdateStats2)
         });
 
     EXPECT_EQ(result, packetCount);
+    ASSERT_NE(sample, samples.end());
     EXPECT_EQ(sample->GetAllPackets(), packetCount);
     EXPECT_EQ(sample->GetLostPackets(), packetCount / 2);
     const double ExpectedLost = 50.0;

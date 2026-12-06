@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <stop_token>
 
@@ -20,6 +21,9 @@ protected:
 
 public:
     virtual Message ExecuteMain(std::stop_token stop, Writer& writer) = 0;
+    // Free send packets the writer must hold for ExecuteMain: MessageWriter
+    // cannot grow past the packets it was given.
+    [[nodiscard]] virtual std::size_t GetWriterPacketsNeeded() const { return 1; }
 
     void InitReader(Reader&& reader);
     Reader& GetReader();

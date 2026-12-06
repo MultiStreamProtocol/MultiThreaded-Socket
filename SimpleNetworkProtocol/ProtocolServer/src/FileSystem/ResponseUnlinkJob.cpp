@@ -1,0 +1,59 @@
+#include "ResponseUnlinkJob.hpp"
+#include <Tracy.hpp>
+
+#include <cerrno>
+#include <cstdint>
+#include <filesystem>
+#include <fuse3/fuse_lowlevel.h>
+#include <stop_token>
+#include <string>
+#include <unistd.h>
+
+#include "Logger.hpp"
+#include "MessageType.hpp"
+
+#define TRACER() LOGGER() << "[ResponseUnlinkJob] " // NOLINT(cppcoreguidelines-macro-usage)
+
+namespace FastTransport::TaskQueue {
+
+ResponseFuseNetworkJob::Message ResponseUnlinkJob::ExecuteResponse(std::stop_token /*stop*/, Writer& writer, FileTree& fileTree)
+{
+    ZoneScopedN("ResponseUnlinkJob::ExecuteResponse");
+    auto& reader = GetReader();
+    fuse_req_t request = nullptr;
+    fuse_ino_t clientParent = 0;
+    fuse_ino_t parentId = 0;
+    std::string name;
+    std::uint8_t directory = 0;
+    reader >> request;
+    reader >> clientParent;
+    reader >> parentId;
+    reader >> name;
+    reader >> directory;
+
+    TRACER() << "Execute"
+             << " request: " << request
+             << " name: " << name
+             << " directory: " << static_cast<int>(directory);
+
+    Leaf& parent = GetLeaf(parentId, fileTree);
+    const std::filesystem::path path = parent.GetFullPath() / name;
+
+    const int result = directory != 0 ? rmdir(path.c_str()) : unlink(path.c_str());
+    const int error = result == 0 ? 0 : errno;
+    if (error == 0) {
+        // The Leaf stays alive while the client still references it; the
+        // client's forget releases it (see Leaf).
+        parent.RemoveChild(name);
+    }
+
+    writer << MessageType::ResponseUnlink;
+    writer << request;
+    writer << clientParent;
+    writer << name;
+    writer << error;
+
+    return {};
+}
+
+} // namespace FastTransport::TaskQueue

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstddef>
+#include <filesystem>
+#include <memory>
+#include <span>
 
 #include "File.hpp"
 #include "IPacket.hpp"
@@ -22,6 +25,8 @@ public:
 
     [[nodiscard]] int GetHandle() const;
     void Open() override;
+    // Opens with these open(2) flags (O_ACCMODE, O_TRUNC, ...); O_CLOEXEC is added.
+    void Open(int flags);
     void Create() override;
     [[nodiscard]] bool IsOpened() const override;
     int Close() override;
@@ -29,6 +34,8 @@ public:
     IPacket::List Read(IPacket::List& packets, std::size_t size, off_t offset) override;
     [[nodiscard]] bool Write(IPacket::List& packets, size_t size, off_t offset) override;
     void Write(IPacket::List&& packets, size_t size, off_t offset) override;
+    // Writes all of `data` at `offset`. Returns 0 or an errno.
+    [[nodiscard]] int Write(std::span<const std::byte> data, off_t offset) const;
 
 private:
     std::filesystem::path _name;

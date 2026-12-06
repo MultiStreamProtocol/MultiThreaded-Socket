@@ -26,4 +26,18 @@ enum class MessageType {
     ResponseReadDirPlus = 28,
     NotifyInvalInode = 29,
     NotifyInvalEntry = 30,
+    // mkdir and mknod; the reply is a ResponseLookup message.
+    RequestMknod = 31,
+    RequestCreate = 32,
+    ResponseCreate = 33,
+    // unlink and rmdir.
+    RequestUnlink = 34,
+    ResponseUnlink = 35,
+    // The reply is a ResponseGetAttr message.
+    RequestSetAttr = 36,
+    RequestWrite = 37,
+    ResponseWrite = 38,
+    // rename(2), with renameat2 flags.
+    RequestRename = 39,
+    ResponseRename = 40,
 };

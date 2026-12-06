@@ -45,6 +45,16 @@ namespace {
         return node;
     }
 
+    // inotify events arrive after the fact: by the time one is processed the
+    // name may have changed again, e.g. a file the client unlinked and then
+    // created anew. The request handlers already updated the tree, so an
+    // event that contradicts the disk is stale and must not undo that.
+    bool ExistsOnDisk(const std::filesystem::path& path)
+    {
+        std::error_code errCode;
+        return std::filesystem::symlink_status(path, errCode).type() != std::filesystem::file_type::not_found;
+    }
+
 } // namespace
 
 ProcessInotifyEventJob::ProcessInotifyEventJob(FileSystem::WatchEvent event, FileSystem::FileTree& fileTree)
@@ -71,6 +81,10 @@ void ProcessInotifyEventJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskSche
         if (parentLeaf == nullptr) {
             break;
         }
+        if (!ExistsOnDisk(_event.path)) {
+            TRACER() << "Stale create event, ignored: " << _event.path;
+            break;
+        }
         TRACER() << "Created: " << _event.path;
         std::error_code errCode;
         const auto fileType = _event.isDir ? std::filesystem::file_type::directory : std::filesystem::file_type::regular;
@@ -88,6 +102,10 @@ void ProcessInotifyEventJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskSche
     case FileSystem::WatchEventType::MovedFrom: {
         FileSystem::Leaf* const parentLeaf = ResolvePath(fileTree, _event.path.parent_path());
         if (parentLeaf == nullptr) {
+            break;
+        }
+        if (ExistsOnDisk(_event.path)) {
+            TRACER() << "Stale delete event, ignored: " << _event.path;
             break;
         }
         TRACER() << "Deleted: " << _event.path;

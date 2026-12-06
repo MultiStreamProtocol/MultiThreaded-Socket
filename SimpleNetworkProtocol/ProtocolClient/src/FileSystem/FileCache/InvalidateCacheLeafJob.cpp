@@ -1,9 +1,12 @@
 #include "InvalidateCacheLeafJob.hpp"
 
 #include <fuse3/fuse_lowlevel.h>
+#include <memory>
 #include <stop_token>
+#include <utility>
 
 #include "FileTree.hpp"
+#include "FreeRecvPacketsJob.hpp"
 #include "FuseNotifier.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
@@ -17,13 +20,16 @@ InvalidateCacheLeafJob::InvalidateCacheLeafJob(std::shared_ptr<FileSystem::Leaf>
 {
 }
 
-void InvalidateCacheLeafJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& /*tree*/)
+void InvalidateCacheLeafJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& tree)
 {
     // _leaf shared_ptr keeps the Leaf alive for the duration of this job,
     // so RemoveChild on _mainQueue dropping the parent's shared_ptr in the
     // meantime cannot free us. Touch only the data-cache state which is
     // shard-affine on this cacheTreeQueue worker.
-    _leaf->InvalidateDataCache();
+    auto freePackets = tree.InvalidateData(_clientInode);
+    if (!freePackets.empty()) {
+        scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
+    }
     if (_notifier != nullptr) {
         _notifier->InvalidateInode(_clientInode);
     }

@@ -29,6 +29,7 @@ All commands run inside the `clang-tidy-image` Docker container (repo root mount
 | Build | `/build` |
 | Run tests | `/test` |
 | Lint & format | `/tidy` |
+| xfstests (FUSE fs) | `/xfstests [check args]` |
 
 Run `/tidy` before committing — it auto-fixes clang-tidy warnings and applies clang-format.
 
@@ -44,6 +45,7 @@ SimpleNetworkProtocol/
 ├── Memory/                    # PMR-compatible pool allocators (per-thread + global)
 ├── LockedList/                # Thread-safe MultiList with blocking wait / splice semantics
 ├── test/                      # Google Test files (auto-discovered by CMake)
+├── xfstests/                  # xfstests runner: Docker image, mount.fuse.snp helper, test list, known-failure baseline
 └── external/                  # googletest, tracy (git submodules)
 ```
 

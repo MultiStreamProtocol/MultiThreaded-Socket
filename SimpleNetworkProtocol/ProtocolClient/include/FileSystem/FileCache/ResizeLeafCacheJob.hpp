@@ -1,0 +1,43 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <fuse3/fuse_lowlevel.h>
+#include <memory>
+
+#include "CacheTreeJob.hpp"
+
+namespace FastTransport::FileSystem {
+class Leaf;
+} // namespace FastTransport::FileSystem
+
+namespace FastTransport::TaskQueue {
+
+// The file of a Leaf was written or changed size on the server: sets the
+// Leaf's size, drops its cached data and only then replies to the FUSE
+// request. It runs on the Leaf's cacheTreeQueue shard, the thread of every
+// read of the Leaf, so a read that the kernel sends after this reply never
+// sees the old data or the old size.
+class ResizeLeafCacheJob : public CacheTreeJob {
+public:
+    using Reply = std::function<int(fuse_req_t)>;
+
+    ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, fuse_req_t request, Reply reply);
+    ResizeLeafCacheJob(const ResizeLeafCacheJob&) = delete;
+    ResizeLeafCacheJob(ResizeLeafCacheJob&&) = delete;
+    ResizeLeafCacheJob& operator=(const ResizeLeafCacheJob&) = delete;
+    ResizeLeafCacheJob& operator=(ResizeLeafCacheJob&&) = delete;
+    ~ResizeLeafCacheJob() override;
+
+    void ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_token stop, FileTree& tree) override;
+    [[nodiscard]] std::uint64_t GetInode() const noexcept override { return _clientInode; }
+
+private:
+    std::shared_ptr<FileSystem::Leaf> _leaf;
+    fuse_ino_t _clientInode;
+    std::uintmax_t _size;
+    fuse_req_t _request;
+    Reply _reply;
+};
+
+} // namespace FastTransport::TaskQueue

@@ -1,26 +1,35 @@
 #include "RemoteFileSystem.hpp"
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <fcntl.h>
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <string_view>
+#include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 #include "FuseReadFileJob.hpp"
 #include "FuseRequestTracker.hpp"
 #include "Logger.hpp"
 #include "ReleaseLeafRefJob.hpp"
+#include "RequestCreateJob.hpp"
 #include "RequestForgetMultiJob.hpp"
 #include "RequestGetAttrJob.hpp"
 #include "RequestLookupJob.hpp"
+#include "RequestMknodJob.hpp"
 #include "RequestOpenDirJob.hpp"
 #include "RequestOpenJob.hpp"
 #include "RequestReadDirJob.hpp"
 #include "RequestReadDirPlusJob.hpp"
 #include "RequestReleaseDirJob.hpp"
 #include "RequestReleaseJob.hpp"
+#include "RequestRenameJob.hpp"
+#include "RequestSetAttrJob.hpp"
+#include "RequestUnlinkJob.hpp"
+#include "RequestWriteJob.hpp"
 
 #define TRACER() LOGGER() << "[RemoteFileSystem] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -33,7 +42,12 @@ FastTransport::FileSystem::FileHandle& GetFileHandle(fuse_file_info* fileInfo)
 
 namespace FastTransport::TaskQueue {
 RemoteFileSystem::RemoteFileSystem(std::string_view mountPoint)
-    : FileSystem(std::move(mountPoint))
+    : RemoteFileSystem(mountPoint, {})
+{
+}
+
+RemoteFileSystem::RemoteFileSystem(std::string_view mountPoint, std::string_view mountOptions)
+    : FileSystem(mountPoint, mountOptions)
 {
     _getattr = &RemoteFileSystem::FuseGetattr;
     _lookup = &RemoteFileSystem::FuseLookup;
@@ -48,6 +62,13 @@ RemoteFileSystem::RemoteFileSystem(std::string_view mountPoint)
     _readDirPlus = &RemoteFileSystem::FuseReadDirPlus;
     _writeBuf = &RemoteFileSystem::FuseWriteBuf;
     _copyFileRange = &RemoteFileSystem::FuseCopyFileRange;
+    _setattr = &RemoteFileSystem::FuseSetattr;
+    _mknod = &RemoteFileSystem::FuseMknod;
+    _mkdir = &RemoteFileSystem::FuseMkdir;
+    _unlink = &RemoteFileSystem::FuseUnlink;
+    _rmdir = &RemoteFileSystem::FuseRmdir;
+    _rename = &RemoteFileSystem::FuseRename;
+    _create = &RemoteFileSystem::FuseCreate;
 }
 
 void RemoteFileSystem::FuseGetattr(fuse_req_t req, fuse_ino_t inode, fuse_file_info* fileInfo)
@@ -90,12 +111,6 @@ void RemoteFileSystem::FuseOpen(fuse_req_t request, fuse_ino_t inode, fuse_file_
              << " request: " << request
              << " inode: " << inode
              << " fileInfo: " << fileInfo;
-
-    // There is no remote write path (the server opens files O_RDONLY).
-    if ((fileInfo->flags & O_ACCMODE) != O_RDONLY || (fileInfo->flags & O_TRUNC) != 0) { // NOLINT(hicpp-signed-bitwise)
-        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EROFS));
-        return;
-    }
 
     scheduler->Schedule(std::make_unique<RequestOpenJob>(request, inode, fileInfo));
 }
@@ -197,17 +212,128 @@ void RemoteFileSystem::FuseReadDirPlus(fuse_req_t request, fuse_ino_t inode, siz
 ITaskScheduler* RemoteFileSystem::scheduler = nullptr; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 std::atomic<FastTransport::FileSystem::FuseNotifier*> RemoteFileSystem::notifier = nullptr; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
-void RemoteFileSystem::FuseWriteBuf(fuse_req_t request, fuse_ino_t /*inode*/, fuse_bufvec* /*bufv*/, off_t /*offset*/, fuse_file_info* /*fileInfo*/)
+void RemoteFileSystem::FuseSetattr(fuse_req_t request, fuse_ino_t inode, struct stat* attr, int toSet, fuse_file_info* fileInfo)
+{
+    FUSE_TRACK(request, "setattr");
+    TRACER() << "[setattr]"
+             << " request: " << request
+             << " inode: " << inode
+             << " toSet: " << toSet;
+
+    const FastTransport::FileSystem::RemoteFileId remoteFile = fileInfo != nullptr ? GetFileHandle(fileInfo).remoteFile : FastTransport::FileSystem::RemoteFileId::Invalid;
+    scheduler->Schedule(std::make_unique<RequestSetAttrJob>(request, inode, *attr, toSet, remoteFile));
+}
+
+void RemoteFileSystem::FuseMknod(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode, dev_t rdev)
+{
+    FUSE_TRACK(request, "mknod");
+    TRACER() << "[mknod]"
+             << " request: " << request
+             << " parent: " << parent
+             << " name: " << name
+             << " mode: " << mode;
+
+    const fuse_ctx* const context = fuse_req_ctx(request);
+    scheduler->Schedule(std::make_unique<RequestMknodJob>(request, parent, name,
+        RequestMknodJob::Params { .mode = mode, .rdev = rdev, .uid = context->uid, .gid = context->gid }));
+}
+
+void RemoteFileSystem::FuseMkdir(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode)
+{
+    FUSE_TRACK(request, "mkdir");
+    TRACER() << "[mkdir]"
+             << " request: " << request
+             << " parent: " << parent
+             << " name: " << name
+             << " mode: " << mode;
+
+    const fuse_ctx* const context = fuse_req_ctx(request);
+    scheduler->Schedule(std::make_unique<RequestMknodJob>(request, parent, name,
+        RequestMknodJob::Params { .mode = mode | S_IFDIR, .rdev = 0, .uid = context->uid, .gid = context->gid })); // NOLINT(hicpp-signed-bitwise)
+}
+
+void RemoteFileSystem::FuseUnlink(fuse_req_t request, fuse_ino_t parent, const char* name)
+{
+    FUSE_TRACK(request, "unlink");
+    TRACER() << "[unlink]"
+             << " request: " << request
+             << " parent: " << parent
+             << " name: " << name;
+
+    scheduler->Schedule(std::make_unique<RequestUnlinkJob>(request, parent, name, false));
+}
+
+void RemoteFileSystem::FuseRmdir(fuse_req_t request, fuse_ino_t parent, const char* name)
+{
+    FUSE_TRACK(request, "rmdir");
+    TRACER() << "[rmdir]"
+             << " request: " << request
+             << " parent: " << parent
+             << " name: " << name;
+
+    scheduler->Schedule(std::make_unique<RequestUnlinkJob>(request, parent, name, true));
+}
+
+void RemoteFileSystem::FuseRename(fuse_req_t request, fuse_ino_t parent, const char* name, fuse_ino_t newParent, const char* newName, unsigned int flags)
+{
+    FUSE_TRACK(request, "rename");
+    TRACER() << "[rename]"
+             << " request: " << request
+             << " parent: " << parent
+             << " name: " << name
+             << " newParent: " << newParent
+             << " newName: " << newName
+             << " flags: " << flags;
+
+    scheduler->Schedule(std::make_unique<RequestRenameJob>(request, RequestRenameJob::Names { .parent = parent, .name = name, .newParent = newParent, .newName = newName }, flags));
+}
+
+void RemoteFileSystem::FuseCreate(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode, fuse_file_info* fileInfo)
+{
+    FUSE_TRACK(request, "create");
+    TRACER() << "[create]"
+             << " request: " << request
+             << " parent: " << parent
+             << " name: " << name
+             << " mode: " << mode
+             << " flags: " << fileInfo->flags;
+
+    const fuse_ctx* const context = fuse_req_ctx(request);
+    scheduler->Schedule(std::make_unique<RequestCreateJob>(request, parent, name, *fileInfo,
+        RequestCreateJob::Params { .mode = mode, .uid = context->uid, .gid = context->gid }));
+}
+
+void RemoteFileSystem::FuseWriteBuf(fuse_req_t request, fuse_ino_t inode, fuse_bufvec* bufv, off_t offset, fuse_file_info* fileInfo)
 {
     FUSE_TRACK(request, "write_buf");
-    FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EROFS));
+    const size_t size = fuse_buf_size(bufv);
+    TRACER() << "[write_buf]"
+             << " request: " << request
+             << " inode: " << inode
+             << " size: " << size
+             << " off: " << offset;
+
+    // The buffers may be a pipe (splice): copy the data out before replying
+    // asynchronously.
+    std::vector<std::byte> data(size);
+    fuse_bufvec destination = FUSE_BUFVEC_INIT(size);
+    destination.buf[0].mem = data.data(); // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
+    const ssize_t copied = fuse_buf_copy(&destination, bufv, static_cast<fuse_buf_copy_flags>(0));
+    if (copied < 0) {
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), static_cast<int>(-copied)));
+        return;
+    }
+    data.resize(static_cast<size_t>(copied));
+
+    scheduler->Schedule(std::make_unique<RequestWriteJob>(request, inode, GetFileHandle(fileInfo).remoteFile, offset, std::move(data)));
 }
 
 void RemoteFileSystem::FuseCopyFileRange(fuse_req_t request, fuse_ino_t /*inodeIn*/, off_t /*offsetIn*/, fuse_file_info* /*fileInfoIn*/,
     fuse_ino_t /*inodeOut*/, off_t /*offsetOut*/, fuse_file_info* /*fileInfoOut*/, size_t /*length*/, int /*flags*/)
 {
     FUSE_TRACK(request, "copy_file_range");
-    FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EROFS));
+    // ENOSYS makes the kernel copy through read and write instead.
+    FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), ENOSYS));
 }
 
 } // namespace FastTransport::TaskQueue

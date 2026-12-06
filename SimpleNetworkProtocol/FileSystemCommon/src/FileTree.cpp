@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <sys/types.h>
 #include <utility>
 
@@ -47,7 +48,8 @@ namespace {
 } // namespace
 
 FileTree::FileTree(FileTree&& that) noexcept
-    : _serverInodeIndex(std::move(that._serverInodeIndex))
+    : _orphanPackets(std::move(that._orphanPackets))
+    , _serverInodeIndex(std::move(that._serverInodeIndex))
     , _root(std::move(that._root))
     , _cacheFolder(std::move(that._cacheFolder))
     , _cachePerShard(std::move(that._cachePerShard))
@@ -72,6 +74,7 @@ FileTree& FileTree::operator=(FileTree&& that) noexcept
     _grandTotalCachedPackets = that._grandTotalCachedPackets.load();
     _fileCache = std::move(that._fileCache);
     _remoteFileHandleRegistry = std::move(that._remoteFileHandleRegistry);
+    _orphanPackets = std::move(that._orphanPackets);
     if (_root != nullptr) {
         RebindSubtreeTree(*_root, this);
     }
@@ -141,61 +144,135 @@ FileTree::Data FileTree::AddData(std::uint64_t inode, off_t offset, size_t size,
     auto& leaf = inode == RootInode ? GetRoot() : *(reinterpret_cast<Leaf*>(inode)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
     auto freePackets = leaf.AddData(offset, size, std::move(data));
     const int added = packetsNumber - static_cast<int>(freePackets.size());
-    auto& shardCache = _cachePerShard.at(ShardForInode(inode));
-    auto entry = shardCache.find(inode);
-    if (entry != shardCache.end()) {
-        entry->second += added;
-    } else {
-        shardCache.insert({ inode, added });
+    auto& entry = _cachePerShard.at(ShardForInode(inode))[inode];
+    if (entry.leaf.lock().get() != &leaf) {
+        // New entry, or one left by a dead Leaf at the same address: its
+        // packets went to the orphans, so stop counting them.
+        _grandTotalCachedPackets.fetch_sub(entry.packets, std::memory_order_relaxed);
+        entry = { .leaf = leaf.shared_from_this(), .packets = 0 };
     }
+    entry.packets += added;
     _grandTotalCachedPackets.fetch_add(added, std::memory_order_relaxed);
 
     return freePackets;
 }
 
+Leaf& FileTree::GetLeaf(std::uint64_t inode)
+{
+    return inode == RootInode ? GetRoot() : *(reinterpret_cast<Leaf*>(inode)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+}
+
+void FileTree::UncountCachedPackets(std::uint64_t inode, size_t packets)
+{
+    if (packets == 0) {
+        return;
+    }
+    auto& shardCache = _cachePerShard.at(ShardForInode(inode));
+    auto entry = shardCache.find(inode);
+    assert(entry != shardCache.end());
+    if (entry == shardCache.end()) {
+        return;
+    }
+    entry->second.packets -= static_cast<int>(packets);
+    assert(entry->second.packets >= 0);
+    if (entry->second.packets <= 0) {
+        shardCache.erase(entry);
+    }
+    _grandTotalCachedPackets.fetch_sub(static_cast<int>(packets), std::memory_order_relaxed);
+}
+
+void FileTree::ReturnOrphanPackets(Data&& data)
+{
+    if (data.empty() || _orphanPackets == nullptr) {
+        return;
+    }
+    const std::scoped_lock lock(_orphanPackets->mutex);
+    _orphanPackets->data.splice(std::move(data));
+}
+
+FileTree::Data FileTree::TakeOrphanPackets()
+{
+    Data data;
+    if (_orphanPackets != nullptr) {
+        const std::scoped_lock lock(_orphanPackets->mutex);
+        data.swap(_orphanPackets->data);
+    }
+    return data;
+}
+
+FileTree::Data FileTree::InvalidateData(std::uint64_t inode)
+{
+    auto freePackets = GetLeaf(inode).InvalidateDataCache();
+    UncountCachedPackets(inode, freePackets.size());
+    return freePackets;
+}
+
+FileTree::Data FileTree::ResizeData(std::uint64_t inode, std::uintmax_t size)
+{
+    auto freePackets = GetLeaf(inode).Resize(size);
+    UncountCachedPackets(inode, freePackets.size());
+    return freePackets;
+}
+
 FreeData FileTree::GetFreeData(size_t shardIdx)
 {
+    // Packets of Leaves that died while cached: their counts are dropped
+    // below, when their entries are found expired.
+    auto orphans = TakeOrphanPackets();
+    if (!orphans.empty()) {
+        return { .inode = 0, .offset = 0, .size = 0, .data = std::move(orphans), .leaf = nullptr };
+    }
+
     auto& shardCache = _cachePerShard.at(shardIdx);
-    if (shardCache.empty()) {
-        return {};
-    }
-
-    auto entry = shardCache.begin();
-    const std::uint64_t inode = entry->first;
-    auto& leaf = inode == RootInode ? GetRoot() : *(reinterpret_cast<Leaf*>(inode)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
-    const auto uncount = [&](size_t packets) {
-        const int extracted = static_cast<int>(packets);
-        entry->second -= extracted;
-        assert(entry->second >= 0);
-        if (entry->second == 0) {
+    while (!shardCache.empty()) {
+        auto entry = shardCache.begin();
+        const std::uint64_t inode = entry->first;
+        const std::shared_ptr<Leaf> leaf = entry->second.leaf.lock();
+        const auto forget = [&] {
+            _grandTotalCachedPackets.fetch_sub(entry->second.packets, std::memory_order_relaxed);
             shardCache.erase(entry);
+        };
+        if (leaf == nullptr) {
+            // The Leaf is gone; ~Leaf returned its packets as orphans.
+            forget();
+            continue;
         }
-        _grandTotalCachedPackets.fetch_sub(extracted, std::memory_order_relaxed);
-    };
+        const auto uncount = [&](size_t packets) {
+            const int extracted = static_cast<int>(packets);
+            entry->second.packets -= extracted;
+            assert(entry->second.packets >= 0);
+            _grandTotalCachedPackets.fetch_sub(extracted, std::memory_order_relaxed);
+            if (entry->second.packets <= 0) {
+                forget();
+            }
+        };
 
-    // Retired ranges are out of every block, so ExtractBlock never reaches
-    // them: hand their packets back here, or a Leaf that is not written to
-    // again keeps them counted forever and stalls this shard's eviction.
-    auto retired = leaf.TakeReleasedRetiredPackets();
-    if (!retired.empty()) {
-        uncount(retired.size());
-        return { .inode = inode, .offset = 0, .size = 0, .data = std::move(retired) };
+        // Retired ranges are out of every block, so ExtractBlock never reaches
+        // them: hand their packets back here, or a Leaf that is not written to
+        // again keeps them counted forever and stalls this shard's eviction.
+        auto retired = leaf->TakeReleasedRetiredPackets();
+        if (!retired.empty()) {
+            uncount(retired.size());
+            return { .inode = inode, .offset = 0, .size = 0, .data = std::move(retired), .leaf = nullptr };
+        }
+
+        const size_t blockIndex = leaf->GetFirstBlockIndex();
+        if (blockIndex == SIZE_MAX) {
+            // Only pinned retired ranges are left: nothing to free yet.
+            return {};
+        }
+        auto [offset, contiguousSize, data] = leaf->ExtractBlock(blockIndex);
+        uncount(data.size());
+
+        // Block status is all-or-nothing, so only a block held as one run covering
+        // all of it can go to disk. Anything else is just dropped (size 0) and will
+        // be fetched again when read.
+        const size_t blockStart = blockIndex * static_cast<size_t>(Leaf::BlockSize);
+        const size_t blockSize = static_cast<size_t>(std::min(Leaf::BlockSize, static_cast<ssize_t>(leaf->GetSize()) - static_cast<ssize_t>(blockStart)));
+        const bool complete = std::cmp_equal(offset, blockStart) && contiguousSize >= blockSize;
+        return { .inode = inode, .offset = offset, .size = complete ? blockSize : 0, .data = std::move(data), .leaf = complete ? leaf : nullptr };
     }
-
-    const size_t blockIndex = leaf.GetFirstBlockIndex();
-    if (blockIndex == SIZE_MAX) {
-        return {};
-    }
-    auto [offset, contiguousSize, data] = leaf.ExtractBlock(blockIndex);
-    uncount(data.size());
-
-    // Block status is all-or-nothing, so only a block held as one run covering
-    // all of it can go to disk. Anything else is just dropped (size 0) and will
-    // be fetched again when read.
-    const size_t blockStart = blockIndex * static_cast<size_t>(Leaf::BlockSize);
-    const size_t blockSize = static_cast<size_t>(std::min(Leaf::BlockSize, static_cast<ssize_t>(leaf.GetSize()) - static_cast<ssize_t>(blockStart)));
-    const bool complete = std::cmp_equal(offset, blockStart) && contiguousSize >= blockSize;
-    return { .inode = inode, .offset = offset, .size = complete ? blockSize : 0, .data = std::move(data) };
+    return {};
 }
 
 bool FileTree::NeedsEviction() const
@@ -245,12 +322,24 @@ std::shared_ptr<Leaf> FileTree::FindLeafByServerInode(std::uint64_t serverInode)
 
 void FileTree::RegisterLeaf(std::uint64_t serverInode, const std::shared_ptr<Leaf>& leaf)
 {
-    _serverInodeIndex[serverInode] = leaf;
+    auto& slot = _serverInodeIndex[serverInode];
+    const auto current = slot.lock();
+    if (current != nullptr && current != leaf && current->HasServerInode() && !leaf->HasServerInode()) {
+        return;
+    }
+    slot = leaf;
 }
 
-void FileTree::UnregisterLeaf(std::uint64_t serverInode)
+void FileTree::UnregisterLeaf(std::uint64_t serverInode, const Leaf& leaf)
 {
-    _serverInodeIndex.erase(serverInode);
+    auto entry = _serverInodeIndex.find(serverInode);
+    if (entry == _serverInodeIndex.end()) {
+        return;
+    }
+    const auto current = entry->second.lock();
+    if (current == nullptr || current.get() == &leaf) {
+        _serverInodeIndex.erase(entry);
+    }
 }
 
 void FileTree::CancelAllPendingJobs()

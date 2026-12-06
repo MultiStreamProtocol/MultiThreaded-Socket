@@ -150,6 +150,70 @@ TEST(FileTreeCacheTest, GetFreeDataDecrementsUntilUnderLimit)
     EXPECT_FALSE(tree.NeedsEviction());
 }
 
+// Dropping a file's cache (the server reported a change, or the client wrote
+// or truncated it) must hand the packets back for the receive pool and take
+// them out of the eviction counts. It used to just clear the cache: the
+// packets were deleted, so every write shrank the client's receive pool until
+// it ran dry and the connection stopped (xfstests generic/013 hung).
+TEST(FileTreeCacheTest, InvalidateDataReturnsPacketsAndUncounts)
+{
+    FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
+    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 20LL * Leaf::BlockSize);
+    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+
+    constexpr size_t PacketsPerBlock = 900;
+    constexpr size_t Blocks = 12;
+    for (size_t block = 0; block < Blocks; block++) {
+        auto data = MakePackets(PacketsPerBlock, 0);
+        tree.AddData(inode, static_cast<off_t>(block) * Leaf::BlockSize, PacketsPerBlock * 1400, std::move(data));
+    }
+    ASSERT_TRUE(tree.NeedsEviction());
+
+    auto freePackets = tree.InvalidateData(inode);
+
+    EXPECT_EQ(freePackets.size(), PacketsPerBlock * Blocks);
+    EXPECT_FALSE(tree.NeedsEviction());
+    EXPECT_EQ(file.GetFirstBlockIndex(), SIZE_MAX);
+    EXPECT_EQ(tree.GetFreeData(FileTree::ShardForInode(inode)).data.size(), 0);
+}
+
+// A file deleted while its data is cached: eviction used to take the Leaf from
+// its address (the inode) after the Leaf was freed (use-after-free, the client
+// crashed in xfstests generic/013), and the cached packets were deleted
+// instead of going back to the receive pool.
+TEST(FileTreeCacheTest, DeletedLeafPacketsComeBackWithoutTouchingIt)
+{
+    FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
+    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
+    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 1));
+
+    tree.GetRoot().RemoveChild("file"); // last owner: the Leaf is destroyed
+
+    auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
+    EXPECT_EQ(freeData.data.size(), 10);
+    EXPECT_EQ(freeData.size, 0);
+    EXPECT_EQ(freeData.leaf, nullptr);
+
+    EXPECT_EQ(tree.GetFreeData(FileTree::ShardForInode(inode)).data.size(), 0);
+    EXPECT_FALSE(tree.NeedsEviction());
+}
+
+TEST(FileTreeCacheTest, ResizeDataReturnsPacketsAndSetsSize)
+{
+    FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
+    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
+    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+
+    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 1));
+
+    auto freePackets = tree.ResizeData(inode, 5);
+
+    EXPECT_EQ(freePackets.size(), 10);
+    EXPECT_EQ(file.GetSize(), 5);
+    EXPECT_EQ(tree.GetFreeData(FileTree::ShardForInode(inode)).data.size(), 0);
+}
+
 TEST(FileTreeCacheTest, GetFreeDataSetsStatusNotFound)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");

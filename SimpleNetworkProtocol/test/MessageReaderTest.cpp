@@ -1,10 +1,14 @@
 #include "MessageReader.hpp"
+#include "MessageWriter.hpp"
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
+#include <vector>
 
 #include "IPacket.hpp"
 #include "Packet.hpp"
@@ -29,6 +33,38 @@ TEST(MessageReader, Payload)
     auto bytePayload = std::as_writable_bytes(std::span<std::uint32_t>(payload));
     reader.read(bytePayload.data(), bytePayload.size());
     EXPECT_THAT(payload, ::testing::ElementsAreArray(testData.begin() + 1, testData.end()));
+}
+
+// One read() that spans several packets must continue in the next packet. It
+// used to assign to a reference instead of moving to the next packet, so it
+// read the first packet again: a filesystem write larger than one packet
+// reached the server corrupted.
+TEST(MessageReader, ReadAcrossPacketBoundary)
+{
+    IPacket::List freePackets;
+    for (int i = 0; i < 10; i++) {
+        freePackets.push_back(std::make_unique<Packet>(1500));
+    }
+    MessageWriter writer(std::move(freePackets));
+
+    constexpr std::uint64_t Header = 0x1122334455667788;
+    std::vector<std::byte> testData(5000);
+    for (std::size_t i = 0; i < testData.size(); i++) {
+        testData[i] = static_cast<std::byte>(i % 251);
+    }
+    writer << Header;
+    writer << std::span<const std::byte>(testData);
+    auto writedPackets = writer.GetWritedPackets();
+    ASSERT_GT(writedPackets.size(), 2);
+
+    MessageReader reader(std::move(writedPackets));
+    std::uint64_t header = 0;
+    std::vector<std::byte> readData;
+    reader >> header;
+    reader >> readData;
+
+    EXPECT_EQ(header, Header);
+    EXPECT_EQ(readData, testData);
 }
 
 } // namespace FastTransport::Protocol

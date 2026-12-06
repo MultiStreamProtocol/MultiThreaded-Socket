@@ -26,7 +26,19 @@ Leaf::Leaf(std::filesystem::path&& name, std::filesystem::file_type type, uintma
 {
 }
 
-Leaf::~Leaf() = default;
+Leaf::~Leaf()
+{
+    // Cached packets belong to the receive pool: give them to the FileTree,
+    // which hands them back (GetFreeData). Deleting them would shrink the pool
+    // for good, and a client that keeps deleting cached files runs dry. A
+    // range a reply still pins is freed with its last pin instead.
+    if (_tree == nullptr) {
+        return;
+    }
+    Data freePackets = InvalidateDataCache();
+    freePackets.splice(TakeReleasedRetiredPackets());
+    _tree->ReturnOrphanPackets(std::move(freePackets));
+}
 
 Leaf& Leaf::AddChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size)
 {
@@ -77,7 +89,7 @@ void Leaf::RemoveChild(const std::string& name)
         while (!queue.empty()) {
             Leaf* current = queue.back();
             queue.pop_back();
-            _tree->UnregisterLeaf(current->GetServerInode());
+            _tree->UnregisterLeaf(current->GetServerInode(), *current);
             for (auto& [childName, grandchild] : current->children) {
                 queue.push_back(grandchild.get());
             }
@@ -88,6 +100,45 @@ void Leaf::RemoveChild(const std::string& name)
     // (routed via FuseForget → ReleaseLeafRefJob) releases the pin. Otherwise
     // the Leaf is destroyed here.
     children.erase(entry);
+}
+
+std::shared_ptr<Leaf> Leaf::MoveChild(const std::string& name, Leaf& newParent, const std::string& newName)
+{
+    if (&newParent == this && name == newName) {
+        return FindChild(name);
+    }
+    auto entry = children.find(name);
+    if (entry == children.end()) {
+        // Not loaded here, but the old target is gone on disk all the same.
+        newParent.RemoveChild(newName);
+        return nullptr;
+    }
+    std::shared_ptr<Leaf> leaf = std::move(entry->second);
+    children.erase(entry);
+    newParent.RemoveChild(newName);
+    leaf->_name = newName;
+    leaf->_parent = &newParent;
+    newParent.children[newName] = leaf;
+    return leaf;
+}
+
+std::pair<std::shared_ptr<Leaf>, std::shared_ptr<Leaf>> Leaf::ExchangeChildren(const std::string& name, Leaf& otherParent, const std::string& otherName)
+{
+    const std::shared_ptr<Leaf> first = FindChild(name);
+    const std::shared_ptr<Leaf> second = otherParent.FindChild(otherName);
+    children.erase(name);
+    otherParent.children.erase(otherName);
+    if (first != nullptr) {
+        first->_name = otherName;
+        first->_parent = &otherParent;
+        otherParent.children[otherName] = first;
+    }
+    if (second != nullptr) {
+        second->_name = name;
+        second->_parent = this;
+        children[name] = second;
+    }
+    return { first, second };
 }
 
 Leaf& Leaf::AddOrReplaceChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size, std::uint64_t serverInode)
@@ -105,15 +156,17 @@ Leaf& Leaf::AddOrReplaceChild(std::filesystem::path&& name, std::filesystem::fil
         }
         RemoveChild(key);
     }
-    Leaf& child = AddChild(std::move(name), type, size);
-    child.SetServerInode(serverInode);
-    return child;
+    // Set the server inode before the Leaf enters the tree, so the index never
+    // holds it under its own address (see FileTree::RegisterLeaf).
+    auto leaf = std::make_shared<Leaf>(std::move(name), type, size, this);
+    leaf->_serverInode = serverInode;
+    return AddChild(std::move(leaf));
 }
 
 void Leaf::SetServerInode(std::uint64_t inode)
 {
     if (_tree != nullptr) {
-        _tree->UnregisterLeaf(GetServerInode());
+        _tree->UnregisterLeaf(GetServerInode(), *this);
     }
     _serverInode = inode;
     if (_tree != nullptr) {
@@ -445,7 +498,7 @@ FileCache::BufferView Leaf::GetData(off_t offset, size_t size) const
     std::vector<FileCache::Span> spans;
     std::vector<std::shared_ptr<const FileCache::Range>> pinnedRanges;
 
-    if (std::cmp_greater_equal(offset, _size)) {
+    if (std::cmp_greater_equal(offset, _size.load())) {
         return {};
     }
     size_t readed = std::min(size, _size - static_cast<size_t>(offset));
@@ -539,10 +592,23 @@ std::vector<std::unique_ptr<IPendingJob>> Leaf::TakePendingJobs(size_t blockInde
     return result;
 }
 
-void Leaf::InvalidateDataCache()
+Leaf::Data Leaf::Resize(std::uintmax_t size)
 {
+    _size = size;
+    return InvalidateDataCache();
+}
+
+Leaf::Data Leaf::InvalidateDataCache()
+{
+    Data freePackets;
+    for (auto& [blockIndex, ranges] : _data) {
+        for (const auto& range : ranges) {
+            freePackets.splice(DropRange(range));
+        }
+    }
     _data.clear();
     _piecesStatus = std::make_shared<PiecesStatus>((_size / BlockSize) + 1);
+    return freePackets;
 }
 
 void Leaf::CancelAllPendingJobs()

@@ -11,6 +11,7 @@
 #include "MessageReader.hpp"
 
 struct fuse_file_info;
+struct fuse_entry_param;
 
 namespace FastTransport::FileSystem {
 class FileTree;
@@ -40,6 +41,11 @@ protected:
     Leaf& GetLeaf(std::uint64_t inode, FileTree& fileTree);
     FileHandle& GetFileHandle(fuse_file_info* fileInfo);
     std::uint64_t GetINode(const Leaf& leaf);
+    // Reads the entry part of a ResponseLookup/ResponseCreate message (parent,
+    // name, error, attributes), binds the name to a client Leaf and takes the
+    // kernel lookup reference the reply hands out. Returns 0 with `entry`
+    // filled in, or the error to reply with.
+    int ReadEntry(FileTree& fileTree, fuse_entry_param& entry);
 
 private:
     Reader _reader;

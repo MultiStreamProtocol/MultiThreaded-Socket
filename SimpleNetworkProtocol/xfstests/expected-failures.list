@@ -1,0 +1,9 @@
+# xfstests that are known to fail on the SimpleNetworkProtocol FUSE filesystem.
+# run.sh fails only on failures missing from this list. Regenerate with
+# `run.sh --update-baseline [check args]` after a change fixes or breaks tests.
+generic/020
+generic/035
+generic/087
+generic/088
+generic/184
+generic/434

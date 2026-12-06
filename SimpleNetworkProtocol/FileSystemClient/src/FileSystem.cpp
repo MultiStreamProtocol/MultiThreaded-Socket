@@ -37,6 +37,14 @@ namespace {
         return reinterpret_cast<fuse_ino_t>(&leaf); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     }
 
+    // The function pointer a handler holds, or nullptr if it is empty.
+    template <class Signature>
+    Signature* Target(const std::function<Signature>& handler)
+    {
+        auto* const* const target = handler.template target<Signature*>();
+        return target != nullptr ? *target : nullptr;
+    }
+
     Leaf& GetLeaf(fuse_ino_t inode, fuse_req_t req)
     {
         FileTree* tree = nullptr;
@@ -49,6 +57,11 @@ namespace {
 } // namespace
 
 FileSystem::FileSystem(std::string_view mountpoint)
+    : FileSystem(mountpoint, {})
+{
+}
+
+FileSystem::FileSystem(std::string_view mountpoint, std::string_view mountOptions)
     : _fuseOperations {
         .init = FuseInit,
         .lookup = FuseLookup,
@@ -69,6 +82,7 @@ FileSystem::FileSystem(std::string_view mountpoint)
     }
     , _tree(FileTree::GetTestFileTree())
     , _mountpoint(mountpoint)
+    , _mountOptions(mountOptions)
 
 {
 }
@@ -84,12 +98,19 @@ void FileSystem::Init()
         .lookup = *_lookup.target<void (*)(fuse_req_t, fuse_ino_t, const char*)>(),
         .forget = *_forget.target<void (*)(fuse_req_t, fuse_ino_t, uint64_t)>(),
         .getattr = *_getattr.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
+        .setattr = Target(_setattr),
+        .mknod = Target(_mknod),
+        .mkdir = Target(_mkdir),
+        .unlink = Target(_unlink),
+        .rmdir = Target(_rmdir),
+        .rename = Target(_rename),
         .open = *_open.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
         .read = *_read.target<void (*)(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)>(),
         .release = *_release.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
         .opendir = *_opendir.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
         /* .readdir = *_readDir.target<void (*)(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)>(), */
         .releasedir = *_releaseDir.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
+        .create = Target(_create),
         .write_buf = *_writeBuf.target<void (*)(fuse_req_t, fuse_ino_t, fuse_bufvec*, off_t, fuse_file_info*)>(),
         .forget_multi = *_forgetMulti.target<void (*)(fuse_req_t, size_t, fuse_forget_data*)>(),
         .readdirplus = *_readDirPlus.target<void (*)(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)>(),
@@ -99,6 +120,9 @@ void FileSystem::Init()
     fuse_args args = FUSE_ARGS_INIT(0, nullptr);
     fuse_opt_add_arg(&args, _mountpoint.c_str());
     fuse_opt_add_arg(&args, "-oauto_unmount");
+    if (!_mountOptions.empty()) {
+        fuse_opt_add_arg(&args, ("-o" + _mountOptions).c_str());
+    }
 
     _session = fuse_session_new(&args, &_fuseOperations, sizeof(_fuseOperations), &_tree);
     fuse_opt_free_args(&args);
