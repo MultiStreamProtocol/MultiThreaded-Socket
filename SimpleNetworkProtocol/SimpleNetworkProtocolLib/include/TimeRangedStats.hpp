@@ -18,6 +18,7 @@ public:
     static constexpr clock::duration DefaultRTT = 500ms;
 
     TimeRangedStats();
+    explicit TimeRangedStats(clock::time_point windowStart);
 
     [[nodiscard]] const std::vector<SampleStats>& GetSamplesStats() const;
     void AddPacket(bool lostPacket, SampleStats::clock::time_point sendTime, SampleStats::clock::duration rtt);

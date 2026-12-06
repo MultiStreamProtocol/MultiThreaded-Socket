@@ -12,11 +12,16 @@ using namespace std::chrono_literals;
 
 namespace FastTransport::Protocol {
 TimeRangedStats::TimeRangedStats()
+    : TimeRangedStats(SampleStats::clock::time_point(std::chrono::duration_cast<std::chrono::seconds>(SampleStats::clock::now().time_since_epoch())))
 {
-    auto now = SampleStats::clock::time_point(std::chrono::duration_cast<std::chrono::seconds>(SampleStats::clock::now().time_since_epoch()));
+}
+
+TimeRangedStats::TimeRangedStats(clock::time_point windowStart)
+{
+    _stats.reserve(Size);
     for (size_t i = 0; i < Size; i++) {
-        _stats.emplace_back(0, 0, now, now + Interval, 0ms);
-        now += Interval;
+        _stats.emplace_back(0, 0, windowStart, windowStart + Interval, 0ms);
+        windowStart += Interval;
     }
 }
 
