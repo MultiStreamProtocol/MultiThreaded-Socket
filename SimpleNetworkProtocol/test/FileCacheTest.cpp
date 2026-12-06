@@ -379,11 +379,12 @@ TEST(FileTreeCacheTest, GetFreeDataDoesNotWritePartialBlock)
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3ULL * static_cast<uintmax_t>(Leaf::BlockSize));
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
-    auto data = MakePackets(100, 0);
-    tree.AddData(inode, 0, 100ULL * 1400, std::move(data));
+    // Half a block.
+    auto data = MakePackets(50, 0);
+    tree.AddData(inode, 0, 50ULL * 1400, std::move(data));
 
     auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
-    EXPECT_EQ(freeData.data.size(), 100U);
+    EXPECT_EQ(freeData.data.size(), 50U);
     EXPECT_EQ(freeData.size, 0U);
     EXPECT_EQ(file.GetPiecesStatus()->GetStatus(0), PieceStatus::NotFound);
 }

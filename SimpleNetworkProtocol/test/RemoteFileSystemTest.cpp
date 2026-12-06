@@ -104,8 +104,8 @@ constexpr const char* MountPoint6 = "/tmp/mnt_notify_modify";
 constexpr const char* CacheDir6 = "/tmp/notify_modify_cache";
 constexpr const char* ServerRoot6 = "/tmp/notify_modify_server";
 
-// Block size must match Leaf::BlockSize (1000 * 1300)
-constexpr size_t FuseBlockSize = 1000UL * 1300UL;
+// Block size must match Leaf::BlockSize (101 * 1300)
+constexpr size_t FuseBlockSize = 101UL * 1300UL;
 
 // ── file creation ─────────────────────────────────────────────────────────────
 

@@ -670,6 +670,13 @@ bool Leaf::HasPendingWrite(std::size_t blockIndex) const
     return _pendingWrites.contains(blockIndex);
 }
 
+bool Leaf::NoteRead(off_t offset, std::size_t size)
+{
+    const bool sequential = offset == 0 || (offset >= _readEnd && offset - _readEnd <= BlockSize);
+    _readEnd = offset + static_cast<off_t>(size);
+    return sequential;
+}
+
 void Leaf::NoteBlockArrived(std::size_t blockIndex)
 {
     if (HasPendingWrite(blockIndex)) {

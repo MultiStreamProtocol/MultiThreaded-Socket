@@ -7,7 +7,9 @@
 #include <memory>
 #include <stop_token>
 #include <sys/uio.h>
+#include <utility>
 
+#include "HeaderTypes.hpp"
 #include "IServerTaskScheduler.hpp"
 #include "ITaskScheduler.hpp"
 #include "Logger.hpp"
@@ -64,7 +66,8 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
     Message dataPackets;
     {
         ZoneScopedN("ResponseReadFileJob::GetDataPackets");
-        dataPackets = writer.GetDataPackets(1000);
+        // Only what the client asked for (a cache block).
+        dataPackets = writer.GetDataPackets((size + Protocol::MaxPayloadSize - 1) / Protocol::MaxPayloadSize);
     }
     if (dataPackets.empty()) {
         // ScheduleResponseReadDiskJob hands over enough packets for a block;
@@ -88,7 +91,8 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
     }
 
     errno = 0;
-    Message readed = handleOwner->file2->Read(dataPackets, dataPackets.size() * dataPackets.front()->GetPayload().size(), offset + skipped);
+    const std::size_t toRead = std::cmp_greater(size, skipped) ? size - static_cast<std::size_t>(skipped) : 0;
+    Message readed = toRead == 0 ? Message() : handleOwner->file2->Read(dataPackets, toRead, offset + skipped);
     int error = 0;
     if (readed.empty()) {
         if (errno != 0) {

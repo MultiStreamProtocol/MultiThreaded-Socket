@@ -76,6 +76,11 @@ public:
     // now `size` long (Resize).
     [[nodiscard]] Data FinishWrite(off_t offset, std::size_t length, bool failed, std::uintmax_t size);
     [[nodiscard]] bool HasPendingWrite(std::size_t blockIndex) const;
+    // A read of [offset, offset + size) reached the cache. Returns whether it
+    // continues the previous one (at most a block further on, or at the start
+    // of the file): the reader goes through the file in order, so reading
+    // ahead pays off. A read run again after its block arrived does not count.
+    bool NoteRead(off_t offset, std::size_t size);
     // A fetched block was added to the cache (see ApplyWriteToCache).
     void NoteBlockArrived(std::size_t blockIndex);
     bool IsDeleted() const;
@@ -147,7 +152,15 @@ private:
     bool OverwriteCachedBlock(std::size_t index, off_t offset, std::span<const std::byte> data);
 
 public:
-    static constexpr ssize_t BlockSize = static_cast<const size_t>(1000 * 1300U);
+    // The largest read the kernel sends: the mount sets max_read to it
+    // (FileSystem::Start). Without it the kernel reads up to max_pages (1 MiB
+    // and more with libfuse 3.18).
+    static constexpr std::size_t MaxKernelRead = 128UL * 1024;
+    // The unit the client fetches, caches and evicts: 101 packets of 1300
+    // bytes. It must hold the largest read the kernel sends: the read path
+    // handles a read that spans two blocks, not three.
+    static constexpr ssize_t BlockSize = static_cast<const size_t>(101 * 1300U);
+    static_assert(static_cast<std::size_t>(BlockSize) >= MaxKernelRead);
 
     std::shared_ptr<PiecesStatus> GetPiecesStatus();
 
@@ -232,6 +245,8 @@ private:
     std::unordered_map<size_t, int> _pendingWrites;
     // Blocks fetched while a write to them was pending: dropped when it ends.
     std::unordered_set<size_t> _arrivedDuringWrite;
+    // Where the last read ended (NoteRead).
+    off_t _readEnd = 0;
     // Ranges replaced by newer data while a reply still pointed into them. Out
     // of _data, so never read or evicted; their packets go back to the pool
     // (through AddData's return value or FileTree::GetFreeData) once the pins
