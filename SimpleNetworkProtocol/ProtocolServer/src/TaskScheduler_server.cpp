@@ -1,6 +1,7 @@
 #include "ServerTaskScheduler.hpp"
 #include <Tracy.hpp>
 
+#include <algorithm>
 #include <memory>
 #include <stop_token>
 
@@ -78,16 +79,18 @@ void ServerTaskScheduler::ScheduleResponseReadDiskJob(std::unique_ptr<ResponseRe
             auto freePackets = Connection().TryGetFreeSendPackets();
             FreeSendPackets().splice(std::move(freePackets));
         }
+        // Only the packets the reply needs: a read takes a share of the pool,
+        // not 1100 packets of it.
         static constexpr size_t MaxWriterPackets = 1100;
-        // Ensure we have at least MaxWriterPackets so GetDataPackets(1000) always
-        // receives 1000 packets (headers consume 1 packet, leaving 1099 for data).
-        while (FreeSendPackets().size() < MaxWriterPackets) {
+        job->ReadRequest();
+        const size_t neededPackets = std::min(job->GetWriterPacketsNeeded(), MaxWriterPackets);
+        while (FreeSendPackets().size() < neededPackets && !stop.stop_requested()) {
             ZoneScopedN("ScheduleResponseReadDiskJob::Send2Wait");
             auto freePackets = Connection().Send2(stop, IPacket::List());
             FreeSendPackets().splice(std::move(freePackets));
         }
         assert(!FreeSendPackets().empty());
-        auto writerPackets = FreeSendPackets().TryGenerate(MaxWriterPackets);
+        auto writerPackets = FreeSendPackets().TryGenerate(neededPackets);
 
         // Phase 2 (disk thread): perform the blocking file read.
         PostToDiskQueue(
@@ -105,17 +108,13 @@ void ServerTaskScheduler::ScheduleResponseReadDiskJob(std::unique_ptr<ResponseRe
                 if (!freeRecvPackets.empty()) {
                     ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freeRecvPackets)));
                 }
-                // Return unused write packets + unused data packets back to mainQueue.
+                // Unused packets go back to the connection, not through the
+                // main queue: a read waiting there for free packets
+                // (Connection::Send2) blocks the main queue, and would never
+                // get packets queued behind it.
                 auto unusedPackets = writer.GetPackets();
                 unusedPackets.splice(std::move(unusedDataPackets));
-                if (!unusedPackets.empty()) {
-                    PostToMainQueue([unusedPackets = std::move(unusedPackets), this](std::stop_token /*s*/) mutable {
-                        for (auto& packet : unusedPackets) {
-                            packet->SetPayloadSize(Protocol::MaxPayloadSize);
-                        }
-                        FreeSendPackets().splice(std::move(unusedPackets));
-                    });
-                }
+                Connection().AddFreeSendPackets(std::move(unusedPackets));
             });
     });
 }

@@ -52,6 +52,8 @@ ResponseFuseNetworkJob::Message ResponseRenameJob::ExecuteResponse(std::stop_tok
     const int result = renameat2(AT_FDCWD, path.c_str(), AT_FDCWD, newPath.c_str(), flags);
     const int error = result == 0 ? 0 : errno;
     if (error == 0) {
+        fileTree.GetOwnChanges().Add(path);
+        fileTree.GetOwnChanges().Add(newPath);
         if ((flags & RENAME_EXCHANGE) != 0) {
             parent.ExchangeChildren(name, newParent, newName);
         } else {

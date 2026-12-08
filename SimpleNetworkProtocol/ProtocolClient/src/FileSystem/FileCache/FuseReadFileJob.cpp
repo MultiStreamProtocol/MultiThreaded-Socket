@@ -137,7 +137,7 @@ FuseReadFileJob::~FuseReadFileJob() // NOLINT(bugprone-exception-escape)
 }
 
 // Requests blockIndex from the network and registers this job as pending so it re-runs
-// when the block arrives. Prefetches the next PrefetchAhead blocks to overlap RTTs.
+// when the block arrives. Reads ahead if the read is sequential (TriggerPrefetch).
 // If the block is already InCache (arrived via prefetch before we registered), retries immediately.
 // If the block is already InFlight (another request is fetching it), just registers as pending.
 void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, TaskQueue::ITaskScheduler& scheduler)
@@ -167,7 +167,13 @@ void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, Task
 void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex, TaskQueue::ITaskScheduler& scheduler)
 {
     ZoneScopedN("FuseReadFileJob::TriggerPrefetch");
-    constexpr size_t PrefetchAhead = 4;
+    // About 4 MiB ahead of a reader that goes through the file in order, kept
+    // that far ahead on every read; nothing for random reads, which would only
+    // fetch blocks nobody reads.
+    if (!_sequential) {
+        return;
+    }
+    constexpr size_t PrefetchAhead = 32;
     for (size_t i = 1; i <= PrefetchAhead; i++) {
         const size_t prefetchBlockIndex = blockIndex + i;
         const auto prefetchOffset = static_cast<off_t>(prefetchBlockIndex * static_cast<size_t>(Leaf::BlockSize));
@@ -222,6 +228,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
         TRACER() << "Last block is not full";
         _size = leaf.GetSize() - _offset;
     }
+    _sequential = leaf.NoteRead(_offset, _size);
 
     auto buffer = tree.GetData(_inode, _offset, _size);
 

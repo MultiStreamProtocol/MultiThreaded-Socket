@@ -7,7 +7,9 @@
 #include <memory>
 #include <stop_token>
 #include <sys/uio.h>
+#include <utility>
 
+#include "HeaderTypes.hpp"
 #include "IServerTaskScheduler.hpp"
 #include "ITaskScheduler.hpp"
 #include "Logger.hpp"
@@ -27,22 +29,31 @@ void ResponseReadFileJob::Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>
     dynamic_cast<IServerTaskScheduler&>(scheduler).ScheduleResponseReadDiskJob(std::move(typedJob));
 }
 
+void ResponseReadFileJob::ReadRequest()
+{
+    auto& reader = GetReader();
+    reader >> _request;
+    reader >> _inode;
+    reader >> _size;
+    reader >> _offset;
+    reader >> _skipped;
+    reader >> _remoteFile;
+}
+
+std::size_t ResponseReadFileJob::GetWriterPacketsNeeded() const
+{
+    return 1 + ((_size + Protocol::MaxPayloadSize - 1) / Protocol::MaxPayloadSize);
+}
+
 ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_token /*stop*/, Writer& writer, FileTree& fileTree)
 {
     ZoneScopedN("ResponseReadFileJob::ExecuteResponse");
-    fuse_req_t request = nullptr;
-    fuse_ino_t inode = 0;
-    size_t size = 0;
-    off_t offset = 0;
-    off_t skipped = 0;
-    FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
-    auto& reader = GetReader();
-    reader >> request;
-    reader >> inode;
-    reader >> size;
-    reader >> offset;
-    reader >> skipped;
-    reader >> remoteFile;
+    const fuse_req* const request = _request;
+    const fuse_ino_t inode = _inode;
+    const std::size_t size = _size;
+    const off_t offset = _offset;
+    const off_t skipped = _skipped;
+    const FileSystem::RemoteFileId remoteFile = _remoteFile;
 
     TRACER() << "Execute"
              << " request=" << request
@@ -64,17 +75,17 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
     Message dataPackets;
     {
         ZoneScopedN("ResponseReadFileJob::GetDataPackets");
-        dataPackets = writer.GetDataPackets(1000);
+        // Only what the client asked for (a cache block).
+        dataPackets = writer.GetDataPackets((size + Protocol::MaxPayloadSize - 1) / Protocol::MaxPayloadSize);
     }
-    if (dataPackets.empty()) {
-        // ScheduleResponseReadDiskJob hands over enough packets for a block;
-        // never dereference an empty list if that ever fails to hold.
-        TRACER() << "no free packets for data";
+    if (dataPackets.empty() || size > dataPackets.size() * dataPackets.front()->GetPayload().size()) {
+        // ScheduleResponseReadDiskJob hands over GetWriterPacketsNeeded, up to
+        // its limit: a read larger than that is refused.
+        TRACER() << "not enough packets for data";
         const int error = ENOBUFS;
         writer << error;
         return dataPackets;
     }
-    assert(size <= dataPackets.size() * dataPackets.front()->GetPayload().size());
 
     // Pin the handle through the disk read: a concurrent ResponseReleaseJob
     // on the main queue may have already Take-n it from the registry, but its
@@ -88,7 +99,8 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
     }
 
     errno = 0;
-    Message readed = handleOwner->file2->Read(dataPackets, dataPackets.size() * dataPackets.front()->GetPayload().size(), offset + skipped);
+    const std::size_t toRead = std::cmp_greater(size, skipped) ? size - static_cast<std::size_t>(skipped) : 0;
+    Message readed = toRead == 0 ? Message() : handleOwner->file2->Read(dataPackets, toRead, offset + skipped);
     int error = 0;
     if (readed.empty()) {
         if (errno != 0) {

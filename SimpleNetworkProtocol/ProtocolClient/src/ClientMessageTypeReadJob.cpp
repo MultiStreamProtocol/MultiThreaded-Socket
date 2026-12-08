@@ -45,7 +45,13 @@ bool ClientMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
         return true;
     }
     case MessageType::ResponseLookup: {
-        auto job = std::make_unique<ResponseLookupInJob>();
+        auto job = std::make_unique<ResponseLookupInJob>(ResponseLookupInJob::NotFound::CacheNegative);
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::ResponseMknod: {
+        auto job = std::make_unique<ResponseLookupInJob>(ResponseLookupInJob::NotFound::Error);
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

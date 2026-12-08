@@ -43,8 +43,7 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
     Leaf& parent = GetLeaf(parentId, fileTree);
     const std::filesystem::path path = parent.GetFullPath() / name;
 
-    // Same message as a lookup: the client handles both the same way.
-    writer << MessageType::ResponseLookup;
+    writer << MessageType::ResponseMknod;
     writer << request;
     writer << parentId;
     writer << name;
@@ -55,6 +54,8 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
         return {};
     }
     SetCreatorAttributes(path, mode, uid, gid);
+    // After the last change to the file: see OwnChanges.
+    fileTree.GetOwnChanges().Add(path);
     WriteEntry(writer, parent, name, true);
 
     return {};

@@ -19,8 +19,8 @@
 namespace FastTransport::FileSystem {
 
 FileTree::FileTree(std::filesystem::path&& name, std::filesystem::path&& cacheFolder)
-    : _root(std::make_shared<Leaf>(std::move(name), std::filesystem::file_type::directory, 0, nullptr))
-    , _cacheFolder(std::move(cacheFolder))
+    : _cacheFolder(std::move(cacheFolder))
+    , _root(std::make_shared<Leaf>(std::move(name), std::filesystem::file_type::directory, 0, nullptr))
     , _fileCache(std::make_unique<FileCache::FileCache>())
 {
     _root->SetTree(this);
@@ -49,9 +49,10 @@ namespace {
 
 FileTree::FileTree(FileTree&& that) noexcept
     : _orphanPackets(std::move(that._orphanPackets))
+    , _ownChanges(std::move(that._ownChanges))
+    , _cacheFolder(std::move(that._cacheFolder))
     , _serverInodeIndex(std::move(that._serverInodeIndex))
     , _root(std::move(that._root))
-    , _cacheFolder(std::move(that._cacheFolder))
     , _cachePerShard(std::move(that._cachePerShard))
     , _grandTotalCachedPackets(that._grandTotalCachedPackets.load())
     , _fileCache(std::move(that._fileCache))
@@ -75,6 +76,7 @@ FileTree& FileTree::operator=(FileTree&& that) noexcept
     _fileCache = std::move(that._fileCache);
     _remoteFileHandleRegistry = std::move(that._remoteFileHandleRegistry);
     _orphanPackets = std::move(that._orphanPackets);
+    _ownChanges = std::move(that._ownChanges);
     if (_root != nullptr) {
         RebindSubtreeTree(*_root, this);
     }
@@ -210,6 +212,27 @@ FileTree::Data FileTree::InvalidateData(std::uint64_t inode)
 FileTree::Data FileTree::ResizeData(std::uint64_t inode, std::uintmax_t size)
 {
     auto freePackets = GetLeaf(inode).Resize(size);
+    UncountCachedPackets(inode, freePackets.size());
+    return freePackets;
+}
+
+FileTree::Data FileTree::ApplyWriteToCache(std::uint64_t inode, off_t offset, std::span<const std::byte> data)
+{
+    auto freePackets = GetLeaf(inode).ApplyWriteToCache(offset, data);
+    UncountCachedPackets(inode, freePackets.size());
+    return freePackets;
+}
+
+FileTree::Data FileTree::FinishWrite(std::uint64_t inode, off_t offset, std::size_t length, bool failed, std::uintmax_t size)
+{
+    auto freePackets = GetLeaf(inode).FinishWrite(offset, length, failed, size);
+    UncountCachedPackets(inode, freePackets.size());
+    return freePackets;
+}
+
+FileTree::Data FileTree::DropBlock(std::uint64_t inode, std::size_t blockIndex)
+{
+    auto freePackets = GetLeaf(inode).DropBlocks(blockIndex, blockIndex);
     UncountCachedPackets(inode, freePackets.size());
     return freePackets;
 }

@@ -30,6 +30,8 @@ private:
     size_t _size;
     off_t _offset;
     FileSystem::RemoteFileId _remoteFile;
+    // The read continues the previous one (Leaf::NoteRead): read ahead.
+    bool _sequential = false;
     // Pins to prevent eviction before ExecuteCachedTree runs.
     // _arrivedBlockPin: the block that just arrived (triggered scheduling this job).
     // _requestBlockPin: the block containing _offset (may differ from arrived block).

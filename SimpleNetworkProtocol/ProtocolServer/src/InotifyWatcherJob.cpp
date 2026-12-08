@@ -3,6 +3,8 @@
 #include <memory>
 #include <stop_token>
 
+#include "FileTree.hpp"
+#include "ForgetOwnChangesJob.hpp"
 #include "IServerTaskScheduler.hpp"
 #include "ITaskScheduler.hpp"
 #include "InotifyWatcher.hpp"
@@ -22,6 +24,13 @@ InotifyWatcherJob::InotifyWatcherJob(const std::filesystem::path& root, FileTree
           // tree mutations are serialized.
           [&fileTree, &scheduler](const FileSystem::WatchEvent& event) {
               scheduler.Schedule(std::make_unique<ProcessInotifyEventJob>(event, fileTree));
+          },
+          // Echo suppression (see FileSystem::OwnChanges). Both hooks run on
+          // the watcher thread; the drained one schedules after the events.
+          FileSystem::DrainHooks {
+              .passStart = [this, &fileTree] { _passSequence = fileTree.GetOwnChanges().StartPass(); },
+              .drained = [this, &fileTree, &scheduler] { scheduler.Schedule(std::make_unique<ForgetOwnChangesJob>(_passSequence, fileTree)); },
+              .drainFd = fileTree.GetOwnChanges().DrainFd(),
           })
     , _fileTree(fileTree)
     , _scheduler(scheduler)

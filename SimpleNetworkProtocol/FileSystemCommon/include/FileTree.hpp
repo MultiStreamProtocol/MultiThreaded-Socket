@@ -9,11 +9,13 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <sys/types.h>
 #include <unordered_map>
 
 #include "FileCache/BufferView.hpp"
 #include "IPacket.hpp"
+#include "OwnChanges.hpp"
 #include "RemoteFileHandleRegistry.hpp"
 
 namespace FastTransport::FileSystem {
@@ -69,8 +71,13 @@ public:
     // freed packets out of the eviction counts. Returns them: the caller gives
     // them back to the receive pool. Call on the inode's cacheTreeQueue shard.
     [[nodiscard]] FileTree::Data InvalidateData(std::uint64_t inode);
-    // Same, for a file that was written or truncated to `size`.
+    // Same, for a file that was truncated or extended to `size` (Leaf::Resize).
     [[nodiscard]] FileTree::Data ResizeData(std::uint64_t inode, std::uintmax_t size);
+    // Same, for the Leaf::ApplyWriteToCache, FinishWrite and DropBlocks of the
+    // inode's Leaf.
+    [[nodiscard]] FileTree::Data ApplyWriteToCache(std::uint64_t inode, off_t offset, std::span<const std::byte> data);
+    [[nodiscard]] FileTree::Data FinishWrite(std::uint64_t inode, off_t offset, std::size_t length, bool failed, std::uintmax_t size);
+    [[nodiscard]] FileTree::Data DropBlock(std::uint64_t inode, std::size_t blockIndex);
     // A Leaf is being destroyed with packets still cached: keeps them until
     // GetFreeData hands them back to the receive pool. Any thread.
     void ReturnOrphanPackets(Data&& data);
@@ -98,6 +105,9 @@ public:
     // Held through unique_ptr so that moving a FileTree carries the open
     // handles along (the registry itself is pinned: it owns a mutex).
     RemoteFileHandleRegistry& GetRemoteFileHandleRegistry() noexcept { return *_remoteFileHandleRegistry; }
+
+    // Server only: see OwnChanges.
+    OwnChanges& GetOwnChanges() noexcept { return *_ownChanges; }
 
     // Returns nullptr if the inode is unknown OR if the corresponding Leaf has
     // already been destroyed (the index holds weak_ptrs, so a stale entry that
@@ -133,6 +143,9 @@ private:
         Data data;
     } __attribute__((aligned(128)));
     std::unique_ptr<OrphanPackets> _orphanPackets { std::make_unique<OrphanPackets>() };
+    std::unique_ptr<OwnChanges> _ownChanges { std::make_unique<OwnChanges>() };
+    // Before _root too: ~Leaf deletes its cache file in this folder.
+    std::filesystem::path _cacheFolder;
 
     // _serverInodeIndex must outlive _root: when ~FileTree destroys _root,
     // the cascading Leaf destructors (RemoveChild paths) still need a live
@@ -143,7 +156,6 @@ private:
     // nullptr from FindLeafByServerInode) rather than a dangling raw pointer.
     std::unordered_map<std::uint64_t, std::weak_ptr<Leaf>> _serverInodeIndex;
     LeafPtr _root;
-    std::filesystem::path _cacheFolder;
 
     // Per-shard cache index; each shard is owned exclusively by its
     // corresponding cacheTreeQueue worker, so no cross-shard locking is

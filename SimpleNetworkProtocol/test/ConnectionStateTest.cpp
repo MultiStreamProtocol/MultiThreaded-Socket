@@ -1,6 +1,10 @@
 #include "IConnectionState.hpp"
 #include <gtest/gtest.h>
 
+#include <future>
+#include <stop_token>
+#include <thread>
+
 #include "Connection.hpp"
 #include "ConnectionAddr.hpp"
 #include "ConnectionEvents.hpp"
@@ -137,6 +141,30 @@ TEST(ConnectionStateTest, ConnectionStateDropSynPacket)
         sourceState = nextState;
         EXPECT_EQ(sourceState, ConnectionState::DataState);
     }
+}
+
+// Regression: AddFreeSendPackets did not wake a Send2 waiting for free
+// packets, so packets handed back that way were never seen by it.
+TEST(ConnectionStateTest, AddFreeSendPacketsWakesSend2)
+{
+    const ConnectionAddr destinationAddress;
+    NullConnectionEvents events;
+    Connection connection(ConnectionState::SendingSynState, destinationAddress, 1, events);
+
+    std::stop_source stop;
+    auto waiter = std::async(std::launch::async, [&connection, &stop] {
+        return connection.Send2(stop.get_token(), IPacket::List()).size();
+    });
+    // Let Send2 start waiting.
+    std::this_thread::sleep_for(100ms);
+    connection.AddFreeSendPackets(UDPQueue::CreateBuffers(3));
+
+    const bool woken = waiter.wait_for(TestTimeout) == std::future_status::ready;
+    EXPECT_TRUE(woken) << "Send2 kept waiting after AddFreeSendPackets";
+    if (!woken) {
+        stop.request_stop();
+    }
+    EXPECT_EQ(waiter.get(), woken ? 3U : 0U);
 }
 
 } // namespace FastTransport::Protocol

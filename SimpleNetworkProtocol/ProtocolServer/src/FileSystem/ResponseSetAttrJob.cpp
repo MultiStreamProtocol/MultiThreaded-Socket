@@ -104,6 +104,7 @@ ResponseFuseNetworkJob::Message ResponseSetAttrJob::ExecuteResponse(std::stop_to
     writer << request;
 
     int error = ApplyAttributes(path, attr);
+    fileTree.GetOwnChanges().Add(path);
     struct stat stbuf {};
     if (error == 0 && stat(path.c_str(), &stbuf) != 0) {
         error = errno;

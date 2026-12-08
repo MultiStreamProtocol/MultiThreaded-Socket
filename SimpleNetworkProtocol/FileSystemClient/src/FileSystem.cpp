@@ -120,6 +120,8 @@ void FileSystem::Init()
     fuse_args args = FUSE_ARGS_INIT(0, nullptr);
     fuse_opt_add_arg(&args, _mountpoint.c_str());
     fuse_opt_add_arg(&args, "-oauto_unmount");
+    // A read must fit in two cache blocks (see Leaf::BlockSize).
+    fuse_opt_add_arg(&args, ("-omax_read=" + std::to_string(Leaf::MaxKernelRead)).c_str());
     if (!_mountOptions.empty()) {
         fuse_opt_add_arg(&args, ("-o" + _mountOptions).c_str());
     }
@@ -309,6 +311,8 @@ void FileSystem::FuseInit(void* userdata, struct fuse_conn_info* conn)
     }
 
     conn->max_readahead = 4 * 1024 * 1024;
+    // Must match the max_read mount option (FileSystem::Start).
+    conn->max_read = Leaf::MaxKernelRead;
 }
 
 void FileSystem::BufferAddFile(fuse_req_t req, struct dirbuf* buffer, const char* name,

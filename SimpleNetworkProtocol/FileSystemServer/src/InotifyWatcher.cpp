@@ -31,9 +31,10 @@ namespace {
     }
 } // namespace
 
-InotifyWatcher::InotifyWatcher(std::filesystem::path root, WatchCallback callback)
+InotifyWatcher::InotifyWatcher(std::filesystem::path root, WatchCallback callback, DrainHooks drainHooks)
     : _root(std::move(root))
     , _callback(std::move(callback))
+    , _drainHooks(std::move(drainHooks))
     , _inotifyFd(inotify_init1(IN_NONBLOCK | IN_CLOEXEC))
     , _stopFd(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC))
 {
@@ -150,9 +151,11 @@ void InotifyWatcher::ProcessEvent(const inotify_event* event)
 void InotifyWatcher::Run(std::stop_token stop)
 {
     std::array<char, EventBufSize> buf {};
-    std::array<pollfd, 2> pfds {
+    // poll ignores a negative fd, so a watcher without a drainFd polls two.
+    std::array<pollfd, 3> pfds {
         pollfd { .fd = _inotifyFd, .events = POLLIN, .revents = 0 },
         pollfd { .fd = _stopFd, .events = POLLIN, .revents = 0 },
+        pollfd { .fd = _drainHooks.drainFd, .events = POLLIN, .revents = 0 },
     };
 
     // When stop is requested, write to _stopFd so poll() wakes immediately
@@ -177,23 +180,35 @@ void InotifyWatcher::Run(std::stop_token stop)
             break;
         }
 
-        if ((static_cast<unsigned>(pfds[0].revents) & POLLIN) == 0U) {
+        if ((static_cast<unsigned>(pfds[0].revents) & POLLIN) == 0U && (static_cast<unsigned>(pfds[2].revents) & POLLIN) == 0U) {
             continue;
         }
 
-        const ssize_t length = read(_inotifyFd, buf.data(), buf.size());
-        if (length < 0) {
-            if (errno == EAGAIN) {
-                continue;
-            }
-            TRACER() << "read inotify failed: " << ErrnoToString(errno);
-            break;
+        if (_drainHooks.passStart) {
+            _drainHooks.passStart();
         }
+        // Read until the queue is empty, then report that.
+        while (true) {
+            const ssize_t length = read(_inotifyFd, buf.data(), buf.size());
+            if (length < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                if (errno == EAGAIN) {
+                    if (_drainHooks.drained) {
+                        _drainHooks.drained();
+                    }
+                    break;
+                }
+                TRACER() << "read inotify failed: " << ErrnoToString(errno);
+                return;
+            }
 
-        for (ssize_t idx = 0; idx < length;) {
-            const auto* event = reinterpret_cast<const inotify_event*>(buf.data() + idx); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, cppcoreguidelines-pro-bounds-pointer-arithmetic)
-            ProcessEvent(event);
-            idx += static_cast<ssize_t>(sizeof(inotify_event)) + event->len;
+            for (ssize_t idx = 0; idx < length;) {
+                const auto* event = reinterpret_cast<const inotify_event*>(buf.data() + idx); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, cppcoreguidelines-pro-bounds-pointer-arithmetic)
+                ProcessEvent(event);
+                idx += static_cast<ssize_t>(sizeof(inotify_event)) + event->len;
+            }
         }
     }
 }

@@ -52,7 +52,7 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
     if (S_ISREG(stbuf.st_mode)) { // NOLINT(hicpp-signed-bitwise)
         Leaf& leaf = GetLeaf(stbuf.st_ino, fileTree);
         if (leaf.GetSize() != static_cast<std::uintmax_t>(stbuf.st_size)) {
-            scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), stbuf.st_ino, static_cast<std::uintmax_t>(stbuf.st_size), request,
+            scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), stbuf.st_ino, static_cast<std::uintmax_t>(stbuf.st_size), ResizeLeafCacheJob::Written {}, request,
                 [stbuf](fuse_req_t req) { return fuse_reply_attr(req, &stbuf, 1.0); }));
             return reader.GetPackets();
         }

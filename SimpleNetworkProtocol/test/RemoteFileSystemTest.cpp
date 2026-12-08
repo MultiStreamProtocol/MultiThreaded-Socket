@@ -104,8 +104,8 @@ constexpr const char* MountPoint6 = "/tmp/mnt_notify_modify";
 constexpr const char* CacheDir6 = "/tmp/notify_modify_cache";
 constexpr const char* ServerRoot6 = "/tmp/notify_modify_server";
 
-// Block size must match Leaf::BlockSize (1000 * 1300)
-constexpr size_t FuseBlockSize = 1000UL * 1300UL;
+// Block size must match Leaf::BlockSize (101 * 1300)
+constexpr size_t FuseBlockSize = 101UL * 1300UL;
 
 // ── file creation ─────────────────────────────────────────────────────────────
 
@@ -1851,6 +1851,98 @@ TEST(RemoteFileSystemTest, RenameReachesServer)
     serverThread.join();
 
     EXPECT_TRUE(testResult) << "rename through the mount must move the server file and read back under the new name";
+}
+
+namespace {
+
+constexpr uint16_t ServerPort13 = 33500;
+constexpr uint16_t ClientPort13 = 33600;
+constexpr const char* MountPoint13 = "/tmp/mnt_name_cache";
+constexpr const char* CacheDir13 = "/tmp/name_cache_cache";
+constexpr const char* ServerRoot13 = "/tmp/name_cache_server";
+
+// Waits until `exists(path)` matches `expected` through the mount.
+bool WaitForExists(const std::filesystem::path& path, bool expected)
+{
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    while (std::chrono::steady_clock::now() < deadline) {
+        struct stat stbuf {};
+        if ((stat(path.c_str(), &stbuf) == 0) == expected) {
+            return true;
+        }
+        std::this_thread::sleep_for(50ms);
+    }
+    return false;
+}
+
+bool NameCacheBody(const char* mountPoint)
+{
+    const std::filesystem::path mount = mountPoint;
+    const std::filesystem::path server = ServerRoot13;
+
+    // A lookup of a missing name is cached by the kernel as a negative entry;
+    // a file created on the server behind the client's back must still show up.
+    struct stat stbuf {};
+    bool result = Check(stat((mount / "later").c_str(), &stbuf) != 0 && errno == ENOENT, "missing name is ENOENT");
+    result = result && Check(stat((mount / "later").c_str(), &stbuf) != 0 && errno == ENOENT, "cached missing name is ENOENT");
+    {
+        std::ofstream(server / "later") << "made on the server";
+    }
+    result = result && Check(WaitForExists(mount / "later", true), "server-side create invalidates the negative entry");
+
+    // The server does not send the client's own changes back, but only for the
+    // moment it takes to read their inotify events: a later change to the same
+    // name on the server must reach the client again.
+    result = result && Check(CreateWith(mount / "own", "made by the client"), "create through the mount");
+    result = result && Check(stat((mount / "own").c_str(), &stbuf) == 0, "own file is visible");
+    std::this_thread::sleep_for(200ms);
+    result = result && Check(std::filesystem::remove(server / "own"), "delete on the server");
+    result = result && Check(WaitForExists(mount / "own", false), "server-side delete after an own create reaches the client");
+
+    std::this_thread::sleep_for(500ms); // let the release/forget replies drain before unmount
+    return result;
+}
+
+} // namespace
+
+// Regression for the name cache: lookups of missing names are cached by the
+// kernel, and the server skips the inotify echoes of the client's own changes.
+TEST(RemoteFileSystemTest, NameCacheFollowsServerChanges)
+{
+    std::filesystem::remove_all(ServerRoot13);
+    std::filesystem::create_directories(ServerRoot13);
+    PrepareTestDirectories(MountPoint13, CacheDir13);
+
+    std::atomic<bool> testResult { false };
+    std::stop_source stopSource;
+
+    std::jthread serverThread([](std::stop_token stop) {
+        RunServerWithInotify(stop, ServerPort13, ServerRoot13, CacheDir13);
+    });
+
+    std::this_thread::sleep_for(50ms);
+
+    std::jthread clientThread([&testResult, &stopSource](std::stop_token stop) {
+        RunClientWithNotify(stop, ClientPort13, MountPoint13, CacheDir13, ServerRoot13, stopSource, testResult,
+            [](std::stop_token /*stop*/, FastTransport::FileSystem::FileTree& /*tree*/, const char* mountPoint) -> bool {
+                return NameCacheBody(mountPoint);
+            });
+    });
+
+    auto deadline = std::chrono::steady_clock::now() + 30s;
+    while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(100ms);
+    }
+    if (!stopSource.stop_requested()) {
+        stopSource.request_stop();
+        LazyUnmountAt(MountPoint13);
+    }
+    serverThread.request_stop();
+    clientThread.request_stop();
+    clientThread.join();
+    serverThread.join();
+
+    EXPECT_TRUE(testResult) << "the client must see server-side creates and deletes despite the name cache";
 }
 
 #endif // __linux__
