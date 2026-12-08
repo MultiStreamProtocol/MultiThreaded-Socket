@@ -95,6 +95,17 @@ void RemoteFileSystem::FuseLookup(fuse_req_t req, fuse_ino_t parentId, const cha
     scheduler->Schedule(std::make_unique<RequestLookupJob>(req, parentId, name));
 }
 
+namespace {
+    // With the writeback cache the kernel may read pages through any handle
+    // it writes through (a partial page write reads the rest first).
+    void AllowReadForWriteback(fuse_file_info* fileInfo)
+    {
+        if (FastTransport::FileSystem::FileSystem::writebackCache && (fileInfo->flags & O_ACCMODE) == O_WRONLY) { // NOLINT(hicpp-signed-bitwise)
+            fileInfo->flags = (fileInfo->flags & ~O_ACCMODE) | O_RDWR; // NOLINT(hicpp-signed-bitwise)
+        }
+    }
+} // namespace
+
 void RemoteFileSystem::FuseOpendir(fuse_req_t request, fuse_ino_t inode, fuse_file_info* fileInfo)
 {
     FUSE_TRACK(request, "opendir");
@@ -114,6 +125,7 @@ void RemoteFileSystem::FuseOpen(fuse_req_t request, fuse_ino_t inode, fuse_file_
              << " inode: " << inode
              << " fileInfo: " << fileInfo;
 
+    AllowReadForWriteback(fileInfo);
     scheduler->Schedule(std::make_unique<RequestOpenJob>(request, inode, fileInfo));
 }
 
@@ -300,6 +312,7 @@ void RemoteFileSystem::FuseCreate(fuse_req_t request, fuse_ino_t parent, const c
              << " mode: " << mode
              << " flags: " << fileInfo->flags;
 
+    AllowReadForWriteback(fileInfo);
     const fuse_ctx* const context = fuse_req_ctx(request);
     scheduler->Schedule(std::make_unique<RequestCreateJob>(request, parent, name, *fileInfo,
         RequestCreateJob::Params { .mode = mode, .uid = context->uid, .gid = context->gid }));
