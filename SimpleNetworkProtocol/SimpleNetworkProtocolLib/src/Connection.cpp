@@ -209,6 +209,8 @@ void Connection::AddFreeSendPackets(IPacket::List&& freePackets)
         packet->SetPayloadSize(MaxPayloadSize);
     }
     _freeUserSendPackets.LockedSplice(std::move(freePackets));
+    // Wakes a Send2 waiting for free packets.
+    _freeUserSendPackets.NotifyAll();
 }
 
 void Connection::Close()
