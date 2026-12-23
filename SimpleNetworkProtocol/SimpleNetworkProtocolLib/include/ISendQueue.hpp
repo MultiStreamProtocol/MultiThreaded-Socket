@@ -2,6 +2,7 @@
 
 #include <cstddef>
 
+#include "HeaderTypes.hpp"
 #include "IPacket.hpp"
 #include "OutgoingPacket.hpp"
 
@@ -20,5 +21,7 @@ public:
     virtual void ReSendPackets(OutgoingPacket::List&& packets) = 0;
     [[nodiscard]] virtual OutgoingPacket::List GetPacketsToSend(size_t size) = 0;
     [[nodiscard]] virtual OutgoingPacket::List GetServicePacketsToSend() = 0;
+    // The other side refuses packets from this sequence number on. Any thread.
+    virtual void SetWindowEnd(SeqNumberType end) = 0;
 };
 } // namespace FastTransport::Protocol

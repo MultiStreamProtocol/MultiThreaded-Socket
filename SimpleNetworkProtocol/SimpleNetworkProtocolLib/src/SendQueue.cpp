@@ -1,6 +1,7 @@
 #include "SendQueue.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <limits>
 #include <utility>
@@ -25,7 +26,6 @@ void SendQueue::SendPackets(IPacket::List&& packets, bool needAck) // NOLINT(cpp
             packet->SetSeqNumber(++_nextPacketNumber);
             _needToSend.push_back(OutgoingPacket(std::move(packet), needAck));
         } else {
-            packet->SetSeqNumber(~SeqNumberType {});
             _serviceNeedToSend.push_back(OutgoingPacket(std::move(packet), needAck));
         }
     }
@@ -50,11 +50,42 @@ OutgoingPacket::List SendQueue::GetPacketsToSend(size_t size)
         size--;
     }
 
+    size = std::min(size, GetAllowedPackets());
     if (size != 0U) {
         result.splice(_needToSend.TryGenerate(size));
     }
 
     return result;
+}
+
+std::size_t SendQueue::GetAllowedPackets()
+{
+    if (_needToSend.empty()) {
+        _blockedSince.reset();
+        return 0;
+    }
+    const SeqNumberType next = _needToSend.front().GetPacket()->GetSeqNumber();
+    const SeqNumberType end = _windowEnd;
+    if (next < end) {
+        _blockedSince.reset();
+        return end - next;
+    }
+    // The announcement that opens the window may get lost. One packet past the
+    // window is sent, and repeated as a lost one, until it is accepted: each
+    // time the other side answers with its window.
+    const auto now = clock::now();
+    if (!_blockedSince) {
+        _blockedSince = now;
+    }
+    return next == end && now - *_blockedSince >= ProbeDelay ? 1 : 0;
+}
+
+void SendQueue::SetWindowEnd(SeqNumberType end)
+{
+    // Announcements may arrive in another order; the window never shrinks.
+    SeqNumberType current = _windowEnd;
+    while (current < end && !_windowEnd.compare_exchange_weak(current, end)) {
+    }
 }
 
 OutgoingPacket::List SendQueue::GetServicePacketsToSend()

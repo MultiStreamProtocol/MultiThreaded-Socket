@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <stdexcept>
@@ -36,7 +38,9 @@ class ConnectionAddr;
 namespace FastTransport::Protocol {
 
 FastTransportContext::FastTransportContext(const ConnectionAddr& address)
-    : _udpQueue(address, 4, 10000, 10000)
+    : _freeRecvPackets(UDPQueue::CreateBuffers(static_cast<std::size_t>(ThreadCount) * RecvPacketsPerThread))
+    , _servicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(ServicePackets)))
+    , _udpQueue(address, ThreadCount, 10000, RecvPacketsPerThread)
     , _sendContextThread(SendThread, std::ref(*this))
     , _recvContextThread(RecvThread, std::ref(*this))
 {
@@ -68,7 +72,7 @@ IConnection::Ptr FastTransportContext::Accept(std::stop_token stop)
 IConnection::Ptr FastTransportContext::Connect(const ConnectionAddr& dstAddr)
 {
     const Connection::Ptr& connection = std::make_shared<Connection>(ConnectionState::SendingSynState, dstAddr, GenerateID(), *this);
-    connection->SetInternalFreePackets(UDPQueue::CreateBuffers(10000), UDPQueue::CreateBuffers(10000));
+    connection->SetServicePackets(_servicePackets);
 
     {
         const std::scoped_lock lock(_connectionsMutex);
@@ -76,11 +80,6 @@ IConnection::Ptr FastTransportContext::Connect(const ConnectionAddr& dstAddr)
     }
 
     return connection;
-}
-
-void FastTransportContext::InitRecvPackets()
-{
-    _freeRecvPackets = UDPQueue::CreateBuffers(_udpQueue.GetRecvQueueSizePerThread() * _udpQueue.GetThreadCount());
 }
 
 IPacket::List FastTransportContext::OnReceive(IPacket::List&& packets) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
@@ -116,7 +115,7 @@ IPacket::List FastTransportContext::OnReceive(IPacket::Ptr&& packet)
         } else {
             auto [connection, freeRecvPackets] = ListenState::Listen(std::move(packet), GenerateID(), *this);
             if (connection != nullptr) {
-                connection->SetInternalFreePackets(UDPQueue::CreateBuffers(10000), UDPQueue::CreateBuffers(10000));
+                connection->SetServicePackets(_servicePackets);
 
                 {
                     sharedLock.unlock();
@@ -196,8 +195,9 @@ void FastTransportContext::SendQueueStep(std::stop_token stop)
             connection->second->ProcessSentPackets(std::move(outgoingPackets));
         } else {
             for (OutgoingPacket& packet : outgoingPackets) {
-                _freeSendPackets.push_back(std::move(packet.GetPacket()));
-            };
+                auto& freePackets = packet.NeedAck() ? _freeSendPackets : *_servicePackets;
+                freePackets.push_back(std::move(packet.GetPacket()));
+            }
         }
     }
 }
@@ -296,8 +296,6 @@ void FastTransportContext::RecvThread(std::stop_token stop, FastTransportContext
 {
     SetThreadName("RecvThread");
     ZoneScopedN("RecvThread");
-
-    context.InitRecvPackets();
 
     while (!stop.stop_requested()) {
         context.RemoveRecvClosedConnections();

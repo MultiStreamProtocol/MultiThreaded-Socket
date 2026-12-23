@@ -1,6 +1,9 @@
 #include "RecvQueue.hpp"
 
 #include <Tracy.hpp>
+#include <algorithm>
+#include <cassert>
+#include <cstddef>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
@@ -8,7 +11,6 @@
 
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
-#include "Logger.hpp"
 #include "RecvQueueStatus.hpp"
 
 namespace FastTransport::Protocol {
@@ -36,8 +38,8 @@ std::pair<RecvQueueStatus, IPacket::Ptr> RecvQueue::AddPacket(IPacket::Ptr&& pac
         return { RecvQueueStatus::Duplicated, std::move(packet) };
     }
 
-    if (packetNumber - _beginFullRecievedAck >= QueueSize) {
-        LOGGER() << "[RecvQueue] Full seq=" << packetNumber << " begin=" << _beginFullRecievedAck;
+    if (packetNumber >= GetWindowEnd()) {
+        _refused = true;
         return { RecvQueueStatus::Full, std::move(packet) };
     }
 
@@ -74,6 +76,28 @@ void RecvQueue::ProccessUnorderedPackets()
         _data.LockedSplice(std::move(data));
         _data.NotifyAll();
     }
+}
+
+void RecvQueue::AddCredit(std::size_t packets)
+{
+    _creditEnd += static_cast<SeqNumberType>(packets);
+}
+
+SeqNumberType RecvQueue::GetWindowEnd() const
+{
+    return std::min<SeqNumberType>(_creditEnd, _beginFullRecievedAck + static_cast<SeqNumberType>(QueueSize));
+}
+
+bool RecvQueue::NeedsWindowUpdate() const
+{
+    return _refused || GetWindowEnd() - _announcedEnd >= MinWindowUpdate;
+}
+
+SeqNumberType RecvQueue::AnnounceWindow()
+{
+    _refused = false;
+    _announcedEnd = GetWindowEnd();
+    return _announcedEnd;
 }
 
 LockedList<IPacket::Ptr>& RecvQueue::GetUserData()

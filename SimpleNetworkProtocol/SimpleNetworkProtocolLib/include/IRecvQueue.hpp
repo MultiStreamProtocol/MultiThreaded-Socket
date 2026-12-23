@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <utility>
 #include <vector>
 
@@ -27,6 +28,14 @@ public:
 
     [[nodiscard]] virtual std::pair<RecvQueueStatus, IPacket::Ptr> AddPacket(IPacket::Ptr&& packet) = 0;
     virtual void ProccessUnorderedPackets() = 0;
+    // The application gave this many packets to the connection, or gave them
+    // back: that many more may be received ahead of it. Any thread.
+    virtual void AddCredit(std::size_t packets) = 0;
+
+    // The other side should hear of the window though there is nothing to acknowledge.
+    [[nodiscard]] virtual bool NeedsWindowUpdate() const = 0;
+    // The first sequence number that is refused, to send to the other side.
+    [[nodiscard]] virtual SeqNumberType AnnounceWindow() = 0;
     virtual LockedList<IPacket::Ptr>& GetUserData() = 0;
 
     [[nodiscard]] virtual std::vector<SeqNumberType> GetSelectiveAcks() = 0;

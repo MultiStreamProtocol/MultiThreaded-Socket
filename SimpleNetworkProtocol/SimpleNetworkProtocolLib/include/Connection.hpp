@@ -74,7 +74,9 @@ public:
     [[nodiscard]] const ConnectionKey& GetConnectionKey() const override;
     [[nodiscard]] OutgoingPacket::List GetPacketsToSend();
 
-    void SetInternalFreePackets(IPacket::List&& freeInternalSendPackets, IPacket::List&& freeRecvPackets);
+    // The packets for SYN and acknowledgements, shared by all connections of a
+    // FastTransportContext. Used only in its send thread.
+    void SetServicePackets(std::shared_ptr<IPacket::List> servicePackets);
 
     void ProcessSentPackets(OutgoingPacket::List&& packets);
     void ProcessRecvPackets();
@@ -91,6 +93,7 @@ public:
     [[nodiscard]] OutgoingPacket::List CheckTimeouts() override;
     void AddAcks(std::span<SeqNumberType> acks) override;
     void SetLastAck(SeqNumberType acks) override;
+    void SetSendWindowEnd(SeqNumberType end) override;
 
     IRecvQueue& GetRecvQueue() override;
     IPacket::List GetSendUserData() override;
@@ -112,7 +115,7 @@ private:
     std::shared_ptr<ConnectionContext> _context;
     ConnectionKey _key;
 
-    IPacket::List _freeInternalSendPackets;
+    std::shared_ptr<IPacket::List> _servicePackets;
     LockedList<IPacket::Ptr> _freeRecvPackets;
     LockedList<std::vector<char>> _recvUserData;
 

@@ -1,7 +1,9 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 #include "HeaderTypes.hpp"
@@ -23,6 +25,7 @@ public:
     // make list of list to get fast 1k packets
     [[nodiscard]] OutgoingPacket::List GetPacketsToSend(size_t size) override;
     [[nodiscard]] OutgoingPacket::List GetServicePacketsToSend() override;
+    void SetWindowEnd(SeqNumberType end) override;
 
 private:
     struct OutgoingComparator {
@@ -33,5 +36,12 @@ private:
     MultiList<OutgoingPacket> _needToSend;
     MultiList<OutgoingPacket> _serviceNeedToSend;
     std::atomic<SeqNumberType> _nextPacketNumber;
+
+    using clock = std::chrono::steady_clock;
+    static constexpr auto ProbeDelay = std::chrono::milliseconds(100);
+    // How many new packets fit into the window of the other side.
+    [[nodiscard]] std::size_t GetAllowedPackets();
+    std::atomic<SeqNumberType> _windowEnd { 1 + InitialWindow };
+    std::optional<clock::time_point> _blockedSince;
 };
 } // namespace FastTransport::Protocol

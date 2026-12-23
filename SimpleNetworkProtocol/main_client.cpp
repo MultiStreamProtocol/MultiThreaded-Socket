@@ -9,7 +9,7 @@
 #include "ConnectionAddr.hpp"
 #include "FastTransportProtocol.hpp"
 #include "IPacket.hpp"
-#include "UDPQueue.hpp"
+#include "PacketPools.hpp"
 #include "UnsyncedChanges.hpp"
 
 #include "ClientMessageTypeReadJob.hpp"
@@ -27,7 +27,7 @@ using FastTransport::Protocol::ConnectionAddr;
 using FastTransport::Protocol::FastTransportContext;
 using FastTransport::Protocol::IConnection;
 using FastTransport::Protocol::IPacket;
-using FastTransport::Protocol::UDPQueue;
+using FastTransport::Protocol::PacketPools;
 using FastTransport::TaskQueue::ClientMessageTypeReadJob;
 using FastTransport::TaskQueue::ClientSettings;
 using FastTransport::TaskQueue::ClientTaskScheduler;
@@ -36,6 +36,7 @@ using FastTransport::TaskQueue::RemoteFileSystem;
 // Returns when the filesystem is unmounted and the server has every change.
 void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
 {
+    PacketPools packets(PacketPools::DefaultRecv, settings.GetSendPackets());
     FastTransportContext dst(ConnectionAddr(settings.bindAddress, settings.bindPort));
 
     const IConnection::Ptr dstConnection = dst.Accept(stop);
@@ -43,10 +44,7 @@ void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
         throw std::runtime_error("Accept returned nullptr");
     }
 
-    IPacket::List recvPackets = UDPQueue::CreateBuffers(260000);
-    IPacket::List sendPackets = UDPQueue::CreateBuffers(200000);
-    dstConnection->AddFreeRecvPackets(std::move(recvPackets));
-    dstConnection->AddFreeSendPackets(std::move(sendPackets));
+    packets.GiveTo(*dstConnection);
 
     std::filesystem::path cacheRoot { settings.cacheDir };
     std::filesystem::path cacheFolder { settings.cacheDir };

@@ -30,7 +30,7 @@ file the client knows is answered at once and sent without waiting.
 - A write is confirmed once it is in the connection's ordered stream
   (`RequestWriteJob`, `UnsyncedChanges`), so whatever the client asks later reaches
   the server after it. This relies on the server running requests in order on its
-  main queue. Past `--max-unsynced` (64 MB) of confirmed bytes the writer waits.
+  main queue. Past `--max-unsynced` (32 MB) of confirmed bytes the writer waits.
 - `fsync` waits until the file is on the server's disk. A confirmed write that
   fails later is reported once by `fsync` or `close` of every handle open at the
   time (`Leaf::TakeWriteError`); `close` does not wait, so an error that comes after
@@ -146,5 +146,12 @@ Not decided by the user:
 
 - Metadata and `pwrite` share the server's one main queue; only reads and `fsync` go to the
   disk queues.
-- 460,000 packets of 1400 bytes per connection on each side: about 640 MB.
+- 80,000 packets for one connection on each side, about 130 MB of RSS (it was
+  520,000 and 870 MB). 70,000 of them are the application's (`PacketPools`): each
+  further connection needs its own, created at start, so the number of clients must
+  be known then, or they have to share. Nothing decides that yet.
+- The receiver announces its window in the sequence number of a `Sack`, and the
+  sender keeps to it (`SendQueue::GetAllowedPackets`). A slow application on one side
+  so stops the sender instead of using up the packets for acknowledgements.
+- `--max-unsynced` above 32 MB adds to the client's packets, up to 200,000.
 - No benchmark against NFS.

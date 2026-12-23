@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <future>
+#include <memory>
 #include <span>
 #include <stop_token>
 #include <thread>
@@ -65,7 +66,7 @@ TEST(ConnectionStateTest, ConnectionState)
     auto sourceState = ConnectionState::SendingSynState;
     NullConnectionEvents events;
     Connection connection(sourceState, destinationAddress, sourceID, events);
-    connection.SetInternalFreePackets(UDPQueue::CreateBuffers(10000), UDPQueue::CreateBuffers(10000));
+    connection.SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
     sourceState = states[sourceState]->SendPackets(connection);
     EXPECT_EQ(sourceState, ConnectionState::WaitingSynAckState);
     auto packets = GetSendPackets(connection);
@@ -76,7 +77,7 @@ TEST(ConnectionStateTest, ConnectionState)
     const ConnectionID destinationID = 1;
     auto [destinationConnection, freePackets] = ListenState::Listen(std::move(packets.front().GetPacket()), destinationID, events);
     EXPECT_EQ(destinationConnection != nullptr, true);
-    destinationConnection->SetInternalFreePackets(UDPQueue::CreateBuffers(10000), UDPQueue::CreateBuffers(10000));
+    destinationConnection->SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
     auto destinationState = ConnectionState::SendingSynAckState;
 
     destinationState = states[destinationState]->SendPackets(*destinationConnection);
@@ -99,7 +100,7 @@ TEST(ConnectionStateTest, ConnectionStateDropSynPacket)
     auto sourceState = ConnectionState::SendingSynState;
     NullConnectionEvents events2;
     Connection connection(sourceState, destinationAddress, sourceID, events2);
-    connection.SetInternalFreePackets(UDPQueue::CreateBuffers(10000), UDPQueue::CreateBuffers(10000));
+    connection.SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
     sourceState = states[sourceState]->SendPackets(connection);
     EXPECT_EQ(sourceState, ConnectionState::WaitingSynAckState);
 
@@ -126,7 +127,7 @@ TEST(ConnectionStateTest, ConnectionStateDropSynPacket)
     const ConnectionID destinationID = 1;
     auto [destinationConnection, freePackets] = ListenState::Listen(std::move(packets.front().GetPacket()), destinationID, events2);
     EXPECT_EQ(destinationConnection != nullptr, true);
-    destinationConnection->SetInternalFreePackets(UDPQueue::CreateBuffers(10000), UDPQueue::CreateBuffers(10000));
+    destinationConnection->SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
     auto destinationState = ConnectionState::SendingSynAckState;
 
     {
@@ -157,7 +158,7 @@ TEST(ConnectionStateTest, SynAckArrivesWhileTheConnectionRuns)
     int stuck = 0;
     for (int attempt = 0; attempt < Attempts; ++attempt) {
         Connection connection(ConnectionState::WaitingSynAckState, ConnectionAddr(), 1, events);
-        connection.SetInternalFreePackets(UDPQueue::CreateBuffers(10), UDPQueue::CreateBuffers(10));
+        connection.SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
         auto synAck = std::move(UDPQueue::CreateBuffers(1).front());
         synAck->SetMagic();
         synAck->SetPacketType(PacketType::SynAck);

@@ -1,7 +1,9 @@
 #include "ClientSettings.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <span>
@@ -12,6 +14,8 @@
 #include <vector>
 
 #include "FileTree.hpp"
+#include "HeaderTypes.hpp"
+#include "PacketPools.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -96,6 +100,14 @@ void ClientSettings::Apply(FileSystem::FileTree& tree) const
     tree.SetDataLifetime(cacheLifetime);
     tree.SetDiskLimit(cacheSize);
     tree.GetUnsyncedChanges().SetLimit(maxUnsynced);
+}
+
+std::size_t ClientSettings::GetSendPackets() const
+{
+    constexpr std::size_t ForOtherRequests = 4000;
+    constexpr std::size_t Most = 200000; // 260 MB
+    const auto forWrites = std::min<std::uint64_t>(maxUnsynced / Protocol::MaxPayloadSize, Most);
+    return std::clamp<std::size_t>(forWrites + ForOtherRequests, Protocol::PacketPools::DefaultSend, Most);
 }
 
 } // namespace FastTransport::TaskQueue

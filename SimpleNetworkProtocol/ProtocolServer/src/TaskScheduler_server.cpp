@@ -41,13 +41,14 @@ void ServerTaskScheduler::ScheduleResponseFuseNetworkJob(std::unique_ptr<Respons
 {
     PostToMainQueue([job = std::move(job), this](std::stop_token stop) mutable {
         ZoneScopedN("TaskScheduler::ScheduleResponseFuseNetworkJob");
-        if (FreeSendPackets().size() < 2500) {
+        static constexpr size_t MaxWriterPackets = 1100;
+        // A reply may need all of them, and one wait may bring only a few.
+        while (FreeSendPackets().size() < MaxWriterPackets && !stop.stop_requested()) {
             ZoneScopedN("ScheduleResponseFuseNetworkJob::Send2Wait");
             auto freePackets = Connection().Send2(stop, IPacket::List());
             FreeSendPackets().splice(std::move(freePackets));
         }
         assert(!FreeSendPackets().empty());
-        static constexpr size_t MaxWriterPackets = 1100;
         auto writerPackets = FreeSendPackets().TryGenerate(MaxWriterPackets);
         Protocol::MessageWriter writer(std::move(writerPackets));
         Message freePackets = [&] {

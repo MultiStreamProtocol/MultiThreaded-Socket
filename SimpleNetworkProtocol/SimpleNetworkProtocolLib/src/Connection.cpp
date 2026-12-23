@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstddef>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <stop_token>
@@ -156,9 +157,7 @@ IPacket::List Connection::Send2(std::stop_token stop, IPacket::List&& data)
 IPacket::List Connection::Recv(std::stop_token stop, IPacket::List&& freePackets)
 {
     ZoneScopedN("Connection::Recv");
-    if (!freePackets.empty()) {
-        _freeRecvPackets.LockedSplice(std::move(freePackets));
-    }
+    AddFreeRecvPackets(std::move(freePackets));
 
     IPacket::List result;
     {
@@ -174,9 +173,7 @@ IPacket::List Connection::Recv(std::stop_token stop, IPacket::List&& freePackets
 
 IPacket::List Connection::Recv(std::size_t size, std::stop_token stop, IPacket::List&& freePackets)
 {
-    if (!freePackets.empty()) {
-        _freeRecvPackets.LockedSplice(std::move(freePackets));
-    }
+    AddFreeRecvPackets(std::move(freePackets));
 
     IPacket::List result;
     {
@@ -199,7 +196,9 @@ void Connection::AddFreeRecvPackets(IPacket::List&& freePackets)
         for (auto& packet : freePackets) {
             packet->SetPayloadSize(MaxPayloadSize);
         }
+        const std::size_t count = freePackets.size();
         _freeRecvPackets.LockedSplice(std::move(freePackets));
+        _recvQueue->AddCredit(count);
     }
 }
 
@@ -255,17 +254,16 @@ OutgoingPacket::List Connection::GetPacketsToSend()
     return servicePackets;
 }
 
-void Connection::SetInternalFreePackets(IPacket::List&& freeInternalSendPackets, IPacket::List&& freeRecvPackets)
+void Connection::SetServicePackets(std::shared_ptr<IPacket::List> servicePackets)
 {
-    _freeInternalSendPackets.splice(std::move(freeInternalSendPackets));
-    _freeRecvPackets.LockedSplice(std::move(freeRecvPackets));
+    _servicePackets = std::move(servicePackets);
 }
 
 void Connection::ProcessSentPackets(OutgoingPacket::List&& packets)
 {
     auto [freeInternalPackets, freePackets] = _inFlightQueue->AddQueue(std::move(packets));
 
-    _freeInternalSendPackets.splice(std::move(freeInternalPackets));
+    _servicePackets->splice(std::move(freeInternalPackets));
 
     if (!freePackets.empty()) {
         for (auto& packet : freePackets) {
@@ -351,6 +349,11 @@ void Connection::SetLastAck(SeqNumberType acks)
     _inFlightQueue->SetLastAck(acks);
 }
 
+void Connection::SetSendWindowEnd(SeqNumberType end)
+{
+    _sendQueue->SetWindowEnd(end);
+}
+
 IRecvQueue& Connection::GetRecvQueue()
 {
     return *_recvQueue;
@@ -399,11 +402,11 @@ IPacket::List Connection::CleanFreeSendPackets()
 
 IPacket::Ptr Connection::GetFreeSendPacket()
 {
-    if (_freeInternalSendPackets.empty()) {
+    if (_servicePackets == nullptr || _servicePackets->empty()) {
         return nullptr;
     }
-    IPacket::Ptr packet = std::move(_freeInternalSendPackets.back());
-    _freeInternalSendPackets.pop_back();
+    IPacket::Ptr packet = std::move(_servicePackets->back());
+    _servicePackets->pop_back();
     return packet;
 }
 

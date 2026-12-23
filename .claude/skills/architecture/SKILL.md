@@ -130,7 +130,10 @@ When a change closes a gap or opens one, update `status.md` in the same change.
   guards this. Judge changes to loss or speed control on a link with delay and
   loss, since loopback has neither.
 - **Memory:** what does it cost per connection, per open file and per cached
-  file? Packet pools are allocated per connection.
+  file? Packets are created only at start and destroyed at the end (the user's
+  rule, for client and server): `PacketPools` for an application,
+  `FastTransportContext` for the transport. `PacketPoolTest` guards the rule, the
+  total and the receive window.
 - **Hot path:** look for a copy, an allocation, a lock or a `stat` per packet or
   per directory entry.
 

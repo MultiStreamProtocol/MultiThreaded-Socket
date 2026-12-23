@@ -10,7 +10,7 @@
 #include "ConnectionAddr.hpp"
 #include "FastTransportProtocol.hpp"
 #include "IPacket.hpp"
-#include "UDPQueue.hpp"
+#include "PacketPools.hpp"
 
 #include "FileTree.hpp"
 #include "InotifyWatcherJob.hpp"
@@ -24,21 +24,19 @@ using FastTransport::Protocol::ConnectionAddr;
 using FastTransport::Protocol::FastTransportContext;
 using FastTransport::Protocol::IConnection;
 using FastTransport::Protocol::IPacket;
-using FastTransport::Protocol::UDPQueue;
+using FastTransport::Protocol::PacketPools;
 using FastTransport::TaskQueue::ServerMessageTypeReadJob;
 using FastTransport::TaskQueue::ServerTaskScheduler;
 
 void RunFileServer(std::stop_token stop, std::string_view srcAddress, uint16_t srcPort, std::string_view dstAddress, uint16_t dstPort, std::string_view shareDir, std::string_view cacheDir)
 {
+    PacketPools packets;
     FastTransportContext src(ConnectionAddr(srcAddress, srcPort));
     const ConnectionAddr dstAddr(dstAddress, dstPort);
 
     const IConnection::Ptr srcConnection = src.Connect(dstAddr);
 
-    IPacket::List recvPackets = UDPQueue::CreateBuffers(260000);
-    IPacket::List sendPackets = UDPQueue::CreateBuffers(200000);
-    srcConnection->AddFreeRecvPackets(std::move(recvPackets));
-    srcConnection->AddFreeSendPackets(std::move(sendPackets));
+    packets.GiveTo(*srcConnection);
 
     std::filesystem::path shareP(shareDir);
     std::filesystem::path cacheP(cacheDir);

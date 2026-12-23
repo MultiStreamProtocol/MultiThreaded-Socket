@@ -188,13 +188,16 @@ ConnectionState DataState::SendPackets(IConnectionInternal& connection)
     auto lastAck = connection.GetRecvQueue().GetLastAck();
     // TODO: maybe error after std::move second loop
     size_t acksOffset = 0;
-    while (acksOffset < acks.size()) {
+    bool windowUpdate = connection.GetRecvQueue().NeedsWindowUpdate();
+    while (acksOffset < acks.size() || windowUpdate) {
         IPacket::Ptr packet = connection.GetFreeSendPacket();
         if (!packet) {
             break;
         }
 
+        windowUpdate = false;
         packet->SetPacketType(PacketType::Sack);
+        packet->SetSeqNumber(connection.GetRecvQueue().AnnounceWindow());
         packet->SetSrcConnectionID(connection.GetConnectionKey().GetID());
         packet->SetDstConnectionID(connection.GetDestinationID());
         packet->SetAckNumber(connection.GetRecvQueue().GetLastAck());
@@ -253,6 +256,7 @@ std::tuple<ConnectionState, IPacket::List> DataState::OnRecvPackets(IPacket::Ptr
     }
     case PacketType::Sack: {
         connection.SetLastAck(packet->GetAckNumber());
+        connection.SetSendWindowEnd(packet->GetSeqNumber());
         connection.AddAcks(packet->GetAcks());
         // send free;
         freePackets.push_back(std::move(packet));

@@ -55,7 +55,7 @@ Orchestrates network I/O and filesystem operations via a worker queue. Key class
 
 ### SimpleNetworkProtocolLib/
 
-Core reliable UDP transport library. `FastTransportContext` owns all connections and runs send/recv threads. Each `Connection` is a state machine (`SendingSyn → WaitingSynAck → Data → Closing → Closed`) with three queues: `SendQueue` (outgoing), `RecvQueue` (reorder buffer, 250k capacity), `InFlightQueue` (unacked packets + congestion control). `SpeedController` implements AIMD with three states: Fast (probe), BBQ (post-loss), Stable (fallback). `MessageWriter`/`MessageReader` provide `<<`/`>>` streaming over packet lists; `ConnectionWriter`/`ConnectionReader` add async/blocking wrappers on top.
+Core reliable UDP transport library. `FastTransportContext` owns all connections and runs send/recv threads. Each `Connection` is a state machine (`SendingSyn → WaitingSynAck → Data → Closing → Closed`) with three queues: `SendQueue` (outgoing), `RecvQueue` (reorder buffer; its window follows the packets the application gives back), `InFlightQueue` (unacked packets + congestion control). `SpeedController` implements AIMD with three states: Fast (probe), BBQ (post-loss), Stable (fallback). `MessageWriter`/`MessageReader` provide `<<`/`>>` streaming over packet lists; `ConnectionWriter`/`ConnectionReader` add async/blocking wrappers on top.
 
 ### FileSystem/
 

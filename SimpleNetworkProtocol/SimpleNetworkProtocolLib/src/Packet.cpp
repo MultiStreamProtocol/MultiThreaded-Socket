@@ -1,5 +1,6 @@
 #include "Packet.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <span>
@@ -15,6 +16,12 @@ Packet::Packet(int size)
     : _element(size)
     , _time(0)
 {
+    _created.fetch_add(1, std::memory_order_relaxed);
+}
+
+Packet::~Packet()
+{
+    _destroyed.fetch_add(1, std::memory_order_relaxed);
 }
 
 std::span<SeqNumberType> Packet::GetAcks()

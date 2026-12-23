@@ -36,7 +36,7 @@ TEST(ClientSettingsTest, Defaults)
     EXPECT_EQ(settings.fuseOptions, "");
     EXPECT_EQ(settings.cacheLifetime, 30min);
     EXPECT_EQ(settings.cacheSize, 10ULL << 30U);
-    EXPECT_EQ(settings.maxUnsynced, 64ULL << 20U);
+    EXPECT_EQ(settings.maxUnsynced, 32ULL << 20U);
 }
 
 TEST(ClientSettingsTest, OptionsMayStandAnywhere)
@@ -57,6 +57,15 @@ TEST(ClientSettingsTest, Units)
     EXPECT_EQ(Parse({ "--max-unsynced=1M" }).maxUnsynced, 1ULL << 20U);
     EXPECT_EQ(Parse({ "--max-unsynced=0K" }).maxUnsynced, 0U);
     EXPECT_EQ(Parse({ "--cache-size=2T" }).cacheSize, 2ULL << 40U);
+}
+
+// Every packet is created at start, so the limit decides how many.
+TEST(ClientSettingsTest, PacketsForUnsyncedWrites)
+{
+    EXPECT_EQ(Parse({}).GetSendPackets(), 30000U);
+    EXPECT_EQ(Parse({ "--max-unsynced=0K" }).GetSendPackets(), 30000U);
+    EXPECT_EQ(Parse({ "--max-unsynced=130M" }).GetSendPackets(), 4000U + ((130U << 20U) / 1300U));
+    EXPECT_EQ(Parse({ "--max-unsynced=1T" }).GetSendPackets(), 200000U);
 }
 
 TEST(ClientSettingsTest, MistakesAreRefused)

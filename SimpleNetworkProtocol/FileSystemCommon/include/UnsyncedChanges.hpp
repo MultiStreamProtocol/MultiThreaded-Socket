@@ -34,7 +34,7 @@ public:
         Reply reply;
     } __attribute__((aligned(128)));
 
-    static constexpr std::uint64_t DefaultLimit = 64ULL * 1024 * 1024;
+    static constexpr std::uint64_t DefaultLimit = 32ULL * 1024 * 1024;
     // Bytes of confirmed writes. Past it a write is confirmed only when the
     // server has caught up; with 0 every write waits for its answer. Set before use.
     void SetLimit(std::uint64_t bytes) noexcept { _limit = bytes; }

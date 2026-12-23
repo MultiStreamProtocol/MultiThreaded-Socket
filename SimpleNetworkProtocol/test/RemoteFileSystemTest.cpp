@@ -41,6 +41,7 @@
 #include "IPacket.hpp"
 #include "InotifyWatcherJob.hpp"
 #include "Logger.hpp"
+#include "Packet.hpp"
 #include "ServerMessageTypeReadJob.hpp"
 #include "ServerTaskScheduler.hpp"
 #include "UDPQueue.hpp"
@@ -2722,6 +2723,31 @@ TEST(DelayedWriteTest, WriterWaitsAtTheLimit)
         result = Check(writes.get() && fsync(file) == 0, "the writer goes on") && result;
         result = result && SameContent(ReadWhole(setup.server / "file"), text, "server");
         close(file);
+        return result;
+    });
+}
+
+// Packets are created at start and destroyed at the end: reads, writes and
+// metadata in between only pass them around.
+TEST(DelayedWriteTest, WorkCreatesNoPackets)
+{
+    RunWithSlowServer("packet_count", 37400, [](SlowServer& setup) {
+        const std::string text = Pattern(20UL * 1024 * 1024, 5);
+        bool result = Check(CreateWith(setup.server / "remote", text), "create on the server");
+        const auto created = FastTransport::Protocol::Packet::GetCreatedCount();
+        const auto destroyed = FastTransport::Protocol::Packet::GetDestroyedCount();
+
+        auto reader = std::async(std::launch::async, [&] { return ReadWhole(setup.mount / "remote") == text; });
+        for (int i = 0; i < 2; ++i) {
+            const auto path = setup.mount / ("own" + std::to_string(i));
+            result = Check(CreateWith(path, text) && SyncFile(path), "write") && result;
+            result = Check(ReadWhole(path) == text, "read back") && result;
+            result = Check(unlink(path.c_str()) == 0, "unlink") && result;
+        }
+        result = Check(reader.get(), "read") && result;
+
+        result = Check(FastTransport::Protocol::Packet::GetCreatedCount() == created, "no packet was created") && result;
+        result = Check(FastTransport::Protocol::Packet::GetDestroyedCount() == destroyed, "no packet was destroyed") && result;
         return result;
     });
 }

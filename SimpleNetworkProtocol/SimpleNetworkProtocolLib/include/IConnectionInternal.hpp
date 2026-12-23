@@ -24,6 +24,7 @@ public:
     [[nodiscard]] virtual OutgoingPacket::List CheckTimeouts() = 0;
     virtual void AddAcks(std::span<SeqNumberType> acks) = 0;
     virtual void SetLastAck(SeqNumberType acks) = 0;
+    virtual void SetSendWindowEnd(SeqNumberType end) = 0;
 
     virtual IRecvQueue& GetRecvQueue() = 0;
     virtual IPacket::List GetSendUserData() = 0;

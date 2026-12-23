@@ -39,8 +39,16 @@ public:
     void OnOutgoingPackets() override;
 
 private:
+    static constexpr int ThreadCount = 4;
+    // The packets are created here, at start, and shared by the connections.
+    // What the transport needs to receive with, whatever the applications hold.
+    static constexpr int RecvPacketsPerThread = 2048;
+    // They come back as soon as they are sent.
+    static constexpr std::size_t ServicePackets = 2000;
+
     IPacket::List _freeRecvPackets;
     IPacket::List _freeSendPackets;
+    std::shared_ptr<IPacket::List> _servicePackets;
 
     std::shared_mutex _connectionsMutex;
     std::unordered_map<ConnectionKey, std::shared_ptr<Connection>, ConnectionKey::HashFunction> _connections;
@@ -63,7 +71,6 @@ private:
     std::jthread _sendContextThread;
     std::jthread _recvContextThread;
 
-    void InitRecvPackets();
     IPacket::List OnReceive(IPacket::Ptr&& packet);
 
     static void SendThread(std::stop_token stop, FastTransportContext& context);
