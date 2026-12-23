@@ -1,5 +1,6 @@
 #include "FuseRequestTracker.hpp"
 #include "TestPacketBuffers.hpp"
+#include "UdpProxy.hpp"
 #include <gtest/gtest.h>
 
 #ifdef __linux__
@@ -8,16 +9,21 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <random>
 #include <spawn.h>
 #include <stop_token>
 #include <string>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
@@ -38,6 +44,7 @@
 #include "ServerMessageTypeReadJob.hpp"
 #include "ServerTaskScheduler.hpp"
 #include "UDPQueue.hpp"
+#include "UnsyncedChanges.hpp"
 
 using namespace std::chrono_literals;
 using FastTransport::FileSystem::FileTree;
@@ -1458,6 +1465,7 @@ bool WriteOpenBody(const char* mountPoint)
             std::cerr << "[test] write failed, flags=" << flags << ": " << std::strerror(errno) << "\n"; // NOLINT(concurrency-mt-unsafe)
             result = false;
         }
+        result = fsync(fileDescriptor) == 0 && result;
         close(fileDescriptor);
         std::ifstream stream(serverFile);
         std::string content;
@@ -1710,6 +1718,7 @@ bool WriteOpsBody(const char* mountPoint) // NOLINT(readability-function-cogniti
     file = open(mountFile.c_str(), O_WRONLY | O_APPEND | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
     result = result && Check(file >= 0, "open O_APPEND");
     result = result && Check(write(file, "tail", 4) == 4, "append");
+    result = result && Check(fsync(file) == 0, "fsync after the append");
     if (file >= 0) {
         close(file);
     }
@@ -1791,6 +1800,17 @@ bool CreateWith(const std::filesystem::path& path, const std::string& data)
     const bool written = WriteAll(file, data, 0);
     close(file);
     return written;
+}
+
+// fsync through any handle waits for the writes of all.
+bool SyncFile(const std::filesystem::path& path)
+{
+    const int file = open(path.c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    const bool synced = file >= 0 && fsync(file) == 0;
+    if (file >= 0) {
+        close(file);
+    }
+    return synced;
 }
 
 bool RenameOpsBody(const char* mountPoint) // NOLINT(readability-function-cognitive-complexity)
@@ -2209,6 +2229,7 @@ bool KnownDirBody(const char* mountPoint) // NOLINT(readability-function-cogniti
         result = result && Check(WaitOnServer(server / "d" / "x", false), "the unlink reaches the server");
     }
     result = result && Check(CreateWith(mount / "d" / "y", "kept"), "create d/y");
+    result = result && Check(SyncFile(mount / "d" / "y"), "fsync d/y");
     result = result && SameContent(ReadWhole(server / "d" / "y"), "kept", "server d/y");
     // The kernel looks up an existing name again for O_EXCL: the client
     // answers it, and the file stays usable.
@@ -2509,6 +2530,287 @@ TEST(RemoteFileSystemTest, UnusedMetadataIsDropped)
     serverThread.join();
 
     EXPECT_TRUE(testResult) << "metadata not used for the lifetime must leave the cache";
+}
+
+// Writes the client confirms before the server has them. The server is behind
+// a UdpProxy, which can hold back everything between the two.
+namespace {
+
+using FastTransport::Test::UdpProxy;
+
+struct SlowServer {
+    UdpProxy& link; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
+    FileTree& tree; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
+    std::filesystem::path mount;
+    std::filesystem::path server;
+} __attribute__((aligned(128)));
+
+// Mounts a new server directory for `body` and expects it to return true.
+void RunWithSlowServer(const std::string& name, uint16_t clientPort, const std::function<bool(SlowServer&)>& body)
+{
+    const std::string mountPoint = "/tmp/mnt_" + name;
+    const std::string cacheDir = "/tmp/" + name + "_cache";
+    const std::string serverRoot = "/tmp/" + name + "_server";
+    std::filesystem::remove_all(serverRoot);
+    std::filesystem::create_directories(serverRoot);
+    PrepareTestDirectories(mountPoint.c_str(), cacheDir.c_str());
+
+    const auto proxyPort = static_cast<uint16_t>(clientPort - 100);
+    const auto serverPort = static_cast<uint16_t>(clientPort - 200);
+    UdpProxy link(proxyPort, clientPort, serverPort);
+    std::atomic<bool> testResult { false };
+    std::stop_source stopSource;
+    std::jthread serverThread([&](std::stop_token stop) {
+        RunServerWithInotify(stop, serverPort, serverRoot.c_str(), cacheDir.c_str());
+    });
+    std::this_thread::sleep_for(50ms);
+    std::jthread clientThread([&](std::stop_token stop) {
+        RunClientWithNotify(stop, clientPort, mountPoint.c_str(), cacheDir.c_str(), serverRoot.c_str(), stopSource, testResult,
+            [&](std::stop_token /*stop*/, FileTree& tree, const char* mount) {
+                SlowServer setup { .link = link, .tree = tree, .mount = mount, .server = serverRoot };
+                const bool result = body(setup);
+                link.Release();
+                return result;
+            });
+    });
+
+    const auto deadline = std::chrono::steady_clock::now() + 60s;
+    while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(50ms);
+    }
+    if (!stopSource.stop_requested()) {
+        std::cerr << "[shutdown] " << name << " deadline exceeded\n";
+        link.Release();
+        stopSource.request_stop();
+        LazyUnmountAt(mountPoint.c_str());
+    }
+    std::this_thread::sleep_for(200ms); // the release and forget replies
+    serverThread.request_stop();
+    clientThread.request_stop();
+    clientThread.join();
+    serverThread.join();
+    EXPECT_TRUE(testResult);
+}
+
+std::string Pattern(size_t size, unsigned seed)
+{
+    std::string text(size, '\0');
+    for (size_t i = 0; i < size; ++i) {
+        text[i] = static_cast<char>('a' + ((i + (i / 1000) + seed) % 26));
+    }
+    return text;
+}
+
+int OpenNew(const std::filesystem::path& path)
+{
+    constexpr mode_t FileMode = 0644;
+    return open(path.c_str(), O_CREAT | O_RDWR | O_TRUNC | O_CLOEXEC, FileMode); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+}
+
+template <class Future>
+bool Finishes(Future& future, std::chrono::milliseconds limit)
+{
+    return future.wait_for(limit) == std::future_status::ready;
+}
+
+} // namespace
+
+TEST(DelayedWriteTest, WritesDoNotWaitForTheServer)
+{
+    RunWithSlowServer("delayed_write", 35300, [](SlowServer& setup) {
+        const std::string text = Pattern(300UL * 1024, 0);
+        const int file = OpenNew(setup.mount / "file");
+        std::filesystem::create_directory(setup.mount / "d");
+        const int gone = OpenNew(setup.mount / "d" / "gone");
+        bool result = Check(file >= 0 && gone >= 0, "create");
+
+        setup.link.Hold();
+        auto writes = std::async(std::launch::async, [&] {
+            bool written = true;
+            for (size_t offset = 0; offset < text.size(); offset += 4096) {
+                written = written && WriteAll(file, text.substr(offset, 4096), static_cast<off_t>(offset));
+            }
+            written = written && WriteAll(file, "over", 100) && WriteAll(gone, text, 0);
+            // The server has not heard of the data when the file goes.
+            close(gone);
+            return written && unlink((setup.mount / "d" / "gone").c_str()) == 0;
+        });
+        result = Check(Finishes(writes, 10s), "the writes return while the server is out of reach") && result;
+        result = Check(std::filesystem::file_size(setup.server / "file") == 0, "the server does not have them yet") && result;
+        setup.link.Release();
+        result = Check(writes.get(), "writes") && result;
+
+        std::string expected = text;
+        expected.replace(100, 4, "over");
+        result = Check(fsync(file) == 0, "fsync") && result;
+        result = result && SameContent(ReadWhole(setup.server / "file"), expected, "server");
+        result = result && SameContent(ReadWhole(setup.mount / "file"), expected, "mount");
+        result = result && Check(!std::filesystem::exists(setup.server / "d" / "gone"), "the unlinked file is gone on the server");
+        close(file);
+        return result;
+    });
+}
+
+TEST(DelayedWriteTest, FsyncWaitsForTheServer)
+{
+    RunWithSlowServer("delayed_fsync", 35600, [](SlowServer& setup) {
+        const std::string text = Pattern(100000, 1);
+        const int file = OpenNew(setup.mount / "file");
+        bool result = Check(file >= 0, "create");
+
+        setup.link.Hold();
+        auto write = std::async(std::launch::async, [&] { return WriteAll(file, text, 0); });
+        result = Check(Finishes(write, 10s), "the write returns") && result;
+        auto sync = std::async(std::launch::async, [&] { return fsync(file); });
+        result = Check(!Finishes(sync, 300ms), "fsync waits") && result;
+        setup.link.Release();
+        result = Check(write.get() && sync.get() == 0, "write and fsync") && result;
+        // At once: nothing else waited for the server.
+        result = result && SameContent(ReadWhole(setup.server / "file"), text, "server after fsync");
+        close(file);
+        return result;
+    });
+}
+
+// The confirmed bytes are bounded: past the limit the writer waits.
+TEST(DelayedWriteTest, WriterWaitsAtTheLimit)
+{
+    RunWithSlowServer("delayed_limit", 36500, [](SlowServer& setup) {
+        constexpr size_t Part = 16UL * 1024;
+        setup.tree.GetUnsyncedChanges().SetLimit(4 * Part);
+        const std::string text = Pattern(10 * Part, 2);
+        const int file = OpenNew(setup.mount / "file");
+        bool result = Check(file >= 0, "create");
+
+        setup.link.Hold();
+        std::atomic<size_t> written { 0 };
+        auto writes = std::async(std::launch::async, [&] {
+            for (size_t offset = 0; offset < text.size(); offset += Part) {
+                if (!WriteAll(file, text.substr(offset, Part), static_cast<off_t>(offset))) {
+                    return false;
+                }
+                written += Part;
+            }
+            return true;
+        });
+        for (int i = 0; i < 100 && written < 4 * Part; ++i) {
+            std::this_thread::sleep_for(50ms);
+        }
+        result = Check(!Finishes(writes, 300ms) && written == 4 * Part, "the writer stops at the limit") && result;
+        setup.link.Release();
+        result = Check(writes.get() && fsync(file) == 0, "the writer goes on") && result;
+        result = result && SameContent(ReadWhole(setup.server / "file"), text, "server");
+        close(file);
+        return result;
+    });
+}
+
+// The client may stop only when the server has what it confirmed.
+TEST(DelayedWriteTest, ChangesArriveAfterTheUnmount)
+{
+    RunWithSlowServer("delayed_unmount", 36800, [](SlowServer& setup) {
+        const std::string text = Pattern(200000, 3);
+        const int file = OpenNew(setup.mount / "file");
+        std::filesystem::create_directory(setup.mount / "d");
+        bool result = Check(file >= 0 && CreateWith(setup.mount / "d" / "gone", "x"), "create");
+        auto& unsynced = setup.tree.GetUnsyncedChanges();
+        result = Check(unsynced.WaitUntilSynced(5s), "nothing is left before") && result;
+
+        setup.link.Hold();
+        result = Check(WriteAll(file, text, 0) && close(file) == 0 && unlink((setup.mount / "d" / "gone").c_str()) == 0, "write, close, unlink") && result;
+        result = Check(!unsynced.WaitUntilSynced(300ms), "the server lacks them") && result;
+        // Together: fusermount may ask the server for the root's attributes.
+        auto unmount = std::async(std::launch::async, [&] { UnmountAt(setup.mount.c_str()); });
+        setup.link.Release();
+        unmount.wait();
+        result = Check(unsynced.WaitUntilSynced(5s), "the server got them") && result;
+        result = result && SameContent(ReadWhole(setup.server / "file"), text, "server");
+        result = result && Check(!std::filesystem::exists(setup.server / "d" / "gone"), "unlinked on the server");
+        return result;
+    });
+}
+
+// The server refuses a write the client has confirmed: fsync tells, and the
+// client goes back to what the server has.
+TEST(DelayedWriteTest, FsyncReportsAFailedWrite)
+{
+    // Of this process, where the server runs. The writer is another one, or
+    // its own kernel calls would fail.
+    constexpr rlim_t Limit = 1024UL * 1024;
+    rlimit old {};
+    ASSERT_EQ(getrlimit(RLIMIT_FSIZE, &old), 0);
+    auto* const oldHandler = std::signal(SIGXFSZ, SIG_IGN); // NOLINT(performance-no-int-to-ptr)
+    RunWithSlowServer("delayed_error", 35900, [&](SlowServer& setup) {
+        const auto file = setup.mount / "file";
+        const rlimit low { .rlim_cur = Limit, .rlim_max = old.rlim_max };
+        bool result = Check(setrlimit(RLIMIT_FSIZE, &low) == 0, "setrlimit");
+        const auto write = [&](const char* options) {
+            const std::string command = "ulimit -S -f unlimited; tr '\\0' x </dev/zero | dd iflag=fullblock bs=64k count=32 " + std::string(options) + " of=" + file.string();
+            return std::system(command.c_str()); // NOLINT(bugprone-command-processor, cert-env33-c, concurrency-mt-unsafe)
+        };
+        result = Check(write("conv=fsync") != 0, "fsync after a write past the server's limit fails") && result;
+        result = Check(setrlimit(RLIMIT_FSIZE, &old) == 0, "setrlimit back") && result;
+        result = result && Check(std::filesystem::file_size(file) == Limit, "the size is the server's");
+        result = result && SameContent(ReadWhole(file), std::string(Limit, 'x'), "the data is the server's");
+        result = result && Check(write("conv=fsync") == 0, "a new handle does not get the old error");
+        return result;
+    });
+    setrlimit(RLIMIT_FSIZE, &old);
+    (void)std::signal(SIGXFSZ, oldHandler);
+}
+
+// Every operation must see the ones before it, though the server is behind.
+TEST(DelayedWriteTest, OwnChangesAreSeenAtOnce)
+{
+    RunWithSlowServer("delayed_model", 36200, [](SlowServer& setup) { // NOLINT(readability-function-cognitive-complexity)
+        constexpr size_t MaxSize = 400UL * 1024;
+        std::mt19937 random(12345 + testing::UnitTest::GetInstance()->random_seed()); // 0 without --gtest_shuffle // NOLINT(cert-msc32-c, cert-msc51-cpp)
+        const auto pick = [&random](size_t limit) { return std::uniform_int_distribution<size_t>(0, limit - 1)(random); };
+        auto path = setup.mount / "file0";
+        std::string model;
+        int file = OpenNew(path);
+        // Past the kernel's cache, into the client's.
+        const int direct = open(path.c_str(), O_RDONLY | O_DIRECT | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+        bool result = Check(file >= 0 && direct >= 0, "open");
+        setup.link.SetDelay(3ms);
+
+        for (unsigned step = 0; result && step < 400; ++step) {
+            const size_t action = pick(10);
+            if (action < 5) {
+                const size_t offset = pick(MaxSize);
+                const std::string text = Pattern(1 + pick(action == 0 ? 100000 : 5000), step);
+                model.resize(std::max(model.size(), offset + text.size()));
+                model.replace(offset, text.size(), text);
+                result = Check(WriteAll(file, text, static_cast<off_t>(offset)), "write");
+            } else if (action < 7) {
+                const size_t offset = pick(MaxSize);
+                std::string text(1 + pick(100000), '\0');
+                const ssize_t got = pread(action == 5 ? file : direct, text.data(), text.size(), static_cast<off_t>(offset));
+                text.resize(static_cast<size_t>(std::max<ssize_t>(got, 0)));
+                result = SameContent(text, offset < model.size() ? model.substr(offset, std::max(text.size(), std::min<size_t>(model.size() - offset, 1))) : "", action == 5 ? "read" : "direct read");
+            } else if (action == 7) {
+                struct stat info {};
+                result = Check(fstat(file, &info) == 0 && std::cmp_equal(info.st_size, model.size()), "size");
+            } else if (action == 8) {
+                model.resize(pick(MaxSize));
+                result = Check(ftruncate(file, static_cast<off_t>(model.size())) == 0, "truncate");
+            } else {
+                const auto renamed = setup.mount / ("file" + std::to_string(step));
+                close(file);
+                result = Check(rename(path.c_str(), renamed.c_str()) == 0, "rename");
+                path = renamed;
+                file = open(path.c_str(), O_RDWR | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+                result = result && Check(file >= 0, "open again");
+            }
+            if (!result) {
+                std::cerr << "[test] at step " << step << ", action " << action << '\n';
+            }
+        }
+        result = result && Check(fsync(file) == 0, "fsync") && SameContent(ReadWhole(setup.server / path.filename()), model, "server");
+        close(file);
+        close(direct);
+        return result;
+    });
 }
 
 #endif // __linux__

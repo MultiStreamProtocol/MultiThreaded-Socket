@@ -15,7 +15,7 @@ public:
     ~ServerTaskScheduler() override;
 
     void ScheduleResponseFuseNetworkJob(std::unique_ptr<ResponseFuseNetworkJob>&& job) override;
-    void ScheduleResponseReadDiskJob(std::unique_ptr<ResponseReadFileJob>&& job) override;
+    void ScheduleResponseDiskJob(std::unique_ptr<ResponseDiskJob>&& job) override;
     void ScheduleInotifyWatcherJob(std::unique_ptr<InotifyWatcherJob>&& job) override;
 
 private:

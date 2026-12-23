@@ -71,6 +71,8 @@ ClientSettings ClientSettings::Parse(std::span<const char* const> args)
             settings.cacheLifetime = std::chrono::seconds(ParseWithUnit(option, value, TimeUnits, 1, LongestLifetime));
         } else if (option == "--cache-size") {
             settings.cacheSize = ParseWithUnit(option, value, SizeUnits, SmallestCache, std::numeric_limits<std::uint64_t>::max());
+        } else if (option == "--max-unsynced") {
+            settings.maxUnsynced = ParseWithUnit(option, value, SizeUnits, 0, std::numeric_limits<std::uint64_t>::max());
         } else {
             throw std::invalid_argument("unknown option: " + std::string(arg));
         }
@@ -93,6 +95,7 @@ void ClientSettings::Apply(FileSystem::FileTree& tree) const
     tree.SetMetadataLifetime(cacheLifetime);
     tree.SetDataLifetime(cacheLifetime);
     tree.SetDiskLimit(cacheSize);
+    tree.GetUnsyncedChanges().SetLimit(maxUnsynced);
 }
 
 } // namespace FastTransport::TaskQueue

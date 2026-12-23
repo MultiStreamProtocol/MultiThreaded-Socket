@@ -11,6 +11,7 @@
 #include "FileSystem/NotifyInvalInodeJob.hpp"
 #include "FileSystem/ResponseCreateInJob.hpp"
 #include "FileSystem/ResponseForgetMultiInJob.hpp"
+#include "FileSystem/ResponseFsyncInJob.hpp"
 #include "FileSystem/ResponseGetAttrInJob.hpp"
 #include "FileSystem/ResponseLookupInJob.hpp"
 #include "FileSystem/ResponseOpenDirInJob.hpp"
@@ -137,6 +138,12 @@ bool ClientMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     }
     case MessageType::ResponseUnlink: {
         auto job = std::make_unique<ResponseUnlinkInJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::ResponseFsync: {
+        auto job = std::make_unique<ResponseFsyncInJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

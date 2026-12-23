@@ -25,6 +25,7 @@
 #include "IPacket.hpp"
 #include "OwnChanges.hpp"
 #include "RemoteFileHandleRegistry.hpp"
+#include "UnsyncedChanges.hpp"
 
 namespace FastTransport::FileSystem {
 
@@ -223,6 +224,10 @@ public:
     [[nodiscard]] std::size_t PendingTimesCount() const noexcept { return _pendingTimes.size(); }
     [[nodiscard]] bool HasPendingTimes() const noexcept { return _hasPendingTimes.load(std::memory_order_relaxed); }
 
+    // Client: what the application was told is done and the server has not
+    // confirmed.
+    [[nodiscard]] UnsyncedChanges& GetUnsyncedChanges() noexcept { return *_unsyncedChanges; }
+
     // Client: how long attributes and the names of a directory are trusted
     // without asking the server. Notifications drop them earlier, but one may
     // be lost. Set before the tree is used.
@@ -239,7 +244,9 @@ public:
         std::optional<std::uintmax_t> truncate;
         // setattr: it changes the file's mtime.
         bool setsMtime = false;
-    } __attribute__((aligned(32)));
+        // open: Leaf::GetFailedWrites.
+        std::uint64_t failedWrites = 0;
+    } __attribute__((aligned(64)));
     std::uint64_t NextChange() noexcept { return ++_changes; }
     // Any file may have changed: no attributes, names or replies from before
     // now are trusted.
@@ -248,6 +255,7 @@ public:
     [[nodiscard]] std::chrono::steady_clock::time_point GetMetadataInvalidatedAt() const noexcept { return _metadataInvalidatedAt; }
     void NoteRequestSent(fuse_req_t request);
     void NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime);
+    void NoteOpenSent(fuse_req_t request, std::uint64_t failedWrites);
     // Called by every reply to a noted request, errors included.
     SentRequest TakeSentRequest(fuse_req_t request);
 
@@ -324,6 +332,7 @@ private:
     std::atomic<bool> _hasPendingTimes { false };
     std::atomic<bool> _moreToDrop { false };
     bool _moreUnusedLeaves = false;
+    std::unique_ptr<UnsyncedChanges> _unsyncedChanges { std::make_unique<UnsyncedChanges>() };
     std::shared_ptr<IDirectoryWatcher> _directoryWatcher;
     std::unique_ptr<RemoteFileHandleRegistry> _remoteFileHandleRegistry { std::make_unique<RemoteFileHandleRegistry>() };
 

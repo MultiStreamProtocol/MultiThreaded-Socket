@@ -106,7 +106,9 @@ void FileSystem::Init()
         .rename = Target(_rename),
         .open = *_open.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
         .read = *_read.target<void (*)(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)>(),
+        .flush = Target(_flush),
         .release = *_release.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
+        .fsync = Target(_fsync),
         .opendir = *_opendir.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
         /* .readdir = *_readDir.target<void (*)(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)>(), */
         .releasedir = *_releaseDir.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
@@ -175,7 +177,6 @@ void FileSystem::Start(std::stop_token stop)
         }
 
         fuse_loop_cfg_destroy(config);
-        fuse_remove_signal_handlers(_session);
     });
 }
 
@@ -185,6 +186,9 @@ FileSystem::~FileSystem()
     // destroyed.
     _notifier.reset();
     if (_session != nullptr) {
+        // Not when the session ends: a signal must not kill the client while
+        // it still sends its last changes.
+        fuse_remove_signal_handlers(_session);
         fuse_session_unmount(_session);
         fuse_session_destroy(_session);
     }
@@ -199,6 +203,13 @@ void FileSystem::RequestStopAndWait()
         _fuseThread.join();
     }
     // After join(), ~jthread() will see !joinable() and skip the second join/request_stop.
+}
+
+void FileSystem::WaitUntilUnmounted()
+{
+    if (_fuseThread.joinable()) {
+        _fuseThread.join();
+    }
 }
 
 // NOLINTBEGIN

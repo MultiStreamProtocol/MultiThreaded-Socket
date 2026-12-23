@@ -1,0 +1,74 @@
+#pragma once
+
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <sys/types.h>
+
+namespace FastTransport::FileSystem {
+
+class Leaf;
+
+// Client: changes on their way to the server that the application was told are
+// done. They travel in the connection's one ordered stream, so the server
+// applies them before anything the client asks later, and answers them in the
+// order they were sent. Main queue only, unless said otherwise.
+class UnsyncedChanges {
+public:
+    // Ends the application's write: 0 or an errno.
+    using Reply = std::function<void(int error)>;
+
+    struct Write {
+        std::uint64_t id;
+        // Held until the answer: the kernel may forget the file before.
+        std::shared_ptr<Leaf> leaf;
+        off_t offset;
+        std::size_t length;
+        // Set if the application still waits for this write.
+        Reply reply;
+    } __attribute__((aligned(128)));
+
+    static constexpr std::uint64_t DefaultLimit = 64ULL * 1024 * 1024;
+    // Bytes of confirmed writes. Past it a write is confirmed only when the
+    // server has caught up; with 0 every write waits for its answer. Set before use.
+    void SetLimit(std::uint64_t bytes) noexcept { _limit = bytes; }
+
+    // A write is being sent. Returns its ID. `reply` is taken if the
+    // application has to wait; otherwise the caller confirms the write.
+    std::uint64_t AddWrite(std::shared_ptr<Leaf> leaf, off_t offset, std::size_t length, Reply& reply);
+    // The server answered the write; nullopt if it is not the next one.
+    [[nodiscard]] std::optional<Write> TakeWrite(std::uint64_t writeId);
+    // After TakeWrite: the next write that need not wait any more. Its reply is set.
+    [[nodiscard]] std::optional<Write> TakeConfirmed();
+
+    // Other changes made without waiting (unlink).
+    void AddOther();
+    void OtherAnswered();
+
+    // Any thread. Waits until the server has answered everything; gives up
+    // when no answer came for `patience`. Returns whether nothing is left.
+    bool WaitUntilSynced(std::chrono::steady_clock::duration patience);
+
+private:
+    void NoteAnswer();
+
+    std::uint64_t _limit = DefaultLimit;
+    std::uint64_t _lastId = 0;
+    std::uint64_t _bytes = 0;
+    std::deque<Write> _writes;
+    // Those of _writes whose application waits; only id, leaf and reply are set.
+    std::deque<Write> _waiting;
+
+    std::mutex _mutex;
+    std::condition_variable _answered;
+    std::uint64_t _answers = 0;
+    std::uint64_t _pending = 0;
+};
+
+} // namespace FastTransport::FileSystem

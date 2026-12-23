@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -79,7 +80,8 @@ public:
     // the server. Blocks in flight or with a write in flight are only dropped,
     // as their data may still arrive.
     [[nodiscard]] Data Truncate(std::uintmax_t size);
-    // A write of `data` at `offset` is on its way to the server. Cached blocks
+    // A write of `data` at `offset` is on its way to the server: the file grows
+    // at once if it ends past the end. Cached blocks
     // that hold the whole written range in memory, unpinned, take the new
     // bytes; the other blocks it touches are dropped. Until FinishWrite, the
     // touched blocks count as being written: a block fetched meanwhile may
@@ -289,6 +291,9 @@ public:
     void UpdateAttributes(struct stat& attr);
     // Puts the times not sent to the server yet into `attr`.
     void ShowPendingTimes(struct stat& attr) const noexcept;
+    // `attr` came with a reply that may be older than the client's own changes:
+    // puts them into it, the times and the size.
+    void ShowOwnChanges(struct stat& attr) const noexcept;
     // The file changed on the server: the kept attributes may be stale, and so
     // are replies to requests sent before now (ChangedSince).
     void InvalidateAttributes() noexcept;
@@ -305,12 +310,23 @@ public:
     void SetServerMtime(const timespec& mtime) noexcept { _serverMtime = mtime; }
     // The client is sending `mtime` without waiting for a reply.
     void NoteMtimeSent(const timespec& mtime) noexcept;
-    // Writes sent to the server and not answered. The answer brings the size
-    // of the file, so an older reply must not set it meanwhile.
-    void NoteWriteSent() noexcept { ++_writesInFlight; }
-    // `mtime`: the file's after the write; nullptr if the write failed.
+    // Writes sent to the server and not answered, oldest first (main queue).
+    // `end`: the offset after the written bytes. The kept attributes, and
+    // replies to requests sent before now, are out of date. Requests sent later
+    // reach the server after the write.
+    void NoteWriteSent(std::uintmax_t end);
+    // The oldest one was answered. `mtime`: the file's after the write; nullptr
+    // if the write failed.
     void NoteWriteAnswered(const timespec* mtime) noexcept;
-    [[nodiscard]] bool HasWritesInFlight() const noexcept { return _writesInFlight > 0; }
+    [[nodiscard]] bool HasWritesInFlight() const noexcept { return !_writesInFlight.empty(); }
+    // The file is at least this long: the largest end of the writes in flight.
+    [[nodiscard]] std::uintmax_t GetWrittenEnd() const noexcept;
+    // A write failed after the application was told it succeeded. Every handle
+    // open at the time reports it once: `seen` is the handle's, and starts as
+    // GetFailedWrites.
+    void NoteWriteFailed(int error) noexcept;
+    [[nodiscard]] std::uint64_t GetFailedWrites() const noexcept { return _failedWrites; }
+    [[nodiscard]] int TakeWriteError(std::uint64_t& seen) const noexcept;
     [[nodiscard]] const std::optional<FileAttributes>& GetAttributes() const noexcept { return _attributes; }
     // The kept attributes as a getattr reply for `inode`, the file's FUSE
     // inode; nullopt when the client must ask the server: it has none, or they
@@ -389,7 +405,10 @@ private:
     std::chrono::steady_clock::time_point _attributesReceived;
     // FileTree::NextChange of the last known change of the file.
     std::uint64_t _changedAt = 0;
-    int _writesInFlight = 0;
+    // The end of each.
+    std::deque<std::uintmax_t> _writesInFlight;
+    std::uint64_t _failedWrites = 0;
+    int _writeError = 0;
     std::optional<timespec> _serverMtime;
     PendingTimes _pendingTimes;
     bool _childrenKnown = false;

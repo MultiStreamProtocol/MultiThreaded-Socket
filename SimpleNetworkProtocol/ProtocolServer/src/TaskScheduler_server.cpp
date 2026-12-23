@@ -5,7 +5,7 @@
 #include <memory>
 #include <stop_token>
 
-#include "FileSystem/ResponseReadFileJob.hpp"
+#include "FileSystem/ResponseDiskJob.hpp"
 #include "FreeRecvPacketsJob.hpp"
 #include "InotifyWatcherJob.hpp"
 #include "Logger.hpp"
@@ -70,11 +70,11 @@ void ServerTaskScheduler::ScheduleResponseFuseNetworkJob(std::unique_ptr<Respons
     });
 }
 
-void ServerTaskScheduler::ScheduleResponseReadDiskJob(std::unique_ptr<ResponseReadFileJob>&& job)
+void ServerTaskScheduler::ScheduleResponseDiskJob(std::unique_ptr<ResponseDiskJob>&& job)
 {
     // Phase 1 (mainQueue): allocate send packets — _freeSendPackets is mainQueue-only.
     PostToMainQueue([job = std::move(job), this](std::stop_token stop) mutable {
-        ZoneScopedN("TaskScheduler::ScheduleResponseReadDiskJob::alloc");
+        ZoneScopedN("TaskScheduler::ScheduleResponseDiskJob::alloc");
         {
             auto freePackets = Connection().TryGetFreeSendPackets();
             FreeSendPackets().splice(std::move(freePackets));
@@ -85,7 +85,7 @@ void ServerTaskScheduler::ScheduleResponseReadDiskJob(std::unique_ptr<ResponseRe
         job->ReadRequest();
         const size_t neededPackets = std::min(job->GetWriterPacketsNeeded(), MaxWriterPackets);
         while (FreeSendPackets().size() < neededPackets && !stop.stop_requested()) {
-            ZoneScopedN("ScheduleResponseReadDiskJob::Send2Wait");
+            ZoneScopedN("ScheduleResponseDiskJob::Send2Wait");
             auto freePackets = Connection().Send2(stop, IPacket::List());
             FreeSendPackets().splice(std::move(freePackets));
         }
@@ -95,13 +95,13 @@ void ServerTaskScheduler::ScheduleResponseReadDiskJob(std::unique_ptr<ResponseRe
         // Phase 2 (disk thread): perform the blocking file read.
         PostToDiskQueue(
             [job = std::move(job), writerPackets = std::move(writerPackets), this](std::stop_token diskStop) mutable {
-                ZoneScopedN("TaskScheduler::ScheduleResponseReadDiskJob::read");
+                ZoneScopedN("TaskScheduler::ScheduleResponseDiskJob::read");
                 Protocol::MessageWriter writer(std::move(writerPackets));
                 Message unusedDataPackets = job->ExecuteResponse(diskStop, writer, Tree());
                 Message freeRecvPackets = job->GetFreeReadPackets();
 
                 auto writedPackets = writer.GetWritedPackets();
-                TRACER() << "ScheduleResponseReadDiskJob writedPackets.size(): " << writedPackets.size();
+                TRACER() << "ScheduleResponseDiskJob writedPackets.size(): " << writedPackets.size();
                 if (!writedPackets.empty()) {
                     ScheduleWriteNetworkJob(std::make_unique<SendMessageJob>(std::move(writedPackets)));
                 }

@@ -4,6 +4,8 @@
 #include <fuse3/fuse_lowlevel.h>
 
 #include "ClientLeaf.hpp"
+#include "FileTree.hpp"
+#include "Leaf.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
@@ -28,6 +30,9 @@ FuseNetworkJob::Message RequestOpenJob::ExecuteMain(std::stop_token /*stop*/, Wr
              << " inode: " << _inode
              << " fileInfo: " << &_fileInfo;
     NoteUsed(_inode);
+    if (const auto* leaf = ToClientLeaf(_inode); leaf != nullptr && GetTree() != nullptr) {
+        GetTree()->NoteOpenSent(_request, leaf->GetFailedWrites());
+    }
 
     writer << MessageType::RequestOpen;
     writer << _request;

@@ -108,7 +108,7 @@ int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_req_t request, 
     Leaf& newLeaf = parentLeaf->AddOrReplaceChild(std::filesystem::path(name), type, size, entry.attr.st_ino);
     if (newLeaf.ChangedSince(sent.changes)) {
         // The attributes may predate the change: nobody keeps them.
-        newLeaf.ShowPendingTimes(entry.attr);
+        newLeaf.ShowOwnChanges(entry.attr);
         entry.attr_timeout = 0.0;
     } else {
         _entryChange = CheckData(newLeaf, entry.attr);

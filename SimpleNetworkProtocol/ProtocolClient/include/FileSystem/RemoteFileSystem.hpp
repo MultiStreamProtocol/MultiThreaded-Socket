@@ -41,6 +41,8 @@ private:
     static void FuseRename(fuse_req_t request, fuse_ino_t parent, const char* name, fuse_ino_t newParent, const char* newName, unsigned int flags);
     static void FuseCreate(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode, fuse_file_info* fileInfo);
     static void FuseWriteBuf(fuse_req_t request, fuse_ino_t inode, fuse_bufvec* bufv, off_t offset, fuse_file_info* fileInfo);
+    static void FuseFlush(fuse_req_t request, fuse_ino_t inode, fuse_file_info* fileInfo);
+    static void FuseFsync(fuse_req_t request, fuse_ino_t inode, int dataOnly, fuse_file_info* fileInfo);
     static void FuseCopyFileRange(fuse_req_t request, fuse_ino_t inodeIn, off_t offsetIn, fuse_file_info* fileInfoIn,
         fuse_ino_t inodeOut, off_t offsetOut, fuse_file_info* fileInfoOut, size_t length, int flags);
 };

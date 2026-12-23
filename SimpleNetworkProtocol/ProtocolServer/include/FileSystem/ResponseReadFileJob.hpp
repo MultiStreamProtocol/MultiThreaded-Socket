@@ -7,20 +7,17 @@
 
 #include "MessageReader.hpp"
 #include "RemoteFileHandle.hpp"
-#include "ResponseFuseNetworkJob.hpp"
+#include "ResponseDiskJob.hpp"
 
 namespace FastTransport::TaskQueue {
 
-class ResponseReadFileJob : public ResponseFuseNetworkJob {
+class ResponseReadFileJob : public ResponseDiskJob {
     using Reader = Protocol::MessageReader;
 
 public:
-    void Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>&& job) override;
-    // Reads the request from the message; before GetWriterPacketsNeeded and
-    // ExecuteResponse.
-    void ReadRequest();
-    // Send packets the reply needs: the header and the data.
-    [[nodiscard]] std::size_t GetWriterPacketsNeeded() const;
+    void ReadRequest() override;
+    // The header and the data.
+    [[nodiscard]] std::size_t GetWriterPacketsNeeded() const override;
     ResponseFuseNetworkJob::Message ExecuteResponse(std::stop_token stop, Writer& writer, FileTree& fileTree) override;
 
 private:

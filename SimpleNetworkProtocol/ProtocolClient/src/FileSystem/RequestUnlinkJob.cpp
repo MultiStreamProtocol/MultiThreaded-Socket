@@ -6,11 +6,13 @@
 #include <utility>
 
 #include "ClientLeaf.hpp"
+#include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
+#include "UnsyncedChanges.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[RequestUnlinkJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -50,6 +52,9 @@ FuseNetworkJob::Message RequestUnlinkJob::ExecuteMain(std::stop_token /*stop*/, 
                  << " request: " << _request;
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), 0));
         request = nullptr;
+        if (GetTree() != nullptr) {
+            GetTree()->GetUnsyncedChanges().AddOther();
+        }
         replyParent = parent->GetServerInode();
     }
 

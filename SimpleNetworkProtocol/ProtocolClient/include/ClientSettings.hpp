@@ -25,12 +25,15 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     std::chrono::seconds cacheLifetime = std::chrono::minutes(30);
     // Bytes the files in cacheDir may take.
     std::uint64_t cacheSize = 10ULL * 1024 * 1024 * 1024;
+    // Bytes of confirmed writes the server may not have yet; 0: writes wait for it.
+    std::uint64_t maxUnsynced = 64ULL * 1024 * 1024;
     // NOLINTEND(misc-non-private-member-variables-in-classes)
 
     static constexpr std::string_view Usage = "<bind_addr> <bind_port> <mount_point> <cache_dir> [fuse_options] [options]\n"
                                               "  fuse_options: comma-separated FUSE mount options, e.g. fsname=snp\n"
                                               "  --cache-lifetime=TIME  drop what was not used for TIME, e.g. 90s, 30m, 2h (default 30m)\n"
-                                              "  --cache-size=SIZE      limit of the cache on disk, e.g. 500M, 10G (default 10G)\n";
+                                              "  --cache-size=SIZE      limit of the cache on disk, e.g. 500M, 10G (default 10G)\n"
+                                              "  --max-unsynced=SIZE    writes confirmed before the server has them, 0K for none (default 64M)\n";
 
     // `args` without the program's name. Throws std::invalid_argument with a
     // message for the user.

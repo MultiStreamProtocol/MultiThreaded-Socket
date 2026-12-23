@@ -5,10 +5,12 @@
 #include <stop_token>
 #include <string>
 
+#include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
 #include "Leaf.hpp"
-#include "RemoteFileSystem.hpp"
 #include "Logger.hpp"
+#include "RemoteFileSystem.hpp"
+#include "UnsyncedChanges.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseUnlinkInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -33,6 +35,7 @@ ResponseInFuseNetworkJob::Message ResponseUnlinkInJob::ExecuteResponse(ITaskSche
              << " error: " << error;
 
     if (request == nullptr) {
+        fileTree.GetUnsyncedChanges().OtherAnswered();
         // Unlinked on the client already (RequestUnlinkJob); clientParent is
         // the parent's server inode. If the server failed, the name may still
         // be there: forget what the client assumed.

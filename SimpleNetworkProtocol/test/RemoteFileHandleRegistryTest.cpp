@@ -368,7 +368,7 @@ ReadReply RunBlockRead(const std::filesystem::path& root, const std::filesystem:
 
 // A failed preadv used to `return {}`, destroying the ~1000 data packets taken
 // from the send pool. A few such reads shrink the pool below the 1100 packets
-// ScheduleResponseReadDiskJob waits for, and every later read blocks forever.
+// ScheduleResponseDiskJob waits for, and every later read blocks forever.
 TEST(RemoteFileHandleRegistryTest, FailedReadReturnsAllPackets)
 {
     const TempDir dir;

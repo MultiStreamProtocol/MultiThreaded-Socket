@@ -696,6 +696,9 @@ Leaf::Data Leaf::ZeroBlock(std::size_t index)
 Leaf::Data Leaf::ApplyWriteToCache(off_t offset, std::span<const std::byte> data)
 {
     Data freePackets;
+    if (const auto end = static_cast<std::uintmax_t>(offset) + data.size(); !data.empty() && end > _size) {
+        freePackets.splice(Resize(end));
+    }
     while (!data.empty()) {
         const auto index = static_cast<std::size_t>(offset / BlockSize);
         const auto blockEnd = static_cast<off_t>((index + 1) * static_cast<std::size_t>(BlockSize));
@@ -900,6 +903,14 @@ void Leaf::ShowPendingTimes(struct stat& attr) const noexcept
     }
 }
 
+void Leaf::ShowOwnChanges(struct stat& attr) const noexcept
+{
+    ShowPendingTimes(attr);
+    if (S_ISREG(attr.st_mode)) { // NOLINT(hicpp-signed-bitwise)
+        attr.st_size = std::max(attr.st_size, static_cast<off_t>(GetWrittenEnd()));
+    }
+}
+
 void Leaf::InvalidateAttributes() noexcept
 {
     _attributes.reset();
@@ -943,14 +954,32 @@ void Leaf::NoteMtimeSent(const timespec& mtime) noexcept
     }
 }
 
+void Leaf::NoteWriteSent(std::uintmax_t end)
+{
+    _writesInFlight.push_back(end);
+    InvalidateAttributes();
+}
+
+std::uintmax_t Leaf::GetWrittenEnd() const noexcept
+{
+    return _writesInFlight.empty() ? 0 : std::ranges::max(_writesInFlight);
+}
+
+void Leaf::NoteWriteFailed(int error) noexcept
+{
+    ++_failedWrites;
+    _writeError = error;
+}
+
+int Leaf::TakeWriteError(std::uint64_t& seen) const noexcept
+{
+    return std::exchange(seen, _failedWrites) == _failedWrites ? 0 : _writeError;
+}
+
 void Leaf::NoteWriteAnswered(const timespec* mtime) noexcept
 {
-    if (_writesInFlight > 0) {
-        --_writesInFlight;
-    }
-    // Replies to requests sent before now may have the old size and mtime.
-    if (_tree != nullptr) {
-        _changedAt = _tree->NextChange();
+    if (!_writesInFlight.empty()) {
+        _writesInFlight.pop_front();
     }
     // Writes that ran at the same time may be answered in the other order.
     if (mtime != nullptr && (!_serverMtime || std::pair(mtime->tv_sec, mtime->tv_nsec) > std::pair(_serverMtime->tv_sec, _serverMtime->tv_nsec))) {

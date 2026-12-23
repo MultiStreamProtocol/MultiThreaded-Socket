@@ -11,7 +11,6 @@
 #include <unistd.h>
 #include <vector>
 
-#include "ApplyWriteToCacheJob.hpp"
 #include "FuseReadFileJob.hpp"
 #include "FuseRequestTracker.hpp"
 #include "IClientTaskScheduler.hpp"
@@ -19,7 +18,9 @@
 #include "Logger.hpp"
 #include "ReleaseLeafRefJob.hpp"
 #include "RequestCreateJob.hpp"
+#include "RequestFlushJob.hpp"
 #include "RequestForgetMultiJob.hpp"
+#include "RequestFsyncJob.hpp"
 #include "RequestGetAttrJob.hpp"
 #include "RequestLookupJob.hpp"
 #include "RequestMknodJob.hpp"
@@ -72,6 +73,8 @@ RemoteFileSystem::RemoteFileSystem(std::string_view mountPoint, std::string_view
     _rmdir = &RemoteFileSystem::FuseRmdir;
     _rename = &RemoteFileSystem::FuseRename;
     _create = &RemoteFileSystem::FuseCreate;
+    _flush = &RemoteFileSystem::FuseFlush;
+    _fsync = &RemoteFileSystem::FuseFsync;
 }
 
 void RemoteFileSystem::FlushTimes()
@@ -348,12 +351,28 @@ void RemoteFileSystem::FuseWriteBuf(fuse_req_t request, fuse_ino_t inode, fuse_b
     data.resize(static_cast<size_t>(copied));
     auto shared = std::make_shared<const std::vector<std::byte>>(std::move(data));
 
-    // The cache takes the new bytes first; the cacheTreeQueue shard runs this
-    // before the reply ends the write (see ApplyWriteToCacheJob). The kernel
-    // holds the inode for the whole request, so its Leaf is alive.
-    auto* const leaf = reinterpret_cast<FastTransport::FileSystem::Leaf*>(inode); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
-    scheduler->Schedule(std::make_unique<ApplyWriteToCacheJob>(leaf->shared_from_this(), inode, offset, shared));
-    scheduler->Schedule(std::make_unique<RequestWriteJob>(request, inode, GetFileHandle(fileInfo).remoteFile, offset, std::move(shared)));
+    scheduler->Schedule(std::make_unique<RequestWriteJob>(*scheduler, request, inode, GetFileHandle(fileInfo).remoteFile, offset, std::move(shared)));
+}
+
+void RemoteFileSystem::FuseFlush(fuse_req_t request, fuse_ino_t inode, fuse_file_info* fileInfo)
+{
+    FUSE_TRACK(request, "flush");
+    TRACER() << "[flush]"
+             << " request: " << request
+             << " inode: " << inode;
+
+    scheduler->Schedule(std::make_unique<RequestFlushJob>(request, inode, &GetFileHandle(fileInfo)));
+}
+
+void RemoteFileSystem::FuseFsync(fuse_req_t request, fuse_ino_t inode, int dataOnly, fuse_file_info* fileInfo)
+{
+    FUSE_TRACK(request, "fsync");
+    TRACER() << "[fsync]"
+             << " request: " << request
+             << " inode: " << inode
+             << " dataOnly: " << dataOnly;
+
+    scheduler->Schedule(std::make_unique<RequestFsyncJob>(request, inode, &GetFileHandle(fileInfo), dataOnly != 0));
 }
 
 void RemoteFileSystem::FuseCopyFileRange(fuse_req_t request, fuse_ino_t /*inodeIn*/, off_t /*offsetIn*/, fuse_file_info* /*fileInfoIn*/,

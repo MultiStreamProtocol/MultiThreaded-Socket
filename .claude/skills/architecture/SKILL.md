@@ -18,7 +18,8 @@ file is fetched when it is first used and dropped when it has not been used for 
 minutes. The same holds for metadata: only what the client asked for, for the same
 N minutes. The export usually holds far more files than the client needs. The target for an operation on cached files is zero waits for
 the server, for writes, creates, renames and unlinks as well as for reads. Today
-most changes still wait for the server's reply (see `status.md`).
+writes do not wait, but creates, renames and other metadata changes mostly do (see
+`status.md`).
 
 Two qualities decide between designs:
 

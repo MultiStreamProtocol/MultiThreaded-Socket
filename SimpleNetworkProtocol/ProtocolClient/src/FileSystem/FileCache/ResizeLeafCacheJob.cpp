@@ -68,6 +68,9 @@ void ResizeLeafCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
     if (!freePackets.empty()) {
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
     }
+    if (_written.failed && _written.notifier != nullptr) {
+        _written.notifier->InvalidateInode(_clientInode);
+    }
     FUSE_ASSERT_REPLY(_reply(FUSE_UNTRACK(std::exchange(_request, nullptr))));
 }
 

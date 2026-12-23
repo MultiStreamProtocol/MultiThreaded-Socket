@@ -36,6 +36,7 @@ TEST(ClientSettingsTest, Defaults)
     EXPECT_EQ(settings.fuseOptions, "");
     EXPECT_EQ(settings.cacheLifetime, 30min);
     EXPECT_EQ(settings.cacheSize, 10ULL << 30U);
+    EXPECT_EQ(settings.maxUnsynced, 64ULL << 20U);
 }
 
 TEST(ClientSettingsTest, OptionsMayStandAnywhere)
@@ -53,6 +54,8 @@ TEST(ClientSettingsTest, Units)
     EXPECT_EQ(Parse({ "--cache-lifetime=90s" }).cacheLifetime, 90s);
     EXPECT_EQ(Parse({ "--cache-lifetime=5m" }).cacheLifetime, 5min);
     EXPECT_EQ(Parse({ "--cache-size=2048K" }).cacheSize, 2ULL << 20U);
+    EXPECT_EQ(Parse({ "--max-unsynced=1M" }).maxUnsynced, 1ULL << 20U);
+    EXPECT_EQ(Parse({ "--max-unsynced=0K" }).maxUnsynced, 0U);
     EXPECT_EQ(Parse({ "--cache-size=2T" }).cacheSize, 2ULL << 40U);
 }
 
@@ -60,7 +63,7 @@ TEST(ClientSettingsTest, MistakesAreRefused)
 {
     for (const char* option : { "--cache-lifetime=", "--cache-lifetime=30", "--cache-lifetime=0s", "--cache-lifetime=-5m", "--cache-lifetime=5x", "--cache-lifetime=5mm",
              "--cache-lifetime=99999999999999999h", "--cache-size=", "--cache-size=G", "--cache-size=-1G", "--cache-size=1.5G", "--cache-size=10", "--cache-size=0G",
-             "--cache-size=99999999999T", "--cache-size", "--cache-sise=1G" }) {
+             "--cache-size=99999999999T", "--cache-size", "--max-unsynced=0", "--cache-sise=1G" }) {
         EXPECT_THROW(Parse({ option }), std::invalid_argument) << option;
     }
     EXPECT_THROW(Parse({ "fsname=snp", "extra" }), std::invalid_argument);

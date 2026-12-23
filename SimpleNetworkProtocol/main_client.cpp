@@ -1,3 +1,4 @@
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <iostream>
@@ -9,6 +10,7 @@
 #include "FastTransportProtocol.hpp"
 #include "IPacket.hpp"
 #include "UDPQueue.hpp"
+#include "UnsyncedChanges.hpp"
 
 #include "ClientMessageTypeReadJob.hpp"
 #include "ClientSettings.hpp"
@@ -31,6 +33,7 @@ using FastTransport::TaskQueue::ClientSettings;
 using FastTransport::TaskQueue::ClientTaskScheduler;
 using FastTransport::TaskQueue::RemoteFileSystem;
 
+// Returns when the filesystem is unmounted and the server has every change.
 void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
 {
     FastTransportContext dst(ConnectionAddr(settings.bindAddress, settings.bindPort));
@@ -54,16 +57,23 @@ void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
 
     FileTree fileTree(std::move(cacheRoot), std::move(cacheFolder));
     settings.Apply(fileTree);
+    // Destroyed after the scheduler, whose jobs reply to its requests.
+    RemoteFileSystem filesystem(settings.mountPoint, settings.fuseOptions);
     ClientTaskScheduler destinationScheduler(*dstConnection, fileTree);
     destinationScheduler.Schedule(ClientMessageTypeReadJob::Create(fileTree, IPacket::List()));
 
-    RemoteFileSystem filesystem(settings.mountPoint, settings.fuseOptions);
     RemoteFileSystem::scheduler = &destinationScheduler;
     filesystem.Init();
     RemoteFileSystem::notifier = filesystem.GetNotifier();
     filesystem.Start(stop);
 
-    destinationScheduler.Wait(stop);
+    filesystem.WaitUntilUnmounted();
+    constexpr auto Patience = std::chrono::seconds(30);
+    const bool synced = fileTree.GetUnsyncedChanges().WaitUntilSynced(Patience);
+    RemoteFileSystem::notifier = nullptr;
+    if (!synced) {
+        throw std::runtime_error("the server does not answer: changes confirmed to applications are lost");
+    }
 }
 
 } // namespace

@@ -3,7 +3,7 @@
 
 #include <cerrno>
 #include <cstddef>
-#include <fuse3/fuse_lowlevel.h>
+#include <cstdint>
 #include <span>
 #include <stop_token>
 #include <sys/stat.h>
@@ -24,29 +24,23 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
 {
     ZoneScopedN("ResponseWriteJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
-    fuse_ino_t clientInode = 0;
+    std::uint64_t writeId = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     off_t offset = 0;
     std::vector<std::byte> data;
-    reader >> request;
-    reader >> clientInode;
+    reader >> writeId;
     reader >> remoteFile;
     reader >> offset;
     reader >> data;
 
     TRACER() << "Execute"
-             << " request: " << request
+             << " write: " << writeId
              << " remoteFile: " << remoteFile
              << " offset: " << offset
              << " size: " << data.size();
 
     writer << MessageType::ResponseWrite;
-    writer << request;
-    writer << clientInode;
-    // Also on failure: the client drops what it cached for this range.
-    writer << offset;
-    writer << data.size();
+    writer << writeId;
 
     auto handleOwner = fileTree.GetRemoteFileHandleRegistry().Acquire(remoteFile);
     const auto* file = handleOwner != nullptr ? dynamic_cast<const FileSystem::NativeFile*>(handleOwner->file2.get()) : nullptr;
@@ -64,7 +58,6 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     }
     writer << error;
     if (error == 0) {
-        writer << data.size();
         writer << stbuf.st_size;
         // Lets the client tell its own changes from others' (Leaf::NoteServerMtime).
         writer << stbuf.st_mtim;

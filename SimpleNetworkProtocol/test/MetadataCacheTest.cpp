@@ -28,15 +28,19 @@
 
 #include "CacheTreeJob.hpp"
 #include "FileCache/FuseReadFileJob.hpp"
+#include "FileHandle.hpp"
 #include "FileSystem/FlushTimesJob.hpp"
 #include "FileSystem/NotifyInvalAllJob.hpp"
 #include "FileSystem/RequestCreateJob.hpp"
+#include "FileSystem/RequestFlushJob.hpp"
 #include "FileSystem/RequestForgetMultiJob.hpp"
+#include "FileSystem/RequestFsyncJob.hpp"
 #include "FileSystem/RequestGetAttrJob.hpp"
 #include "FileSystem/RequestLookupJob.hpp"
 #include "FileSystem/RequestReadDirPlusJob.hpp"
 #include "FileSystem/RequestSetAttrJob.hpp"
 #include "FileSystem/RequestWriteJob.hpp"
+#include "FileSystem/ResponseFsyncInJob.hpp"
 #include "FileSystem/ResponseGetAttrInJob.hpp"
 #include "FileSystem/ResponseLookupInJob.hpp"
 #include "FileSystem/ResponseReadDirPlusInJob.hpp"
@@ -62,6 +66,7 @@ namespace {
 
 using namespace std::chrono_literals;
 using FastTransport::FileCache::FuseReadFileJob;
+using FastTransport::FileSystem::FileHandle;
 using FastTransport::FileSystem::FileTree;
 using FastTransport::FileSystem::Leaf;
 using FastTransport::FileSystem::PieceStatus;
@@ -75,12 +80,15 @@ using FastTransport::TaskQueue::FlushTimesJob;
 using FastTransport::TaskQueue::FuseNetworkJob;
 using FastTransport::TaskQueue::NotifyInvalAllJob;
 using FastTransport::TaskQueue::RequestCreateJob;
+using FastTransport::TaskQueue::RequestFlushJob;
 using FastTransport::TaskQueue::RequestForgetMultiJob;
+using FastTransport::TaskQueue::RequestFsyncJob;
 using FastTransport::TaskQueue::RequestGetAttrJob;
 using FastTransport::TaskQueue::RequestLookupJob;
 using FastTransport::TaskQueue::RequestReadDirPlusJob;
 using FastTransport::TaskQueue::RequestSetAttrJob;
 using FastTransport::TaskQueue::RequestWriteJob;
+using FastTransport::TaskQueue::ResponseFsyncInJob;
 using FastTransport::TaskQueue::ResponseGetAttrInJob;
 using FastTransport::TaskQueue::ResponseInFuseNetworkJob;
 using FastTransport::TaskQueue::ResponseLookupInJob;
@@ -156,6 +164,20 @@ public:
     }
     // Bytes in the last reply Replies() saw, without the header.
     [[nodiscard]] std::size_t LastReplySize() const { return _lastReplySize; }
+    // 0 or a negative errno.
+    [[nodiscard]] int LastError() const
+    {
+        fuse_out_header header {};
+        std::memcpy(&header, _lastReply.data(), sizeof(header));
+        return header.error;
+    }
+    // The last reply, to a getattr.
+    [[nodiscard]] fuse_attr_out LastAttributes() const
+    {
+        fuse_attr_out attributes {};
+        std::memcpy(&attributes, std::span(_lastReply).subspan(sizeof(fuse_out_header)).data(), sizeof(attributes));
+        return attributes;
+    }
     // The last reply, to a lookup.
     [[nodiscard]] fuse_entry_out LastEntry() const
     {
@@ -279,6 +301,15 @@ protected:
         Receive(ResponseGetAttrInJob {}, message);
     }
 
+    void ReceiveWritten(std::uint64_t writeId, int error, off_t size, time_t mtime)
+    {
+        MessageWriter message(UDPQueue::CreateBuffers(2));
+        message << writeId << error;
+        if (error == 0) {
+            message << size << timespec { .tv_sec = mtime, .tv_nsec = 0 };
+        }
+        Receive(ResponseWriteInJob {}, message);
+    }
     void ReceiveGetAttrError(fuse_req_t request, int error)
     {
         MessageWriter message(UDPQueue::CreateBuffers(2));
@@ -450,11 +481,101 @@ TEST_F(MetadataCacheTest, LookupReplyDoesNotUndoAWriteInFlight)
     auto* const lookup = session.NewRequest();
     ASSERT_TRUE(Send(RequestLookupJob(lookup, FUSE_ROOT_ID, "file")));
     auto* const write = session.NewRequest();
-    ASSERT_TRUE(Send(RequestWriteJob(write, InodeOf(file), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(5000))));
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(5000))));
     ReceiveLookup(lookup, "file", ServerInode, Attributes(FileMode, 100, 1));
     EXPECT_EQ(file.GetSize(), 5000U);
+}
 
-    fuse_reply_err(FUSE_UNTRACK(write), EIO);
+// Regression guard: the application was told of the write, so a getattr reply
+// from before it must show the new size, and an answer to an earlier write must
+// not cut the file back.
+TEST_F(MetadataCacheTest, OlderRepliesShowConfirmedWrites)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+    file.InvalidateAttributes();
+    const auto write = [&](off_t offset) {
+        ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, offset, std::make_shared<const std::vector<std::byte>>(100))));
+        scheduler.RunCacheTreeJobs(tree);
+    };
+    write(100);
+    EXPECT_EQ(session.Replies(), 1) << "confirmed without the server";
+    EXPECT_EQ(file.GetSize(), 200U);
+    auto* const getattr = session.NewRequest();
+    ASSERT_TRUE(Send(RequestGetAttrJob(getattr, InodeOf(file), RemoteFileId::Invalid)));
+    write(200);
+
+    ReceiveWritten(1, 0, 200, 2);
+    EXPECT_EQ(file.GetSize(), 300U) << "answer to the first write";
+    ReceiveGetAttr(getattr, file, Attributes(FileMode, 200, 2));
+    session.Replies();
+    EXPECT_EQ(session.LastAttributes().attr.size, 300U);
+    EXPECT_EQ(file.GetSize(), 300U);
+
+    ReceiveWritten(2, 0, 300, 3);
+    EXPECT_FALSE(file.HasWritesInFlight());
+    AskAttributes(file, Attributes(FileMode, 300, 3));
+    EXPECT_TRUE(file.GetCachedStat(InodeOf(file))) << "asked after the last write: kept";
+}
+
+// Every handle that was open reports a lost write once, on close or fsync.
+TEST_F(MetadataCacheTest, EveryHandleReportsAFailedWriteOnce)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+    FileHandle writer;
+    FileHandle other;
+    const auto flush = [&](FileHandle& handle) {
+        Send(RequestFlushJob(session.NewRequest(), InodeOf(file), &handle));
+        session.Replies();
+        return session.LastError();
+    };
+    const auto fsync = [&](FileHandle& handle) {
+        auto* const request = session.NewRequest();
+        EXPECT_TRUE(Send(RequestFsyncJob(request, InodeOf(file), &handle, false)));
+        MessageWriter message(UDPQueue::CreateBuffers(2));
+        message << request << InodeOf(file) << &handle << 0;
+        Receive(ResponseFsyncInJob {}, message);
+        session.Replies();
+        return session.LastError();
+    };
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(10))));
+    EXPECT_EQ(flush(writer), 0) << "close does not wait";
+    ReceiveWritten(1, ENOSPC, 0, 0);
+
+    EXPECT_EQ(flush(writer), -ENOSPC);
+    EXPECT_EQ(flush(writer), 0);
+    EXPECT_EQ(fsync(other), -ENOSPC);
+    EXPECT_EQ(fsync(other), 0);
+    FileHandle later;
+    later.failedWritesSeen = file.GetFailedWrites();
+    EXPECT_EQ(fsync(later), 0);
+}
+
+// With no unsynced bytes allowed the write itself gets the server's error.
+TEST_F(MetadataCacheTest, SynchronousWriteGetsTheError)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+    tree.GetUnsyncedChanges().SetLimit(0);
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(10))));
+    scheduler.RunCacheTreeJobs(tree);
+    EXPECT_EQ(session.Replies(), 0);
+    ReceiveWritten(1, ENOSPC, 0, 0);
+    EXPECT_EQ(session.Replies(), 1);
+    EXPECT_EQ(session.LastError(), -ENOSPC);
+    EXPECT_EQ(file.GetFailedWrites(), 0U) << "it was reported";
+}
+
+// The kernel may forget the file while a confirmed write is on its way.
+TEST_F(MetadataCacheTest, FileForgottenBeforeItsWriteIsAnswered)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+    const std::weak_ptr<Leaf> alive = file.shared_from_this();
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(10))));
+    scheduler.RunCacheTreeJobs(tree);
+    file.ReleaseRef(file.GetNlookup());
+    tree.GetRoot().RemoveChild("file");
+    ASSERT_FALSE(alive.expired());
+    ReceiveWritten(1, 0, 10, 2);
+    EXPECT_TRUE(alive.expired());
 }
 
 // The same through a directory listing.
@@ -718,9 +839,9 @@ TEST_F(MetadataCacheTest, OwnChangesOfTheMtimeKeepTheData)
     // write
     constexpr std::size_t Length = 100;
     auto* const write = session.NewRequest();
-    ASSERT_TRUE(Send(RequestWriteJob(write, InodeOf(file), RemoteFileId::Invalid, 2 * Leaf::BlockSize, std::make_shared<const std::vector<std::byte>>(Length))));
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, 2 * Leaf::BlockSize, std::make_shared<const std::vector<std::byte>>(Length))));
     MessageWriter message(UDPQueue::CreateBuffers(2));
-    message << write << InodeOf(file) << static_cast<off_t>(2 * Leaf::BlockSize) << Length << 0 << Length << DataSize << timespec { .tv_sec = 5, .tv_nsec = 7 };
+    message << std::uint64_t { 1 } << 0 << DataSize << timespec { .tv_sec = 5, .tv_nsec = 7 };
     Receive(ResponseWriteInJob {}, message);
     auto written = Attributes(FileMode, DataSize, 5);
     written.st_mtim.tv_nsec = 7;
@@ -758,9 +879,9 @@ TEST_F(MetadataCacheTest, OldMtimeAfterAnOwnWriteKeepsTheData)
     ASSERT_TRUE(Send(RequestGetAttrJob(getattr, InodeOf(file), RemoteFileId::Invalid)));
     constexpr std::size_t Length = 100;
     auto* const write = session.NewRequest();
-    ASSERT_TRUE(Send(RequestWriteJob(write, InodeOf(file), RemoteFileId::Invalid, DataSize, std::make_shared<const std::vector<std::byte>>(Length))));
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, DataSize, std::make_shared<const std::vector<std::byte>>(Length))));
     MessageWriter message(UDPQueue::CreateBuffers(2));
-    message << write << InodeOf(file) << DataSize << Length << 0 << Length << static_cast<off_t>(DataSize + Length) << timespec { .tv_sec = 5, .tv_nsec = 0 };
+    message << std::uint64_t { 1 } << 0 << static_cast<off_t>(DataSize + Length) << timespec { .tv_sec = 5, .tv_nsec = 0 };
     Receive(ResponseWriteInJob {}, message);
     ReceiveGetAttr(getattr, file, Attributes(FileMode, DataSize, 1));
 

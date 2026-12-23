@@ -415,9 +415,14 @@ void FileTree::NoteRequestSent(fuse_req_t request)
     NoteSetAttrSent(request, std::nullopt, false);
 }
 
+void FileTree::NoteOpenSent(fuse_req_t request, std::uint64_t failedWrites)
+{
+    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = std::nullopt, .setsMtime = false, .failedWrites = failedWrites });
+}
+
 void FileTree::NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime)
 {
-    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = truncate, .setsMtime = setsMtime });
+    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = truncate, .setsMtime = setsMtime, .failedWrites = 0 });
 }
 
 void FileTree::InvalidateMetadata() noexcept

@@ -30,6 +30,8 @@ public:
         off_t offset = 0;
         std::size_t length = 0;
         bool failed = false;
+        // On failure: the kernel must drop what it cached of the write, too.
+        FileSystem::FuseNotifier* notifier = nullptr;
     } __attribute__((aligned(32)));
 
     // The client's own truncate to `size` (Leaf::Truncate).

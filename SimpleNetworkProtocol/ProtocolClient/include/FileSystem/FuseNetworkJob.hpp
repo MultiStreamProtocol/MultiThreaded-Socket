@@ -46,6 +46,7 @@ protected:
     // (FileTree::SentRequest).
     void NoteRequestSent(fuse_req_t request);
     void NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime);
+    [[nodiscard]] FileSystem::FileTree* GetTree() const noexcept { return _tree; }
 
 private:
     FileSystem::FileTree* _tree = nullptr;

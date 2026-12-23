@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "CacheTreeJob.hpp"
+#include "UnsyncedChanges.hpp"
 
 namespace FastTransport::FileSystem {
 class Leaf;
@@ -15,12 +16,12 @@ class Leaf;
 namespace FastTransport::TaskQueue {
 
 // Puts the data of a write into the Leaf's block cache (Leaf::ApplyWriteToCache)
-// before the write is sent to the server. Scheduled before the RequestWriteJob,
-// so it runs on the Leaf's cacheTreeQueue shard ahead of the reply's
-// ResizeLeafCacheJob, which ends the write there (Leaf::FinishWrite).
+// and then confirms the write, if `reply` is set: every read that follows runs
+// after it on the Leaf's cacheTreeQueue shard. The server's answer ends the
+// write there with a ResizeLeafCacheJob (Leaf::FinishWrite).
 class ApplyWriteToCacheJob : public CacheTreeJob {
 public:
-    ApplyWriteToCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, off_t offset, std::shared_ptr<const std::vector<std::byte>> data);
+    ApplyWriteToCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, off_t offset, std::shared_ptr<const std::vector<std::byte>> data, FileSystem::UnsyncedChanges::Reply reply);
 
     void ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_token stop, FileTree& tree) override;
     [[nodiscard]] fuse_ino_t GetInode() const noexcept override { return _clientInode; }
@@ -30,6 +31,7 @@ private:
     fuse_ino_t _clientInode;
     off_t _offset;
     std::shared_ptr<const std::vector<std::byte>> _data;
+    FileSystem::UnsyncedChanges::Reply _reply;
 };
 
 } // namespace FastTransport::TaskQueue

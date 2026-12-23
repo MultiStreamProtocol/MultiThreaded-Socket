@@ -8,6 +8,7 @@
 
 #include "FileSystem/ResponseCreateJob.hpp"
 #include "FileSystem/ResponseForgetMultiJob.hpp"
+#include "FileSystem/ResponseFsyncJob.hpp"
 #include "FileSystem/ResponseGetAttrJob.hpp"
 #include "FileSystem/ResponseLookupJob.hpp"
 #include "FileSystem/ResponseMknodJob.hpp"
@@ -131,6 +132,12 @@ bool ServerMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     }
     case MessageType::RequestSetTimes: {
         auto job = std::make_unique<ResponseSetTimesJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestFsync: {
+        auto job = std::make_unique<ResponseFsyncJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

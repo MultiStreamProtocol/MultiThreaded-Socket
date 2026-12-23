@@ -54,14 +54,10 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
     // It answers the request, but neither side keeps it.
     const bool stale = leaf.ChangedSince(sent.changes);
     const double timeout = stale ? 0.0 : 1.0;
-    const auto size = static_cast<std::uintmax_t>(stbuf.st_size);
     const bool isFile = S_ISREG(stbuf.st_mode); // NOLINT(hicpp-signed-bitwise)
-    // The reply to the client's own truncate: the bytes it cut off or added
-    // are zero, the client need not fetch them.
-    const bool ownTruncate = isFile && sent.truncate == size && leaf.GetSize() != size;
     DataChange change = DataChange::None;
     if (stale) {
-        leaf.ShowPendingTimes(stbuf);
+        leaf.ShowOwnChanges(stbuf);
     } else {
         if (sent.setsMtime) {
             leaf.SetServerMtime(stbuf.st_mtim);
@@ -69,6 +65,12 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
         change = CheckData(leaf, stbuf);
         leaf.UpdateAttributes(stbuf);
     }
+
+    // The reply to the client's own truncate: the bytes it cut off or added
+    // are zero, the client need not fetch them. The Leaf's size does not tell
+    // whether there is anything to do: its shard may be behind.
+    const auto size = static_cast<std::uintmax_t>(stbuf.st_size);
+    const bool ownTruncate = isFile && sent.truncate == size;
 
     // Reply only after the cached data is put right, so the kernel cannot
     // read the old data after this reply.

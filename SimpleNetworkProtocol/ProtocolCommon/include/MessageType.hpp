@@ -47,4 +47,7 @@ enum class MessageType {
     // The server lost change notifications: the client must check everything
     // it cached (NotifyInvalAllJob). No content.
     NotifyInvalAll = 43,
+    // fsync(2): the reply comes when the file is on the server's disk.
+    RequestFsync = 44,
+    ResponseFsync = 45,
 };

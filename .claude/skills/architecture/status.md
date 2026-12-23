@@ -10,10 +10,10 @@ the failures described were not reproduced. Remove an entry when it is done.
 2. **Sessions.** The server listens, clients connect; keepalive, reconnect. A
    change may be sent again after a reconnect, so applying it twice must be safe.
 3. **Queue of unsynced changes.** One ordered log on the client for writes and
-   metadata, on disk, sent in the background. `fsync` and the limit on unsynced
-   data are part of its design.
-4. **Local answers, one operation at a time:** write, then setattr, create and
-   mkdir, unlink and rename.
+   metadata, on disk, sent in the background. `UnsyncedChanges` is its start: in
+   memory, writes only, no resending.
+4. **Local answers, one operation at a time:** setattr, then create and mkdir,
+   and rename. Writes are done.
 5. **Remaining file semantics and scaling.**
 
 Encryption, authentication and server-side locks depend on the intended use,
@@ -27,9 +27,21 @@ the cache before the request is sent; file times are set locally and sent later
 (`FlushTimesJob`); some lookups and attributes are answered locally; the unlink of a
 file the client knows is answered at once and sent without waiting.
 
-- A write, create, mkdir, rmdir, rename and truncate get their reply only after
-  the server's reply. Only times and unlinks are synced in the background.
-- No record of unsynced changes, in memory or on disk, and no retry.
+- A write is confirmed once it is in the connection's ordered stream
+  (`RequestWriteJob`, `UnsyncedChanges`), so whatever the client asks later reaches
+  the server after it. This relies on the server running requests in order on its
+  main queue. Past `--max-unsynced` (64 MB) of confirmed bytes the writer waits.
+- `fsync` waits until the file is on the server's disk. A confirmed write that
+  fails later is reported once by `fsync` or `close` of every handle open at the
+  time (`Leaf::TakeWriteError`); `close` does not wait, so an error that comes after
+  it is only logged. `fsync` of a directory does nothing.
+- A create, mkdir, rmdir, rename and truncate, a `stat` after a write, and an
+  unlink in the root of the mount wait for the server, and so for the writes sent
+  before them.
+- Confirmed writes exist only in the client's memory until the server has them: a
+  crash of the client or a lost connection loses them. The client process ends
+  after the unmount only when they arrived, or after 30 s without an answer, with
+  exit code 1.
 - The cache does not survive a client restart: cache files are named by a number
   valid in one process and deleted with their `Leaf`.
 - File data has a lifetime and a size limit on disk, both client options
@@ -38,8 +50,8 @@ file the client knows is answered at once and sent without waiting.
   recently used file past the limit. "Least recently used" is per shard and per
   file, not per block. Reads the kernel answers from its page cache do not count
   as a use: such a file leaves the client's cache, and the kernel keeps its pages.
-  Blocks are dropped freely because every write waits for the server; once writes
-  are delayed, eviction must skip the unsynced ones.
+  Blocks with unsynced writes are dropped freely: the bytes are in the stream, and a
+  block fetched again is read after them.
 - The limit of the data in memory, `FileTree::MaxCachePackets` (about 13 MB), is
   still a constant.
 - Attributes and the full list of names (`Leaf::_attributes`, `_childrenKnown`) are
@@ -77,10 +89,9 @@ minutes, not the whole export. Metadata follows the same rule: only what the
 client requested, for the same N minutes. The cache also has a size limit.
 Defaults to start with: N = 30 minutes, 10 GB. Both are settings of the client; the
 server has none of its own and follows the client's forgets. Implemented.
+Writes are confirmed before the server has them; `fsync` waits for the server.
 
 Not decided by the user:
-- Whether `fsync` returns when the change is safe on the client's disk or on the
-  server's.
 - Which side wins a conflict.
 - Whether the mount must work while the server is unreachable.
 
@@ -114,8 +125,6 @@ Not decided by the user:
 
 ## File semantics
 
-- No `fsync` handler. The kernel then reports success, though the server has not
-  written the data to disk.
 - No symlink, readlink, link, xattr or statfs. `copy_file_range` returns ENOSYS,
   so copies go through the client.
 - The server acts as its own user; the caller's uid and gid are used only for
@@ -133,7 +142,7 @@ Not decided by the user:
 
 ## Scaling
 
-- Metadata and `pwrite` share the server's one main queue; only reads go to the
+- Metadata and `pwrite` share the server's one main queue; only reads and `fsync` go to the
   disk queues.
 - 460,000 packets of 1400 bytes per connection on each side: about 640 MB.
 - No benchmark against NFS.

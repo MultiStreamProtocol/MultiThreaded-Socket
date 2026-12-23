@@ -5,7 +5,9 @@
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 
+#include "ClientLeaf.hpp"
 #include "FuseRequestTracker.hpp"
+#include "Leaf.hpp"
 #include "Logger.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseCreateInJob] " // NOLINT(cppcoreguidelines-macro-usage)
@@ -32,6 +34,9 @@ ResponseInFuseNetworkJob::Message ResponseCreateInJob::ExecuteResponse(ITaskSche
     reader >> fileInfo;
     fileInfo.fh = reinterpret_cast<std::uint64_t>(new FileHandle()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-owning-memory)
     reader >> GetFileHandle(&fileInfo).remoteFile;
+    if (const auto* leaf = ToClientLeaf(entry.ino); leaf != nullptr) {
+        GetFileHandle(&fileInfo).failedWritesSeen = leaf->GetFailedWrites();
+    }
     ReplyEntry(scheduler, request, entry, [entry, fileInfo](fuse_req_t req) { return fuse_reply_create(req, &entry, &fileInfo); });
 
     return GetFreeReadPackets();

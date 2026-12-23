@@ -1,18 +1,21 @@
 #include "ResponseWriteInJob.hpp"
 #include <Tracy.hpp>
 
-#include <cstddef>
+#include <algorithm>
+#include <cstdint>
+#include <ctime>
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <stop_token>
 #include <sys/types.h>
+#include <utility>
 
+#include "FileCache/ReplyWriteJob.hpp"
 #include "FileCache/ResizeLeafCacheJob.hpp"
-#include "FileSystem.hpp"
-#include "FuseRequestTracker.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
+#include "RemoteFileSystem.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseWriteInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -22,45 +25,59 @@ ResponseInFuseNetworkJob::Message ResponseWriteInJob::ExecuteResponse(ITaskSched
 {
     ZoneScopedN("ResponseWriteInJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
-    fuse_ino_t inode = 0;
-    off_t offset = 0;
-    std::size_t length = 0;
+    std::uint64_t writeId = 0;
     int error = 0;
-    reader >> request;
-    reader >> inode;
-    reader >> offset;
-    reader >> length;
+    reader >> writeId;
     reader >> error;
 
     TRACER() << "Execute"
-             << " request: " << request
+             << " write: " << writeId
              << " error: " << error;
 
-    std::size_t written = 0;
     off_t size = 0;
     timespec mtime {};
     if (error == 0) {
-        reader >> written;
         reader >> size;
         reader >> mtime;
     }
 
-    // The kernel holds a reference to the inode for the whole request. The
-    // reply goes out after the cache shard ended the write (FinishWrite): on
-    // failure the bytes ApplyWriteToCacheJob put into the cache are dropped.
-    Leaf& leaf = GetLeaf(inode, fileTree);
+    auto& unsynced = fileTree.GetUnsyncedChanges();
+    const auto write = unsynced.TakeWrite(writeId);
+    if (!write) {
+        LOGGER() << "[ResponseWriteInJob] " << "answer to an unknown write: " << writeId;
+        return GetFreeReadPackets();
+    }
+
+    Leaf& leaf = *write->leaf;
     leaf.NoteWriteAnswered(error == 0 ? &mtime : nullptr);
-    // The write changed the file's times on the server: the next getattr must
-    // ask for them.
-    leaf.InvalidateAttributes();
-    const ResizeLeafCacheJob::Written finished { .offset = offset, .length = length, .failed = error != 0 };
     if (error != 0) {
-        scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, leaf.GetSize(), finished, request,
-            [error](fuse_req_t req) { return fuse_reply_err(req, error); }));
-    } else {
-        scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, static_cast<std::uintmax_t>(size), finished, request,
-            [written](fuse_req_t req) { return fuse_reply_write(req, written); }));
+        leaf.InvalidateAttributes();
+        if (!write->reply) {
+            // The application was told it succeeded.
+            LOGGER() << "[ResponseWriteInJob] " << "a confirmed write failed on the server"
+                     << " file: " << leaf.GetName()
+                     << " offset: " << write->offset
+                     << " size: " << write->length
+                     << " error: " << error;
+            leaf.NoteWriteFailed(error);
+        }
+    }
+
+    // The cache shard ends the write (Leaf::FinishWrite): on failure the bytes
+    // it put into the cache are dropped. Later writes may have made the file
+    // longer than the server knew.
+    const ResizeLeafCacheJob::Written finished { .offset = write->offset, .length = write->length, .failed = error != 0, .notifier = RemoteFileSystem::notifier.load() };
+    const auto newSize = std::max(static_cast<std::uintmax_t>(size), leaf.GetWrittenEnd());
+    scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(write->leaf, GetINode(leaf), newSize, finished, nullptr,
+        [reply = write->reply, error](fuse_req_t) {
+            if (reply) {
+                reply(error);
+            }
+            return 0;
+        }));
+
+    while (auto confirmed = unsynced.TakeConfirmed()) {
+        scheduler.Schedule(std::make_unique<ReplyWriteJob>(std::move(confirmed->leaf), std::move(confirmed->reply)));
     }
 
     return GetFreeReadPackets();

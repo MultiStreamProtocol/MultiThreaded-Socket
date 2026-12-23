@@ -7,17 +7,24 @@
 #include <span>
 #include <utility>
 
+#include "ApplyWriteToCacheJob.hpp"
 #include "ClientLeaf.hpp"
+#include "FileTree.hpp"
+#include "FuseRequestTracker.hpp"
 #include "HeaderTypes.hpp"
+#include "ITaskScheduler.hpp"
+#include "Leaf.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
+#include "UnsyncedChanges.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[RequestWriteJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
-RequestWriteJob::RequestWriteJob(fuse_req_t request, fuse_ino_t inode, FileSystem::RemoteFileId remoteFile, off_t offset, std::shared_ptr<const std::vector<std::byte>> data)
-    : _request(request)
+RequestWriteJob::RequestWriteJob(ITaskScheduler& scheduler, fuse_req_t request, fuse_ino_t inode, FileSystem::RemoteFileId remoteFile, off_t offset, std::shared_ptr<const std::vector<std::byte>> data)
+    : _scheduler(scheduler)
+    , _request(request)
     , _inode(inode)
     , _remoteFile(remoteFile)
     , _offset(offset)
@@ -41,16 +48,24 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
              << " offset: " << _offset
              << " size: " << _data->size();
 
-    if (auto* leaf = ToClientLeaf(_inode); leaf != nullptr) {
-        leaf->NoteWriteSent();
-    }
+    // The kernel holds the inode for the whole request, so its Leaf is alive.
+    auto& leaf = *ToClientLeaf(_inode);
+    leaf.NoteWriteSent(static_cast<std::uintmax_t>(_offset) + _data->size());
+    FileSystem::UnsyncedChanges::Reply reply = [request = _request, length = _data->size()](int error) {
+        FUSE_ASSERT_REPLY(error == 0 ? fuse_reply_write(FUSE_UNTRACK(request), length) : fuse_reply_err(FUSE_UNTRACK(request), error));
+    };
+    const auto writeId = GetTree()->GetUnsyncedChanges().AddWrite(leaf.shared_from_this(), _offset, _data->size(), reply);
 
     writer << MessageType::RequestWrite;
-    writer << _request;
-    writer << _inode;
+    writer << writeId;
     writer << _remoteFile;
     writer << _offset;
     writer << std::span<const std::byte>(*_data);
+
+    // From here, not from the FUSE thread: a block that a read asks for after
+    // the shard ran this job is requested after the write was sent, so the
+    // server reads it with the new bytes.
+    _scheduler.get().Schedule(std::make_unique<ApplyWriteToCacheJob>(leaf.shared_from_this(), _inode, _offset, std::move(_data), std::move(reply)));
 
     return {};
 }

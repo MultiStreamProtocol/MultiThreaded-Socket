@@ -50,6 +50,11 @@ void NativeFile::Open(int flags)
     _file = open(_name.c_str(), flags | O_CLOEXEC); // NOLINT(hicpp-vararg, cppcoreguidelines-pro-type-vararg, hicpp-signed-bitwise)
 }
 
+int NativeFile::Sync(bool dataOnly) const
+{
+    return (dataOnly ? fdatasync(_file) : fsync(_file)) == 0 ? 0 : errno;
+}
+
 int NativeFile::Write(std::span<const std::byte> data, off_t offset) const
 {
     while (!data.empty()) {

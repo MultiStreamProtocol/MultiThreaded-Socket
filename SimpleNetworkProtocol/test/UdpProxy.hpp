@@ -1,0 +1,119 @@
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <netinet/in.h>
+#include <poll.h>
+#include <span>
+#include <stdexcept>
+#include <stop_token>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+namespace FastTransport::Test {
+
+// Stands between a client and a server on loopback: delays their packets, or
+// holds them back. The client connects to `proxyPort`; the server sees the
+// client there.
+class UdpProxy {
+public:
+    UdpProxy(std::uint16_t proxyPort, std::uint16_t clientPort, std::uint16_t serverPort)
+        : _clientPort(clientPort)
+        , _serverPort(serverPort)
+    {
+        for (std::size_t i = 0; i < _sockets.size(); ++i) {
+            const int file = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0); // NOLINT(hicpp-signed-bitwise)
+            const sockaddr_in address = Loopback(static_cast<std::uint16_t>(proxyPort + i));
+            constexpr int BufferSize = 4 * 1024 * 1024;
+            setsockopt(file, SOL_SOCKET, SO_RCVBUF, &BufferSize, sizeof(BufferSize));
+            if (file < 0 || bind(file, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) { // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+                throw std::runtime_error("UdpProxy: cannot bind the port");
+            }
+            _sockets.at(i) = file;
+        }
+        _thread = std::jthread([this](std::stop_token stop) { Run(stop); });
+    }
+    UdpProxy(const UdpProxy&) = delete;
+    UdpProxy(UdpProxy&&) = delete;
+    UdpProxy& operator=(const UdpProxy&) = delete;
+    UdpProxy& operator=(UdpProxy&&) = delete;
+    ~UdpProxy()
+    {
+        _thread.request_stop();
+        _thread.join();
+        for (const int file : _sockets) {
+            close(file);
+        }
+    }
+
+    // One way.
+    void SetDelay(std::chrono::milliseconds delay) { _delay = delay; }
+    // Nothing passes in either direction until Release.
+    void Hold() { _held = true; }
+    void Release() { _held = false; }
+
+private:
+    using Clock = std::chrono::steady_clock;
+
+    struct Datagram {
+        Clock::time_point due;
+        std::size_t index;
+        std::uint16_t port;
+        std::vector<std::byte> data;
+    } __attribute__((aligned(64)));
+
+    static sockaddr_in Loopback(std::uint16_t port)
+    {
+        sockaddr_in address {};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(port);
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        return address;
+    }
+
+    void Run(std::stop_token stop)
+    {
+        std::vector<std::byte> buffer(65536);
+        std::deque<Datagram> waiting;
+        while (!stop.stop_requested()) {
+            std::array<pollfd, Ports> polled {};
+            for (std::size_t i = 0; i < Ports; ++i) {
+                polled.at(i) = { .fd = _sockets.at(i), .events = POLLIN, .revents = 0 };
+            }
+            poll(polled.data(), polled.size(), 1);
+            for (std::size_t i = 0; i < Ports; ++i) {
+                sockaddr_in from {};
+                socklen_t length = sizeof(from);
+                ssize_t received = 0;
+                while ((received = recvfrom(_sockets.at(i), buffer.data(), buffer.size(), 0, reinterpret_cast<sockaddr*>(&from), &length)) >= 0) { // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+                    const bool fromClient = ntohs(from.sin_port) == _clientPort + i;
+                    const auto data = std::span(buffer).first(static_cast<std::size_t>(received));
+                    waiting.push_back({ .due = Clock::now() + _delay.load(), .index = i, .port = static_cast<std::uint16_t>((fromClient ? _serverPort : _clientPort) + i), .data = { data.begin(), data.end() } });
+                }
+            }
+            while (!_held && !waiting.empty() && waiting.front().due <= Clock::now()) {
+                const auto& datagram = waiting.front();
+                const sockaddr_in address = Loopback(datagram.port);
+                sendto(_sockets.at(datagram.index), datagram.data.data(), datagram.data.size(), 0, reinterpret_cast<const sockaddr*>(&address), sizeof(address)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+                waiting.pop_front();
+            }
+        }
+    }
+
+    // FastTransportContext uses this many ports in a row.
+    static constexpr std::size_t Ports = 4;
+    std::uint16_t _clientPort;
+    std::uint16_t _serverPort;
+    std::array<int, Ports> _sockets {};
+    std::atomic<std::chrono::milliseconds> _delay { std::chrono::milliseconds(0) };
+    std::atomic<bool> _held { false };
+    std::jthread _thread;
+};
+
+} // namespace FastTransport::Test

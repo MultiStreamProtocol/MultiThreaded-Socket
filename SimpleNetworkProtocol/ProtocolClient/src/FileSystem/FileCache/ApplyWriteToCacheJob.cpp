@@ -12,14 +12,16 @@
 #include "FreeRecvPacketsJob.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
+#include "UnsyncedChanges.hpp"
 
 namespace FastTransport::TaskQueue {
 
-ApplyWriteToCacheJob::ApplyWriteToCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, off_t offset, std::shared_ptr<const std::vector<std::byte>> data)
+ApplyWriteToCacheJob::ApplyWriteToCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, off_t offset, std::shared_ptr<const std::vector<std::byte>> data, FileSystem::UnsyncedChanges::Reply reply)
     : _leaf(std::move(leaf))
     , _clientInode(clientInode)
     , _offset(offset)
     , _data(std::move(data))
+    , _reply(std::move(reply))
 {
 }
 
@@ -28,6 +30,9 @@ void ApplyWriteToCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::sto
     auto freePackets = tree.ApplyWriteToCache(_clientInode, _offset, std::span<const std::byte>(*_data));
     if (!freePackets.empty()) {
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
+    }
+    if (_reply) {
+        _reply(0);
     }
 }
 
