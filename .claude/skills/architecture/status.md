@@ -42,10 +42,11 @@ file the client knows is answered at once and sent without waiting.
 - Metadata is never dropped by age, on either side. A forget releases the
   references, but the `Leaf` stays in its parent's `children` until the name is
   removed, so both trees only grow.
-- The server watches every directory of the export from the start
-  (`InotifyWatcher::AddWatch`), whether a client uses it or not. A large export is
-  slow to start and can exceed `fs.inotify.max_user_watches`; directories past the
-  limit are only logged, and their changes are missed.
+- The server watches only the directories the client uses, from the first reply
+  the client keeps (`FileTree::WatchDirectory`) until it forgets them. Past
+  `fs.inotify.max_user_watches` a failed watch is only logged: changes there are
+  seen after `GetMetadataLifetime`. A new request handler whose reply the client
+  caches must call `WatchDirectory` before it reads the disk.
 - `ResponseReadDirPlusJob` reads the whole directory again (`Leaf::Rescan`) for
   every page of a listing, and creates a `Leaf` for every file and subdirectory in
   it: quadratic in the directory size.

@@ -24,6 +24,7 @@
 #include "FileAttributes.hpp"
 #include "FileCache/BufferView.hpp"
 #include "FileCache/Range.hpp"
+#include "IDirectoryWatcher.hpp"
 #include "IPendingJob.hpp"
 #include "PiecesStatus.hpp"
 
@@ -225,6 +226,10 @@ public:
     // Whether SetServerInode gave this Leaf the inode of a server Leaf.
     [[nodiscard]] bool HasServerInode() const noexcept { return _serverInode != 0; }
 
+    // Server, main queue: the directory's watch (FileTree::WatchDirectory).
+    [[nodiscard]] int GetWatch() const noexcept { return _watch; }
+    void SetWatch(int watch) const noexcept { _watch = watch; }
+
     void SetTree(FileTree* tree) noexcept { _tree = tree; }
     [[nodiscard]] FileTree* GetTree() const noexcept { return _tree; }
 
@@ -336,6 +341,7 @@ private:
     mutable std::shared_ptr<const Leaf> _selfPin;
     std::uint64_t _serverInode = 0;
     FileTree* _tree = nullptr;
+    mutable int _watch = IDirectoryWatcher::NotWatched;
     const std::uint64_t _cacheId;
     // Set once GetCachePath was asked, i.e. a cache file may exist.
     mutable std::atomic<bool> _hasCacheFile { false };

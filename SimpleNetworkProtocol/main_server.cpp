@@ -49,8 +49,9 @@ void RunFileServer(std::stop_token stop, std::string_view srcAddress, uint16_t s
     const std::filesystem::path watchRoot = shareP;
     FileTree fileTree(std::move(shareP), std::move(cacheP));
     ServerTaskScheduler scheduler(*srcConnection, fileTree);
-    scheduler.Schedule(ServerMessageTypeReadJob::Create(fileTree, IPacket::List()));
+    // First: it gives the tree the watcher the requests need.
     scheduler.Schedule(std::make_unique<FastTransport::TaskQueue::InotifyWatcherJob>(watchRoot, fileTree, scheduler));
+    scheduler.Schedule(ServerMessageTypeReadJob::Create(fileTree, IPacket::List()));
     scheduler.Wait(stop);
 }
 

@@ -46,6 +46,8 @@ ResponseFuseNetworkJob::Message ResponseRenameJob::ExecuteResponse(std::stop_tok
 
     Leaf& parent = GetLeaf(parentId, fileTree);
     Leaf& newParent = GetLeaf(newParentId, fileTree);
+    // The kernel keeps the new name.
+    fileTree.WatchDirectory(newParent);
     const std::filesystem::path path = parent.GetFullPath() / name;
     const std::filesystem::path newPath = newParent.GetFullPath() / newName;
 

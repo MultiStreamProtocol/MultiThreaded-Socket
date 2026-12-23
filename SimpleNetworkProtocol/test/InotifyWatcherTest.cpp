@@ -5,10 +5,12 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
-#include <optional>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -30,7 +32,7 @@ void Write(const std::filesystem::path& file)
     std::ofstream(file) << "data";
 }
 
-// A watched directory next to one that is not watched, on one filesystem.
+// An exported directory next to one that is not watched, on one filesystem.
 class InotifyWatcherTest : public testing::Test {
 protected:
     InotifyWatcherTest()
@@ -46,9 +48,9 @@ protected:
     }
 
     // From here on changes are watched; they are reported after StartReading.
-    void Watch()
+    void Start()
     {
-        watcher.emplace(root, [this](const WatchEvent& event) {
+        watcher = std::make_unique<InotifyWatcher>(root, [this](const WatchEvent& event) {
             const std::scoped_lock lock(mutex);
             events.push_back(event.path);
             changed.notify_all(); }, FastTransport::FileSystem::DrainHooks {});
@@ -79,39 +81,91 @@ protected:
     std::mutex mutex;
     std::condition_variable changed;
     std::vector<std::filesystem::path> events;
-    std::optional<InotifyWatcher> watcher;
+    std::unique_ptr<InotifyWatcher> watcher;
     std::jthread thread;
     // NOLINTEND(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
 };
 
 } // namespace
 
-// Only IN_CREATE added watches: nothing that happened in a directory moved
-// into the export was reported.
-TEST_F(InotifyWatcherTest, DirectoryMovedInIsWatched)
+// The whole export was walked and watched at the start: slow for a large one,
+// and it runs into the kernel's limit of watches.
+TEST_F(InotifyWatcherTest, OnlyRequestedDirectoriesAreWatched)
 {
-    std::filesystem::create_directories(outside / "dir" / "sub");
-    Watch();
+    std::filesystem::create_directories(root / "used" / "sub");
+    std::filesystem::create_directories(root / "unused");
+    Start();
+    const int used = watcher->Watch(root / "used");
+    EXPECT_NE(used, InotifyWatcher::NotWatched);
+    EXPECT_TRUE(watcher->IsWatched(used));
     StartReading();
-    std::filesystem::rename(outside / "dir", root / "dir");
+    std::filesystem::create_directories(root / "new");
     Sync();
 
-    Write(root / "dir" / "file");
-    Write(root / "dir" / "sub" / "file");
-    EXPECT_TRUE(Reported(root / "dir" / "file", Timeout));
-    EXPECT_TRUE(Reported(root / "dir" / "sub" / "file", Timeout));
+    Write(root / "unused" / "file");
+    Write(root / "used" / "sub" / "file");
+    Write(root / "new" / "file");
+    Write(root / "used" / "file");
+    EXPECT_TRUE(Reported(root / "used" / "file", Timeout));
+    Sync();
+    EXPECT_FALSE(Reported(root / "unused" / "file", 0s));
+    EXPECT_FALSE(Reported(root / "used" / "sub" / "file", 0s));
+    EXPECT_FALSE(Reported(root / "new" / "file", 0s));
+
+    // Watched while the watcher runs.
+    EXPECT_NE(watcher->Watch(root / "unused"), InotifyWatcher::NotWatched);
+    Write(root / "unused" / "second");
+    EXPECT_TRUE(Reported(root / "unused" / "second", Timeout));
 }
 
-// A rename inside the export, by the client too: the directory lost its
-// watch, and its subdirectories went on under their old paths.
+TEST_F(InotifyWatcherTest, UnwatchEndsTheWatchOfTheLastHolder)
+{
+    std::filesystem::create_directories(root / "dir");
+    Start();
+    const int watch = watcher->Watch(root / "dir");
+    EXPECT_EQ(watcher->Watch(root / "dir"), watch);
+    StartReading();
+
+    watcher->Unwatch(watch);
+    Write(root / "dir" / "first");
+    EXPECT_TRUE(Reported(root / "dir" / "first", Timeout));
+    watcher->Unwatch(watch);
+    EXPECT_FALSE(watcher->IsWatched(watch));
+    Write(root / "dir" / "second");
+    Sync();
+    EXPECT_FALSE(Reported(root / "dir" / "second", 0s));
+    watcher->Unwatch(watch); // no effect
+    EXPECT_EQ(watcher->Watch(root / "missing"), InotifyWatcher::NotWatched);
+}
+
+TEST_F(InotifyWatcherTest, DeletedDirectoryIsNotWatched)
+{
+    std::filesystem::create_directories(root / "dir");
+    Start();
+    const int watch = watcher->Watch(root / "dir");
+    StartReading();
+    std::filesystem::remove(root / "dir");
+    Sync();
+    EXPECT_FALSE(watcher->IsWatched(watch));
+    std::filesystem::create_directories(root / "dir");
+    EXPECT_NE(watcher->Watch(root / "dir"), InotifyWatcher::NotWatched);
+    Write(root / "dir" / "file");
+    EXPECT_TRUE(Reported(root / "dir" / "file", Timeout));
+}
+
+// A rename inside the export, by the client too: the watches go on under the
+// new path, for the subdirectories as well.
 TEST_F(InotifyWatcherTest, RenamedDirectoryIsReportedUnderItsNewPath)
 {
     std::filesystem::create_directories(root / "old" / "sub");
-    Watch();
+    Start();
+    const int watch = watcher->Watch(root / "old");
+    watcher->Watch(root / "old" / "sub");
     StartReading();
     std::filesystem::rename(root / "old", root / "new");
     Sync();
 
+    EXPECT_TRUE(watcher->IsWatched(watch));
     Write(root / "new" / "file");
     Write(root / "new" / "sub" / "file");
     EXPECT_TRUE(Reported(root / "new" / "file", Timeout));
@@ -123,7 +177,9 @@ TEST_F(InotifyWatcherTest, RenamedDirectoryIsReportedUnderItsNewPath)
 TEST_F(InotifyWatcherTest, ChangeRightAfterARenameIsReported)
 {
     std::filesystem::create_directories(root / "old" / "sub");
-    Watch();
+    Start();
+    watcher->Watch(root / "old");
+    watcher->Watch(root / "old" / "sub");
     std::filesystem::rename(root / "old", root / "new");
     Write(root / "new" / "file");
     Write(root / "new" / "sub" / "file");
@@ -132,11 +188,30 @@ TEST_F(InotifyWatcherTest, ChangeRightAfterARenameIsReported)
     EXPECT_TRUE(Reported(root / "new" / "sub" / "file", Timeout));
 }
 
+// Two directories change places: each keeps its own watch.
+TEST_F(InotifyWatcherTest, ExchangedDirectoriesAreReportedUnderTheirNewPaths)
+{
+    std::filesystem::create_directories(root / "a" / "from_a");
+    std::filesystem::create_directories(root / "b" / "from_b");
+    Start();
+    for (const auto* directory : { "a", "b", "a/from_a", "b/from_b" }) {
+        watcher->Watch(root / directory);
+    }
+    ASSERT_EQ(renameat2(AT_FDCWD, (root / "a").c_str(), AT_FDCWD, (root / "b").c_str(), RENAME_EXCHANGE), 0);
+    StartReading();
+    Sync();
+    Write(root / "a" / "from_b" / "file");
+    Write(root / "b" / "from_a" / "file");
+    EXPECT_TRUE(Reported(root / "a" / "from_b" / "file", Timeout));
+    EXPECT_TRUE(Reported(root / "b" / "from_a" / "file", Timeout));
+}
+
 // Out of the export and back before the watcher has read it.
 TEST_F(InotifyWatcherTest, DirectoryMovedOutAndBackIsWatched)
 {
     std::filesystem::create_directories(root / "dir" / "sub");
-    Watch();
+    Start();
+    watcher->Watch(root / "dir" / "sub");
     std::filesystem::rename(root / "dir", outside / "dir");
     std::filesystem::rename(outside / "dir", root / "dir");
     StartReading();
@@ -145,23 +220,25 @@ TEST_F(InotifyWatcherTest, DirectoryMovedOutAndBackIsWatched)
     EXPECT_TRUE(Reported(root / "dir" / "sub" / "file", Timeout));
 }
 
-// Its subdirectories stayed watched under paths the export no longer has:
-// changes outside were reported, for a new directory of the same name.
+// Changes outside must not be taken for those of a new directory of the same
+// name.
 TEST_F(InotifyWatcherTest, DirectoryMovedOutIsNotWatched)
 {
     std::filesystem::create_directories(root / "dir" / "sub");
-    Watch();
+    Start();
+    const int watch = watcher->Watch(root / "dir" / "sub");
     StartReading();
     std::filesystem::rename(root / "dir", outside / "dir");
     Sync();
     std::filesystem::create_directories(root / "dir" / "sub");
     Sync();
 
+    EXPECT_FALSE(watcher->IsWatched(watch));
+    watcher->Watch(root / "dir" / "sub");
     Write(outside / "dir" / "sub" / "outside");
-    Sync();
-    EXPECT_FALSE(Reported(root / "dir" / "sub" / "outside", 0s));
     Write(root / "dir" / "sub" / "inside");
     EXPECT_TRUE(Reported(root / "dir" / "sub" / "inside", Timeout));
+    EXPECT_FALSE(Reported(root / "dir" / "sub" / "outside", 0s));
 }
 
 #endif // __linux__

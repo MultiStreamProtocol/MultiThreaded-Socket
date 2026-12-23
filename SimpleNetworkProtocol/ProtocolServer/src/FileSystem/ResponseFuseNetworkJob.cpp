@@ -77,15 +77,24 @@ std::uint64_t ResponseFuseNetworkJob::GetINode(const Leaf& leaf)
 
 ResponseFuseNetworkJob::Leaf* ResponseFuseNetworkJob::WriteEntry(Writer& writer, Leaf& parent, const std::string& name, bool replace)
 {
+    FileTree& tree = *parent.GetTree();
+    // The client keeps what it is told about the name, missing or not.
+    tree.WatchDirectory(parent);
+
     const std::filesystem::path path = parent.GetFullPath() / name;
     struct stat stbuf {};
     if (stat(path.c_str(), &stbuf) != 0) {
-        writer << errno;
+        const int error = errno;
+        if (error == ENOENT) {
+            parent.RemoveChild(name);
+        }
+        writer << error;
         return nullptr;
     }
 
     auto child = parent.FindChild(name);
-    if (child != nullptr && replace) {
+    // Something else may have taken the name while nobody watched.
+    if (child != nullptr && (replace || child->GetType() != FileTypeFromMode(stbuf.st_mode))) {
         parent.RemoveChild(name);
         child = nullptr;
     }
@@ -93,6 +102,12 @@ ResponseFuseNetworkJob::Leaf* ResponseFuseNetworkJob::WriteEntry(Writer& writer,
     Leaf& leaf = child != nullptr ? *child : parent.AddChild(std::filesystem::path(name), FileTypeFromMode(stbuf.st_mode), size);
 
     leaf.AddRef();
+    // Read again what may have changed before the watch began.
+    if (tree.WatchDirectory(leaf) && stat(path.c_str(), &stbuf) != 0) {
+        writer << errno;
+        leaf.ReleaseRef();
+        return nullptr;
+    }
     writer << 0; // No error
     writer << GetINode(leaf);
     writer << stbuf.st_mode;

@@ -427,4 +427,21 @@ FileTree::SentRequest FileTree::TakeSentRequest(fuse_req_t request)
     return node.empty() ? SentRequest {} : node.mapped();
 }
 
+bool FileTree::WatchDirectory(const Leaf& leaf)
+{
+    if (_directoryWatcher == nullptr || leaf.GetType() != std::filesystem::file_type::directory || _directoryWatcher->IsWatched(leaf.GetWatch())) {
+        return false;
+    }
+    leaf.SetWatch(_directoryWatcher->Watch(leaf.GetFullPath()));
+    return leaf.GetWatch() != IDirectoryWatcher::NotWatched;
+}
+
+void FileTree::UnwatchDirectory(const Leaf& leaf)
+{
+    if (_directoryWatcher != nullptr && leaf.GetWatch() != IDirectoryWatcher::NotWatched) {
+        _directoryWatcher->Unwatch(leaf.GetWatch());
+        leaf.SetWatch(IDirectoryWatcher::NotWatched);
+    }
+}
+
 } // namespace FastTransport::FileSystem

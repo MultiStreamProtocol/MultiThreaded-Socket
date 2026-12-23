@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "FileCache/BufferView.hpp"
+#include "IDirectoryWatcher.hpp"
 #include "IPacket.hpp"
 #include "OwnChanges.hpp"
 #include "RemoteFileHandleRegistry.hpp"
@@ -115,6 +116,16 @@ public:
 
     // Server only: see OwnChanges.
     OwnChanges& GetOwnChanges() noexcept { return *_ownChanges; }
+
+    // Server: set before the first request.
+    void SetDirectoryWatcher(std::shared_ptr<IDirectoryWatcher> watcher) noexcept { _directoryWatcher = std::move(watcher); }
+    // The client is about to learn something about `leaf` or its entries: if
+    // it is a directory, watches it until the client forgets it. Call before
+    // reading what is sent, so no change falls in between. Returns whether
+    // the watch is new.
+    bool WatchDirectory(const Leaf& leaf);
+    // The client has forgotten `leaf`.
+    void UnwatchDirectory(const Leaf& leaf);
 
     // Returns nullptr if the inode is unknown OR if the corresponding Leaf has
     // already been destroyed (the index holds weak_ptrs, so a stale entry that
@@ -223,6 +234,7 @@ private:
     std::atomic<int> _grandTotalCachedPackets { 0 };
     std::vector<std::weak_ptr<Leaf>> _pendingTimes;
     std::atomic<bool> _hasPendingTimes { false };
+    std::shared_ptr<IDirectoryWatcher> _directoryWatcher;
     FileCachePtr _fileCache;
     std::unique_ptr<RemoteFileHandleRegistry> _remoteFileHandleRegistry { std::make_unique<RemoteFileHandleRegistry>() };
 

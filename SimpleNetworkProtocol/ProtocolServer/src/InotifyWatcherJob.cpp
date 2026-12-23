@@ -16,7 +16,7 @@
 namespace FastTransport::TaskQueue {
 
 InotifyWatcherJob::InotifyWatcherJob(const std::filesystem::path& root, FileTree& fileTree, ITaskScheduler& scheduler)
-    : _watcher(
+    : _watcher(std::make_shared<FileSystem::InotifyWatcher>(
           root,
           // The watcher invokes this callback on the inotify queue thread; we
           // must NOT touch FileTree here. Instead, marshal the event onto the
@@ -31,16 +31,17 @@ InotifyWatcherJob::InotifyWatcherJob(const std::filesystem::path& root, FileTree
               .passStart = [this, &fileTree] { _passSequence = fileTree.GetOwnChanges().StartPass(); },
               .drained = [this, &fileTree, &scheduler] { scheduler.Schedule(std::make_unique<ForgetOwnChangesJob>(_passSequence, fileTree)); },
               .drainFd = fileTree.GetOwnChanges().DrainFd(),
-          })
+          }))
     , _fileTree(fileTree)
     , _scheduler(scheduler)
 {
+    fileTree.SetDirectoryWatcher(_watcher);
 }
 
 void InotifyWatcherJob::ExecuteMainRead(std::stop_token stop, ITaskScheduler& /*scheduler*/)
 {
     TRACER() << "Starting inotify watch loop";
-    _watcher.Run(stop);
+    _watcher->Run(stop);
     TRACER() << "Inotify watch loop stopped";
 }
 

@@ -457,8 +457,9 @@ void RunServerWithInotify(std::stop_token stop, uint16_t port, const char* root,
     srcConnection->AddFreeSendPackets(UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount));
     FileTree fileTree(root, cacheDir);
     ServerTaskScheduler scheduler(*srcConnection, fileTree);
-    scheduler.Schedule(ServerMessageTypeReadJob::Create(fileTree, IPacket::List()));
+    // First: it gives the tree the watcher the requests need.
     scheduler.Schedule(std::make_unique<FastTransport::TaskQueue::InotifyWatcherJob>(root, fileTree, scheduler));
+    scheduler.Schedule(ServerMessageTypeReadJob::Create(fileTree, IPacket::List()));
     scheduler.Wait(stop);
 }
 
@@ -2262,6 +2263,87 @@ TEST(RemoteFileSystemTest, KnownDirectoryAnswersLocally)
     serverThread.join();
 
     EXPECT_TRUE(testResult) << "a directory the client made must answer locally and stay in step with the server";
+}
+
+// The server watches a directory only when the client uses it. These were
+// there before the client came.
+namespace {
+
+constexpr uint16_t ServerPort17 = 34300;
+constexpr uint16_t ClientPort17 = 34400;
+constexpr const char* MountPoint17 = "/tmp/mnt_used_dirs";
+constexpr const char* CacheDir17 = "/tmp/used_dirs_cache";
+constexpr const char* ServerRoot17 = "/tmp/used_dirs_server";
+
+bool UsedDirectoriesBody(const char* mountPoint)
+{
+    const std::filesystem::path mount = mountPoint;
+    const std::filesystem::path server = ServerRoot17;
+    bool result = SameContent(ReadWhole(mount / "a" / "b" / "file"), "old", "mount reads a/b/file");
+    result = result && Check(CountDirEntries((mount / "a" / "b").string()) > 0, "list a/b");
+    result = result && Check(WaitForExists(mount / "a" / "b" / "new", false), "a/b/new is not there yet");
+    result = result && Check(WaitForExists(mount / "a" / "b" / "c" / "deep", false), "a/b/c/deep is not there yet");
+
+    std::ofstream(server / "a" / "b" / "file") << "NEW";
+    std::ofstream(server / "a" / "b" / "new") << "data";
+    std::ofstream(server / "a" / "b" / "c" / "deep") << "data";
+    result = result && Check(WaitForExists(mount / "a" / "b" / "new", true), "a/b/new appears");
+    result = result && Check(WaitForExists(mount / "a" / "b" / "c" / "deep", true), "a/b/c/deep appears");
+    // A lookup may find the new names before the notifications arrive.
+    for (int i = 0; result && i < 50 && ReadWhole(mount / "a" / "b" / "file") != "NEW"; ++i) {
+        std::this_thread::sleep_for(100ms);
+    }
+    result = result && SameContent(ReadWhole(mount / "a" / "b" / "file"), "NEW", "mount reads the changed a/b/file");
+
+    std::filesystem::rename(server / "a" / "b", server / "a" / "moved");
+    result = result && Check(WaitForExists(mount / "a" / "moved" / "c" / "deep", true), "the renamed directory appears");
+    result = result && Check(WaitForExists(mount / "a" / "moved" / "c" / "later", false), "a/moved/c/later is not there yet");
+    std::ofstream(server / "a" / "moved" / "c" / "later") << "data";
+    result = result && Check(WaitForExists(mount / "a" / "moved" / "c" / "later", true), "a change under the new path is seen");
+
+    std::this_thread::sleep_for(500ms); // let the release/forget replies drain before unmount
+    return result;
+}
+
+} // namespace
+
+TEST(RemoteFileSystemTest, ChangesInUsedDirectoriesAreSeen)
+{
+    std::filesystem::remove_all(ServerRoot17);
+    std::filesystem::create_directories(std::filesystem::path(ServerRoot17) / "a" / "b" / "c");
+    std::ofstream(std::filesystem::path(ServerRoot17) / "a" / "b" / "file") << "old";
+    PrepareTestDirectories(MountPoint17, CacheDir17);
+
+    std::atomic<bool> testResult { false };
+    std::stop_source stopSource;
+
+    std::jthread serverThread([](std::stop_token stop) {
+        RunServerWithInotify(stop, ServerPort17, ServerRoot17, CacheDir17);
+    });
+
+    std::this_thread::sleep_for(50ms);
+
+    std::jthread clientThread([&testResult, &stopSource](std::stop_token stop) {
+        RunClientWithNotify(stop, ClientPort17, MountPoint17, CacheDir17, ServerRoot17, stopSource, testResult,
+            [](std::stop_token /*stop*/, FastTransport::FileSystem::FileTree& /*tree*/, const char* mountPoint) -> bool {
+                return UsedDirectoriesBody(mountPoint);
+            });
+    });
+
+    auto deadline = std::chrono::steady_clock::now() + 30s;
+    while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(100ms);
+    }
+    if (!stopSource.stop_requested()) {
+        stopSource.request_stop();
+        LazyUnmountAt(MountPoint17);
+    }
+    serverThread.request_stop();
+    clientThread.request_stop();
+    clientThread.join();
+    serverThread.join();
+
+    EXPECT_TRUE(testResult) << "changes made on the server in the directories the client uses must be seen";
 }
 
 #endif // __linux__

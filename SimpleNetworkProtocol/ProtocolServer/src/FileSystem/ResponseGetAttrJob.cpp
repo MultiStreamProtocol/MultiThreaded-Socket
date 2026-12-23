@@ -54,6 +54,8 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
     auto handleOwner = remoteFile != FileSystem::RemoteFileId::Invalid
         ? fileTree.GetRemoteFileHandleRegistry().Acquire(remoteFile)
         : nullptr;
+    // Before the attributes are read: the client keeps them.
+    fileTree.WatchDirectory(GetLeaf(inode, fileTree));
     if (handleOwner != nullptr) {
         error = handleOwner->file2->Stat(stbuf);
     } else {

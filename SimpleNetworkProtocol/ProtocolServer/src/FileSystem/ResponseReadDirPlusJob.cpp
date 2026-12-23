@@ -46,6 +46,9 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
     Protocol::DirectoryEntryWriter direcotoryWriter(writer.GetDataPackets(99));
 
     auto& parent = GetLeaf(inode, fileTree);
+    // Not the listed directories: the kernel keeps their entries for a second
+    // only, and asks again when they are used.
+    fileTree.WatchDirectory(parent);
     size_t writedSize = 0;
     if (offset < 1) {
         struct stat stbuf {};
@@ -76,7 +79,11 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
         }
 
         struct stat stbuf {};
-        stat(child->second->GetFullPath().c_str(), &stbuf);
+        if (stat(child->second->GetFullPath().c_str(), &stbuf) != 0 && errno == ENOENT) {
+            // Deleted while nobody watched. It keeps its place in the tree, so
+            // the offsets of the listing do not shift; a lookup drops it.
+            continue;
+        }
         stbuf.st_ino = GetINode(*child->second);
         writedSize += direcotoryWriter.AddDirectoryEntryPlus(child->first, &stbuf, inodeIndex);
         child->second->AddRef();

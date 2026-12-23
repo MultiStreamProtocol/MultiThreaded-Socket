@@ -97,7 +97,10 @@ ResponseFuseNetworkJob::Message ResponseSetAttrJob::ExecuteResponse(std::stop_to
              << " request: " << request
              << " toSet: " << attr.toSet;
 
-    const std::filesystem::path path = GetLeaf(inode, fileTree).GetFullPath();
+    const Leaf& leaf = GetLeaf(inode, fileTree);
+    // Before the attributes are read: the client keeps them.
+    fileTree.WatchDirectory(leaf);
+    const std::filesystem::path path = leaf.GetFullPath();
 
     // Same message as a getattr: the client handles both the same way.
     writer << MessageType::ResponseGetAttr;

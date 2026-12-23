@@ -265,6 +265,9 @@ void Leaf::ReleaseRef(uint64_t nlookup) const
     }
     assert(prev >= nlookup);
     if (prev == nlookup) {
+        if (_tree != nullptr) {
+            _tree->UnwatchDirectory(*this);
+        }
         const std::shared_ptr<const Leaf> released = std::move(_selfPin);
     }
 }

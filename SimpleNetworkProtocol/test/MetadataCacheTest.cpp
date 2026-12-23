@@ -27,6 +27,7 @@
 #include "FileSystem/FlushTimesJob.hpp"
 #include "FileSystem/NotifyInvalAllJob.hpp"
 #include "FileSystem/RequestCreateJob.hpp"
+#include "FileSystem/RequestForgetMultiJob.hpp"
 #include "FileSystem/RequestGetAttrJob.hpp"
 #include "FileSystem/RequestLookupJob.hpp"
 #include "FileSystem/RequestReadDirPlusJob.hpp"
@@ -69,6 +70,7 @@ using FastTransport::TaskQueue::FlushTimesJob;
 using FastTransport::TaskQueue::FuseNetworkJob;
 using FastTransport::TaskQueue::NotifyInvalAllJob;
 using FastTransport::TaskQueue::RequestCreateJob;
+using FastTransport::TaskQueue::RequestForgetMultiJob;
 using FastTransport::TaskQueue::RequestGetAttrJob;
 using FastTransport::TaskQueue::RequestLookupJob;
 using FastTransport::TaskQueue::RequestReadDirPlusJob;
@@ -720,6 +722,23 @@ TEST_F(MetadataCacheTest, OldMtimeAfterAnOwnWriteKeepsTheData)
 
     EXPECT_TRUE(HasBlock(file, 0));
     EXPECT_EQ(file.GetSize(), static_cast<std::uintmax_t>(DataSize + Length));
+}
+
+// The server stops watching a directory the client has forgotten. What the
+// client still knows of it may be out of date when the kernel comes back.
+TEST_F(MetadataCacheTest, ForgottenDirectoryIsNotTrusted)
+{
+    auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
+    directory.SetChildrenKnown(true);
+    directory.AddRef();
+    const std::vector<fuse_forget_data> forget { { .ino = InodeOf(directory), .nlookup = 1 } };
+    EXPECT_EQ(RequestForgetMultiJob::ReleaseForgets(forget).size(), 1U);
+    EXPECT_TRUE(directory.ChildrenKnown());
+    EXPECT_TRUE(directory.GetCachedStat(InodeOf(directory)).has_value());
+
+    EXPECT_EQ(RequestForgetMultiJob::ReleaseForgets(forget).size(), 1U);
+    EXPECT_FALSE(directory.ChildrenKnown());
+    EXPECT_FALSE(directory.GetCachedStat(InodeOf(directory)).has_value());
 }
 
 // The server lost notifications: whatever the client knows may be stale. It

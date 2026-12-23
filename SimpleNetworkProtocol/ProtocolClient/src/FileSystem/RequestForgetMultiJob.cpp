@@ -60,6 +60,12 @@ std::vector<fuse_forget_data> RequestForgetMultiJob::ReleaseForgets(std::span<co
         if (serverLookups > 0) {
             toServer.push_back({ .ino = leaf->GetServerInode(), .nlookup = serverLookups });
         }
+        if (leaf->GetNlookup() == forget.nlookup) {
+            // The server stops watching a directory nobody holds: nothing
+            // tells the client about changes from now on.
+            leaf->SetChildrenKnown(false);
+            leaf->InvalidateAttributes();
+        }
         leaf->ReleaseRef(forget.nlookup);
     }
     return toServer;
