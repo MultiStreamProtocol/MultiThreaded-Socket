@@ -122,6 +122,15 @@ public:
     Leaf& AddOrReplaceChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size, std::uint64_t serverInode);
 
     void AddRef() const;
+    // Client, main queue: a lookup the server answered. The server holds its
+    // Leaf until the client forgets it: when the Leaf leaves the client's tree
+    // and the kernel does not hold it (FileTree::QueueServerForget). A kernel
+    // that forgets sooner costs neither the cached data nor the notifications.
+    void AddServerLookup()
+    {
+        AddRef();
+        ++_serverLookups;
+    }
     void ReleaseRef() const;
     void ReleaseRef(uint64_t nlookup) const;
 
@@ -174,6 +183,7 @@ public:
     // Deletes the cache file. Its blocks are NotFound.
     void RemoveCacheFile();
     // The last read or write (FileTree::NoteDataUsed), or when it was cached.
+    // Read on the main queue too.
     [[nodiscard]] std::chrono::steady_clock::time_point GetLastDataUse() const noexcept { return _lastDataUse; }
     void SetLastDataUse(std::chrono::steady_clock::time_point time) noexcept { _lastDataUse = time; }
     size_t GetFirstBlockIndex() const;
@@ -207,7 +217,11 @@ public:
 
     std::shared_ptr<PiecesStatus> GetPiecesStatus();
 
+    // The Leaf stays alive until FinishFetch, also when the file is deleted and
+    // forgotten meanwhile: the answer names it by its address.
     bool SetInFlight(size_t blockIndex);
+    // The answer came. Hold the result while the Leaf is used.
+    [[nodiscard]] std::shared_ptr<Leaf> FinishFetch();
     // The fetch of the block was answered. If the block was dropped while the
     // fetch was on its way, the answer may predate the change: returns how
     // many of its pending jobs, the first ones, had been waiting before the
@@ -251,6 +265,16 @@ public:
     // reached through them, its name is gone or another file's.
     void NoteOpened(const std::shared_ptr<RemoteFileHandle>& handle) const;
     [[nodiscard]] std::shared_ptr<RemoteFileHandle> GetOpenHandle() const;
+
+    // Server, main queue: opendir and releasedir. While a directory is listed
+    // its entries keep their Leaves: an offset in the listing is a number of
+    // Leaves.
+    void NoteListing(int change) const noexcept { _listings += change; }
+    [[nodiscard]] bool IsListed() const noexcept { return _listings > 0; }
+
+    // Client, main queue: the last use of the entry (FileTree::NoteUsed).
+    [[nodiscard]] std::chrono::steady_clock::time_point GetLastUse() const noexcept { return _lastUse; }
+    void SetLastUse(std::chrono::steady_clock::time_point time) noexcept { _lastUse = time; }
 
     // Server, main queue: the directory's watch (FileTree::WatchDirectory).
     [[nodiscard]] int GetWatch() const noexcept { return _watch; }
@@ -303,23 +327,10 @@ public:
     // FileTree::GetMetadataLifetime: a notification may be lost.
     void SetChildrenKnown(bool known) noexcept;
     [[nodiscard]] bool ChildrenKnown() const noexcept;
-    // Client, main queue: lookups the client answered itself. The kernel's
-    // forget counts them too, but the server never saw them: they are taken
-    // out of the forget first (TakeLocalLookups), and the rest goes to the
-    // server. A lookup may be answered locally only while the server holds a
-    // lookup of the Leaf (HasServerLookups), so it cannot free it.
-    void AddLocalLookup()
-    {
-        AddRef();
-        ++_localLookups;
-    }
-    [[nodiscard]] bool HasServerLookups() const noexcept { return GetNlookup() > _localLookups; }
-    [[nodiscard]] std::uint64_t TakeLocalLookups(std::uint64_t nlookup) noexcept
-    {
-        const std::uint64_t taken = std::min(nlookup, _localLookups);
-        _localLookups -= taken;
-        return taken;
-    }
+    // Client, main queue: a lookup may be answered locally only while the
+    // server holds a lookup of the Leaf, so that it cannot free its own.
+    [[nodiscard]] bool HasServerLookups() const noexcept { return _serverLookups > 0; }
+    [[nodiscard]] std::uint64_t TakeServerLookups() noexcept { return std::exchange(_serverLookups, 0); }
     PendingTimes TakePendingTimes() noexcept;
 
     [[nodiscard]] std::uint64_t GetNlookup() const noexcept
@@ -383,7 +394,10 @@ private:
     PendingTimes _pendingTimes;
     bool _childrenKnown = false;
     std::chrono::steady_clock::time_point _childrenKnownSince;
-    std::uint64_t _localLookups = 0;
+    std::uint64_t _serverLookups = 0;
+    std::chrono::steady_clock::time_point _lastUse;
+    // Server: open listings (NoteListing).
+    mutable int _listings = 0;
     // Block index -> its pending jobs when it was dropped (TakeStaleFetch).
     std::unordered_map<size_t, std::size_t> _staleFetches;
     // Blocks ExtractBlock took out on their way to the cache file.
@@ -392,7 +406,10 @@ private:
     // First and last block of the reads of the cache file (PinDisk).
     using DiskRead = std::pair<std::size_t, std::size_t>;
     std::vector<std::weak_ptr<const DiskRead>> _diskReads;
-    std::chrono::steady_clock::time_point _lastDataUse;
+    std::atomic<std::chrono::steady_clock::time_point> _lastDataUse;
+    // Fetches on their way (SetInFlight), and what keeps the Leaf until then.
+    int _fetches = 0;
+    std::shared_ptr<Leaf> _fetchPin;
     // Block index -> writes sent to the server and not answered yet.
     std::unordered_map<size_t, int> _pendingWrites;
     // Blocks fetched while a write to them was pending: dropped when it ends.

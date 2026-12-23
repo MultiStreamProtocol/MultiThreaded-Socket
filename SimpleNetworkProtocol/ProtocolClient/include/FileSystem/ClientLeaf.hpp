@@ -1,10 +1,12 @@
 #pragma once
 
+#include <chrono>
 #include <fuse3/fuse_lowlevel.h>
 #include <string>
 #include <sys/stat.h>
 
 #include "FileSystem.hpp"
+#include "FileTree.hpp"
 #include "Leaf.hpp"
 
 namespace FastTransport::TaskQueue {
@@ -17,6 +19,14 @@ inline FileSystem::Leaf* ToClientLeaf(fuse_ino_t inode)
         return nullptr;
     }
     return reinterpret_cast<FileSystem::Leaf*>(inode); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+}
+
+// The kernel asked for the entry: it stays for another lifetime.
+inline void NoteUsed(fuse_ino_t inode)
+{
+    if (auto* leaf = ToClientLeaf(inode); leaf != nullptr && leaf->GetTree() != nullptr) {
+        leaf->GetTree()->NoteUsed(*leaf, std::chrono::steady_clock::now());
+    }
 }
 
 // The client is about to change the file on the server: the attributes it

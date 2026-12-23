@@ -45,11 +45,18 @@ file the client knows is answered at once and sent without waiting.
 - Attributes and the full list of names (`Leaf::_attributes`, `_childrenKnown`) are
   trusted until a notification, for at most `FileTree::GetMetadataLifetime`
   (`--cache-lifetime`). The kernel adds its own timeout, `GetKernelTimeout`.
-- Metadata is never dropped by age, on either side. A forget releases the
-  references, but the `Leaf` stays in its parent's `children` until the name is
-  removed, so both trees only grow.
+- Metadata leaves the client's tree after the same lifetime (`DropUnusedMetadataJob`,
+  `FileTree::DropUnusedLeaves`). The client holds its lookups on the server until
+  then, also when the kernel forgets sooner, so the data stays cached and the
+  directory watched. Entries the kernel holds are let go with `FUSE_NOTIFY_PRUNE`
+  (Linux 6.18); on an older kernel they stay until it needs memory. A directory
+  stays as long as something in it.
+- The server drops a `Leaf` nothing refers to (`FileTree::ReleaseReferences`), but
+  not while its directory is listed: an offset in a listing is a number of Leaves.
+  Entries a notification created stay until the directory is closed or forgotten.
+  A client that disappears never forgets.
 - The server watches only the directories the client uses, from the first reply
-  the client keeps (`FileTree::WatchDirectory`) until it forgets them. Past
+  the client keeps (`FileTree::WatchDirectory`) until the client forgets them. Past
   `fs.inotify.max_user_watches` a failed watch is only logged: changes there are
   seen after `GetMetadataLifetime`. A new request handler whose reply the client
   caches must call `WatchDirectory` before it reads the disk.
@@ -69,8 +76,7 @@ Decided by the user (2026-12-23): the cache holds only files used in the last N
 minutes, not the whole export. Metadata follows the same rule: only what the
 client requested, for the same N minutes. The cache also has a size limit.
 Defaults to start with: N = 30 minutes, 10 GB. Both are settings of the client; the
-server has none of its own and follows the client's forgets. Implemented for file
-data; metadata is asked for again after N but not dropped from memory.
+server has none of its own and follows the client's forgets. Implemented.
 
 Not decided by the user:
 - Whether `fsync` returns when the change is safe on the client's disk or on the

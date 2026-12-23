@@ -6,11 +6,14 @@
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string>
 #include <sys/types.h>
 #include <utility>
+#include <vector>
 
 #include "FileCache/FileCache.hpp"
 #include "Inode.hpp"
@@ -52,10 +55,13 @@ namespace {
 } // namespace
 
 FileTree::FileTree(FileTree&& that) noexcept
-    : _metadataLifetime(that._metadataLifetime)
+    : _metadataLifetime(that._metadataLifetime.load())
     , _dataLifetime(that._dataLifetime.load())
     , _diskLimit(that._diskLimit.load())
     , _diskUsage(that._diskUsage.load())
+    , _leavesByUse(std::move(that._leavesByUse))
+    , _trackedLeaves(that._trackedLeaves.load())
+    , _serverForgets(std::move(that._serverForgets))
     , _orphanPackets(std::move(that._orphanPackets))
     , _ownChanges(std::move(that._ownChanges))
     , _cacheFolder(std::move(that._cacheFolder))
@@ -83,10 +89,13 @@ FileTree& FileTree::operator=(FileTree&& that) noexcept
     _grandTotalCachedPackets = that._grandTotalCachedPackets.load();
     _fileCache = std::move(that._fileCache);
     _remoteFileHandleRegistry = std::move(that._remoteFileHandleRegistry);
-    _metadataLifetime = that._metadataLifetime;
+    _metadataLifetime = that._metadataLifetime.load();
     _dataLifetime = that._dataLifetime.load();
     _diskLimit = that._diskLimit.load();
     _diskUsage = that._diskUsage.load();
+    _leavesByUse = std::move(that._leavesByUse);
+    _trackedLeaves = that._trackedLeaves.load();
+    _serverForgets = std::move(that._serverForgets);
     _orphanPackets = std::move(that._orphanPackets);
     _ownChanges = std::move(that._ownChanges);
     if (_root != nullptr) {
@@ -482,7 +491,7 @@ void FileTree::SetCached(CacheShard& shard, CachedLeaves::iterator entry, int pa
 double FileTree::GetKernelTimeout() const noexcept
 {
     constexpr double Longest = 1000.0;
-    return std::min(Longest, std::chrono::duration<double>(_metadataLifetime).count());
+    return std::min(Longest, std::chrono::duration<double>(GetMetadataLifetime()).count());
 }
 
 void FileTree::NoteDataUsed(std::uint64_t inode, std::chrono::steady_clock::time_point now)
@@ -590,6 +599,131 @@ FileTree::Data FileTree::DropUnused(std::size_t shardIdx, std::chrono::steady_cl
     }
     freePackets.splice(TakeOrphanPackets());
     return freePackets;
+}
+
+void FileTree::NoteUsed(Leaf& leaf, std::chrono::steady_clock::time_point now)
+{
+    if (leaf.GetParent() == nullptr || leaf.IsDetached()) {
+        return;
+    }
+    if (auto node = _leavesByUse.extract({ leaf.GetLastUse(), &leaf }); !node.empty()) {
+        node.value().first = now;
+        _leavesByUse.insert(std::move(node));
+    } else {
+        _leavesByUse.emplace(now, &leaf);
+        ++_trackedLeaves;
+    }
+    leaf.SetLastUse(now);
+}
+
+void FileTree::StopTracking(Leaf& leaf)
+{
+    if (_leavesByUse.erase({ leaf.GetLastUse(), &leaf }) != 0) {
+        --_trackedLeaves;
+    }
+    if (leaf.GetNlookup() == 0) {
+        QueueServerForget(leaf.GetServerInode(), leaf.TakeServerLookups());
+    }
+}
+
+std::vector<std::uint64_t> FileTree::DropUnusedLeaves(std::chrono::steady_clock::time_point now)
+{
+    const auto usedBefore = now - GetMetadataLifetime();
+    std::vector<Leaf*> usedData;
+    std::vector<std::pair<int, Leaf*>> unused; // with the depth
+    for (const auto& [lastUse, leaf] : _leavesByUse) {
+        if (lastUse > usedBefore) {
+            break;
+        }
+        // Reads and writes do not come through the main queue.
+        if (leaf->GetLastDataUse() > usedBefore) {
+            usedData.push_back(leaf);
+            continue;
+        }
+        int depth = 0;
+        for (const auto* parent = leaf->GetParent(); parent != nullptr; parent = parent->GetParent()) {
+            ++depth;
+        }
+        unused.emplace_back(depth, leaf);
+    }
+    for (auto* leaf : usedData) {
+        NoteUsed(*leaf, leaf->GetLastDataUse());
+    }
+    // What is in a directory goes before it, on the client and in the kernel.
+    std::ranges::stable_sort(unused, std::ranges::greater {}, &std::pair<int, Leaf*>::first);
+
+    std::vector<std::uint64_t> heldByKernel;
+    std::size_t dropped = 0;
+    _moreUnusedLeaves = false;
+    for (const auto& [depth, leaf] : unused) {
+        if (leaf->GetNlookup() > 0) {
+            heldByKernel.push_back(reinterpret_cast<std::uint64_t>(leaf)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            continue;
+        }
+        if (!leaf->GetChildren().empty() || leaf->HasPendingTimes() || leaf->HasWritesInFlight()) {
+            continue;
+        }
+        if (dropped == MaxDroppedLeaves) {
+            _moreUnusedLeaves = true;
+            break;
+        }
+        ++dropped;
+        Leaf& parent = *leaf->GetParent();
+        // A name that is not there is no longer missing on the server.
+        parent.SetChildrenKnown(false);
+        parent.RemoveChild(std::string(leaf->GetName().native()));
+    }
+    _moreToDrop = _moreUnusedLeaves || !_serverForgets.empty();
+    return heldByKernel;
+}
+
+void FileTree::QueueServerForget(std::uint64_t serverInode, std::uint64_t nlookup)
+{
+    if (nlookup > 0) {
+        _serverForgets.push_back({ .serverInode = serverInode, .nlookup = nlookup });
+        _moreToDrop = true;
+    }
+}
+
+std::vector<FileTree::ServerForget> FileTree::TakeServerForgets(std::size_t limit)
+{
+    const auto count = static_cast<std::ptrdiff_t>(std::min(limit, _serverForgets.size()));
+    std::vector<ServerForget> forgets(_serverForgets.end() - count, _serverForgets.end());
+    _serverForgets.erase(_serverForgets.end() - count, _serverForgets.end());
+    _moreToDrop = _moreUnusedLeaves || !_serverForgets.empty();
+    return forgets;
+}
+
+void FileTree::ReleaseReferences(Leaf& leaf, std::uint64_t nlookup)
+{
+    std::shared_ptr<Leaf> current = leaf.shared_from_this();
+    current->ReleaseRef(nlookup);
+    // A detached Leaf lives by its references only, and its parent may be gone.
+    while (current->GetParent() != nullptr && !current->IsDetached() && current->GetNlookup() == 0) {
+        DropUnreferencedChildren(*current);
+        auto parent = current->GetParent()->shared_from_this();
+        if (!current->GetChildren().empty() || parent->IsListed()) {
+            break;
+        }
+        parent->RemoveChild(std::string(current->GetName().native()));
+        current = std::move(parent);
+    }
+}
+
+void FileTree::DropUnreferencedChildren(Leaf& directory)
+{
+    if (directory.IsListed()) {
+        return;
+    }
+    std::vector<std::string> unreferenced;
+    for (const auto& [name, child] : directory.GetChildren()) {
+        if (child->GetNlookup() == 0 && child->GetChildren().empty()) {
+            unreferenced.push_back(name);
+        }
+    }
+    for (const auto& name : unreferenced) {
+        directory.RemoveChild(name);
+    }
 }
 
 } // namespace FastTransport::FileSystem

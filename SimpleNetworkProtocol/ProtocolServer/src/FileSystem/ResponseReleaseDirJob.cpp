@@ -35,7 +35,9 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
     int error = 0;
 
     auto& leaf = GetLeaf(inode, fileTree);
-    leaf.ReleaseRef();
+    leaf.NoteListing(-1);
+    FileTree::DropUnreferencedChildren(leaf);
+    fileTree.ReleaseReferences(leaf, 1);
 
     // Take the registry's owning shared_ptr. A duplicate or stale
     // ReleaseDir (ID already taken, or never issued) gets nullptr back and

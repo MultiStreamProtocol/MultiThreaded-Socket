@@ -37,9 +37,9 @@ ResponseFuseNetworkJob::Message ResponseReleaseJob::ExecuteResponse(std::stop_to
     int error = 0;
 
     auto& leaf = GetLeaf(inode, fileTree);
-    // Before ReleaseRef, which may free an unlinked Leaf.
+    // Before the release, which may free the Leaf.
     const std::filesystem::path path = leaf.GetFullPath();
-    leaf.ReleaseRef();
+    fileTree.ReleaseReferences(leaf, 1);
 
     if (inode == FUSE_ROOT_ID) {
         assert(false);

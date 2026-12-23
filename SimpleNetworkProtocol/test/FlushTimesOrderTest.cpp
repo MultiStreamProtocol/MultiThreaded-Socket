@@ -111,40 +111,6 @@ TEST(FlushTimesOrderTest, TimesGoBeforeForget)
     RemoteFileSystem::scheduler = nullptr;
 }
 
-// Lookups the client answered itself never reached the server: a forget
-// takes them out first and sends the server only the rest, so the server's
-// count stays the number of its own replies, and reaches zero together with
-// the kernel's.
-TEST(ForgetAccountingTest, LocalLookupsAreNotForgottenOnTheServer)
-{
-    using FastTransport::TaskQueue::RequestForgetMultiJob;
-    constexpr std::uint64_t ServerInode = 77;
-    FastTransport::FileSystem::FileTree tree("/tmp/test_forget_accounting", "/tmp/test_forget_accounting/cache");
-    auto& leaf = tree.GetRoot().AddOrReplaceChild("file", std::filesystem::file_type::regular, 0, ServerInode);
-    const auto inode = static_cast<fuse_ino_t>(reinterpret_cast<std::uintptr_t>(&leaf)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-
-    leaf.AddRef(); // the server's reply to a lookup
-    EXPECT_TRUE(leaf.HasServerLookups());
-    leaf.AddLocalLookup();
-    leaf.AddLocalLookup();
-    EXPECT_EQ(leaf.GetNlookup(), 3U);
-
-    const std::vector<fuse_forget_data> first { { .ino = inode, .nlookup = 2 } };
-    EXPECT_TRUE(RequestForgetMultiJob::ReleaseForgets(first).empty());
-    EXPECT_EQ(leaf.GetNlookup(), 1U);
-    EXPECT_TRUE(leaf.HasServerLookups());
-
-    leaf.AddLocalLookup();
-    const std::vector<fuse_forget_data> rest { { .ino = inode, .nlookup = 2 } };
-    const auto toServer = RequestForgetMultiJob::ReleaseForgets(rest);
-    ASSERT_EQ(toServer.size(), 1U);
-    EXPECT_EQ(toServer[0].ino, ServerInode);
-    EXPECT_EQ(toServer[0].nlookup, 1U);
-    EXPECT_EQ(leaf.GetNlookup(), 0U);
-    // Nothing on the server any more: the next lookup must ask it.
-    EXPECT_FALSE(leaf.HasServerLookups());
-}
-
 // Regression: the kernel's writeback cache writes the times of an unlinked
 // file back after the unlink. The client queued them for the server, which
 // had no path left for the file and failed utimensat with ENOENT (about 42

@@ -18,11 +18,14 @@
 #include <utility>
 #include <vector>
 
+#include "FileHandle.hpp"
 #include "FileSystem/ResponseForgetMultiJob.hpp"
 #include "FileSystem/ResponseGetAttrJob.hpp"
 #include "FileSystem/ResponseLookupJob.hpp"
 #include "FileSystem/ResponseMknodJob.hpp"
+#include "FileSystem/ResponseOpenDirJob.hpp"
 #include "FileSystem/ResponseReadDirPlusJob.hpp"
+#include "FileSystem/ResponseReleaseDirJob.hpp"
 #include "FileSystem/ResponseSetAttrJob.hpp"
 #include "FileTree.hpp"
 #include "IDirectoryWatcher.hpp"
@@ -52,7 +55,9 @@ using FastTransport::TaskQueue::ResponseFuseNetworkJob;
 using FastTransport::TaskQueue::ResponseGetAttrJob;
 using FastTransport::TaskQueue::ResponseLookupJob;
 using FastTransport::TaskQueue::ResponseMknodJob;
+using FastTransport::TaskQueue::ResponseOpenDirJob;
 using FastTransport::TaskQueue::ResponseReadDirPlusJob;
+using FastTransport::TaskQueue::ResponseReleaseDirJob;
 using FastTransport::TaskQueue::ResponseSetAttrJob;
 
 using Paths = std::set<std::filesystem::path>;
@@ -166,6 +171,30 @@ protected:
         return bytes;
     }
 
+    RemoteFileId OpenDirectory(std::uint64_t inode)
+    {
+        MessageWriter request(UDPQueue::CreateBuffers(2));
+        request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(inode) << fuse_file_info {};
+        auto reply = Run(ResponseOpenDirJob {}, request);
+        MessageType type {};
+        fuse_req_t fuseRequest = nullptr;
+        int error = 0;
+        fuse_file_info info {};
+        RemoteFileId file = RemoteFileId::Invalid;
+        reply >> type >> fuseRequest >> error;
+        EXPECT_EQ(error, 0);
+        reply >> info >> file;
+        return file;
+    }
+
+    void CloseDirectory(std::uint64_t inode, RemoteFileId file)
+    {
+        MessageWriter request(UDPQueue::CreateBuffers(2));
+        const FastTransport::FileSystem::FileHandle* const handle = nullptr;
+        request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(inode) << file << handle;
+        Run(ResponseReleaseDirJob {}, request);
+    }
+
     void Forget(std::uint64_t inode, std::uint64_t nlookup)
     {
         MessageWriter request(UDPQueue::CreateBuffers(2));
@@ -264,7 +293,7 @@ TEST_F(WatchOnDemandTest, ForgottenDirectoryIsNotWatched)
 
     // And again when the client comes back, also after the watch ended by
     // itself.
-    EXPECT_EQ(Lookup(RootInode, "dir").inode, directory.inode);
+    EXPECT_EQ(Lookup(RootInode, "dir").error, 0);
     EXPECT_EQ(watcher->Watched(), (Paths { root, root / "dir" }));
 }
 
@@ -303,6 +332,42 @@ TEST_F(WatchOnDemandTest, ChangesWhileNotWatchedAreFound)
     ASSERT_NE(leaf, nullptr);
     EXPECT_EQ(leaf->GetType(), std::filesystem::file_type::directory);
     EXPECT_TRUE(watcher->Watched().contains(root / "dir" / "file"));
+}
+
+// The tree only grew: a Leaf stayed until its name was removed.
+TEST_F(WatchOnDemandTest, ForgottenEntriesLeaveTheTree)
+{
+    const auto directory = Lookup(RootInode, "dir");
+    const auto file = Lookup(directory.inode, "file");
+    // The directory stays for what is in it.
+    Forget(directory.inode, 1);
+    EXPECT_NE(tree.GetRoot().FindChild("dir"), nullptr);
+    Forget(file.inode, 1);
+    EXPECT_TRUE(tree.GetRoot().GetChildren().empty());
+
+    // In the other order, and the root itself is never dropped.
+    const auto again = Lookup(RootInode, "dir");
+    const auto fileAgain = Lookup(again.inode, "file");
+    Forget(fileAgain.inode, 1);
+    ASSERT_NE(tree.GetRoot().FindChild("dir"), nullptr);
+    EXPECT_TRUE(tree.GetRoot().FindChild("dir")->GetChildren().empty());
+    Forget(again.inode, 1);
+    EXPECT_TRUE(tree.GetRoot().GetChildren().empty());
+    EXPECT_EQ(Lookup(RootInode, "other").error, 0);
+}
+
+// An offset in a listing is a number of Leaves: they stay until it is closed.
+TEST_F(WatchOnDemandTest, ListedDirectoryKeepsItsEntries)
+{
+    const auto directory = Lookup(RootInode, "dir");
+    const auto listing = OpenDirectory(directory.inode);
+    List(directory.inode);
+    const auto leaf = tree.GetRoot().FindChild("dir");
+    Forget(leaf->FindChild("file")->GetServerInode(), 1);
+    EXPECT_NE(leaf->FindChild("file"), nullptr);
+    CloseDirectory(directory.inode, listing);
+    EXPECT_EQ(leaf->FindChild("file"), nullptr);
+    EXPECT_NE(leaf->FindChild("sub"), nullptr) << "the client holds it";
 }
 
 #endif // __linux__

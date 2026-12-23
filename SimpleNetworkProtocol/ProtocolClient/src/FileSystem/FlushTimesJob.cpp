@@ -53,11 +53,11 @@ FuseNetworkJob::Message FlushTimesJob::ExecuteMain(std::stop_token /*stop*/, Wri
             _tree.AddPendingTimes(leaf);
             continue;
         }
-        // Without a kernel reference the client may have sent forget, after
-        // which the server inode may be gone: the times are dropped.
+        // Without lookups there the server inode may be gone: the times are
+        // dropped.
         const FileSystem::PendingTimes times = leaf->TakePendingTimes();
         // A file unlinked meanwhile has no name left on the server.
-        if (times.Empty() || leaf->GetNlookup() == 0 || !leaf->HasServerInode() || leaf->IsDetached()) {
+        if (times.Empty() || !leaf->HasServerLookups() || !leaf->HasServerInode() || leaf->IsDetached()) {
             continue;
         }
         if (times.hasMtime) {

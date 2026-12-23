@@ -49,6 +49,7 @@ void EofBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::sto
     }
 
     auto& leaf = GetLeaf(_inode, tree);
+    const auto pin = leaf.FinishFetch();
     if (leaf.GetPiecesStatus()->GetStatus(blockIndex) == FileSystem::PieceStatus::InFlight) {
         leaf.GetPiecesStatus()->SetStatus(blockIndex, FileSystem::PieceStatus::NotFound);
     }

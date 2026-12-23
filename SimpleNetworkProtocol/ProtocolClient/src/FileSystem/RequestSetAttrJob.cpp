@@ -8,6 +8,7 @@
 #include <fuse3/fuse_lowlevel.h>
 #include <sys/stat.h>
 
+#include "ClientLeaf.hpp"
 #include "FileAttributes.hpp"
 #include "FuseRequestTracker.hpp"
 #include "Leaf.hpp"
@@ -43,6 +44,7 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     TRACER() << "Execute"
              << " request: " << _request
              << " toSet: " << _toSet;
+    NoteUsed(_inode);
 
     if (_inode != FUSE_ROOT_ID) {
         auto& leaf = *reinterpret_cast<FileSystem::Leaf*>(_inode); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)

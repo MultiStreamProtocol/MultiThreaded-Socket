@@ -46,7 +46,7 @@ struct FreeData {
 
 class File;
 
-class FileTree {
+class FileTree { // NOLINT(clang-analyzer-optin.performance.Padding)
     using FilePtr = std::unique_ptr<File>;
     using LeafPtr = std::shared_ptr<Leaf>;
     using FileCachePtr = std::unique_ptr<FileCache::FileCache>;
@@ -100,6 +100,12 @@ public:
     bool NeedsEviction() const;
 
     static constexpr int MaxCachePackets = 10000;
+    // In one go: the main queue has requests to serve.
+    static constexpr std::size_t MaxDroppedLeaves = 10000;
+    struct ServerForget {
+        std::uint64_t serverInode;
+        std::uint64_t nlookup;
+    } __attribute__((aligned(16)));
 
     // Client. Any thread:
     // Bytes the cache files may take; past that the least recently used blocks go.
@@ -113,6 +119,32 @@ public:
     [[nodiscard]] int GetCachedPackets() const noexcept { return _grandTotalCachedPackets; }
     // How long the kernel may keep names and attributes, in seconds.
     [[nodiscard]] double GetKernelTimeout() const noexcept;
+
+    // Main queue. Metadata lives as long as its data: a Leaf not used for
+    // GetMetadataLifetime leaves the tree.
+    // Client: the entry was asked for.
+    void NoteUsed(Leaf& leaf, std::chrono::steady_clock::time_point now);
+    // The Leaf left the tree: nobody drops it any more.
+    void StopTracking(Leaf& leaf);
+    // Client: drops the unused Leaves the kernel does not hold, at most
+    // MaxDroppedLeaves, and returns the inodes of those it does: ask it to let them go
+    // (FuseNotifier::Prune), its forgets make them droppable.
+    [[nodiscard]] std::vector<std::uint64_t> DropUnusedLeaves(std::chrono::steady_clock::time_point now);
+    // Client: Leaves in the tree. Any thread.
+    [[nodiscard]] std::size_t GetTrackedLeaves() const noexcept { return _trackedLeaves; }
+    // Client: the server's Leaf has given out `nlookup` lookups nobody holds
+    // here any more.
+    void QueueServerForget(std::uint64_t serverInode, std::uint64_t nlookup);
+    // At most `limit`; the rest stays.
+    [[nodiscard]] std::vector<ServerForget> TakeServerForgets(std::size_t limit);
+    // Any thread: DropUnusedLeaves or TakeServerForgets left something.
+    [[nodiscard]] bool HasMoreToDrop() const noexcept { return _moreToDrop; }
+    [[nodiscard]] std::size_t ServerForgetCount() const noexcept { return _serverForgets.size(); }
+    // Server: releases references of the client. Without any left the Leaf
+    // leaves the tree, and then its parents. May destroy it.
+    void ReleaseReferences(Leaf& leaf, std::uint64_t nlookup);
+    // Server: the directory's listing is closed (Leaf::NoteListing).
+    static void DropUnreferencedChildren(Leaf& directory);
 
     // On the inode's cacheTreeQueue shard:
     // The file was read or written.
@@ -220,11 +252,15 @@ public:
     SentRequest TakeSentRequest(fuse_req_t request);
 
 private:
-    std::chrono::steady_clock::duration _metadataLifetime = std::chrono::minutes(30);
+    std::atomic<std::chrono::steady_clock::duration> _metadataLifetime { std::chrono::minutes(30) };
     std::atomic<std::chrono::steady_clock::duration> _dataLifetime { std::chrono::minutes(30) };
     std::atomic<std::uint64_t> _diskLimit { 10ULL * 1024 * 1024 * 1024 };
     std::atomic<std::uint64_t> _diskUsage { 0 };
     std::uint64_t _changes = 0;
+    // The Leaves of the client's tree by last use, the oldest first.
+    std::set<std::pair<std::chrono::steady_clock::time_point, Leaf*>> _leavesByUse;
+    std::atomic<std::size_t> _trackedLeaves { 0 };
+    std::vector<ServerForget> _serverForgets;
     std::uint64_t _allChangedAt = 0;
     std::chrono::steady_clock::time_point _metadataInvalidatedAt;
     std::unordered_map<fuse_req_t, SentRequest> _sentRequests;
@@ -286,6 +322,8 @@ private:
     std::atomic<int> _grandTotalCachedPackets { 0 };
     std::vector<std::weak_ptr<Leaf>> _pendingTimes;
     std::atomic<bool> _hasPendingTimes { false };
+    std::atomic<bool> _moreToDrop { false };
+    bool _moreUnusedLeaves = false;
     std::shared_ptr<IDirectoryWatcher> _directoryWatcher;
     std::unique_ptr<RemoteFileHandleRegistry> _remoteFileHandleRegistry { std::make_unique<RemoteFileHandleRegistry>() };
 

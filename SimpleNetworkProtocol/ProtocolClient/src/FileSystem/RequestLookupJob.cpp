@@ -30,6 +30,7 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
     ZoneScopedN("RequestLookupJob::ExecuteMain");
     TRACER() << "Execute"
              << " request: " << _request;
+    NoteUsed(_parent);
 
     // A name missing from a directory whose entries the client all knows:
     // the same negative entry the server's ENOENT gives (ResponseLookupInJob).
@@ -57,7 +58,8 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
                 entry.attr = attr.value();
                 entry.attr_timeout = parent->GetTree()->GetKernelTimeout();
                 entry.entry_timeout = entry.attr_timeout;
-                child->AddLocalLookup();
+                child->AddRef();
+                NoteUsed(inode);
                 FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(_request), &entry));
                 return {};
             }

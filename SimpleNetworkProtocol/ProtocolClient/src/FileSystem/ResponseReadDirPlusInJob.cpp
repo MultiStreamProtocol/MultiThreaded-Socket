@@ -49,7 +49,7 @@ fuse_ino_t ResolveClientInode(std::string_view name, fuse_ino_t parentInode, Fas
         std::filesystem::path(name), type, entry.entry_out.attr.size, entry.entry_out.nodeid);
     // Each direntplus entry given to the kernel increments its nlookup; track
     // that locally so the Leaf survives until the matching forget arrives.
-    child.AddRef();
+    child.AddServerLookup();
     const auto inode = static_cast<fuse_ino_t>(reinterpret_cast<std::uintptr_t>(&child)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     struct stat attr {};
     attr.st_mode = entry.entry_out.attr.mode;

@@ -105,6 +105,7 @@ void Leaf::RemoveChild(const std::string& name)
             queue.pop_back();
             _tree->UnregisterLeaf(current->GetServerInode(), *current);
             current->_detached = true;
+            _tree->StopTracking(*current);
             for (auto& [childName, grandchild] : current->children) {
                 queue.push_back(grandchild.get());
             }
@@ -162,11 +163,13 @@ Leaf& Leaf::AddOrReplaceChild(std::filesystem::path&& name, std::filesystem::fil
     auto existing = children.find(key);
     if (existing != children.end()) {
         Leaf& child = *existing->second;
-        if (child._serverInode == serverInode) {
-            return child;
-        }
-        if (child._serverInode == 0) {
-            child.SetServerInode(serverInode);
+        if (child._serverInode == serverInode || child._serverInode == 0) {
+            if (child._serverInode == 0) {
+                child.SetServerInode(serverInode);
+            }
+            if (_tree != nullptr) {
+                _tree->NoteUsed(child, std::chrono::steady_clock::now());
+            }
             return child;
         }
         RemoveChild(key);
@@ -175,7 +178,11 @@ Leaf& Leaf::AddOrReplaceChild(std::filesystem::path&& name, std::filesystem::fil
     // holds it under its own address (see FileTree::RegisterLeaf).
     auto leaf = std::make_shared<Leaf>(std::move(name), type, size, this);
     leaf->_serverInode = serverInode;
-    return AddChild(std::move(leaf));
+    Leaf& child = AddChild(std::move(leaf));
+    if (_tree != nullptr) {
+        _tree->NoteUsed(child, std::chrono::steady_clock::now());
+    }
+    return child;
 }
 
 void Leaf::SetServerInode(std::uint64_t inode)
@@ -245,6 +252,7 @@ void Leaf::DropPinsRecursively() noexcept
             }
         }
         current->_selfPin.reset();
+        current->_fetchPin.reset(); // the parent holds it
         for (auto& [name, child] : current->children) {
             queue.push_back(child.get());
         }
@@ -609,6 +617,9 @@ bool Leaf::SetInFlight(size_t blockIndex)
 {
     if (_piecesStatus->GetStatus(blockIndex) == PieceStatus::NotFound) {
         _piecesStatus->SetStatus(blockIndex, PieceStatus::InFlight);
+        if (++_fetches == 1) {
+            _fetchPin = shared_from_this();
+        }
         return true;
     }
     return false;
@@ -1077,6 +1088,17 @@ void Leaf::RemoveCacheFile()
     while (!_diskBlocks.empty()) {
         RemoveDiskBlock(*_diskBlocks.begin());
     }
+}
+
+std::shared_ptr<Leaf> Leaf::FinishFetch()
+{
+    if (_fetches > 0) {
+        --_fetches;
+        if (_fetches == 0) {
+            return std::move(_fetchPin);
+        }
+    }
+    return shared_from_this();
 }
 
 } // namespace FastTransport::FileSystem

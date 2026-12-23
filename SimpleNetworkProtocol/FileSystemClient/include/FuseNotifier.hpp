@@ -5,9 +5,11 @@
 #include <deque>
 #include <fuse3/fuse_lowlevel.h>
 #include <mutex>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace FastTransport::FileSystem {
 
@@ -39,6 +41,11 @@ public:
     // Every name the kernel cached, missing ones included: it looks them up
     // again. Needs Linux 6.16; before that they stay until their timeout.
     void InvalidateAllNames();
+    // Asks the kernel to forget these inodes. It keeps those in use (open, a
+    // working directory, a mount point): nobody notices, unlike with
+    // InvalidateEntry. Needs Linux 6.18; before that they stay until the
+    // kernel needs the memory.
+    void Prune(std::vector<fuse_ino_t> inodes);
 
     // Stops the worker thread. Notifications still queued are dropped.
     // Idempotent; also called by the destructor.
@@ -50,20 +57,24 @@ private:
         Inode,
         Attributes,
         AllNames,
+        Prune,
     };
 
     struct Notification {
         Kind kind { Kind::Entry };
         fuse_ino_t inode { 0 };
         std::string name;
-    } __attribute__((aligned(64)));
+        std::vector<fuse_ino_t> inodes; // Prune
+    } __attribute__((aligned(128)));
 
+    [[nodiscard]] int SendPrune(std::span<const fuse_ino_t> inodes) const;
     void Enqueue(Notification&& notification);
     void Run(const std::stop_token& stop);
 
     fuse_session* _session;
     std::mutex _mutex;
     std::condition_variable_any _condition;
+    bool _pruneSupported = true; // the worker thread only
     std::deque<Notification> _queue;
     std::jthread _thread;
 };

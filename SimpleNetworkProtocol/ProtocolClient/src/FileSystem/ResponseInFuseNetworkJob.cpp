@@ -121,7 +121,7 @@ int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_req_t request, 
     // until it sends forget. Track that locally so the Leaf survives a later
     // RemoveChild (e.g. via NotifyInvalEntry or unlink) that drops the
     // parent's shared_ptr while the kernel still references the inode.
-    newLeaf.AddRef();
+    newLeaf.AddServerLookup();
     return 0;
 }
 

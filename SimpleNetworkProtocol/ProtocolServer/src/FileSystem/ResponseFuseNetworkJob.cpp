@@ -107,7 +107,7 @@ ResponseFuseNetworkJob::Leaf* ResponseFuseNetworkJob::WriteEntry(Writer& writer,
     // Read again what may have changed before the watch began.
     if (tree.WatchDirectory(leaf) && stat(path.c_str(), &stbuf) != 0) {
         writer << errno;
-        leaf.ReleaseRef();
+        tree.ReleaseReferences(leaf, 1);
         return nullptr;
     }
     writer << 0; // No error

@@ -27,6 +27,7 @@ void FailBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::st
     LOGGER() << "[FailBlockCacheJob] " << "inode=" << _inode << " blockIndex=" << blockIndex << " error=" << _error << " remoteFile=" << _remoteFile;
 
     auto& leaf = GetLeaf(_inode, tree);
+    const auto pin = leaf.FinishFetch();
     (void)leaf.TakeStaleFetch(blockIndex); // no data came, stale or not
     if (leaf.GetPiecesStatus()->GetStatus(blockIndex) == FileSystem::PieceStatus::InFlight) {
         leaf.GetPiecesStatus()->SetStatus(blockIndex, FileSystem::PieceStatus::NotFound);

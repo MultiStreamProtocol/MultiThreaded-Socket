@@ -3,6 +3,7 @@
 
 #include <fuse3/fuse_lowlevel.h>
 
+#include "ClientLeaf.hpp"
 #include "FuseNetworkJob.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
@@ -25,6 +26,7 @@ FuseNetworkJob::Message RequestReleaseDirJob::ExecuteMain(std::stop_token /*stop
     ZoneScopedN("RequestReleaseDirJob::ExecuteMain");
     TRACER() << "Execute"
              << " request: " << _request;
+    NoteUsed(_inode);
 
     writer << MessageType::RequestReleaseDir;
     writer << _request;

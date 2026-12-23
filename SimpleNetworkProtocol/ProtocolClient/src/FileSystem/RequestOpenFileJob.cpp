@@ -3,6 +3,7 @@
 
 #include <fuse3/fuse_lowlevel.h>
 
+#include "ClientLeaf.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
@@ -26,6 +27,7 @@ FuseNetworkJob::Message RequestOpenJob::ExecuteMain(std::stop_token /*stop*/, Wr
              << " request: " << _request
              << " inode: " << _inode
              << " fileInfo: " << &_fileInfo;
+    NoteUsed(_inode);
 
     writer << MessageType::RequestOpen;
     writer << _request;

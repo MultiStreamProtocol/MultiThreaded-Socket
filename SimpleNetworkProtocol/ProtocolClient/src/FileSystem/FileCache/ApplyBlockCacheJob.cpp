@@ -47,6 +47,7 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
 
     const size_t blockIndex = static_cast<size_t>(_offset + _skipped) / static_cast<size_t>(FileSystem::Leaf::BlockSize);
     auto& leaf = GetLeaf(_inode, tree);
+    const auto pin = leaf.FinishFetch();
     const auto stale = leaf.TakeStaleFetch(blockIndex);
 
     auto freePackets = tree.AddData(_inode, _offset + _skipped, readed, std::move(_data));

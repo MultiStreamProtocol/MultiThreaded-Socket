@@ -28,6 +28,7 @@ FuseNetworkJob::Message RequestGetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     ZoneScopedN("RequestGetAttrJob::ExecuteMain");
     TRACER() << "Execute"
              << " request: " << _request;
+    NoteUsed(_inode);
 
     // The attributes the client keeps stay current: the client drops them
     // when it changes the file on the server, and so does a notification of

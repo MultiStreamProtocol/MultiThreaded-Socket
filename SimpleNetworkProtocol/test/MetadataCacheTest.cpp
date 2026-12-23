@@ -12,7 +12,9 @@
 #include <ctime>
 #include <filesystem>
 #include <fuse3/fuse_lowlevel.h>
+#include <initializer_list>
 #include <linux/fuse.h>
+#include <map>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -351,13 +353,23 @@ protected:
         return tree.GetData(InodeOf(leaf), static_cast<off_t>(index * static_cast<std::size_t>(Leaf::BlockSize)), 1).HasData();
     }
 
+    // One lookup of each. Returns whether the server was told.
+    bool KernelForgets(std::initializer_list<const Leaf*> leaves)
+    {
+        std::vector<fuse_forget_data> forgets;
+        for (const auto* leaf : leaves) {
+            forgets.push_back({ .ino = InodeOf(*leaf), .nlookup = 1 });
+        }
+        return Send(RequestForgetMultiJob(session.NewRequest(), forgets));
+    }
+
     // An entry the client got from the server before the test begins.
     Leaf& AddKnown(const std::string& name, std::filesystem::file_type type, const struct stat& attr)
     {
         auto& leaf = tree.GetRoot().AddOrReplaceChild(std::filesystem::path(name), type, static_cast<std::uintmax_t>(attr.st_size), ServerInode);
         struct stat known = attr;
         leaf.UpdateAttributes(known);
-        leaf.AddRef();
+        leaf.AddServerLookup();
         return leaf;
     }
 
@@ -465,7 +477,7 @@ TEST_F(MetadataCacheTest, OneFlushSendsTheTimesOfEveryFile)
     std::vector<const Leaf*> files;
     for (int i = 0; i < Files; ++i) {
         auto& leaf = tree.GetRoot().AddOrReplaceChild("file" + std::to_string(i), std::filesystem::file_type::regular, 0, 1000U + static_cast<std::uint64_t>(i));
-        leaf.AddRef();
+        leaf.AddServerLookup();
         leaf.SetTimesLocally(nullptr, &mtime, mtime);
         files.push_back(&leaf);
     }
@@ -812,21 +824,132 @@ TEST_F(MetadataCacheTest, ShortCachedBlockIsFetchedAgain)
     EXPECT_EQ(session.LastReplySize(), 10 * Packet);
 }
 
-// The server stops watching a directory the client has forgotten. What the
-// client still knows of it may be out of date when the kernel comes back.
-TEST_F(MetadataCacheTest, ForgottenDirectoryIsNotTrusted)
+// The kernel forgets when it needs memory. The server is not told, so it still
+// watches the directory: the client keeps what it knows, and answers from it.
+TEST_F(MetadataCacheTest, KernelForgetsAndTheClientKeeps)
 {
     auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
     directory.SetChildrenKnown(true);
-    directory.AddRef();
-    const std::vector<fuse_forget_data> forget { { .ino = InodeOf(directory), .nlookup = 1 } };
-    EXPECT_EQ(RequestForgetMultiJob::ReleaseForgets(forget).size(), 1U);
-    EXPECT_TRUE(directory.ChildrenKnown());
-    EXPECT_TRUE(directory.GetCachedStat(InodeOf(directory)).has_value());
+    auto& file = directory.AddOrReplaceChild("file", std::filesystem::file_type::regular, DataSize, ServerInode + 1);
+    file.AddServerLookup();
+    AskAttributes(file, Attributes(FileMode, DataSize, 1));
+    ASSERT_TRUE(file.SetInFlight(0));
+    ReceiveBlock(file, 0, false);
 
-    EXPECT_EQ(RequestForgetMultiJob::ReleaseForgets(forget).size(), 1U);
-    EXPECT_FALSE(directory.ChildrenKnown());
-    EXPECT_FALSE(directory.GetCachedStat(InodeOf(directory)).has_value());
+    EXPECT_FALSE(KernelForgets({ &file, &directory }));
+    EXPECT_TRUE(directory.ChildrenKnown());
+    EXPECT_TRUE(HasBlock(file, 0));
+
+    EXPECT_FALSE(Send(RequestLookupJob(session.NewRequest(), InodeOf(directory), "file")));
+    EXPECT_EQ(file.GetNlookup(), 1U);
+    EXPECT_FALSE(Send(RequestLookupJob(session.NewRequest(), InodeOf(directory), "missing")));
+}
+
+// Both trees only grew: a Leaf stayed until its name was removed.
+TEST_F(MetadataCacheTest, UnusedEntriesAreDropped)
+{
+    const auto start = std::chrono::steady_clock::now();
+    tree.SetMetadataLifetime(30min);
+    auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
+    auto& file = directory.AddOrReplaceChild("file", std::filesystem::file_type::regular, 0, ServerInode + 1);
+    file.AddServerLookup();
+    auto& used = tree.GetRoot().AddOrReplaceChild("used", std::filesystem::file_type::regular, 0, ServerInode + 2);
+    used.AddServerLookup();
+    EXPECT_EQ(tree.GetTrackedLeaves(), 3U);
+    tree.NoteUsed(used, start + 10min);
+    EXPECT_TRUE(tree.DropUnusedLeaves(start + 29min).empty());
+
+    // The kernel holds them: it is asked first, the entries of a directory
+    // before the directory itself.
+    EXPECT_EQ(tree.DropUnusedLeaves(start + 31min), (std::vector<std::uint64_t> { InodeOf(file), InodeOf(directory) }));
+    EXPECT_NE(tree.GetRoot().FindChild("dir"), nullptr);
+    EXPECT_FALSE(KernelForgets({ &file, &directory }));
+
+    EXPECT_TRUE(tree.DropUnusedLeaves(start + 31min).empty());
+    EXPECT_EQ(tree.GetRoot().FindChild("dir"), nullptr);
+    EXPECT_NE(tree.GetRoot().FindChild("used"), nullptr);
+    EXPECT_EQ(tree.GetTrackedLeaves(), 1U);
+    std::map<std::uint64_t, std::uint64_t> forgets;
+    for (const auto& forget : tree.TakeServerForgets(10)) {
+        forgets[forget.serverInode] += forget.nlookup;
+    }
+    EXPECT_EQ(forgets, (std::map<std::uint64_t, std::uint64_t> { { ServerInode, 1 }, { ServerInode + 1, 1 } }));
+}
+
+TEST_F(MetadataCacheTest, UseKeepsAnEntry)
+{
+    tree.SetMetadataLifetime(1h);
+    const auto later = std::chrono::steady_clock::now() + 1h;
+    auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
+    auto& asked = directory.AddOrReplaceChild("asked", std::filesystem::file_type::regular, 0, ServerInode + 1);
+    auto& read = directory.AddOrReplaceChild("read", std::filesystem::file_type::regular, 0, ServerInode + 2);
+    auto& unused = directory.AddOrReplaceChild("unused", std::filesystem::file_type::regular, 0, ServerInode + 3);
+    for (auto* leaf : { &asked, &read, &unused }) {
+        leaf->AddServerLookup();
+        tree.NoteUsed(*leaf, later - 2h);
+    }
+    tree.NoteUsed(directory, later - 2h);
+    KernelForgets({ &asked, &read, &unused, &directory });
+
+    (void)Send(RequestGetAttrJob(session.NewRequest(), InodeOf(asked), RemoteFileId::Invalid));
+    tree.NoteDataUsed(InodeOf(read), later - 30min);
+    (void)tree.DropUnusedLeaves(later - 1min);
+    EXPECT_NE(directory.FindChild("asked"), nullptr);
+    EXPECT_NE(directory.FindChild("read"), nullptr);
+    EXPECT_EQ(directory.FindChild("unused"), nullptr);
+    // A directory stays as long as what is in it.
+    EXPECT_NE(tree.GetRoot().FindChild("dir"), nullptr);
+
+    (void)tree.DropUnusedLeaves(later + 2h);
+    EXPECT_EQ(tree.GetRoot().FindChild("dir"), nullptr);
+}
+
+// The directory's list of names was complete. Without the dropped one it is
+// not: the file would be missing.
+TEST_F(MetadataCacheTest, DroppedNameIsAskedFromTheServer)
+{
+    tree.SetMetadataLifetime(1h);
+    const auto now = std::chrono::steady_clock::now();
+    auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
+    directory.SetChildrenKnown(true);
+    auto& file = directory.AddOrReplaceChild("file", std::filesystem::file_type::regular, 0, ServerInode + 1);
+    file.AddServerLookup();
+    KernelForgets({ &file });
+    tree.NoteUsed(file, now - 2h);
+    (void)tree.DropUnusedLeaves(now);
+    ASSERT_EQ(directory.FindChild("file"), nullptr);
+    EXPECT_TRUE(Send(RequestLookupJob(session.NewRequest(), InodeOf(directory), "file")));
+}
+
+// The server frees its Leaf only when the client forgets it.
+TEST_F(MetadataCacheTest, DeletedFileIsForgottenOnTheServer)
+{
+    auto& held = AddKnown("held", std::filesystem::file_type::regular, Attributes(FileMode, 0, 1));
+    tree.GetRoot().RemoveChild("held");
+    EXPECT_TRUE(tree.TakeServerForgets(10).empty()) << "the kernel holds it";
+    EXPECT_TRUE(KernelForgets({ &held }));
+
+    auto& forgotten = AddKnown("forgotten", std::filesystem::file_type::regular, Attributes(FileMode, 0, 1));
+    KernelForgets({ &forgotten });
+    tree.GetRoot().RemoveChild("forgotten");
+    EXPECT_EQ(tree.TakeServerForgets(10).size(), 1U);
+}
+
+// The answer names the file by its address. It was freed when it was deleted
+// and forgotten while a block read ahead was on its way.
+TEST_F(MetadataCacheTest, DeletedFileLivesUntilItsBlocksArrive)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    const std::weak_ptr<Leaf> alive = file.weak_from_this();
+    ASSERT_TRUE(file.SetInFlight(0));
+    ASSERT_TRUE(file.SetInFlight(1));
+    tree.GetRoot().RemoveChild("file");
+    KernelForgets({ &file });
+    ASSERT_FALSE(alive.expired());
+    ReceiveBlock(file, 0, false);
+    ASSERT_FALSE(alive.expired());
+    ReceiveBlock(file, 1, true);
+    EXPECT_TRUE(alive.expired());
 }
 
 // The server lost notifications: whatever the client knows may be stale. It
@@ -836,7 +959,7 @@ TEST_F(MetadataCacheTest, LostNotificationsMakeTheClientAskAgain)
     auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
     directory.SetChildrenKnown(true);
     auto& file = tree.GetRoot().AddOrReplaceChild("file", std::filesystem::file_type::regular, DataSize, ServerInode + 1);
-    file.AddRef();
+    file.AddServerLookup();
     AskAttributes(file, Attributes(FileMode, DataSize, 1));
     ASSERT_TRUE(file.SetInFlight(0));
     ReceiveBlock(file, 0, false);

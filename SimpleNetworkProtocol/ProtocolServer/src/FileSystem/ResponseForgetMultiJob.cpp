@@ -26,8 +26,7 @@ ResponseFuseNetworkJob::Message ResponseForgetMultiJob::ExecuteResponse(std::sto
              << " request: " << request;
 
     for (const auto& forget : forgets) {
-        auto& leaf = GetLeaf(forget.ino, fileTree);
-        leaf.ReleaseRef(forget.nlookup);
+        fileTree.ReleaseReferences(GetLeaf(forget.ino, fileTree), forget.nlookup);
     }
 
     // The client ends forgets itself and sends them without a request.

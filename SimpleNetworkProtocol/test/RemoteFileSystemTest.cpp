@@ -2437,4 +2437,78 @@ TEST(RemoteFileSystemTest, UnusedDataIsDropped)
     EXPECT_TRUE(testResult) << "data not used for the lifetime must leave the cache";
 }
 
+namespace {
+
+constexpr uint16_t ServerPort19 = 34700;
+constexpr uint16_t ClientPort19 = 34800;
+constexpr const char* MountPoint19 = "/tmp/mnt_unused_metadata";
+constexpr const char* CacheDir19 = "/tmp/unused_metadata_cache";
+constexpr const char* ServerRoot19 = "/tmp/unused_metadata_server";
+
+bool UnusedMetadataBody(FastTransport::FileSystem::FileTree& tree, const char* mountPoint)
+{
+    const std::filesystem::path mount(mountPoint);
+    const auto file = mount / "a" / "b" / "file";
+    bool result = SameContent(ReadWhole(file), "data", "read");
+    result = result && Check(CountDirEntries((mount / "a" / "b").string()) == 2, "listed");
+    // Like a shell that stands in the directory.
+    const int cwd = open((mount / "cwd").c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg, hicpp-vararg, hicpp-signed-bitwise)
+    result = result && Check(cwd >= 0, "open cwd") && Check(tree.GetTrackedLeaves() == 5, "a, b, c, file, cwd are known");
+
+    tree.SetMetadataLifetime(1s);
+    tree.SetDataLifetime(1s);
+    for (int i = 0; i < 100 && tree.GetTrackedLeaves() != 1; ++i) {
+        std::this_thread::sleep_for(100ms);
+    }
+    std::cerr << "[test] entries left: " << tree.GetTrackedLeaves() << '\n';
+    result = result && Check(tree.GetTrackedLeaves() == 1, "only the directory in use is left");
+    result = result && Check(std::filesystem::read_symlink("/proc/self/fd/" + std::to_string(cwd)) == mount / "cwd", "the directory in use keeps its name");
+    close(cwd);
+    result = result && SameContent(ReadWhole(file), "data", "read again");
+    std::this_thread::sleep_for(500ms); // let the release/forget replies drain before unmount
+    return result;
+}
+
+} // namespace
+
+TEST(RemoteFileSystemTest, UnusedMetadataIsDropped)
+{
+    std::filesystem::remove_all(ServerRoot19);
+    std::filesystem::create_directories(std::filesystem::path(ServerRoot19) / "a" / "b" / "c");
+    std::filesystem::create_directories(std::filesystem::path(ServerRoot19) / "cwd");
+    std::ofstream(std::filesystem::path(ServerRoot19) / "a" / "b" / "file") << "data";
+    PrepareTestDirectories(MountPoint19, CacheDir19);
+
+    std::atomic<bool> testResult { false };
+    std::stop_source stopSource;
+
+    std::jthread serverThread([](std::stop_token stop) {
+        RunServerWithInotify(stop, ServerPort19, ServerRoot19, CacheDir19);
+    });
+
+    std::this_thread::sleep_for(50ms);
+
+    std::jthread clientThread([&testResult, &stopSource](std::stop_token stop) {
+        RunClientWithNotify(stop, ClientPort19, MountPoint19, CacheDir19, ServerRoot19, stopSource, testResult,
+            [](std::stop_token /*stop*/, FastTransport::FileSystem::FileTree& tree, const char* mountPoint) -> bool {
+                return UnusedMetadataBody(tree, mountPoint);
+            });
+    });
+
+    auto deadline = std::chrono::steady_clock::now() + 30s;
+    while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(100ms);
+    }
+    if (!stopSource.stop_requested()) {
+        stopSource.request_stop();
+        LazyUnmountAt(MountPoint19);
+    }
+    serverThread.request_stop();
+    clientThread.request_stop();
+    clientThread.join();
+    serverThread.join();
+
+    EXPECT_TRUE(testResult) << "metadata not used for the lifetime must leave the cache";
+}
+
 #endif // __linux__
