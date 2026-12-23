@@ -5,6 +5,7 @@
 #include <stop_token>
 #include <sys/inotify.h>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "WatchEventType.hpp"
 
@@ -43,7 +44,13 @@ public:
 
 private:
     void AddWatch(const std::filesystem::path& dir);
-    void RemoveWatch(int watchDesc);
+    // The directory `dir` was moved away: its watches and those below it go to
+    // _movedAway. Where it turns up in the tree again, AddWatch takes them
+    // back under the new paths; the kernel gives a directory the same watch
+    // descriptor, so no event in between is lost.
+    void NoteMovedAway(const std::filesystem::path& dir);
+    // The queue is empty: what has not turned up left the tree.
+    void RemoveMovedAway();
     void ProcessEvent(const struct inotify_event* event);
 
     std::filesystem::path _root;
@@ -52,7 +59,7 @@ private:
     int _inotifyFd = -1;
     int _stopFd = -1;
     std::unordered_map<int, std::filesystem::path> _wdToPath;
-    std::unordered_map<std::string, int> _pathToWd;
+    std::unordered_set<int> _movedAway;
 };
 
 } // namespace FastTransport::FileSystem

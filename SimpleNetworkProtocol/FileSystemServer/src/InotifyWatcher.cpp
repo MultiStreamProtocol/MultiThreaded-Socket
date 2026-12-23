@@ -1,5 +1,6 @@
 #include "InotifyWatcher.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <climits>
@@ -75,7 +76,7 @@ void InotifyWatcher::AddWatch(const std::filesystem::path& startDir)
             continue;
         }
         _wdToPath[watchDesc] = dir;
-        _pathToWd[dir.string()] = watchDesc;
+        _movedAway.erase(watchDesc);
 
         std::error_code err;
         for (const auto& entry : std::filesystem::directory_iterator(dir, err)) {
@@ -86,15 +87,22 @@ void InotifyWatcher::AddWatch(const std::filesystem::path& startDir)
     }
 }
 
-void InotifyWatcher::RemoveWatch(int watchDesc)
+void InotifyWatcher::NoteMovedAway(const std::filesystem::path& dir)
 {
-    auto watchIt = _wdToPath.find(watchDesc);
-    if (watchIt == _wdToPath.end()) {
-        return;
+    for (const auto& [watchDesc, path] : _wdToPath) {
+        if (std::ranges::mismatch(dir, path).in1 == dir.end()) {
+            _movedAway.insert(watchDesc);
+        }
     }
-    _pathToWd.erase(watchIt->second.string());
-    _wdToPath.erase(watchIt);
-    inotify_rm_watch(_inotifyFd, watchDesc);
+}
+
+void InotifyWatcher::RemoveMovedAway()
+{
+    for (const int watchDesc : _movedAway) {
+        _wdToPath.erase(watchDesc);
+        inotify_rm_watch(_inotifyFd, watchDesc);
+    }
+    _movedAway.clear();
 }
 
 void InotifyWatcher::ProcessEvent(const inotify_event* event)
@@ -103,7 +111,7 @@ void InotifyWatcher::ProcessEvent(const inotify_event* event)
         // The lost events may have been new or moved directories: watch the
         // whole tree again first, so no later change is missed.
         LOGGER() << "[InotifyWatcher] " << "event queue overflow";
-        _pathToWd.clear();
+        NoteMovedAway(_root);
         AddWatch(_root);
         _callback(WatchEvent { .path = {}, .name = {}, .type = WatchEventType::Overflow, .isDir = false });
         return;
@@ -118,7 +126,7 @@ void InotifyWatcher::ProcessEvent(const inotify_event* event)
     // or auto-removed by the kernel). Drop the bookkeeping entries; do not call
     // inotify_rm_watch — the descriptor is already invalid.
     if ((static_cast<uint32_t>(event->mask) & static_cast<uint32_t>(IN_IGNORED)) != 0U) {
-        _pathToWd.erase(dirIt->second.string());
+        _movedAway.erase(event->wd);
         _wdToPath.erase(dirIt);
         return;
     }
@@ -131,13 +139,12 @@ void InotifyWatcher::ProcessEvent(const inotify_event* event)
     }
     const std::filesystem::path fullPath = name.empty() ? dir : dir / name;
 
-    if ((static_cast<uint32_t>(event->mask) & static_cast<uint32_t>(IN_CREATE)) != 0U && isDir) {
+    if ((static_cast<uint32_t>(event->mask) & static_cast<uint32_t>(IN_CREATE | IN_MOVED_TO)) != 0U && isDir) {
         AddWatch(fullPath);
-    } else if ((static_cast<uint32_t>(event->mask) & static_cast<uint32_t>(IN_DELETE | IN_MOVED_FROM)) != 0U && isDir) {
-        auto pdIt = _pathToWd.find(fullPath.string());
-        if (pdIt != _pathToWd.end()) {
-            RemoveWatch(pdIt->second);
-        }
+    } else if ((static_cast<uint32_t>(event->mask) & static_cast<uint32_t>(IN_MOVED_FROM)) != 0U && isDir) {
+        // A deleted directory needs nothing: the kernel removes its watch and
+        // sends IN_IGNORED.
+        NoteMovedAway(fullPath);
     }
 
     WatchEventType type = WatchEventType::Modified;
@@ -205,6 +212,7 @@ void InotifyWatcher::Run(std::stop_token stop)
                     continue;
                 }
                 if (errno == EAGAIN) {
+                    RemoveMovedAway();
                     if (_drainHooks.drained) {
                         _drainHooks.drained();
                     }

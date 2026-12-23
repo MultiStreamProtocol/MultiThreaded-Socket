@@ -115,8 +115,6 @@ Not decided by the user:
   kernel's 1000 s later. After `IN_Q_OVERFLOW` the server sends `NotifyInvalAll` and
   the client asks at once. Someone else's change just before an own write is still
   hidden: the write's reply brings a newer mtime.
-- A directory moved into the export gets no watch (`InotifyWatcher::ProcessEvent`
-  adds one on `IN_CREATE` only).
 
 ## Scaling
 
