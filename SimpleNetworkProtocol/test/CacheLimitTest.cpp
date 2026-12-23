@@ -3,6 +3,7 @@
 #ifdef __linux__
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -251,6 +252,25 @@ TEST_F(CacheLimitTest, UnusedDataIsDropped)
     PutOnDisk(unused, 0);
     EXPECT_EQ(Status(unused, 0), PieceStatus::OnDisk);
     EXPECT_EQ(tree.GetDiskUsage(), 2 * BlockSize);
+}
+
+// Regression: the shard looked whether the Leaf was alive and then used it by
+// its address. The main queue drops Leaves meanwhile (DropUnusedLeaves).
+TEST_F(CacheLimitTest, EntryDroppedWhileItsDataIsDropped)
+{
+    tree.SetDataLifetime(30min);
+    for (int i = 0; i < 200; ++i) {
+        const auto& leaf = AddFile(1);
+        PutInMemory(leaf, 0);
+        const std::string name = leaf.GetName();
+        std::atomic<bool> started { false };
+        const std::jthread shardThread([&] {
+            while (!started) { }
+            (void)tree.DropUnused(shard, start + 1h);
+        });
+        started = true;
+        tree.GetRoot().RemoveChild(name);
+    }
 }
 
 // Going to disk is not a use.

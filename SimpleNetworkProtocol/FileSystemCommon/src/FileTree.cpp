@@ -589,7 +589,9 @@ FileTree::Data FileTree::DropUnused(std::size_t shardIdx, std::chrono::steady_cl
     Data freePackets;
     for (const auto inode : unused) {
         const auto entry = shard.leaves.find(inode);
-        if (entry->second.leaf.lock() == nullptr) {
+        // Held to the end: the main queue may drop the Leaf meanwhile.
+        const std::shared_ptr<Leaf> leaf = entry->second.leaf.lock();
+        if (leaf == nullptr) {
             // ~Leaf returned the packets as orphans (GetFreeData).
             _grandTotalCachedPackets.fetch_sub(entry->second.packets, std::memory_order_relaxed);
             ForgetCachedLeaf(shard, entry);
