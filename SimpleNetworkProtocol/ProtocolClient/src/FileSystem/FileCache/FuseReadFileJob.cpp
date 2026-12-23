@@ -6,6 +6,7 @@
 #include <array>
 #include <bit>
 #include <cerrno>
+#include <chrono>
 #include <memory>
 #include <span>
 #include <utility>
@@ -328,6 +329,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
         _size = leaf.GetSize() - _offset;
     }
     _sequential = leaf.NoteRead(_offset, _size);
+    tree.NoteDataUsed(_inode, std::chrono::steady_clock::now());
 
     if (ReplyZeros(leaf, tree, scheduler)) {
         return;
@@ -355,7 +357,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
                     if (pinned.HasData()) {
                         // B+1 in memory: disk B (first part) + memory B+1 (second part).
                         scheduler.Schedule(std::make_unique<ReadFileCacheJob>(std::exchange(_request, nullptr), file, _size, _offset,
-                            buildPinnedBufVec(std::move(pinned))));
+                            leaf.PinDisk(_offset, _size), buildPinnedBufVec(std::move(pinned))));
                         return;
                     }
 
@@ -385,7 +387,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
             }
 
             // Either no cross-block or both B and B+1 are on disk: full disk read is correct.
-            scheduler.Schedule(std::make_unique<ReadFileCacheJob>(std::exchange(_request, nullptr), file, _size, _offset));
+            scheduler.Schedule(std::make_unique<ReadFileCacheJob>(std::exchange(_request, nullptr), file, _size, _offset, leaf.PinDisk(_offset, _size)));
             return;
         }
 
@@ -412,7 +414,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
             // _offset is stale/empty. Use buffer as a prefix and read only the B+1 portion from disk.
             const size_t secondPartSize = _size - totalBytes;
             const auto diskOffset = static_cast<off_t>(nextBlockIndex * static_cast<size_t>(Leaf::BlockSize));
-            scheduler.Schedule(std::make_unique<PrefixDiskReadFileCacheJob>(std::exchange(_request, nullptr), buildPinnedBufVec(std::move(buffer)), file, diskOffset, secondPartSize));
+            scheduler.Schedule(std::make_unique<PrefixDiskReadFileCacheJob>(std::exchange(_request, nullptr), buildPinnedBufVec(std::move(buffer)), file, diskOffset, secondPartSize, leaf.PinDisk(diskOffset, secondPartSize)));
             return;
         }
 

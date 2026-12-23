@@ -156,6 +156,26 @@ public:
     // whether it may become OnDisk, i.e. it was not dropped meanwhile (a
     // write, a truncate), which makes the copy on disk stale.
     [[nodiscard]] bool FinishEviction(size_t index) { return _evicting.erase(index) != 0; }
+    // A reply is about to read [offset, offset + size) from the cache file:
+    // these blocks are not freed while the returned pin lives.
+    [[nodiscard]] std::shared_ptr<const void> PinDisk(off_t offset, std::size_t size);
+    // The blocks that take space in the cache file, also those that were
+    // dropped since. FileTree counts them (NoteBlockOnDisk, FreeDiskBlock).
+    // Returns whether the block is new there.
+    bool AddDiskBlock(std::size_t index) { return _diskBlocks.insert(index).second; }
+    // Its space was freed: it is NotFound now.
+    void RemoveDiskBlock(std::size_t index);
+    [[nodiscard]] std::size_t GetDiskBlockCount() const noexcept { return _diskBlocks.size(); }
+    // The first one no reply reads.
+    [[nodiscard]] std::optional<std::size_t> GetFirstFreeableDiskBlock();
+    // The part of the file to free with the block: offset and size. Goes up to
+    // whole pages where the block's neighbours are free.
+    [[nodiscard]] std::pair<off_t, off_t> GetDiskBlockHole(std::size_t index) const;
+    // Deletes the cache file. Its blocks are NotFound.
+    void RemoveCacheFile();
+    // The last read or write (FileTree::NoteDataUsed), or when it was cached.
+    [[nodiscard]] std::chrono::steady_clock::time_point GetLastDataUse() const noexcept { return _lastDataUse; }
+    void SetLastDataUse(std::chrono::steady_clock::time_point time) noexcept { _lastDataUse = time; }
     size_t GetFirstBlockIndex() const;
     // Packets of retired ranges (see _retiredRanges) whose pins are released,
     // for the caller to give back to the pool. They still count as cached
@@ -368,6 +388,11 @@ private:
     std::unordered_map<size_t, std::size_t> _staleFetches;
     // Blocks ExtractBlock took out on their way to the cache file.
     std::unordered_set<size_t> _evicting;
+    std::set<std::size_t> _diskBlocks;
+    // First and last block of the reads of the cache file (PinDisk).
+    using DiskRead = std::pair<std::size_t, std::size_t>;
+    std::vector<std::weak_ptr<const DiskRead>> _diskReads;
+    std::chrono::steady_clock::time_point _lastDataUse;
     // Block index -> writes sent to the server and not answered yet.
     std::unordered_map<size_t, int> _pendingWrites;
     // Blocks fetched while a write to them was pending: dropped when it ends.

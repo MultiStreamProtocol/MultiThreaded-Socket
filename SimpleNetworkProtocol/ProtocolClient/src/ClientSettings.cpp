@@ -1,0 +1,98 @@
+#include "ClientSettings.hpp"
+
+#include <charconv>
+#include <chrono>
+#include <cstdint>
+#include <limits>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <vector>
+
+#include "FileTree.hpp"
+
+namespace FastTransport::TaskQueue {
+
+namespace {
+    struct Unit {
+        char name;
+        std::uint64_t factor;
+    } __attribute__((aligned(16)));
+
+    // A whole number and one of `units`. The result lies in [min, max].
+    std::uint64_t ParseWithUnit(std::string_view option, std::string_view value, std::span<const Unit> units, std::uint64_t min, std::uint64_t max)
+    {
+        std::uint64_t number = 0;
+        const char* const end = value.data() + value.size(); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+        const auto [unitAt, error] = std::from_chars(value.data(), end, number); // NOLINT(bugprone-suspicious-stringview-data-usage)
+        if (error == std::errc {} && unitAt + 1 == end) { // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+            for (const auto& unit : units) {
+                if (unit.name == *unitAt && number <= max / unit.factor && number * unit.factor >= min) {
+                    return number * unit.factor;
+                }
+            }
+        }
+        throw std::invalid_argument("bad value of " + std::string(option) + ": '" + std::string(value) + "'");
+    }
+
+    std::uint16_t ParsePort(std::string_view value)
+    {
+        std::uint16_t port = 0;
+        const char* const end = value.data() + value.size(); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+        const auto [rest, error] = std::from_chars(value.data(), end, port); // NOLINT(bugprone-suspicious-stringview-data-usage)
+        if (error != std::errc {} || rest != end) {
+            throw std::invalid_argument("bad port: '" + std::string(value) + "'");
+        }
+        return port;
+    }
+} // namespace
+
+ClientSettings ClientSettings::Parse(std::span<const char* const> args)
+{
+    static constexpr Unit TimeUnits[] { { .name = 's', .factor = 1 }, { .name = 'm', .factor = 60 }, { .name = 'h', .factor = 3600 }, { .name = 'd', .factor = 86400 } }; // NOLINT(cppcoreguidelines-avoid-c-arrays, hicpp-avoid-c-arrays, modernize-avoid-c-arrays)
+    static constexpr Unit SizeUnits[] { { .name = 'K', .factor = 1ULL << 10U }, { .name = 'M', .factor = 1ULL << 20U }, { .name = 'G', .factor = 1ULL << 30U }, { .name = 'T', .factor = 1ULL << 40U } }; // NOLINT(cppcoreguidelines-avoid-c-arrays, hicpp-avoid-c-arrays, modernize-avoid-c-arrays)
+    // The clock counts nanoseconds: a century is far from its end.
+    constexpr std::uint64_t LongestLifetime = 100ULL * 366 * 86400;
+    constexpr std::uint64_t SmallestCache = 1ULL << 20U;
+
+    ClientSettings settings;
+    std::vector<std::string_view> positional;
+    for (const std::string_view arg : args) {
+        if (!arg.starts_with("--")) {
+            positional.push_back(arg);
+            continue;
+        }
+        const auto equals = arg.find('=');
+        const auto option = arg.substr(0, equals);
+        const auto value = equals == std::string_view::npos ? std::string_view {} : arg.substr(equals + 1);
+        if (option == "--cache-lifetime") {
+            settings.cacheLifetime = std::chrono::seconds(ParseWithUnit(option, value, TimeUnits, 1, LongestLifetime));
+        } else if (option == "--cache-size") {
+            settings.cacheSize = ParseWithUnit(option, value, SizeUnits, SmallestCache, std::numeric_limits<std::uint64_t>::max());
+        } else {
+            throw std::invalid_argument("unknown option: " + std::string(arg));
+        }
+    }
+    if (positional.size() < 4 || positional.size() > 5) {
+        throw std::invalid_argument("expected 4 or 5 arguments besides the options, got " + std::to_string(positional.size()));
+    }
+    settings.bindAddress = positional[0];
+    settings.bindPort = ParsePort(positional[1]);
+    settings.mountPoint = positional[2];
+    settings.cacheDir = positional[3];
+    if (positional.size() > 4) {
+        settings.fuseOptions = positional[4];
+    }
+    return settings;
+}
+
+void ClientSettings::Apply(FileSystem::FileTree& tree) const
+{
+    tree.SetMetadataLifetime(cacheLifetime);
+    tree.SetDataLifetime(cacheLifetime);
+    tree.SetDiskLimit(cacheSize);
+}
+
+} // namespace FastTransport::TaskQueue

@@ -14,6 +14,7 @@
 #include <fuse3/fuse_lowlevel.h>
 #include <linux/fuse.h>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
@@ -146,12 +147,20 @@ public:
         // MSG_TRUNC: the whole length, also of a reply longer than the buffer.
         while ((size = recv(_kernel, reply.data(), reply.size(), MSG_DONTWAIT | MSG_TRUNC)) > 0) { // NOLINT(hicpp-signed-bitwise)
             _replies++;
+            _lastReply = reply;
             _lastReplySize = static_cast<std::size_t>(size) - sizeof(fuse_out_header);
         }
         return _replies;
     }
     // Bytes in the last reply Replies() saw, without the header.
     [[nodiscard]] std::size_t LastReplySize() const { return _lastReplySize; }
+    // The last reply, to a lookup.
+    [[nodiscard]] fuse_entry_out LastEntry() const
+    {
+        fuse_entry_out entry {};
+        std::memcpy(&entry, std::span(_lastReply).subspan(sizeof(fuse_out_header)).data(), sizeof(entry));
+        return entry;
+    }
 
 private:
     template <class Body>
@@ -178,6 +187,7 @@ private:
     int _kernel = -1;
     int _replies = 0;
     std::size_t _lastReplySize = 0;
+    std::array<std::byte, 4096> _lastReply {};
 };
 
 // NOLINTBEGIN(cppcoreguidelines-rvalue-reference-param-not-moved)
@@ -744,6 +754,26 @@ TEST_F(MetadataCacheTest, OldMtimeAfterAnOwnWriteKeepsTheData)
 
     EXPECT_TRUE(HasBlock(file, 0));
     EXPECT_EQ(file.GetSize(), static_cast<std::uintmax_t>(DataSize + Length));
+}
+
+// The kernel keeps names and attributes on its own: no longer than the client
+// may.
+TEST_F(MetadataCacheTest, KernelKeepsNamesNoLongerThanTheClient)
+{
+    tree.SetMetadataLifetime(60s);
+    for (const std::uint64_t inode : { ServerInode, std::uint64_t { 0 } }) {
+        auto* const request = session.NewRequest();
+        ASSERT_TRUE(Send(RequestLookupJob(request, FUSE_ROOT_ID, inode != 0 ? "file" : "missing")));
+        if (inode != 0) {
+            ReceiveLookup(request, "file", inode, Attributes(FileMode, 1, 1));
+        } else {
+            MessageWriter message(UDPQueue::CreateBuffers(2));
+            message << request << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::string("missing") << ENOENT;
+            Receive(ResponseLookupInJob(ResponseLookupInJob::NotFound::CacheNegative), message);
+        }
+        session.Replies();
+        EXPECT_EQ(session.LastEntry().entry_valid, 60U);
+    }
 }
 
 // The file shrank on the server and the client does not know yet: the block it

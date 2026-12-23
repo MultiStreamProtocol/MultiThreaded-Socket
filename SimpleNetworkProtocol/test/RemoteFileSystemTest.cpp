@@ -2373,4 +2373,68 @@ TEST(RemoteFileSystemTest, ChangesInUsedDirectoriesAreSeen)
     EXPECT_TRUE(testResult) << "changes made on the server in the directories the client uses must be seen";
 }
 
+namespace {
+
+constexpr uint16_t ServerPort18 = 34500;
+constexpr uint16_t ClientPort18 = 34600;
+constexpr const char* MountPoint18 = "/tmp/mnt_unused_data";
+constexpr const char* CacheDir18 = "/tmp/unused_data_cache";
+constexpr const char* ServerRoot18 = "/tmp/unused_data_server";
+
+bool UnusedDataBody(FastTransport::FileSystem::FileTree& tree, const char* mountPoint)
+{
+    const auto file = std::filesystem::path(mountPoint) / "file";
+    bool result = SameContent(ReadWhole(file), "data", "read");
+    result = result && Check(tree.GetCachedPackets() > 0, "the data is cached");
+    tree.SetDataLifetime(1s);
+    for (int i = 0; i < 100 && tree.GetCachedPackets() > 0; ++i) {
+        std::this_thread::sleep_for(100ms);
+    }
+    result = result && Check(tree.GetCachedPackets() == 0, "unused data is dropped");
+    result = result && SameContent(ReadWhole(file), "data", "read again");
+    std::this_thread::sleep_for(500ms); // let the release/forget replies drain before unmount
+    return result;
+}
+
+} // namespace
+
+TEST(RemoteFileSystemTest, UnusedDataIsDropped)
+{
+    std::filesystem::remove_all(ServerRoot18);
+    std::filesystem::create_directories(ServerRoot18);
+    std::ofstream(std::filesystem::path(ServerRoot18) / "file") << "data";
+    PrepareTestDirectories(MountPoint18, CacheDir18);
+
+    std::atomic<bool> testResult { false };
+    std::stop_source stopSource;
+
+    std::jthread serverThread([](std::stop_token stop) {
+        RunServerWithInotify(stop, ServerPort18, ServerRoot18, CacheDir18);
+    });
+
+    std::this_thread::sleep_for(50ms);
+
+    std::jthread clientThread([&testResult, &stopSource](std::stop_token stop) {
+        RunClientWithNotify(stop, ClientPort18, MountPoint18, CacheDir18, ServerRoot18, stopSource, testResult,
+            [](std::stop_token /*stop*/, FastTransport::FileSystem::FileTree& tree, const char* mountPoint) -> bool {
+                return UnusedDataBody(tree, mountPoint);
+            });
+    });
+
+    auto deadline = std::chrono::steady_clock::now() + 30s;
+    while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(100ms);
+    }
+    if (!stopSource.stop_requested()) {
+        stopSource.request_stop();
+        LazyUnmountAt(MountPoint18);
+    }
+    serverThread.request_stop();
+    clientThread.request_stop();
+    clientThread.join();
+    serverThread.join();
+
+    EXPECT_TRUE(testResult) << "data not used for the lifetime must leave the cache";
+}
+
 #endif // __linux__

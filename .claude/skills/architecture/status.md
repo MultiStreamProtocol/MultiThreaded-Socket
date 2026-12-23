@@ -32,13 +32,19 @@ file the client knows is answered at once and sent without waiting.
 - No record of unsynced changes, in memory or on disk, and no retry.
 - The cache does not survive a client restart: cache files are named by a number
   valid in one process and deleted with their `Leaf`.
-- No eviction by age. `FileTree::GetFreeData` runs when the packets in memory
-  exceed a limit and takes the first file of the shard, not the least recently
-  used one. Blocks evicted to disk stay until their `Leaf` is destroyed, with no
-  limit on age or size.
+- File data has a lifetime and a size limit on disk, both client options
+  (`ClientSettings`: `--cache-lifetime`, `--cache-size`). `DropUnusedCacheJob` drops
+  files not used for the lifetime, `WriteFileCacheJob` frees the blocks of the least
+  recently used file past the limit. "Least recently used" is per shard and per
+  file, not per block. Reads the kernel answers from its page cache do not count
+  as a use: such a file leaves the client's cache, and the kernel keeps its pages.
+  Blocks are dropped freely because every write waits for the server; once writes
+  are delayed, eviction must skip the unsynced ones.
+- The limit of the data in memory, `FileTree::MaxCachePackets` (about 13 MB), is
+  still a constant.
 - Attributes and the full list of names (`Leaf::_attributes`, `_childrenKnown`) are
-  trusted until a notification, for at most `FileTree::GetMetadataLifetime` (30 min,
-  no client option yet). The kernel adds its own entry timeout of 1000 s.
+  trusted until a notification, for at most `FileTree::GetMetadataLifetime`
+  (`--cache-lifetime`). The kernel adds its own timeout, `GetKernelTimeout`.
 - Metadata is never dropped by age, on either side. A forget releases the
   references, but the `Leaf` stays in its parent's `children` until the name is
   removed, so both trees only grow.
@@ -50,8 +56,8 @@ file the client knows is answered at once and sent without waiting.
 - `ResponseReadDirPlusJob` reads the whole directory again (`Leaf::Rescan`) for
   every page of a listing, and creates a `Leaf` for every file and subdirectory in
   it: quadratic in the directory size.
-- The kernel may keep names and attributes for 1000 s (`entry_timeout`,
-  `attr_timeout`), a constant unrelated to N.
+- The kernel may keep names and attributes for the lifetime, at most 1000 s
+  (`FileTree::GetKernelTimeout`), on top of the client's own.
 - No detection of a conflict between a local change and one on the server.
 - The kernel's writeback cache is off, on purpose: with it the kernel ignores the
   size the server reports, so a file resized there is read cut at its old size. It
@@ -63,9 +69,8 @@ Decided by the user (2026-12-23): the cache holds only files used in the last N
 minutes, not the whole export. Metadata follows the same rule: only what the
 client requested, for the same N minutes. The cache also has a size limit.
 Defaults to start with: N = 30 minutes, 10 GB. Both are settings of the client; the
-server has none of its own and follows the client's forgets. Not implemented: the
-client takes positional arguments only, and `FileTree::MaxCachePackets` is a
-constant.
+server has none of its own and follows the client's forgets. Implemented for file
+data; metadata is asked for again after N but not dropped from memory.
 
 Not decided by the user:
 - Whether `fsync` returns when the change is safe on the client's disk or on the
@@ -116,7 +121,7 @@ Not decided by the user:
 
 - A lost notification is caught by the file's mtime (`Leaf::NoteServerMtime`) when
   the client next asks for attributes, at most `GetMetadataLifetime` plus the
-  kernel's 1000 s later. After `IN_Q_OVERFLOW` the server sends `NotifyInvalAll` and
+  kernel's timeout later. After `IN_Q_OVERFLOW` the server sends `NotifyInvalAll` and
   the client asks at once. Someone else's change just before an own write is still
   hidden: the write's reply brings a newer mtime.
 

@@ -66,6 +66,11 @@ int NativeFile::Write(std::span<const std::byte> data, off_t offset) const
     return 0;
 }
 
+bool NativeFile::PunchHole(off_t offset, off_t size) const
+{
+    return fallocate(_file, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, offset, size) == 0; // NOLINT(hicpp-signed-bitwise)
+}
+
 void NativeFile::Create()
 {
     // Failure (errno set) is reported through IsOpened().

@@ -21,8 +21,9 @@ public:
     void ScheduleFlushTimes() override;
 
 private:
-    // Sends the file times set on the client to the server once a second.
-    std::jthread _timesFlusher;
+    // Sends the file times set on the client to the server once a second, and
+    // drops the data nobody uses any more.
+    std::jthread _housekeeper;
 };
 
 } // namespace FastTransport::TaskQueue

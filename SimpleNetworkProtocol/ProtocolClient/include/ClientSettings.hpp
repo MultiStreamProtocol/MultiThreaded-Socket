@@ -1,0 +1,41 @@
+#pragma once
+
+#include <chrono>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace FastTransport::FileSystem {
+class FileTree;
+} // namespace FastTransport::FileSystem
+
+namespace FastTransport::TaskQueue {
+
+// What the user sets on the client's command line. The server has no matching
+// settings: it follows the client's forgets.
+struct ClientSettings { // NOLINT(altera-struct-pack-align)
+    // NOLINTBEGIN(misc-non-private-member-variables-in-classes)
+    std::string bindAddress;
+    std::uint16_t bindPort = 0;
+    std::string mountPoint;
+    std::string cacheDir;
+    std::string fuseOptions;
+    // Data and metadata not used for this long are dropped.
+    std::chrono::seconds cacheLifetime = std::chrono::minutes(30);
+    // Bytes the files in cacheDir may take.
+    std::uint64_t cacheSize = 10ULL * 1024 * 1024 * 1024;
+    // NOLINTEND(misc-non-private-member-variables-in-classes)
+
+    static constexpr std::string_view Usage = "<bind_addr> <bind_port> <mount_point> <cache_dir> [fuse_options] [options]\n"
+                                              "  fuse_options: comma-separated FUSE mount options, e.g. fsname=snp\n"
+                                              "  --cache-lifetime=TIME  drop what was not used for TIME, e.g. 90s, 30m, 2h (default 30m)\n"
+                                              "  --cache-size=SIZE      limit of the cache on disk, e.g. 500M, 10G (default 10G)\n";
+
+    // `args` without the program's name. Throws std::invalid_argument with a
+    // message for the user.
+    static ClientSettings Parse(std::span<const char* const> args);
+    void Apply(FileSystem::FileTree& tree) const;
+};
+
+} // namespace FastTransport::TaskQueue

@@ -10,6 +10,7 @@
 #include <mutex>
 #include <stop_token>
 
+#include "FileSystem/FileCache/DropUnusedCacheJob.hpp"
 #include "FileSystem/FlushTimesJob.hpp"
 #include "FileTree.hpp"
 #include "FreeRecvPacketsJob.hpp"
@@ -29,14 +30,23 @@ namespace FastTransport::TaskQueue {
 
 ClientTaskScheduler::ClientTaskScheduler(IConnection& connection, FileTree& fileTree)
     : TaskSchedulerBase(connection, fileTree)
-    , _timesFlusher([this](std::stop_token stop) {
+    , _housekeeper([this](std::stop_token stop) {
         static constexpr auto Interval = std::chrono::seconds(1);
         std::mutex mutex;
         std::condition_variable_any wake;
         std::unique_lock lock(mutex);
+        auto lastDrop = std::chrono::steady_clock::now();
         while (!wake.wait_for(lock, stop, Interval, [] { return false; }) && !stop.stop_requested()) {
             if (Tree().HasPendingTimes()) {
                 ScheduleFlushTimes();
+            }
+            // Often enough to keep data at most a tenth longer than asked.
+            const auto now = std::chrono::steady_clock::now();
+            if (now - lastDrop >= std::min<std::chrono::steady_clock::duration>(Tree().GetDataLifetime() / 10, std::chrono::minutes(1))) {
+                lastDrop = now;
+                for (std::size_t shard = 0; shard < FileTree::ShardCount; ++shard) {
+                    ScheduleCacheTreeJob(std::make_unique<DropUnusedCacheJob>(shard));
+                }
             }
         }
     })
@@ -45,8 +55,8 @@ ClientTaskScheduler::ClientTaskScheduler(IConnection& connection, FileTree& file
 
 ClientTaskScheduler::~ClientTaskScheduler() // NOLINT(bugprone-exception-escape)
 {
-    _timesFlusher.request_stop();
-    _timesFlusher.join();
+    _housekeeper.request_stop();
+    _housekeeper.join();
     // Drain the common queues BEFORE returning so the vptr transition into
     // ~TaskSchedulerBase happens with no live workers that could observe a
     // half-changed vtable via virtual dispatch on `*this`.

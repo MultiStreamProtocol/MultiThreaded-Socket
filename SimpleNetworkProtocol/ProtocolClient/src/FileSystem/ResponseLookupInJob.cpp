@@ -35,7 +35,7 @@ ResponseInFuseNetworkJob::Message ResponseLookupInJob::ExecuteResponse(ITaskSche
         if (error == ENOENT && _notFound == NotFound::CacheNegative) {
             // inode 0 with a timeout: the kernel caches that the name is missing.
             fuse_entry_param negative {};
-            negative.entry_timeout = 1000.0;
+            negative.entry_timeout = fileTree.GetKernelTimeout();
             FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(request), &negative));
             return {};
         }

@@ -6,6 +6,7 @@
 #include <fuse3/fuse_lowlevel.h>
 
 #include "ClientLeaf.hpp"
+#include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
@@ -37,7 +38,7 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
         TRACER() << "missing, answered by the client"
                  << " request: " << _request;
         fuse_entry_param negative {};
-        negative.entry_timeout = 1000.0;
+        negative.entry_timeout = parent->GetTree()->GetKernelTimeout();
         FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(_request), &negative));
         return {};
     }
@@ -54,8 +55,8 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
                 fuse_entry_param entry {};
                 entry.ino = inode;
                 entry.attr = attr.value();
-                entry.attr_timeout = 1000.0;
-                entry.entry_timeout = 1000.0;
+                entry.attr_timeout = parent->GetTree()->GetKernelTimeout();
+                entry.entry_timeout = entry.attr_timeout;
                 child->AddLocalLookup();
                 FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(_request), &entry));
                 return {};

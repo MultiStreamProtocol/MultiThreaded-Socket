@@ -37,6 +37,9 @@ public:
     void Write(IPacket::List&& packets, size_t size, off_t offset) override;
     // Writes all of `data` at `offset`. Returns 0 or an errno.
     [[nodiscard]] int Write(std::span<const std::byte> data, off_t offset) const;
+    // Frees the space of these bytes; they read as zeros, the size stays.
+    // False (errno set) if the filesystem cannot.
+    [[nodiscard]] bool PunchHole(off_t offset, off_t size) const;
 
 private:
     std::filesystem::path _name;

@@ -92,8 +92,8 @@ int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_req_t request, 
     reader >> entry.attr.st_atim;
     reader >> entry.attr.st_ctim;
 
-    entry.attr_timeout = 1000.0;
-    entry.entry_timeout = 1000.0;
+    entry.attr_timeout = fileTree.GetKernelTimeout();
+    entry.entry_timeout = fileTree.GetKernelTimeout();
 
     const std::filesystem::file_type type = S_ISDIR(entry.attr.st_mode) ? std::filesystem::file_type::directory : std::filesystem::file_type::regular; // NOLINT(hicpp-signed-bitwise)
     const uintmax_t size = entry.attr.st_size;

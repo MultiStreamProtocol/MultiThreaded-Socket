@@ -13,9 +13,11 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <sys/types.h>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "FileCache/BufferView.hpp"
@@ -98,6 +100,34 @@ public:
     bool NeedsEviction() const;
 
     static constexpr int MaxCachePackets = 10000;
+
+    // Client. Any thread:
+    // Bytes the cache files may take; past that the least recently used blocks go.
+    void SetDiskLimit(std::uint64_t bytes) noexcept { _diskLimit = bytes; }
+    [[nodiscard]] std::uint64_t GetDiskUsage() const noexcept { return _diskUsage; }
+    [[nodiscard]] bool NeedsDiskEviction() const noexcept { return _diskUsage > _diskLimit; }
+    // How long the data of a file is kept after its last use (DropUnused).
+    void SetDataLifetime(std::chrono::steady_clock::duration lifetime) noexcept { _dataLifetime = lifetime; }
+    [[nodiscard]] std::chrono::steady_clock::duration GetDataLifetime() const noexcept { return _dataLifetime; }
+    // Packets of file data in memory.
+    [[nodiscard]] int GetCachedPackets() const noexcept { return _grandTotalCachedPackets; }
+    // How long the kernel may keep names and attributes, in seconds.
+    [[nodiscard]] double GetKernelTimeout() const noexcept;
+
+    // On the inode's cacheTreeQueue shard:
+    // The file was read or written.
+    void NoteDataUsed(std::uint64_t inode, std::chrono::steady_clock::time_point now);
+    // The block was written to the Leaf's cache file.
+    void NoteBlockOnDisk(Leaf& leaf, std::size_t blockIndex);
+    // The Leaf's cache file is gone, with this many blocks. Any thread.
+    void NoteCacheFileRemoved(std::size_t blocks) noexcept;
+    // Frees one block of the shard's least recently used file on disk.
+    // Returns false if there is none it may free.
+    bool FreeDiskBlock(std::size_t shardIdx);
+    // Drops the data, in memory and on disk, of the shard's files not used for
+    // GetDataLifetime. Returns the packets for the receive pool.
+    [[nodiscard]] FileTree::Data DropUnused(std::size_t shardIdx, std::chrono::steady_clock::time_point now);
+
     static constexpr size_t ShardCount = 4;
     static size_t ShardForInode(std::uint64_t inode) noexcept
     {
@@ -191,6 +221,9 @@ public:
 
 private:
     std::chrono::steady_clock::duration _metadataLifetime = std::chrono::minutes(30);
+    std::atomic<std::chrono::steady_clock::duration> _dataLifetime { std::chrono::minutes(30) };
+    std::atomic<std::uint64_t> _diskLimit { 10ULL * 1024 * 1024 * 1024 };
+    std::atomic<std::uint64_t> _diskUsage { 0 };
     std::uint64_t _changes = 0;
     std::uint64_t _allChangedAt = 0;
     std::chrono::steady_clock::time_point _metadataInvalidatedAt;
@@ -204,8 +237,9 @@ private:
     } __attribute__((aligned(128)));
     std::unique_ptr<OrphanPackets> _orphanPackets { std::make_unique<OrphanPackets>() };
     std::unique_ptr<OwnChanges> _ownChanges { std::make_unique<OwnChanges>() };
-    // Before _root too: ~Leaf deletes its cache file in this folder.
+    // Before _root too: ~Leaf closes and deletes its cache file in this folder.
     std::filesystem::path _cacheFolder;
+    FileCachePtr _fileCache;
 
     // _serverInodeIndex must outlive _root: when ~FileTree destroys _root,
     // the cascading Leaf destructors (RemoveChild paths) still need a live
@@ -224,9 +258,27 @@ private:
     // may even have been reused: a dead Leaf must never be touched.
     struct CachedLeaf { // NOLINT(altera-struct-pack-align): packing a weak_ptr would misalign it
         std::weak_ptr<Leaf> leaf;
+        std::chrono::steady_clock::time_point lastUse;
         int packets = 0;
+        bool onDisk = false; // has blocks in its cache file
     };
-    std::array<std::unordered_map<std::uint64_t, CachedLeaf>, ShardCount> _cachePerShard;
+    using CachedLeaves = std::unordered_map<std::uint64_t, CachedLeaf>;
+    // Inodes, the least recently used first.
+    using UseOrder = std::set<std::pair<std::chrono::steady_clock::time_point, std::uint64_t>>;
+    struct CacheShard {
+        CachedLeaves leaves;
+        UseOrder inMemory; // those with packets
+        UseOrder onDisk;
+    } __attribute__((aligned(128)));
+    std::array<CacheShard, ShardCount> _cachePerShard;
+
+    // The entry of the Leaf, made if there is none.
+    CachedLeaves::iterator GetCachedLeaf(CacheShard& shard, Leaf& leaf);
+    // Change an entry together with the orders. An entry with neither packets
+    // nor blocks on disk is erased.
+    void SetCached(CacheShard& shard, CachedLeaves::iterator entry, int packets, bool onDisk);
+    void ForgetCachedLeaf(CacheShard& shard, CachedLeaves::iterator entry) { SetCached(shard, entry, 0, false); }
+    void DropCacheFile(Leaf& leaf);
 
     Leaf& GetLeaf(std::uint64_t inode);
     void UncountCachedPackets(std::uint64_t inode, size_t packets);
@@ -235,7 +287,6 @@ private:
     std::vector<std::weak_ptr<Leaf>> _pendingTimes;
     std::atomic<bool> _hasPendingTimes { false };
     std::shared_ptr<IDirectoryWatcher> _directoryWatcher;
-    FileCachePtr _fileCache;
     std::unique_ptr<RemoteFileHandleRegistry> _remoteFileHandleRegistry { std::make_unique<RemoteFileHandleRegistry>() };
 
     void Scan(const std::filesystem::path& directoryPath, Leaf& root);

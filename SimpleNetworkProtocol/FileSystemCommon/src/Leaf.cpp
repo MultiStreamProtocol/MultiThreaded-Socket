@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "FileCache/FileCache.hpp"
 #include "FileTree.hpp"
 #include "IPacket.hpp"
 #include "Logger.hpp"
@@ -45,12 +46,7 @@ Leaf::~Leaf()
     if (_tree == nullptr) {
         return;
     }
-    if (_hasCacheFile) {
-        // The file cache may still hold it open; the space is freed when it
-        // closes the file.
-        std::error_code errCode;
-        std::filesystem::remove(_tree->GetCacheFolder() / GetCachePath(), errCode);
-    }
+    RemoveCacheFile();
     Data freePackets = InvalidateDataCache();
     freePackets.splice(TakeReleasedRetiredPackets());
     _tree->ReturnOrphanPackets(std::move(freePackets));
@@ -1017,6 +1013,70 @@ std::optional<struct stat> Leaf::GetCachedStat(std::uint64_t inode) const
 PendingTimes Leaf::TakePendingTimes() noexcept
 {
     return std::exchange(_pendingTimes, PendingTimes {});
+}
+
+std::shared_ptr<const void> Leaf::PinDisk(off_t offset, std::size_t size)
+{
+    std::erase_if(_diskReads, [](const auto& read) { return read.expired(); });
+    const auto first = static_cast<std::size_t>(offset / BlockSize);
+    const auto last = (static_cast<std::size_t>(offset) + std::max<std::size_t>(size, 1) - 1) / static_cast<std::size_t>(BlockSize);
+    auto read = std::make_shared<const DiskRead>(first, last);
+    _diskReads.push_back(read);
+    return read;
+}
+
+std::optional<std::size_t> Leaf::GetFirstFreeableDiskBlock()
+{
+    std::erase_if(_diskReads, [](const auto& read) { return read.expired(); });
+    std::set<std::size_t> beingRead;
+    for (const auto& pin : _diskReads) {
+        if (const auto read = pin.lock(); read != nullptr) {
+            for (std::size_t index = read->first; index <= read->second; ++index) {
+                beingRead.insert(index);
+            }
+        }
+    }
+    const auto block = std::ranges::find_if(_diskBlocks, [&](std::size_t index) { return !beingRead.contains(index); });
+    return block == _diskBlocks.end() ? std::nullopt : std::optional(*block);
+}
+
+std::pair<off_t, off_t> Leaf::GetDiskBlockHole(std::size_t index) const
+{
+    constexpr off_t Page = 4096;
+    auto begin = static_cast<off_t>(index) * BlockSize;
+    auto end = begin + BlockSize;
+    if (index > 0 && !_diskBlocks.contains(index - 1)) {
+        begin -= begin % Page;
+    }
+    if (!_diskBlocks.contains(index + 1)) {
+        end += (Page - (end % Page)) % Page;
+    }
+    return { begin, end - begin };
+}
+
+void Leaf::RemoveDiskBlock(std::size_t index)
+{
+    _diskBlocks.erase(index);
+    if (index < _piecesStatus->Size() && _piecesStatus->GetStatus(index) == PieceStatus::OnDisk) {
+        _piecesStatus->SetStatus(index, PieceStatus::NotFound);
+    }
+}
+
+void Leaf::RemoveCacheFile()
+{
+    if (!_hasCacheFile || _tree == nullptr) {
+        return;
+    }
+    const auto path = _tree->GetCacheFolder() / GetCachePath();
+    // Closed too: the space is freed when nobody has the file open.
+    _tree->GetFileCache().Remove(path);
+    std::error_code errCode;
+    std::filesystem::remove(path, errCode);
+    _hasCacheFile = false;
+    _tree->NoteCacheFileRemoved(_diskBlocks.size());
+    while (!_diskBlocks.empty()) {
+        RemoveDiskBlock(*_diskBlocks.begin());
+    }
 }
 
 } // namespace FastTransport::FileSystem
