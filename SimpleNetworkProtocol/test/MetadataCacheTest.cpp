@@ -1030,7 +1030,8 @@ TEST_F(MetadataCacheTest, UseKeepsAnEntry)
 TEST_F(MetadataCacheTest, DroppedNameIsAskedFromTheServer)
 {
     tree.SetMetadataLifetime(1h);
-    const auto now = std::chrono::steady_clock::now();
+    // Later, not "2 hours ago": the clock starts at 0 when the machine boots.
+    const auto now = std::chrono::steady_clock::now() + 2h;
     auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
     directory.SetChildrenKnown(true);
     auto& file = directory.AddOrReplaceChild("file", std::filesystem::file_type::regular, 0, ServerInode + 1);
