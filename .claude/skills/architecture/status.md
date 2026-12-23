@@ -1,0 +1,126 @@
+# What is not implemented yet
+
+Snapshot of 2026-12-23, branch `perf/writeback-cache`, made by reading the code;
+the failures described were not reproduced. Remove an entry when it is done.
+
+## Suggested order
+
+1. **Stable IDs in the protocol.** Unblocks everything below. A file created
+   locally also needs an ID before the server has seen it.
+2. **Sessions.** The server listens, clients connect; keepalive, reconnect. A
+   change may be sent again after a reconnect, so applying it twice must be safe.
+3. **Queue of unsynced changes.** One ordered log on the client for writes and
+   metadata, on disk, sent in the background. `fsync` and the limit on unsynced
+   data are part of its design.
+4. **Local answers, one operation at a time:** write, then setattr, create and
+   mkdir, unlink and rename.
+5. **Remaining file semantics and scaling.**
+
+Encryption, authentication and server-side locks depend on the intended use,
+which the user has not decided: one machine on a trusted LAN can wait for them,
+several clients or the internet cannot.
+
+## Local first: cache and background sync
+
+Works now: file data is cached in memory and evicted to disk; written bytes enter
+the cache before the request is sent; file times are set locally and sent later
+(`FlushTimesJob`); some lookups and attributes are answered locally; the unlink of a
+file the client knows is answered at once and sent without waiting.
+
+- A write, create, mkdir, rmdir, rename and truncate get their reply only after
+  the server's reply. Only times and unlinks are synced in the background.
+- No record of unsynced changes, in memory or on disk, and no retry.
+- The cache does not survive a client restart: cache files are named by a number
+  valid in one process and deleted with their `Leaf`.
+- No eviction by age. `FileTree::GetFreeData` runs when the packets in memory
+  exceed a limit and takes the first file of the shard, not the least recently
+  used one. Blocks evicted to disk stay until their `Leaf` is destroyed, with no
+  limit on age or size.
+- Attributes and the full list of names (`Leaf::_attributes`, `_childrenKnown`) are
+  trusted until a notification, for at most `FileTree::GetMetadataLifetime` (30 min,
+  no client option yet). The kernel adds its own entry timeout of 1000 s.
+- Metadata is never dropped by age, on either side. A forget releases the
+  references, but the `Leaf` stays in its parent's `children` until the name is
+  removed, so both trees only grow.
+- The server watches every directory of the export from the start
+  (`InotifyWatcher::AddWatch`), whether a client uses it or not. A large export is
+  slow to start and can exceed `fs.inotify.max_user_watches`; directories past the
+  limit are only logged, and their changes are missed.
+- `ResponseReadDirPlusJob` reads the whole directory again (`Leaf::Rescan`) for
+  every page of a listing, and creates a `Leaf` for every file and subdirectory in
+  it: quadratic in the directory size.
+- The kernel may keep names and attributes for 1000 s (`entry_timeout`,
+  `attr_timeout`), a constant unrelated to N.
+- No detection of a conflict between a local change and one on the server.
+- The kernel's writeback cache is a partial substitute: it delays writes, not
+  metadata, and its writes still wait for the server when they are flushed.
+
+Decided by the user (2026-12-23): the cache holds only files used in the last N
+minutes, not the whole export. Metadata follows the same rule: only what the
+client requested, for the same N minutes. The cache also has a size limit.
+Defaults to start with: N = 30 minutes, 10 GB. Both are settings of the client; the
+server has none of its own and follows the client's forgets. Not implemented: the
+client takes positional arguments only, and `FileTree::MaxCachePackets` is a
+constant.
+
+Not decided by the user:
+- Whether `fsync` returns when the change is safe on the client's disk or on the
+  server's.
+- Which side wins a conflict.
+- Whether the mount must work while the server is unreachable.
+
+## Protocol and security
+
+- The inode on the wire is a server `Leaf*`, dereferenced unchecked
+  (`ResponseFuseNetworkJob::GetLeaf`). Requests carry the client's `fuse_req_t`.
+- No protocol version, no authentication, no encryption.
+- Names from the client are joined to the path unchecked; `/etc/x` or `..` leaves
+  the export. `openat2` with `RESOLVE_BENEATH` would also cover symlinks.
+- `MessageReader` checks its bounds with `assert` only, and resizes strings and
+  vectors to a size the peer sent.
+
+## Sessions
+
+- The server connects to one client given on its command line (`main_server.cpp`).
+- No keepalive: `DataState` closes after 300 s without a received packet, which
+  an idle mount reaches.
+- Nothing above the transport handles a closed connection: `MessageTypeReadJob`
+  loops without waiting, and FUSE requests get no reply. No reconnect.
+
+## Transport
+
+- Congestion control is off in effect: `SpeedController` always uses
+  `StableState`, a constant rate of about 2 million packets/s. The other states
+  exist but nothing selects them.
+- `FastTransportContext::OnReceive` throws on a packet without the magic number,
+  and its thread does not catch it: one stray datagram ends the process.
+- One ordered stream per connection: a lost data packet delays metadata too.
+- `ConnectionAddr` comparison throws for IPv6.
+
+## File semantics
+
+- No `fsync` handler. The kernel then reports success, though the server has not
+  written the data to disk.
+- No symlink, readlink, link, xattr or statfs. `copy_file_range` returns ENOSYS,
+  so copies go through the client.
+- The server acts as its own user; the caller's uid and gid are used only for
+  new files.
+- Locks work only inside one client.
+- The root's attributes are made up: zero times, fixed mode.
+
+## Cache consistency
+
+- A lost notification is caught by the file's mtime (`Leaf::NoteServerMtime`) when
+  the client next asks for attributes, at most `GetMetadataLifetime` plus the
+  kernel's 1000 s later. After `IN_Q_OVERFLOW` the server sends `NotifyInvalAll` and
+  the client asks at once. Someone else's change just before an own write is still
+  hidden: the write's reply brings a newer mtime.
+- A directory moved into the export gets no watch (`InotifyWatcher::ProcessEvent`
+  adds one on `IN_CREATE` only).
+
+## Scaling
+
+- Metadata and `pwrite` share the server's one main queue; only reads go to the
+  disk queues.
+- 460,000 packets of 1400 bytes per connection on each side: about 640 MB.
+- No benchmark against NFS.
