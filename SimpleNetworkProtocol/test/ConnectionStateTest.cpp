@@ -1,9 +1,12 @@
 #include "IConnectionState.hpp"
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <future>
+#include <span>
 #include <stop_token>
 #include <thread>
+#include <utility>
 
 #include "Connection.hpp"
 #include "ConnectionAddr.hpp"
@@ -141,6 +144,47 @@ TEST(ConnectionStateTest, ConnectionStateDropSynPacket)
         sourceState = nextState;
         EXPECT_EQ(sourceState, ConnectionState::DataState);
     }
+}
+
+// Regression: the send thread stored the state SendPackets returned over the
+// one the receive thread had just set. The SYN-ACK was lost that way: the
+// connection stayed in WaitingSynAckState, sent SYN every 30 s and never any
+// data, while the other side was connected.
+TEST(ConnectionStateTest, SynAckArrivesWhileTheConnectionRuns)
+{
+    constexpr int Attempts = 30; // without the fix every third one is stuck
+    NullConnectionEvents events;
+    int stuck = 0;
+    for (int attempt = 0; attempt < Attempts; ++attempt) {
+        Connection connection(ConnectionState::WaitingSynAckState, ConnectionAddr(), 1, events);
+        connection.SetInternalFreePackets(UDPQueue::CreateBuffers(10), UDPQueue::CreateBuffers(10));
+        auto synAck = std::move(UDPQueue::CreateBuffers(1).front());
+        synAck->SetMagic();
+        synAck->SetPacketType(PacketType::SynAck);
+        synAck->SetSrcConnectionID(2);
+        synAck->SetPayload(std::span<IPacket::ElementType>());
+
+        std::atomic<bool> running { false };
+        std::jthread sendThread([&](const std::stop_token& stop) {
+            while (!stop.stop_requested()) {
+                connection.Run();
+                running = true;
+            }
+        });
+        while (!running) {
+            std::this_thread::yield();
+        }
+        (void)connection.OnRecvPackets(std::move(synAck));
+        sendThread.request_stop();
+        sendThread.join();
+        ASSERT_TRUE(connection.IsConnected());
+
+        connection.Send(UDPQueue::CreateBuffers(1));
+        connection.Run();
+        // Only DataState takes the user's data to send it.
+        stuck += connection.GetSendUserData().empty() ? 0 : 1;
+    }
+    EXPECT_EQ(stuck, 0) << "of " << Attempts;
 }
 
 // Regression: AddFreeSendPackets did not wake a Send2 waiting for free

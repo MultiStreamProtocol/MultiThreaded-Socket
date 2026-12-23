@@ -429,12 +429,15 @@ void Connection::NotifySendPacketsEvent() const
 void Connection::Run()
 {
     ZoneScopedN("Connection::Run");
-    const auto& connectionState = _states[_connectionState];
+    ConnectionState current = _connectionState;
+    const auto& connectionState = _states[current];
+    // The receive thread may change the state meanwhile (OnRecvPackets). Its
+    // change stands: it came from the other side, ours from the old state.
     if (clock::now() - _lastPacketReceive.load() > connectionState->GetTimeout()) {
-        _connectionState = connectionState->OnTimeOut(*this);
+        _connectionState.compare_exchange_strong(current, connectionState->OnTimeOut(*this));
         _lastPacketReceive = clock::now();
     } else {
-        _connectionState = connectionState->SendPackets(*this);
+        _connectionState.compare_exchange_strong(current, connectionState->SendPackets(*this));
         connectionState->ProcessInflightPackets(*this);
     }
 }
