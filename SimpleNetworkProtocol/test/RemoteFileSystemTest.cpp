@@ -2672,6 +2672,27 @@ TEST(DelayedWriteTest, FsyncWaitsForTheServer)
     });
 }
 
+// "echo text > file" on an existing file left the end of the longer old content,
+// on the server too: nobody truncated the file for O_TRUNC.
+TEST(DelayedWriteTest, OpenTruncatesAnExistingFile)
+{
+    RunWithSlowServer("open_truncate", 37100, [](SlowServer& setup) {
+        const std::string old = Pattern(10000, 4);
+        bool result = Check(CreateWith(setup.server / "remote", old), "create on the server");
+        result = Check(CreateWith(setup.mount / "own", old) && CreateWith(setup.mount / "read", old), "create") && result;
+        // In the caches of the kernel and the client.
+        result = result && SameContent(ReadWhole(setup.mount / "read"), old, "before");
+
+        for (const auto& [name, data] : { std::pair<const char*, std::string> { "own", "new" }, { "read", "" }, { "remote", "new" } }) {
+            result = Check(CreateWith(setup.mount / name, data), name) && result;
+            result = SameContent(ReadWhole(setup.mount / name), data, name) && result;
+            result = Check(SyncFile(setup.mount / name), "fsync") && result;
+            result = SameContent(ReadWhole(setup.server / name), data, "server") && result;
+        }
+        return result;
+    });
+}
+
 // The confirmed bytes are bounded: past the limit the writer waits.
 TEST(DelayedWriteTest, WriterWaitsAtTheLimit)
 {

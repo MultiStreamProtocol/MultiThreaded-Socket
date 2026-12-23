@@ -301,6 +301,10 @@ void FileSystem::FuseInit(void* userdata, struct fuse_conn_info* conn)
              << " userdata: " << userdata
              << " conn: " << conn;
 
+    // libfuse turns it on by default, and then open() itself has to truncate for
+    // O_TRUNC. Without it the kernel sends a setattr, which updates the cache.
+    fuse_unset_feature_flag(conn, FUSE_CAP_ATOMIC_O_TRUNC);
+
     if ((conn->capable & FUSE_CAP_SPLICE_READ) != 0U) {
         conn->want |= FUSE_CAP_SPLICE_READ;
     }

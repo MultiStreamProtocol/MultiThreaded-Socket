@@ -125,6 +125,8 @@ Not decided by the user:
 
 ## File semantics
 
+- An open with `O_TRUNC` takes two requests, the open and a setattr: `FuseInit` turns
+  `FUSE_CAP_ATOMIC_O_TRUNC` off, because the open does not truncate.
 - No symlink, readlink, link, xattr or statfs. `copy_file_range` returns ENOSYS,
   so copies go through the client.
 - The server acts as its own user; the caller's uid and gid are used only for
