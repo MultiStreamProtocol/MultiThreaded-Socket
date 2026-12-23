@@ -14,7 +14,7 @@
 #include "Job.hpp"
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[ResponseFuseNetworkJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseFuseNetworkJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -111,10 +111,10 @@ void ResponseFuseNetworkJob::SetCreatorAttributes(const std::filesystem::path& p
 {
     constexpr mode_t PermissionBits = 07777;
     if (chmod(path.c_str(), mode & PermissionBits) != 0) {
-        TRACER() << "chmod " << path << " failed, errno: " << errno;
+        LOGGER() << "[ResponseFuseNetworkJob] " << "chmod " << path << " failed, errno: " << errno;
     }
     if (geteuid() == 0 && lchown(path.c_str(), uid, gid) != 0) {
-        TRACER() << "lchown " << path << " failed, errno: " << errno;
+        LOGGER() << "[ResponseFuseNetworkJob] " << "lchown " << path << " failed, errno: " << errno;
     }
 }
 

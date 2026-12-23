@@ -14,7 +14,7 @@
 #include "Logger.hpp"
 #include "WriteFileCacheJob.hpp"
 
-#define TRACER() LOGGER() << "[ApplyBlockCacheJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ApplyBlockCacheJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -44,6 +44,10 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
              << " readed=" << readed
              << " replySize=" << replySize;
 
+    const size_t blockIndex = static_cast<size_t>(_offset + _skipped) / static_cast<size_t>(FileSystem::Leaf::BlockSize);
+    auto& leaf = GetLeaf(_inode, tree);
+    const auto stale = leaf.TakeStaleFetch(blockIndex);
+
     auto freePackets = tree.AddData(_inode, _offset + _skipped, readed, std::move(_data));
 
     if (_request != nullptr) {
@@ -53,9 +57,17 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
         FUSE_ASSERT_REPLY(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(_request), buffVector.get()));
     }
 
-    const size_t blockIndex = static_cast<size_t>(_offset + _skipped) / static_cast<size_t>(FileSystem::Leaf::BlockSize);
-    auto& leaf = GetLeaf(_inode, tree);
-    for (auto& pendingJob : leaf.TakePendingJobs(blockIndex)) {
+    auto pendingJobs = leaf.TakePendingJobs(blockIndex);
+    if (stale) {
+        // The file changed while the block was on its way. The reads that
+        // waited before that take it now, the later ones fetch it again.
+        for (size_t i = 0; i < std::min(*stale, pendingJobs.size()); ++i) {
+            pendingJobs[i]->ExecuteNow(tree);
+        }
+        freePackets.splice(tree.DropBlock(_inode, blockIndex));
+        pendingJobs.erase(pendingJobs.begin(), pendingJobs.begin() + static_cast<std::ptrdiff_t>(std::min(*stale, pendingJobs.size())));
+    }
+    for (auto& pendingJob : pendingJobs) {
         pendingJob->Execute();
     }
     // A write to this block may not have reached the server when it read the

@@ -3,15 +3,20 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <fuse3/fuse_lowlevel.h>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <sys/types.h>
 #include <unordered_map>
+#include <vector>
 
 #include "FileCache/BufferView.hpp"
 #include "IPacket.hpp"
@@ -73,6 +78,8 @@ public:
     [[nodiscard]] FileTree::Data InvalidateData(std::uint64_t inode);
     // Same, for a file that was truncated or extended to `size` (Leaf::Resize).
     [[nodiscard]] FileTree::Data ResizeData(std::uint64_t inode, std::uintmax_t size);
+    // Leaf::Truncate, same accounting.
+    [[nodiscard]] FileTree::Data TruncateData(std::uint64_t inode, std::uintmax_t size);
     // Same, for the Leaf::ApplyWriteToCache, FinishWrite and DropBlocks of the
     // inode's Leaf.
     [[nodiscard]] FileTree::Data ApplyWriteToCache(std::uint64_t inode, off_t offset, std::span<const std::byte> data);
@@ -134,7 +141,49 @@ public:
     // the filesystem session (so fuse_reply_err can still be called).
     void CancelAllPendingJobs();
 
+    // Leaves with times set on the client only (Leaf::SetTimesLocally).
+    // Main queue only, but HasPendingTimes may be asked from any thread.
+    void AddPendingTimes(const std::shared_ptr<Leaf>& leaf);
+    // Leaves still alive whose times were not sent yet; the list is empty after.
+    std::vector<std::shared_ptr<Leaf>> TakePendingTimes();
+    // How many leaves TakePendingTimes would return at most.
+    [[nodiscard]] std::size_t PendingTimesCount() const noexcept { return _pendingTimes.size(); }
+    [[nodiscard]] bool HasPendingTimes() const noexcept { return _hasPendingTimes.load(std::memory_order_relaxed); }
+
+    // Client: how long attributes and the names of a directory are trusted
+    // without asking the server. Notifications drop them earlier, but one may
+    // be lost. Set before the tree is used.
+    void SetMetadataLifetime(std::chrono::steady_clock::duration lifetime) noexcept { _metadataLifetime = lifetime; }
+    [[nodiscard]] std::chrono::steady_clock::duration GetMetadataLifetime() const noexcept { return _metadataLifetime; }
+
+    // Client, main queue: what was true when a request was sent, for its
+    // reply. Changes of files are numbered (NextChange); a reply to a request
+    // sent before a file's last change must not be kept (Leaf::ChangedSince).
+    struct SentRequest {
+        // A request nobody noted is as good as sent just now.
+        std::uint64_t changes = std::numeric_limits<std::uint64_t>::max();
+        // setattr: the size it truncates the file to.
+        std::optional<std::uintmax_t> truncate;
+        // setattr: it changes the file's mtime.
+        bool setsMtime = false;
+    } __attribute__((aligned(32)));
+    std::uint64_t NextChange() noexcept { return ++_changes; }
+    // Any file may have changed: no attributes, names or replies from before
+    // now are trusted.
+    void InvalidateMetadata() noexcept;
+    [[nodiscard]] std::uint64_t GetAllChangedAt() const noexcept { return _allChangedAt; }
+    [[nodiscard]] std::chrono::steady_clock::time_point GetMetadataInvalidatedAt() const noexcept { return _metadataInvalidatedAt; }
+    void NoteRequestSent(fuse_req_t request);
+    void NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime);
+    // Called by every reply to a noted request, errors included.
+    SentRequest TakeSentRequest(fuse_req_t request);
+
 private:
+    std::chrono::steady_clock::duration _metadataLifetime = std::chrono::minutes(30);
+    std::uint64_t _changes = 0;
+    std::uint64_t _allChangedAt = 0;
+    std::chrono::steady_clock::time_point _metadataInvalidatedAt;
+    std::unordered_map<fuse_req_t, SentRequest> _sentRequests;
     // Packets of Leaves that died with data in the cache (see
     // ReturnOrphanPackets). Before _root, so it outlives the Leaves that
     // ~FileTree destroys.
@@ -172,6 +221,8 @@ private:
     void UncountCachedPackets(std::uint64_t inode, size_t packets);
     Data TakeOrphanPackets();
     std::atomic<int> _grandTotalCachedPackets { 0 };
+    std::vector<std::weak_ptr<Leaf>> _pendingTimes;
+    std::atomic<bool> _hasPendingTimes { false };
     FileCachePtr _fileCache;
     std::unique_ptr<RemoteFileHandleRegistry> _remoteFileHandleRegistry { std::make_unique<RemoteFileHandleRegistry>() };
 

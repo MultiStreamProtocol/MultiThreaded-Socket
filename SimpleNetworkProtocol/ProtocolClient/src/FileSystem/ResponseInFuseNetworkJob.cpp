@@ -3,17 +3,24 @@
 #include <cerrno>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <string>
 #include <sys/stat.h>
+#include <utility>
 
+#include "ClientLeaf.hpp"
+#include "FileCache/ResizeLeafCacheJob.hpp"
 #include "FileTree.hpp"
+#include "FuseRequestTracker.hpp"
 #include "IClientTaskScheduler.hpp"
 #include "ITaskScheduler.hpp"
 #include "Inode.hpp"
 #include "Job.hpp"
 #include "Leaf.hpp"
+#include "Logger.hpp"
+#include "RemoteFileSystem.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -60,8 +67,9 @@ std::uint64_t ResponseInFuseNetworkJob::GetINode(const Leaf& leaf)
     return reinterpret_cast<std::uint64_t>(&leaf); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 }
 
-int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_entry_param& entry)
+int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_req_t request, fuse_entry_param& entry)
 {
+    const auto sent = fileTree.TakeSentRequest(request);
     auto& reader = GetReader();
     fuse_ino_t parentId = 0;
     std::string name;
@@ -97,7 +105,15 @@ int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_entry_param& en
         return ENOENT;
     }
 
-    const Leaf& newLeaf = parentLeaf->AddOrReplaceChild(std::filesystem::path(name), type, size, entry.attr.st_ino);
+    Leaf& newLeaf = parentLeaf->AddOrReplaceChild(std::filesystem::path(name), type, size, entry.attr.st_ino);
+    if (newLeaf.ChangedSince(sent.changes)) {
+        // The attributes may predate the change: nobody keeps them.
+        newLeaf.ShowPendingTimes(entry.attr);
+        entry.attr_timeout = 0.0;
+    } else {
+        _entryChange = CheckData(newLeaf, entry.attr);
+        newLeaf.UpdateAttributes(entry.attr);
+    }
     entry.ino = GetINode(newLeaf);
     entry.attr.st_ino = entry.ino;
 
@@ -107,6 +123,38 @@ int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_entry_param& en
     // parent's shared_ptr while the kernel still references the inode.
     newLeaf.AddRef();
     return 0;
+}
+
+ResponseInFuseNetworkJob::DataChange ResponseInFuseNetworkJob::CheckData(Leaf& leaf, const struct stat& attr)
+{
+    // A write on its way brings the size and the mtime itself.
+    if (!S_ISREG(attr.st_mode) || leaf.HasWritesInFlight()) { // NOLINT(hicpp-signed-bitwise)
+        return DataChange::None;
+    }
+    if (leaf.NoteServerMtime(attr.st_mtim)) {
+        return DataChange::Foreign;
+    }
+    return leaf.GetSize() != static_cast<std::uintmax_t>(attr.st_size) ? DataChange::Resized : DataChange::None;
+}
+
+void ResponseInFuseNetworkJob::UpdateData(ITaskScheduler& scheduler, Leaf& leaf, fuse_ino_t inode, std::uintmax_t size, DataChange change, fuse_req_t request, std::function<int(fuse_req_t)> reply)
+{
+    if (change == DataChange::Foreign) {
+        TRACE_LOGGER() << "[ResponseInFuseNetworkJob] " << "changed by someone else, cache dropped: " << leaf.GetName() << " inode: " << inode;
+        scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, size,
+            ResizeLeafCacheJob::ForeignChange { .notifier = RemoteFileSystem::notifier.load() }, request, std::move(reply)));
+    } else {
+        scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, size, ResizeLeafCacheJob::Written {}, request, std::move(reply)));
+    }
+}
+
+void ResponseInFuseNetworkJob::ReplyEntry(ITaskScheduler& scheduler, fuse_req_t request, const fuse_entry_param& entry, std::function<int(fuse_req_t)> reply)
+{
+    if (auto* leaf = ToClientLeaf(entry.ino); leaf != nullptr && _entryChange != DataChange::None) {
+        UpdateData(scheduler, *leaf, entry.ino, static_cast<std::uintmax_t>(entry.attr.st_size), _entryChange, request, std::move(reply));
+        return;
+    }
+    FUSE_ASSERT_REPLY(reply(FUSE_UNTRACK(request)));
 }
 
 } // namespace FastTransport::TaskQueue

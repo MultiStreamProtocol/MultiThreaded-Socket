@@ -15,7 +15,7 @@
 
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[InotifyWatcher] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[InotifyWatcher] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::FileSystem {
 
@@ -71,7 +71,7 @@ void InotifyWatcher::AddWatch(const std::filesystem::path& startDir)
 
         const int watchDesc = inotify_add_watch(_inotifyFd, dir.c_str(), WatchMask);
         if (watchDesc < 0) {
-            TRACER() << "inotify_add_watch failed for " << dir << ": " << ErrnoToString(errno);
+            LOGGER() << "[InotifyWatcher] " << "inotify_add_watch failed for " << dir << ": " << ErrnoToString(errno);
             continue;
         }
         _wdToPath[watchDesc] = dir;
@@ -99,6 +99,16 @@ void InotifyWatcher::RemoveWatch(int watchDesc)
 
 void InotifyWatcher::ProcessEvent(const inotify_event* event)
 {
+    if ((static_cast<uint32_t>(event->mask) & static_cast<uint32_t>(IN_Q_OVERFLOW)) != 0U) {
+        // The lost events may have been new or moved directories: watch the
+        // whole tree again first, so no later change is missed.
+        LOGGER() << "[InotifyWatcher] " << "event queue overflow";
+        _pathToWd.clear();
+        AddWatch(_root);
+        _callback(WatchEvent { .path = {}, .name = {}, .type = WatchEventType::Overflow, .isDir = false });
+        return;
+    }
+
     auto dirIt = _wdToPath.find(event->wd);
     if (dirIt == _wdToPath.end()) {
         return;
@@ -171,7 +181,7 @@ void InotifyWatcher::Run(std::stop_token stop)
             if (errno == EINTR) {
                 continue;
             }
-            TRACER() << "poll failed: " << ErrnoToString(errno);
+            LOGGER() << "[InotifyWatcher] " << "poll failed: " << ErrnoToString(errno);
             break;
         }
 
@@ -200,7 +210,7 @@ void InotifyWatcher::Run(std::stop_token stop)
                     }
                     break;
                 }
-                TRACER() << "read inotify failed: " << ErrnoToString(errno);
+                LOGGER() << "[InotifyWatcher] " << "read inotify failed: " << ErrnoToString(errno);
                 return;
             }
 

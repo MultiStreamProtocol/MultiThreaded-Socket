@@ -11,7 +11,7 @@
 #include "Logger.hpp"
 #include "ProcessInotifyEventJob.hpp"
 
-#define TRACER() LOGGER() << "[InotifyWatcherJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[InotifyWatcherJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 

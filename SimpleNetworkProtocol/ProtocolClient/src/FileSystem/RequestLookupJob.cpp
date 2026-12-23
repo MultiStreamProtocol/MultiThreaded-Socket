@@ -1,13 +1,18 @@
 #include "RequestLookupJob.hpp"
 #include <Tracy.hpp>
 
+#include <climits>
+#include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
 
+#include "ClientLeaf.hpp"
+#include "FuseRequestTracker.hpp"
+#include "Leaf.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
 
-#define TRACER() LOGGER() << "[RequestLookupJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[RequestLookupJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -25,6 +30,40 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
     TRACER() << "Execute"
              << " request: " << _request;
 
+    // A name missing from a directory whose entries the client all knows:
+    // the same negative entry the server's ENOENT gives (ResponseLookupInJob).
+    // Longer names go to the server, which answers ENAMETOOLONG.
+    if (const auto* parent = ToClientLeaf(_parent); parent != nullptr && parent->ChildrenKnown() && _name.size() <= NAME_MAX && !parent->Find(_name).has_value()) {
+        TRACER() << "missing, answered by the client"
+                 << " request: " << _request;
+        fuse_entry_param negative {};
+        negative.entry_timeout = 1000.0;
+        FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(_request), &negative));
+        return {};
+    }
+
+    // A name the client has, with its attributes: the entry the server would
+    // give (ResponseInFuseNetworkJob::ReadEntry). The kernel asks again for
+    // names it already holds, e.g. on open with O_CREAT | O_EXCL.
+    if (auto* parent = ToClientLeaf(_parent); parent != nullptr) {
+        if (auto child = parent->FindChild(_name); child != nullptr && child->HasServerInode() && child->HasServerLookups()) {
+            const auto inode = static_cast<fuse_ino_t>(reinterpret_cast<std::uintptr_t>(child.get())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            if (const auto attr = child->GetCachedStat(inode); attr) {
+                TRACER() << "found, answered by the client"
+                         << " request: " << _request;
+                fuse_entry_param entry {};
+                entry.ino = inode;
+                entry.attr = attr.value();
+                entry.attr_timeout = 1000.0;
+                entry.entry_timeout = 1000.0;
+                child->AddLocalLookup();
+                FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(_request), &entry));
+                return {};
+            }
+        }
+    }
+
+    NoteRequestSent(_request);
     writer << MessageType::RequestLookup;
     writer << _request;
     writer << ToServerInode(_parent);

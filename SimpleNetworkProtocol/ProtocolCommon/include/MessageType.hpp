@@ -42,4 +42,9 @@ enum class MessageType {
     ResponseRename = 40,
     // The same entry as ResponseLookup, but ENOENT stays an error.
     ResponseMknod = 41,
+    // File times set on the client (see FlushTimesJob). No reply.
+    RequestSetTimes = 42,
+    // The server lost change notifications: the client must check everything
+    // it cached (NotifyInvalAllJob). No content.
+    NotifyInvalAll = 43,
 };

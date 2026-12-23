@@ -10,7 +10,7 @@
 #include "FuseRequestTracker.hpp"
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[ResponseReadDirInJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseReadDirInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 

@@ -7,11 +7,12 @@
 #include <span>
 #include <utility>
 
+#include "ClientLeaf.hpp"
 #include "HeaderTypes.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 
-#define TRACER() LOGGER() << "[RequestWriteJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[RequestWriteJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -39,6 +40,10 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
              << " request: " << _request
              << " offset: " << _offset
              << " size: " << _data->size();
+
+    if (auto* leaf = ToClientLeaf(_inode); leaf != nullptr) {
+        leaf->NoteWriteSent();
+    }
 
     writer << MessageType::RequestWrite;
     writer << _request;

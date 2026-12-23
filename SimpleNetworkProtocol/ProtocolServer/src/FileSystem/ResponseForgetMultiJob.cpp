@@ -9,7 +9,7 @@
 #include "Logger.hpp"
 #include "MessageType.hpp"
 
-#define TRACER() LOGGER() << "[ResponseForgetMultiJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseForgetMultiJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -30,8 +30,11 @@ ResponseFuseNetworkJob::Message ResponseForgetMultiJob::ExecuteResponse(std::sto
         leaf.ReleaseRef(forget.nlookup);
     }
 
-    writer << MessageType::ResponseForgetMulti;
-    writer << request;
+    // The client ends forgets itself and sends them without a request.
+    if (request != nullptr) {
+        writer << MessageType::ResponseForgetMulti;
+        writer << request;
+    }
 
     return {};
 }

@@ -16,7 +16,7 @@
 #include "RemoteFileHandle.hpp"
 #include "RemoteFileHandleRegistry.hpp"
 
-#define TRACER() LOGGER() << "[ResponseWriteJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseWriteJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -66,6 +66,8 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     if (error == 0) {
         writer << data.size();
         writer << stbuf.st_size;
+        // Lets the client tell its own changes from others' (Leaf::NoteServerMtime).
+        writer << stbuf.st_mtim;
     }
 
     return {};

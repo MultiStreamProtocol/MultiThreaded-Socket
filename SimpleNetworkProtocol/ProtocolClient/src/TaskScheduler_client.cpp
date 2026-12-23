@@ -3,17 +3,22 @@
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <memory>
+#include <mutex>
 #include <stop_token>
 
+#include "FileSystem/FlushTimesJob.hpp"
+#include "FileTree.hpp"
 #include "FreeRecvPacketsJob.hpp"
 #include "FuseNetworkJob.hpp"
 #include "Logger.hpp"
 #include "ResponseInFuseNetworkJob.hpp"
 #include "SendMessageJob.hpp"
 
-#define TRACER() LOGGER() << "[TaskScheduler] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[TaskScheduler] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -24,11 +29,24 @@ namespace FastTransport::TaskQueue {
 
 ClientTaskScheduler::ClientTaskScheduler(IConnection& connection, FileTree& fileTree)
     : TaskSchedulerBase(connection, fileTree)
+    , _timesFlusher([this](std::stop_token stop) {
+        static constexpr auto Interval = std::chrono::seconds(1);
+        std::mutex mutex;
+        std::condition_variable_any wake;
+        std::unique_lock lock(mutex);
+        while (!wake.wait_for(lock, stop, Interval, [] { return false; }) && !stop.stop_requested()) {
+            if (Tree().HasPendingTimes()) {
+                ScheduleFlushTimes();
+            }
+        }
+    })
 {
 }
 
 ClientTaskScheduler::~ClientTaskScheduler() // NOLINT(bugprone-exception-escape)
 {
+    _timesFlusher.request_stop();
+    _timesFlusher.join();
     // Drain the common queues BEFORE returning so the vptr transition into
     // ~TaskSchedulerBase happens with no live workers that could observe a
     // half-changed vtable via virtual dispatch on `*this`.
@@ -49,6 +67,7 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         assert(!FreeSendPackets().empty());
         auto writerPackets = FreeSendPackets().TryGenerate(MaxWriterPackets);
         Protocol::MessageWriter writer(std::move(writerPackets));
+        job->AttachTree(Tree());
         Message freePackets = job->ExecuteMain(stop, writer);
         freePackets.splice(job->GetFreeReadPackets());
 
@@ -64,6 +83,11 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         FreeSendPackets().splice(writer.GetPackets());
         TRACER() << "2freePackets.size(): " << FreeSendPackets().size();
     });
+}
+
+void ClientTaskScheduler::ScheduleFlushTimes()
+{
+    ScheduleFuseNetworkJob(std::make_unique<FlushTimesJob>(Tree()));
 }
 
 void ClientTaskScheduler::ScheduleResponseInFuseNetworkJob(std::unique_ptr<ResponseInFuseNetworkJob>&& job)

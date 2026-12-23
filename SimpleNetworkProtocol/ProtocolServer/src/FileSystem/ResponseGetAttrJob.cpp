@@ -10,7 +10,7 @@
 #include "RemoteFileHandle.hpp"
 #include "ResponseFuseNetworkJob.hpp"
 
-#define TRACER() LOGGER() << "[ResponseGetAttrJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseGetAttrJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 

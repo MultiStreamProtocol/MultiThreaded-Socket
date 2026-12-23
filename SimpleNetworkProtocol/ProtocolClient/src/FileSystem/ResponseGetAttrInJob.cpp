@@ -6,6 +6,7 @@
 #include <memory>
 #include <stop_token>
 #include <sys/stat.h>
+#include <utility>
 
 #include "FileCache/ResizeLeafCacheJob.hpp"
 #include "FuseRequestTracker.hpp"
@@ -13,7 +14,7 @@
 #include "Leaf.hpp"
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[ResponseGetAttrInJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseGetAttrInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -28,6 +29,8 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
 
     TRACER() << "Execute"
              << " request: " << request;
+
+    const auto sent = fileTree.TakeSentRequest(request);
 
     if (error != 0) {
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
@@ -45,20 +48,41 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
     reader >> stbuf.st_atim;
     reader >> stbuf.st_ctim;
 
-    // A regular file whose size changed (truncate, or a write by someone
-    // else): the cached data is stale. Reply only after the cache is dropped,
-    // so the kernel cannot read the old data after this reply.
     // st_ino is the client inode; the kernel holds a reference to it.
-    if (S_ISREG(stbuf.st_mode)) { // NOLINT(hicpp-signed-bitwise)
-        Leaf& leaf = GetLeaf(stbuf.st_ino, fileTree);
-        if (leaf.GetSize() != static_cast<std::uintmax_t>(stbuf.st_size)) {
-            scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), stbuf.st_ino, static_cast<std::uintmax_t>(stbuf.st_size), ResizeLeafCacheJob::Written {}, request,
-                [stbuf](fuse_req_t req) { return fuse_reply_attr(req, &stbuf, 1.0); }));
-            return reader.GetPackets();
+    Leaf& leaf = GetLeaf(stbuf.st_ino, fileTree);
+    // The file changed after the request was sent: the reply may be older.
+    // It answers the request, but neither side keeps it.
+    const bool stale = leaf.ChangedSince(sent.changes);
+    const double timeout = stale ? 0.0 : 1.0;
+    const auto size = static_cast<std::uintmax_t>(stbuf.st_size);
+    const bool isFile = S_ISREG(stbuf.st_mode); // NOLINT(hicpp-signed-bitwise)
+    // The reply to the client's own truncate: the bytes it cut off or added
+    // are zero, the client need not fetch them.
+    const bool ownTruncate = isFile && sent.truncate == size && leaf.GetSize() != size;
+    DataChange change = DataChange::None;
+    if (stale) {
+        leaf.ShowPendingTimes(stbuf);
+    } else {
+        if (sent.setsMtime) {
+            leaf.SetServerMtime(stbuf.st_mtim);
         }
+        change = CheckData(leaf, stbuf);
+        leaf.UpdateAttributes(stbuf);
     }
 
-    error = FUSE_ASSERT_REPLY(fuse_reply_attr(FUSE_UNTRACK(request), &stbuf, 1.0));
+    // Reply only after the cached data is put right, so the kernel cannot
+    // read the old data after this reply.
+    if (ownTruncate || change != DataChange::None) {
+        auto reply = [stbuf, timeout](fuse_req_t req) { return fuse_reply_attr(req, &stbuf, timeout); };
+        if (ownTruncate && !stale) {
+            scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), stbuf.st_ino, size, ResizeLeafCacheJob::OwnTruncate {}, request, std::move(reply)));
+        } else {
+            UpdateData(scheduler, leaf, stbuf.st_ino, size, ownTruncate ? DataChange::Resized : change, request, std::move(reply));
+        }
+        return reader.GetPackets();
+    }
+
+    error = FUSE_ASSERT_REPLY(fuse_reply_attr(FUSE_UNTRACK(request), &stbuf, timeout));
 
     TRACER() << "Reply with attributes"
              << " request: " << request

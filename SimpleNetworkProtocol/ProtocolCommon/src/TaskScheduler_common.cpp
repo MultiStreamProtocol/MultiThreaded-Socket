@@ -19,7 +19,7 @@
 #include "SendMessageJob.hpp"
 #include "WriteNetworkJob.hpp"
 
-#define TRACER() LOGGER() << "[TaskScheduler] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[TaskScheduler] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 

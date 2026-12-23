@@ -8,12 +8,13 @@
 #include <sys/types.h>
 
 #include "FileCache/ResizeLeafCacheJob.hpp"
+#include "FileSystem.hpp"
 #include "FuseRequestTracker.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[ResponseWriteInJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseWriteInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -38,15 +39,24 @@ ResponseInFuseNetworkJob::Message ResponseWriteInJob::ExecuteResponse(ITaskSched
 
     std::size_t written = 0;
     off_t size = 0;
+    timespec mtime {};
     if (error == 0) {
         reader >> written;
         reader >> size;
+        reader >> mtime;
     }
 
     // The kernel holds a reference to the inode for the whole request. The
     // reply goes out after the cache shard ended the write (FinishWrite): on
     // failure the bytes ApplyWriteToCacheJob put into the cache are dropped.
     Leaf& leaf = GetLeaf(inode, fileTree);
+    leaf.NoteWriteAnswered(error == 0 ? &mtime : nullptr);
+    // The write changed the file's times on the server. With the writeback
+    // cache the kernel keeps them itself; without it the next getattr must
+    // ask the server.
+    if (!FastTransport::FileSystem::FileSystem::writebackCache) {
+        leaf.InvalidateAttributes();
+    }
     const ResizeLeafCacheJob::Written finished { .offset = offset, .length = length, .failed = error != 0 };
     if (error != 0) {
         scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, leaf.GetSize(), finished, request,

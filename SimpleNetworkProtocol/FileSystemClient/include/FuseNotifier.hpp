@@ -31,9 +31,14 @@ public:
     FuseNotifier& operator=(FuseNotifier&&) = delete;
     ~FuseNotifier();
 
-    // Both are non-blocking: they enqueue the notification and return.
+    // All are non-blocking: they enqueue the notification and return.
     void InvalidateEntry(fuse_ino_t parent, std::string name);
     void InvalidateInode(fuse_ino_t inode);
+    // Attributes only: the kernel keeps the pages.
+    void InvalidateAttributes(fuse_ino_t inode);
+    // Every name the kernel cached, missing ones included: it looks them up
+    // again. Needs Linux 6.16; before that they stay until their timeout.
+    void InvalidateAllNames();
 
     // Stops the worker thread. Notifications still queued are dropped.
     // Idempotent; also called by the destructor.
@@ -43,6 +48,8 @@ private:
     enum class Kind : std::uint8_t {
         Entry,
         Inode,
+        Attributes,
+        AllNames,
     };
 
     struct Notification {

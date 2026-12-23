@@ -20,6 +20,9 @@ public:
 
     virtual void ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>&& job) = 0;
     virtual void ScheduleResponseInFuseNetworkJob(std::unique_ptr<ResponseInFuseNetworkJob>&& job) = 0;
+    // Sends the file times set on the client only to the server, after the
+    // requests scheduled before (see FlushTimesJob).
+    virtual void ScheduleFlushTimes() = 0;
 };
 
 } // namespace FastTransport::TaskQueue

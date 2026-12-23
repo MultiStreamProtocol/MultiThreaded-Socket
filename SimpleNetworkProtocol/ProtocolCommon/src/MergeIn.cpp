@@ -13,7 +13,7 @@
 #include "Logger.hpp"
 #include "MainReadJob.hpp"
 
-#define TRACER() LOGGER() << "[MergeIn] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[MergeIn] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 

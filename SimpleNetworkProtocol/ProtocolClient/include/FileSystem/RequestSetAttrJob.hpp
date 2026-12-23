@@ -5,17 +5,26 @@
 
 #include "FuseNetworkJob.hpp"
 
+namespace FastTransport::FileSystem {
+class Leaf;
+} // namespace FastTransport::FileSystem
+
 namespace FastTransport::TaskQueue {
 using Writer = Protocol::MessageWriter;
 
 // Changes mode, owner, size and times (FUSE_SET_ATTR_* in `toSet`). The
-// server replies with a ResponseGetAttr message.
+// server replies with a ResponseGetAttr message. The mtime and ctime the kernel's
+// writeback cache sends for a regular file whose attributes the client knows
+// are answered by the client:
+// the times go to the server later (FlushTimesJob), or with the next setattr.
 class RequestSetAttrJob : public FuseNetworkJob {
 public:
     RequestSetAttrJob(fuse_req_t request, fuse_ino_t inode, const struct stat& attr, int toSet, FileSystem::RemoteFileId remoteFile);
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:
+    bool SetTimesLocally(FileSystem::Leaf& leaf);
+
     fuse_req_t _request;
     fuse_ino_t _inode;
     struct stat _attr;

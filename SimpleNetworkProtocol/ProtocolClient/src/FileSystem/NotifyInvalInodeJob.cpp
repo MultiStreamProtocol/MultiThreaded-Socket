@@ -23,6 +23,7 @@ ResponseInFuseNetworkJob::Message NotifyInvalInodeJob::ExecuteResponse(ITaskSche
     // The server sends the root as RootInode (see ProcessInotifyEventJob).
     auto leaf = serverInode == FileSystem::RootInode ? fileTree.GetRoot().shared_from_this() : fileTree.FindLeafByServerInode(serverInode);
     if (leaf != nullptr) {
+        leaf->InvalidateAttributes();
         // The job holds the leaf shared_ptr itself — that keeps the Leaf
         // alive across the dispatch hop to the cacheTreeQueue shard without
         // needing to touch nlookup/_selfPin (which would force them into

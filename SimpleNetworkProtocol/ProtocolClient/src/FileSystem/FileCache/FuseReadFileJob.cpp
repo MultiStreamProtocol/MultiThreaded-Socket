@@ -2,8 +2,12 @@
 #include <Tracy.hpp>
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cerrno>
 #include <memory>
+#include <span>
+#include <utility>
 
 #include "FileCache/FileCache.hpp"
 #include "FileCache/FuseReplyBufVec.hpp"
@@ -20,9 +24,38 @@
 #include "ReadFileCacheJob.hpp"
 #include "RequestReadFileJob.hpp"
 
-#define TRACER() LOGGER() << "[FuseReadFileJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[FuseReadFileJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace {
+
+// The bytes of Zero blocks (Leaf::Truncate); a kernel read is at most this long.
+constexpr std::array<char, FastTransport::FileSystem::Leaf::MaxKernelRead> ZeroBytes {};
+
+// `view` with `zeros` zero bytes before it (zerosFirst) or after it.
+FastTransport::FileSystem::FileCache::PinnedFuseBufVec WithZeros(FastTransport::FileSystem::FileCache::BufferView view, size_t zeros, bool zerosFirst)
+{
+    const std::size_t count = view.spans.size() + 1;
+    auto bufvec = FastTransport::FileSystem::FileCache::AllocateFuseBufVec(count);
+    bufvec->count = count;
+    bufvec->idx = 0;
+    bufvec->off = 0;
+    std::span<fuse_buf> bufs(static_cast<fuse_buf*>(bufvec->buf), count);
+    const std::size_t zeroAt = zerosFirst ? 0 : count - 1;
+    std::size_t span = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        bufs[i] = {}; // NOLINT(bugprone-invalid-enum-default-initialization)
+        bufs[i].flags = std::bit_cast<fuse_buf_flags>(0);
+        if (i == zeroAt) {
+            bufs[i].mem = const_cast<char*>(ZeroBytes.data()); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+            bufs[i].size = zeros;
+        } else {
+            bufs[i].mem = const_cast<void*>(static_cast<const void*>(view.spans[span].data)); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+            bufs[i].size = view.spans[span].size;
+            ++span;
+        }
+    }
+    return { std::move(bufvec), std::move(view.pin) };
+}
 
 // Pending job stored in Leaf when a required block is not yet in cache.
 // Execute() is called by ResponseReadFileInJob when the block arrives, and reschedules
@@ -52,6 +85,12 @@ public:
         auto requestPin = std::move(_leaf->GetData(requestBlockOffset, static_cast<size_t>(FastTransport::FileSystem::Leaf::BlockSize)).pin);
         // Null _request before passing it so Cancel() won't double-reply.
         dynamic_cast<FastTransport::TaskQueue::IClientTaskScheduler&>(*_scheduler).ScheduleCacheTreeJob(std::make_unique<FastTransport::FileCache::FuseReadFileJob>(std::exchange(_request, nullptr), _inode, _size, _offset, _remoteFile, std::move(arrivedPin), std::move(requestPin)));
+    }
+
+    void ExecuteNow(FastTransport::FileSystem::FileTree& tree) override
+    {
+        FastTransport::FileCache::FuseReadFileJob job(std::exchange(_request, nullptr), _inode, _size, _offset, _remoteFile);
+        job.ExecuteCachedTree(*_scheduler, {}, tree);
     }
 
     void Cancel() override
@@ -164,6 +203,59 @@ void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, Task
     }
 }
 
+bool FuseReadFileJob::ReplyZeros(FileSystem::Leaf& leaf, FileTree& tree, TaskQueue::ITaskScheduler& scheduler)
+{
+    const auto& status = *leaf.GetPiecesStatus();
+    const auto blockSize = static_cast<size_t>(Leaf::BlockSize);
+    const size_t first = static_cast<size_t>(_offset) / blockSize;
+    const size_t last = (static_cast<size_t>(_offset) + _size - 1) / blockSize;
+    const auto isZero = [&status](size_t index) { return index < status.Size() && status.GetStatus(index) == FileSystem::PieceStatus::Zero; };
+    if (!isZero(first) && !isZero(last)) {
+        return false;
+    }
+    if (_size > ZeroBytes.size() || last > first + 1) {
+        // Not a kernel read (those fit in a block and in ZeroBytes).
+        for (size_t index = first; index <= last; ++index) {
+            if (isZero(index)) {
+                leaf.GetPiecesStatus()->SetStatus(index, FileSystem::PieceStatus::NotFound);
+            }
+        }
+        return false;
+    }
+    if (isZero(first) && isZero(last)) {
+        TRACER() << "zeros past a truncate"
+                 << " request: " << _request;
+        FUSE_ASSERT_REPLY(fuse_reply_buf(FUSE_UNTRACK(std::exchange(_request, nullptr)), ZeroBytes.data(), _size));
+        return true;
+    }
+
+    // The read runs from a Zero block into one with data, or the other way.
+    const size_t boundary = last * blockSize;
+    const bool zerosFirst = isZero(first);
+    const size_t zeroIndex = zerosFirst ? first : last;
+    const size_t dataIndex = zerosFirst ? last : first;
+    const auto dataOffset = static_cast<off_t>(zerosFirst ? boundary : static_cast<size_t>(_offset));
+    const size_t dataSize = zerosFirst ? static_cast<size_t>(_offset) + _size - boundary : boundary - static_cast<size_t>(_offset);
+    auto view = tree.GetData(_inode, dataOffset, dataSize);
+    if (view.TotalSize() == dataSize) {
+        TRACER() << "data and zeros past a truncate"
+                 << " request: " << _request;
+        auto reply = WithZeros(std::move(view), _size - dataSize, zerosFirst);
+        FUSE_ASSERT_REPLY(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), reply.get()));
+        return true;
+    }
+    view = {};
+    const FileSystem::PieceStatus dataStatus = status.GetStatus(dataIndex);
+    if (dataStatus == FileSystem::PieceStatus::NotFound || dataStatus == FileSystem::PieceStatus::InFlight) {
+        // Runs again when the data block arrives; the Zero block stays.
+        FetchBlock(leaf, dataIndex, scheduler);
+        return true;
+    }
+    // The data is on disk or only partly in memory: read the usual way.
+    leaf.GetPiecesStatus()->SetStatus(zeroIndex, FileSystem::PieceStatus::NotFound);
+    return false;
+}
+
 void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex, TaskQueue::ITaskScheduler& scheduler)
 {
     ZoneScopedN("FuseReadFileJob::TriggerPrefetch");
@@ -193,7 +285,7 @@ FileSystem::NativeFile::Ptr FuseReadFileJob::OpenCacheFile(FileSystem::Leaf& lea
 {
     auto file = tree.GetFileCache().GetFile(tree.GetCacheFolder() / leaf.GetCachePath());
     if (file == nullptr) {
-        TRACER() << "cache file cannot be opened, errno=" << errno << ", fetching block " << blockIndex << " again";
+        LOGGER() << "[FuseReadFileJob] " << "cache file cannot be opened, errno=" << errno << ", fetching block " << blockIndex << " again";
         leaf.GetPiecesStatus()->SetStatus(blockIndex, FileSystem::PieceStatus::NotFound);
     }
     return file;
@@ -229,6 +321,10 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
         _size = leaf.GetSize() - _offset;
     }
     _sequential = leaf.NoteRead(_offset, _size);
+
+    if (ReplyZeros(leaf, tree, scheduler)) {
+        return;
+    }
 
     auto buffer = tree.GetData(_inode, _offset, _size);
 

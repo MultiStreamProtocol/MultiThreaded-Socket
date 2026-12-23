@@ -7,9 +7,10 @@
 
 #include "FuseRequestTracker.hpp"
 #include "Leaf.hpp"
+#include "RemoteFileSystem.hpp"
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[ResponseUnlinkInJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseUnlinkInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -31,6 +32,23 @@ ResponseInFuseNetworkJob::Message ResponseUnlinkInJob::ExecuteResponse(ITaskSche
              << " name: " << name
              << " error: " << error;
 
+    if (request == nullptr) {
+        // Unlinked on the client already (RequestUnlinkJob); clientParent is
+        // the parent's server inode. If the server failed, the name may still
+        // be there: forget what the client assumed.
+        if (error != 0) {
+            LOGGER() << "[ResponseUnlinkInJob] " << "unlink failed on the server after the client did it"
+                     << " name: " << name
+                     << " error: " << error;
+            if (const auto parent = fileTree.FindLeafByServerInode(clientParent); parent != nullptr) {
+                parent->SetChildrenKnown(false);
+                if (auto* const notifier = RemoteFileSystem::notifier.load(); notifier != nullptr) {
+                    notifier->InvalidateEntry(GetINode(*parent), name);
+                }
+            }
+        }
+        return GetFreeReadPackets();
+    }
     if (error == 0) {
         // The kernel holds a reference to the parent for the whole request,
         // so its Leaf is alive. The removed Leaf stays alive until the

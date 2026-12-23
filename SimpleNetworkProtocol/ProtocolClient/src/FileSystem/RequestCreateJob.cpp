@@ -3,11 +3,12 @@
 
 #include <fuse3/fuse_lowlevel.h>
 
+#include "ClientLeaf.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
 
-#define TRACER() LOGGER() << "[RequestCreateJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[RequestCreateJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -28,6 +29,9 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
              << " request: " << _request
              << " name: " << _name
              << " mode: " << _params.mode;
+
+    // A new entry changes the directory's times.
+    InvalidateAttributes(_parent);
 
     writer << MessageType::RequestCreate;
     writer << _request;

@@ -335,6 +335,93 @@ TEST(FileTreeCacheTest, ResizeDataKeepsTheBlocksBeforeTheNewEnd)
     EXPECT_EQ(file.GetPiecesStatus()->GetStatus(0), PieceStatus::InCache);
 }
 
+// The client's own truncate: the bytes it cuts off are zero when the file
+// grows again, so those blocks need no fetch. generic/014 truncated a file
+// 10000 times and fetched 24000 blocks of zeros.
+TEST(FileTreeCacheTest, TruncateDataMarksTheCutBlocksZero)
+{
+    FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
+    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 10LL * Leaf::BlockSize);
+    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+    const auto& status = *file.GetPiecesStatus();
+
+    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 'a'));
+    tree.AddData(inode, 2 * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 'b'));
+    tree.AddData(inode, 5 * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 'c'));
+
+    // Into block 2: its bytes before the end are not all cached, so it is
+    // fetched again; the blocks after it are zeros; block 0 stays.
+    EXPECT_EQ(tree.TruncateData(inode, (2 * Leaf::BlockSize) + 5).size(), 8);
+    EXPECT_EQ(status.GetStatus(0), PieceStatus::InCache);
+    EXPECT_EQ(status.GetStatus(2), PieceStatus::NotFound);
+    for (std::size_t index = 3; index <= 9; ++index) {
+        EXPECT_EQ(status.GetStatus(index), PieceStatus::Zero) << index;
+    }
+
+    // Growing again: everything past the old end is zero as well.
+    EXPECT_TRUE(tree.TruncateData(inode, (12 * Leaf::BlockSize) + 7).empty());
+    EXPECT_EQ(file.GetSize(), (12 * Leaf::BlockSize) + 7);
+    EXPECT_EQ(status.GetStatus(2), PieceStatus::NotFound);
+    for (std::size_t index = 3; index <= 12; ++index) {
+        EXPECT_EQ(status.GetStatus(index), PieceStatus::Zero) << index;
+    }
+
+    // A size the server reports (Resize) may come from another client's
+    // writes: nothing becomes Zero, and the Zero blocks it spans are dropped.
+    EXPECT_TRUE(tree.ResizeData(inode, 4 * Leaf::BlockSize).empty());
+    EXPECT_TRUE(tree.ResizeData(inode, 14 * Leaf::BlockSize).empty());
+    EXPECT_EQ(status.GetStatus(3), PieceStatus::Zero);
+    for (std::size_t index = 4; index <= 14; ++index) {
+        EXPECT_EQ(status.GetStatus(index), PieceStatus::NotFound) << index;
+    }
+}
+
+// A block being fetched or written may still get data the server had before
+// the truncate, or the client's own write: it is dropped, not marked Zero.
+TEST(FileTreeCacheTest, TruncateDataDoesNotZeroBlocksInFlightOrBeingWritten)
+{
+    FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
+    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 10LL * Leaf::BlockSize);
+    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+    const auto& status = *file.GetPiecesStatus();
+
+    EXPECT_TRUE(file.SetInFlight(5));
+    const std::string written(100, 'x');
+    EXPECT_TRUE(tree.ApplyWriteToCache(inode, 6 * Leaf::BlockSize, AsBytes(written)).empty());
+
+    EXPECT_TRUE(tree.TruncateData(inode, Leaf::BlockSize).empty());
+    EXPECT_EQ(status.GetStatus(4), PieceStatus::Zero);
+    // Until its reply arrives and is thrown away.
+    EXPECT_EQ(status.GetStatus(5), PieceStatus::InFlight);
+    EXPECT_TRUE(file.TakeStaleFetch(5).has_value());
+    EXPECT_EQ(status.GetStatus(5), PieceStatus::NotFound);
+    EXPECT_EQ(status.GetStatus(6), PieceStatus::NotFound);
+    EXPECT_EQ(status.GetStatus(7), PieceStatus::Zero);
+
+    // A write to a Zero block makes it an ordinary block, fetched when read.
+    EXPECT_TRUE(tree.ApplyWriteToCache(inode, 7 * Leaf::BlockSize, AsBytes(written)).empty());
+    EXPECT_EQ(status.GetStatus(7), PieceStatus::NotFound);
+}
+
+// A block evicted to the cache file and dropped before the disk write ended
+// (a write or truncate changed it) must not come back as OnDisk: the copy on
+// disk is stale.
+TEST(FileTreeCacheTest, EvictedBlockDroppedMeanwhileDoesNotGoOnDisk)
+{
+    FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
+    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
+    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+
+    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 'a'));
+    EXPECT_EQ(file.ExtractBlock(0).data.size(), 10);
+    EXPECT_TRUE(file.FinishEviction(0));
+
+    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 'a'));
+    EXPECT_EQ(file.ExtractBlock(0).data.size(), 10);
+    EXPECT_TRUE(tree.TruncateData(inode, 0).empty());
+    EXPECT_FALSE(file.FinishEviction(0));
+}
+
 TEST(FileTreeCacheTest, GetFreeDataSetsStatusNotFound)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");

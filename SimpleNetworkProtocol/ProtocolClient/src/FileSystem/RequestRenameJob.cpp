@@ -2,14 +2,16 @@
 #include <Tracy.hpp>
 
 #include <cstdint>
+#include <cstdio>
 #include <fuse3/fuse_lowlevel.h>
 #include <utility>
 
+#include "ClientLeaf.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
 
-#define TRACER() LOGGER() << "[RequestRenameJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[RequestRenameJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -29,6 +31,16 @@ FuseNetworkJob::Message RequestRenameJob::ExecuteMain(std::stop_token /*stop*/, 
              << " name: " << _names.name
              << " newName: " << _names.newName
              << " flags: " << _flags;
+
+    // Both directories, the moved entry and the one it replaces change.
+    InvalidateChildAttributes(_names.parent, _names.name);
+    if ((_flags & RENAME_EXCHANGE) != 0U) {
+        InvalidateChildAttributes(_names.newParent, _names.newName);
+    } else {
+        NoteChildUnlinked(_names.newParent, _names.newName);
+    }
+    InvalidateAttributes(_names.parent);
+    InvalidateAttributes(_names.newParent);
 
     writer << MessageType::RequestRename;
     writer << _request;

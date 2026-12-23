@@ -13,7 +13,7 @@
 #include "Logger.hpp"
 #include "PieceStatus.hpp"
 
-#define TRACER() LOGGER() << "[EofBlockCacheJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[EofBlockCacheJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -53,8 +53,16 @@ void EofBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::sto
         leaf.GetPiecesStatus()->SetStatus(blockIndex, FileSystem::PieceStatus::NotFound);
     }
 
-    for (auto& pendingJob : leaf.TakePendingJobs(blockIndex)) {
-        pendingJob->Eof(eofOffset);
+    // A read that came after a change of the file asks again: the file may
+    // have grown since the server answered.
+    const auto stale = leaf.TakeStaleFetch(blockIndex);
+    auto pendingJobs = leaf.TakePendingJobs(blockIndex);
+    for (size_t i = 0; i < pendingJobs.size(); ++i) {
+        if (stale && i >= *stale) {
+            pendingJobs[i]->Execute();
+        } else {
+            pendingJobs[i]->Eof(eofOffset);
+        }
     }
 }
 

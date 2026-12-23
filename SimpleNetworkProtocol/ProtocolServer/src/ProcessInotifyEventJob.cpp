@@ -7,6 +7,7 @@
 #include <system_error>
 #include <utility>
 
+#include "FileSystem/SendNotifyInvalAllJob.hpp"
 #include "FileSystem/SendNotifyInvalEntryJob.hpp"
 #include "FileSystem/SendNotifyInvalInodeJob.hpp"
 #include "FileTree.hpp"
@@ -16,7 +17,7 @@
 #include "Leaf.hpp"
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[ProcessInotifyEventJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ProcessInotifyEventJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -74,6 +75,10 @@ ProcessInotifyEventJob::ProcessInotifyEventJob(FileSystem::WatchEvent event, Fil
 void ProcessInotifyEventJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskScheduler& scheduler)
 {
     FileSystem::FileTree& fileTree = _fileTree.get();
+    if (_event.type == FileSystem::WatchEventType::Overflow) {
+        scheduler.Schedule(std::make_unique<SendNotifyInvalAllJob>());
+        return;
+    }
     // The echo of a change the client made: its tree and its kernel already
     // have it (see FileSystem::OwnChanges).
     if (fileTree.GetOwnChanges().IsOwnChange(_event.path)) {
@@ -81,6 +86,8 @@ void ProcessInotifyEventJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskSche
         return;
     }
     switch (_event.type) {
+    case FileSystem::WatchEventType::Overflow:
+        break; // above
     case FileSystem::WatchEventType::Modified: {
         const FileSystem::Leaf* const leaf = ResolvePath(fileTree, _event.path);
         if (leaf != nullptr) {

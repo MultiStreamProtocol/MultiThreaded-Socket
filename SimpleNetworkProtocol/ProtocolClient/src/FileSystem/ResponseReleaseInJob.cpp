@@ -8,7 +8,7 @@
 #include "Logger.hpp"
 #include "ResponseInFuseNetworkJob.hpp"
 
-#define TRACER() LOGGER() << "[ResponseReleaseInJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseReleaseInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 

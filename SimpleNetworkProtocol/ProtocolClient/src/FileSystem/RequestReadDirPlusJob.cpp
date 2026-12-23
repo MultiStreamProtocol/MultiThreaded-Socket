@@ -8,7 +8,7 @@
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
 
-#define TRACER() LOGGER() << "[RequestReadDirPlusJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[RequestReadDirPlusJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -28,6 +28,7 @@ FuseNetworkJob::Message RequestReadDirPlusJob::ExecuteMain(std::stop_token /*sto
     TRACER() << "Execute"
              << " request: " << _request;
 
+    NoteRequestSent(_request);
     writer << MessageType::RequestReadDirPlus;
     writer << _request;
     writer << _inode;

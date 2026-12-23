@@ -1,21 +1,27 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "FileAttributes.hpp"
 #include "FileCache/BufferView.hpp"
 #include "FileCache/Range.hpp"
 #include "IPendingJob.hpp"
@@ -64,6 +70,13 @@ public:
     // dropped packets: give them back to the receive pool (see
     // InvalidateDataCache).
     [[nodiscard]] Data Resize(std::uintmax_t size);
+    // The client truncated the file to `size` itself (setattr), and the server
+    // confirmed it. Like Resize, but the bytes between the two ends are zero
+    // now, and so is everything past a shrunk end once the file grows again:
+    // the blocks wholly in that range become Zero and are read without asking
+    // the server. Blocks in flight or with a write in flight are only dropped,
+    // as their data may still arrive.
+    [[nodiscard]] Data Truncate(std::uintmax_t size);
     // A write of `data` at `offset` is on its way to the server. Cached blocks
     // that hold the whole written range in memory, unpinned, take the new
     // bytes; the other blocks it touches are dropped. Until FinishWrite, the
@@ -137,6 +150,10 @@ public:
         Data data;
     } __attribute__((aligned(64)));
     ExtractedBlock ExtractBlock(size_t index);
+    // The block ExtractBlock took out was written to the cache file: returns
+    // whether it may become OnDisk, i.e. it was not dropped meanwhile (a
+    // write, a truncate), which makes the copy on disk stale.
+    [[nodiscard]] bool FinishEviction(size_t index) { return _evicting.erase(index) != 0; }
     size_t GetFirstBlockIndex() const;
     // Packets of retired ranges (see _retiredRanges) whose pins are released,
     // for the caller to give back to the pool. They still count as cached
@@ -150,6 +167,10 @@ private:
     // Copies `data` into the cached ranges of block `index` if they hold all
     // of [offset, offset + data.size()) and none is pinned.
     bool OverwriteCachedBlock(std::size_t index, off_t offset, std::span<const std::byte> data);
+    // The block is InFlight and was dropped: see TakeStaleFetch.
+    void MarkFetchStale(std::size_t index);
+    // Truncate: the block at `index` holds only zeros now.
+    [[nodiscard]] Data ZeroBlock(std::size_t index);
 
 public:
     // The largest read the kernel sends: the mount sets max_read to it
@@ -165,6 +186,14 @@ public:
     std::shared_ptr<PiecesStatus> GetPiecesStatus();
 
     bool SetInFlight(size_t blockIndex);
+    // The fetch of the block was answered. If the block was dropped while the
+    // fetch was on its way, the answer may predate the change: returns how
+    // many of its pending jobs, the first ones, had been waiting before the
+    // drop and may still have that data. The block must not stay in the cache
+    // and is NotFound now. Otherwise nullopt.
+    // A dropped block stays InFlight until then, so a block has one fetch at
+    // a time and the answer is known to be that one's.
+    [[nodiscard]] std::optional<std::size_t> TakeStaleFetch(std::size_t blockIndex);
     void AddPendingJob(size_t blockIndex, std::unique_ptr<IPendingJob> job);
     std::vector<std::unique_ptr<IPendingJob>> TakePendingJobs(size_t blockIndex);
     // Drops all cached data. Returns the packets that are free now; the caller
@@ -178,6 +207,9 @@ public:
     void CancelAllPendingJobs();
 
     Leaf* GetParent() const noexcept { return _parent; }
+    // Removed from the tree (unlinked, or replaced by a rename) while the
+    // kernel may still hold it. Main queue only.
+    [[nodiscard]] bool IsDetached() const noexcept { return _detached; }
     void SetServerInode(std::uint64_t inode);
     // Returns the inode this Leaf has on the remote server.
     // On the server itself _serverInode is never set, so it falls back to
@@ -194,6 +226,72 @@ public:
     [[nodiscard]] bool HasServerInode() const noexcept { return _serverInode != 0; }
 
     void SetTree(FileTree* tree) noexcept { _tree = tree; }
+    [[nodiscard]] FileTree* GetTree() const noexcept { return _tree; }
+
+    // Client attribute cache; main queue only.
+    // The server sent the file's attributes in `attr`: keep them, and put the
+    // times not sent to the server yet into `attr`, so the reply shows them.
+    void UpdateAttributes(struct stat& attr);
+    // Puts the times not sent to the server yet into `attr`.
+    void ShowPendingTimes(struct stat& attr) const noexcept;
+    // The file changed on the server: the kept attributes may be stale, and so
+    // are replies to requests sent before now (ChangedSince).
+    void InvalidateAttributes() noexcept;
+    // One name of the file was removed: one link less in the kept attributes.
+    void DropLink() noexcept;
+    // Whether the file changed after a request was sent, `changes` being
+    // FileTree::SentRequest::changes: the reply may predate the change.
+    [[nodiscard]] bool ChangedSince(std::uint64_t changes) const noexcept;
+    // The server's mtime tells whether someone else changed the file, even if
+    // the notification was lost. The client follows it through its own
+    // changes, so only the others' show as a difference.
+    // `mtime` came with a reply: whether it is not the one the client knew,
+    // i.e. the cached data is stale. The client knows it from now on.
+    [[nodiscard]] bool NoteServerMtime(const timespec& mtime) noexcept;
+    // `mtime` is the result of the client's own setattr.
+    void SetServerMtime(const timespec& mtime) noexcept { _serverMtime = mtime; }
+    // The client is sending `mtime` without waiting for a reply.
+    void NoteMtimeSent(const timespec& mtime) noexcept;
+    // Writes sent to the server and not answered. The answer brings the size
+    // of the file, so an older reply must not set it meanwhile.
+    void NoteWriteSent() noexcept { ++_writesInFlight; }
+    // `mtime`: the file's after the write; nullptr if the write failed.
+    void NoteWriteAnswered(const timespec* mtime) noexcept;
+    [[nodiscard]] bool HasWritesInFlight() const noexcept { return _writesInFlight > 0; }
+    [[nodiscard]] const std::optional<FileAttributes>& GetAttributes() const noexcept { return _attributes; }
+    // The kept attributes as a getattr reply for `inode`, the file's FUSE
+    // inode; nullopt when the client must ask the server: it has none, or they
+    // are older than FileTree::GetMetadataLifetime.
+    [[nodiscard]] std::optional<struct stat> GetCachedStat(std::uint64_t inode) const;
+    // Sets times on the client only; FileTree::TakePendingTimes hands them
+    // out to be sent to the server. Needs GetAttributes().
+    void SetTimesLocally(const timespec* atime, const timespec* mtime, const timespec& ctime);
+    [[nodiscard]] bool HasPendingTimes() const noexcept { return !_pendingTimes.Empty(); }
+    // Client, main queue: the children are every entry the directory has. It
+    // was created by this client, which keeps them current with its own
+    // changes and the server's notifications of the others, so a name that is
+    // not among them is missing without asking the server. Holds for
+    // FileTree::GetMetadataLifetime: a notification may be lost.
+    void SetChildrenKnown(bool known) noexcept;
+    [[nodiscard]] bool ChildrenKnown() const noexcept;
+    // Client, main queue: lookups the client answered itself. The kernel's
+    // forget counts them too, but the server never saw them: they are taken
+    // out of the forget first (TakeLocalLookups), and the rest goes to the
+    // server. A lookup may be answered locally only while the server holds a
+    // lookup of the Leaf (HasServerLookups), so it cannot free it.
+    void AddLocalLookup()
+    {
+        AddRef();
+        ++_localLookups;
+    }
+    [[nodiscard]] bool HasServerLookups() const noexcept { return GetNlookup() > _localLookups; }
+    [[nodiscard]] std::uint64_t TakeLocalLookups(std::uint64_t nlookup) noexcept
+    {
+        const std::uint64_t taken = std::min(nlookup, _localLookups);
+        _localLookups -= taken;
+        return taken;
+    }
+    PendingTimes TakePendingTimes() noexcept;
 
     [[nodiscard]] std::uint64_t GetNlookup() const noexcept
     {
@@ -208,12 +306,16 @@ public:
     void DropPinsRecursively() noexcept;
 
 private:
+    // Whether metadata received at `received` may still be used.
+    [[nodiscard]] bool IsFresh(std::chrono::steady_clock::time_point received) const noexcept;
+
     std::map<std::string, std::shared_ptr<Leaf>> children;
     std::filesystem::path _name;
     std::filesystem::file_type _type;
     // Read on the main queue too (getattr replies compare it).
     std::atomic<uintmax_t> _size;
     Leaf* _parent;
+    bool _detached = false;
     // Kernel-side reference count. AddRef is called whenever we hand a
     // newly-resolved client inode to the kernel (fuse_reply_entry from a
     // lookup, each direntplus entry in readdirplus); ReleaseRef on the
@@ -241,6 +343,20 @@ private:
     std::unordered_map<size_t, std::set<std::shared_ptr<FileCache::Range>, FileCache::RangePtrLess>> _data;
     std::shared_ptr<PiecesStatus> _piecesStatus;
     std::unordered_map<size_t, std::vector<std::unique_ptr<IPendingJob>>> _pendingJobs;
+    std::optional<FileAttributes> _attributes;
+    std::chrono::steady_clock::time_point _attributesReceived;
+    // FileTree::NextChange of the last known change of the file.
+    std::uint64_t _changedAt = 0;
+    int _writesInFlight = 0;
+    std::optional<timespec> _serverMtime;
+    PendingTimes _pendingTimes;
+    bool _childrenKnown = false;
+    std::chrono::steady_clock::time_point _childrenKnownSince;
+    std::uint64_t _localLookups = 0;
+    // Block index -> its pending jobs when it was dropped (TakeStaleFetch).
+    std::unordered_map<size_t, std::size_t> _staleFetches;
+    // Blocks ExtractBlock took out on their way to the cache file.
+    std::unordered_set<size_t> _evicting;
     // Block index -> writes sent to the server and not answered yet.
     std::unordered_map<size_t, int> _pendingWrites;
     // Blocks fetched while a write to them was pending: dropped when it ends.

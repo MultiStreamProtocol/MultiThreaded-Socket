@@ -8,7 +8,7 @@
 #include "MessageType.hpp"
 #include "RemoteFileHandle.hpp"
 
-#define TRACER() LOGGER() << "[RequestReadFileJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[RequestReadFileJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 

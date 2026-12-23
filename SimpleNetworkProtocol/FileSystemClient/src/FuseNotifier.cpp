@@ -8,7 +8,7 @@
 
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[FuseNotifier] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[FuseNotifier] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::FileSystem {
 
@@ -31,6 +31,16 @@ void FuseNotifier::InvalidateEntry(fuse_ino_t parent, std::string name)
 void FuseNotifier::InvalidateInode(fuse_ino_t inode)
 {
     Enqueue({ .kind = Kind::Inode, .inode = inode, .name = {} });
+}
+
+void FuseNotifier::InvalidateAttributes(fuse_ino_t inode)
+{
+    Enqueue({ .kind = Kind::Attributes, .inode = inode, .name = {} });
+}
+
+void FuseNotifier::InvalidateAllNames()
+{
+    Enqueue({ .kind = Kind::AllNames, .inode = 0, .name = {} });
 }
 
 void FuseNotifier::Stop()
@@ -71,9 +81,15 @@ void FuseNotifier::Run(const std::stop_token& stop)
         case Kind::Inode:
             result = fuse_lowlevel_notify_inval_inode(_session, notification.inode, 0, 0);
             break;
+        case Kind::Attributes:
+            result = fuse_lowlevel_notify_inval_inode(_session, notification.inode, -1, 0);
+            break;
+        case Kind::AllNames:
+            result = fuse_lowlevel_notify_increment_epoch(_session);
+            break;
         }
         if (result != 0) {
-            TRACER() << "notify failed: inode=" << notification.inode << " name=" << notification.name << " error=" << result;
+            LOGGER() << "[FuseNotifier] " << "notify failed: inode=" << notification.inode << " name=" << notification.name << " error=" << result;
         }
     }
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <thread>
+
 #include "IClientTaskScheduler.hpp"
 #include "TaskScheduler.hpp"
 
@@ -16,6 +18,11 @@ public:
 
     void ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>&& job) override;
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<ResponseInFuseNetworkJob>&& job) override;
+    void ScheduleFlushTimes() override;
+
+private:
+    // Sends the file times set on the client to the server once a second.
+    std::jthread _timesFlusher;
 };
 
 } // namespace FastTransport::TaskQueue

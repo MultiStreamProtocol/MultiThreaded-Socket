@@ -14,7 +14,7 @@
 #include "PieceStatus.hpp"
 #include "PiecesStatus.hpp"
 
-#define TRACER() LOGGER() << "[WriteFileCacheJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[WriteFileCacheJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::FileCache {
 WriteFileCacheJob::WriteFileCacheJob(std::uint64_t inode, size_t size, off_t offset, Message&& data, std::shared_ptr<FileSystem::Leaf> leaf)
@@ -40,11 +40,15 @@ void WriteFileCacheJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, 
     if (_size != 0) {
         Leaf& leaf = _leaf != nullptr ? *_leaf : GetLeaf(_inode, fileTree);
         const FileSystem::NativeFile::Ptr file = fileTree.GetFileCache().GetFile(fileTree.GetCacheFolder() / leaf.GetCachePath());
+        const auto blockIndex = static_cast<size_t>(_offset / Leaf::BlockSize);
         if (file != nullptr && file->Write(_data, _size, _offset)) {
-            leaf.GetPiecesStatus()->SetStatus(_offset / Leaf::BlockSize, FileSystem::PieceStatus::OnDisk);
+            if (leaf.FinishEviction(blockIndex)) {
+                leaf.GetPiecesStatus()->SetStatus(blockIndex, FileSystem::PieceStatus::OnDisk);
+            }
         } else {
             // Leave the block NotFound: it is fetched again instead of served from a bad cache file.
-            TRACER() << "cache write failed, inode=" << _inode << " offset=" << _offset << " errno=" << errno;
+            (void)leaf.FinishEviction(blockIndex);
+            LOGGER() << "[WriteFileCacheJob] " << "cache write failed, inode=" << _inode << " offset=" << _offset << " errno=" << errno;
         }
     }
     scheduler.ScheduleReadNetworkJob(std::make_unique<TaskQueue::FreeRecvPacketsJob>(std::move(_data)));

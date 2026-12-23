@@ -17,7 +17,7 @@
 #include "RemoteFileHandle.hpp"
 #include "ResponseFuseNetworkJob.hpp"
 
-#define TRACER() LOGGER() << "[ResponseReadFileJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseReadFileJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -105,7 +105,7 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
     if (readed.empty()) {
         if (errno != 0) {
             error = errno;
-            TRACER() << "preadv failed, error=" << error;
+            LOGGER() << "[ResponseReadFileJob] " << "preadv failed, error=" << error;
             writer << error;
             return dataPackets;
         }

@@ -23,6 +23,11 @@ public:
 
 private:
     void FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, TaskQueue::ITaskScheduler& scheduler);
+    // Reads touching a Zero block (Leaf::Truncate): replies with its zeros
+    // and the cached bytes of the other block, or waits for that block. Returns
+    // false, the Zero block made NotFound, when the other block's bytes are on
+    // disk or only partly cached: the read then goes the usual way.
+    bool ReplyZeros(FileSystem::Leaf& leaf, FileTree& tree, TaskQueue::ITaskScheduler& scheduler);
     void TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex, TaskQueue::ITaskScheduler& scheduler);
     static FileSystem::NativeFile::Ptr OpenCacheFile(FileSystem::Leaf& leaf, size_t blockIndex, FileTree& tree);
     fuse_req_t _request;

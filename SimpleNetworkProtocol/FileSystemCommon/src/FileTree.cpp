@@ -14,7 +14,7 @@
 #include "Leaf.hpp"
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[FileTree] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[FileTree] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::FileSystem {
 
@@ -48,7 +48,8 @@ namespace {
 } // namespace
 
 FileTree::FileTree(FileTree&& that) noexcept
-    : _orphanPackets(std::move(that._orphanPackets))
+    : _metadataLifetime(that._metadataLifetime)
+    , _orphanPackets(std::move(that._orphanPackets))
     , _ownChanges(std::move(that._ownChanges))
     , _cacheFolder(std::move(that._cacheFolder))
     , _serverInodeIndex(std::move(that._serverInodeIndex))
@@ -75,6 +76,7 @@ FileTree& FileTree::operator=(FileTree&& that) noexcept
     _grandTotalCachedPackets = that._grandTotalCachedPackets.load();
     _fileCache = std::move(that._fileCache);
     _remoteFileHandleRegistry = std::move(that._remoteFileHandleRegistry);
+    _metadataLifetime = that._metadataLifetime;
     _orphanPackets = std::move(that._orphanPackets);
     _ownChanges = std::move(that._ownChanges);
     if (_root != nullptr) {
@@ -216,6 +218,13 @@ FileTree::Data FileTree::ResizeData(std::uint64_t inode, std::uintmax_t size)
     return freePackets;
 }
 
+FileTree::Data FileTree::TruncateData(std::uint64_t inode, std::uintmax_t size)
+{
+    auto freePackets = GetLeaf(inode).Truncate(size);
+    UncountCachedPackets(inode, freePackets.size());
+    return freePackets;
+}
+
 FileTree::Data FileTree::ApplyWriteToCache(std::uint64_t inode, off_t offset, std::span<const std::byte> data)
 {
     auto freePackets = GetLeaf(inode).ApplyWriteToCache(offset, data);
@@ -293,6 +302,9 @@ FreeData FileTree::GetFreeData(size_t shardIdx)
         const size_t blockStart = blockIndex * static_cast<size_t>(Leaf::BlockSize);
         const size_t blockSize = static_cast<size_t>(std::min(Leaf::BlockSize, static_cast<ssize_t>(leaf->GetSize()) - static_cast<ssize_t>(blockStart)));
         const bool complete = std::cmp_equal(offset, blockStart) && contiguousSize >= blockSize;
+        if (!complete) {
+            (void)leaf->FinishEviction(blockIndex); // not written to disk
+        }
         return { .inode = inode, .offset = offset, .size = complete ? blockSize : 0, .data = std::move(data), .leaf = complete ? leaf : nullptr };
     }
     return {};
@@ -324,7 +336,7 @@ void FileTree::Scan(const std::filesystem::path& directoryPath, Leaf& root) // N
             }
         }
     } catch (const std::filesystem::filesystem_error& e) {
-        TRACER() << "Error: " << e.what();
+        LOGGER() << "[FileTree] " << "Error: " << e.what();
         return;
     }
 }
@@ -371,6 +383,48 @@ void FileTree::CancelAllPendingJobs()
     if (_root != nullptr) {
         _root->CancelAllPendingJobs();
     }
+}
+
+void FileTree::AddPendingTimes(const std::shared_ptr<Leaf>& leaf)
+{
+    _pendingTimes.push_back(leaf);
+    _hasPendingTimes.store(true, std::memory_order_relaxed);
+}
+
+std::vector<std::shared_ptr<Leaf>> FileTree::TakePendingTimes()
+{
+    std::vector<std::shared_ptr<Leaf>> leaves;
+    leaves.reserve(_pendingTimes.size());
+    for (const auto& weak : _pendingTimes) {
+        if (auto leaf = weak.lock(); leaf != nullptr && leaf->HasPendingTimes()) {
+            leaves.push_back(std::move(leaf));
+        }
+    }
+    _pendingTimes.clear();
+    _hasPendingTimes.store(false, std::memory_order_relaxed);
+    return leaves;
+}
+
+void FileTree::NoteRequestSent(fuse_req_t request)
+{
+    NoteSetAttrSent(request, std::nullopt, false);
+}
+
+void FileTree::NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime)
+{
+    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = truncate, .setsMtime = setsMtime });
+}
+
+void FileTree::InvalidateMetadata() noexcept
+{
+    _allChangedAt = NextChange();
+    _metadataInvalidatedAt = std::chrono::steady_clock::now();
+}
+
+FileTree::SentRequest FileTree::TakeSentRequest(fuse_req_t request)
+{
+    auto node = _sentRequests.extract(request);
+    return node.empty() ? SentRequest {} : node.mapped();
 }
 
 } // namespace FastTransport::FileSystem

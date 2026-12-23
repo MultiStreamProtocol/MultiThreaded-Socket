@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <stop_token>
 
@@ -45,10 +47,28 @@ protected:
     // name, error, attributes), binds the name to a client Leaf and takes the
     // kernel lookup reference the reply hands out. Returns 0 with `entry`
     // filled in, or the error to reply with.
-    int ReadEntry(FileTree& fileTree, fuse_entry_param& entry);
+    int ReadEntry(FileTree& fileTree, fuse_req_t request, fuse_entry_param& entry);
+    // Sends `reply` for an entry ReadEntry filled in. If the client's cache of
+    // the file is out of date, the reply goes out after it was put right.
+    void ReplyEntry(ITaskScheduler& scheduler, fuse_req_t request, const fuse_entry_param& entry, std::function<int(fuse_req_t)> reply);
+
+    // What a file's attributes from the server mean for its cached data.
+    enum class DataChange : std::uint8_t {
+        None,
+        Resized,
+        // Someone else changed the file.
+        Foreign,
+    };
+    // `attr` must be newer than the client's last change of the file
+    // (Leaf::ChangedSince), with the server's mtime.
+    static DataChange CheckData(Leaf& leaf, const struct stat& attr);
+    // Brings the cached data in line with `size` and `change` (not None) and
+    // then calls `reply`.
+    static void UpdateData(ITaskScheduler& scheduler, Leaf& leaf, fuse_ino_t inode, std::uintmax_t size, DataChange change, fuse_req_t request, std::function<int(fuse_req_t)> reply);
 
 private:
     Reader _reader;
+    DataChange _entryChange = DataChange::None;
 };
 
 } // namespace FastTransport::TaskQueue

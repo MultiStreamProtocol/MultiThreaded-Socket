@@ -4,11 +4,14 @@
 #include <cerrno>
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
+#include <sys/stat.h>
 
+#include "ClientLeaf.hpp"
 #include "FuseRequestTracker.hpp"
+#include "Leaf.hpp"
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[ResponseLookupInJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseLookupInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -17,7 +20,7 @@ ResponseLookupInJob::ResponseLookupInJob(NotFound notFound)
 {
 }
 
-ResponseInFuseNetworkJob::Message ResponseLookupInJob::ExecuteResponse(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& fileTree)
+ResponseInFuseNetworkJob::Message ResponseLookupInJob::ExecuteResponse(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& fileTree)
 {
     ZoneScopedN("ResponseLookupInJob::ExecuteResponse");
     TRACER() << "Execute";
@@ -28,7 +31,7 @@ ResponseInFuseNetworkJob::Message ResponseLookupInJob::ExecuteResponse(ITaskSche
 
     // Also the reply to mkdir and mknod (see MessageType::ResponseMknod).
     fuse_entry_param entry {};
-    if (const int error = ReadEntry(fileTree, entry); error != 0) {
+    if (const int error = ReadEntry(fileTree, request, entry); error != 0) {
         if (error == ENOENT && _notFound == NotFound::CacheNegative) {
             // inode 0 with a timeout: the kernel caches that the name is missing.
             fuse_entry_param negative {};
@@ -39,7 +42,13 @@ ResponseInFuseNetworkJob::Message ResponseLookupInJob::ExecuteResponse(ITaskSche
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
         return {};
     }
-    FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(request), &entry));
+    // mkdir: the client knows every entry of the empty directory it made.
+    if (_notFound == NotFound::Error && S_ISDIR(entry.attr.st_mode)) { // NOLINT(hicpp-signed-bitwise)
+        if (auto* leaf = ToClientLeaf(entry.ino); leaf != nullptr) {
+            leaf->SetChildrenKnown(true);
+        }
+    }
+    ReplyEntry(scheduler, request, entry, [entry](fuse_req_t req) { return fuse_reply_entry(req, &entry); });
 
     return {};
 }

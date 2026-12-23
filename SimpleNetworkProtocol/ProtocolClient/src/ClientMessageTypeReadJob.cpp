@@ -6,6 +6,7 @@
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
 
+#include "FileSystem/NotifyInvalAllJob.hpp"
 #include "FileSystem/NotifyInvalEntryJob.hpp"
 #include "FileSystem/NotifyInvalInodeJob.hpp"
 #include "FileSystem/ResponseCreateInJob.hpp"
@@ -112,6 +113,12 @@ bool ClientMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     }
     case MessageType::NotifyInvalEntry: {
         auto job = std::make_unique<NotifyInvalEntryJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::NotifyInvalAll: {
+        auto job = std::make_unique<NotifyInvalAllJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

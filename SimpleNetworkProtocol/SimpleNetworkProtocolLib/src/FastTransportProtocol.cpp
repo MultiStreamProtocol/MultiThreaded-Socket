@@ -31,7 +31,7 @@ namespace FastTransport::Protocol {
 class ConnectionAddr;
 } // namespace FastTransport::Protocol
 
-#define TRACER() LOGGER() << "[" << connection->GetConnectionKey() << "]: " // NOLINT(cppcoreguidelines-macro-usage, hicpp-no-array-decay)
+#define TRACER() TRACE_LOGGER() << "[" << connection->GetConnectionKey() << "]: " // NOLINT(cppcoreguidelines-macro-usage, hicpp-no-array-decay)
 
 namespace FastTransport::Protocol {
 

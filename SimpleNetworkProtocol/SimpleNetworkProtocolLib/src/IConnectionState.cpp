@@ -20,7 +20,7 @@
 #include "Logger.hpp"
 #include "OutgoingPacket.hpp"
 
-#define TRACER() LOGGER() << "[" << connection.GetConnectionKey() << "-" << connection.GetDestinationID() << "]: " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[" << connection.GetConnectionKey() << "-" << connection.GetDestinationID() << "]: " // NOLINT(cppcoreguidelines-macro-usage)
 
 using namespace std::literals::chrono_literals;
 
@@ -176,7 +176,7 @@ ConnectionState WaitingSynAckState::SendPackets(IConnectionInternal& /*connectio
 
 ConnectionState WaitingSynAckState::OnTimeOut(IConnectionInternal& connection)
 {
-    TRACER() << "WaitingSynAckState::OnTimeOut";
+    LOGGER() << "[" << connection.GetConnectionKey() << "-" << connection.GetDestinationID() << "]: " << "WaitingSynAckState::OnTimeOut";
 
     return ConnectionState::SendingSynState;
 }
@@ -278,7 +278,7 @@ std::tuple<ConnectionState, IPacket::List> DataState::OnRecvPackets(IPacket::Ptr
 
 ConnectionState DataState::OnTimeOut(IConnectionInternal& connection)
 {
-    TRACER() << "DataState::OnTimeOut";
+    LOGGER() << "[" << connection.GetConnectionKey() << "-" << connection.GetDestinationID() << "]: " << "DataState::OnTimeOut";
 
     connection.Close();
     return ConnectionState::DataState;

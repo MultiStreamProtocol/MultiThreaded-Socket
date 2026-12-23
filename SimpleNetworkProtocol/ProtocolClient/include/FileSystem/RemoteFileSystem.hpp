@@ -20,6 +20,8 @@ public:
     static std::atomic<FastTransport::FileSystem::FuseNotifier*> notifier; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
 private:
+    // See IClientTaskScheduler::ScheduleFlushTimes.
+    static void FlushTimes();
     static void FuseGetattr(fuse_req_t req, fuse_ino_t inode, fuse_file_info* fileInfo);
     static void FuseLookup(fuse_req_t req, fuse_ino_t parentId, const char* name);
     static void FuseOpendir(fuse_req_t request, fuse_ino_t inode, fuse_file_info* fileInfo);

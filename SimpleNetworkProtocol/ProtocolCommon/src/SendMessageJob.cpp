@@ -6,7 +6,7 @@
 #include "Logger.hpp"
 #include "WriteNetworkJob.hpp"
 
-#define TRACER() LOGGER() << "[SendNetworkJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[SendNetworkJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 

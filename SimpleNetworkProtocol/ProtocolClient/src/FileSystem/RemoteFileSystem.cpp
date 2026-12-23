@@ -14,6 +14,7 @@
 #include "ApplyWriteToCacheJob.hpp"
 #include "FuseReadFileJob.hpp"
 #include "FuseRequestTracker.hpp"
+#include "IClientTaskScheduler.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
 #include "ReleaseLeafRefJob.hpp"
@@ -33,7 +34,7 @@
 #include "RequestUnlinkJob.hpp"
 #include "RequestWriteJob.hpp"
 
-#define TRACER() LOGGER() << "[RemoteFileSystem] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[RemoteFileSystem] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace {
 FastTransport::FileSystem::FileHandle& GetFileHandle(fuse_file_info* fileInfo)
@@ -71,6 +72,13 @@ RemoteFileSystem::RemoteFileSystem(std::string_view mountPoint, std::string_view
     _rmdir = &RemoteFileSystem::FuseRmdir;
     _rename = &RemoteFileSystem::FuseRename;
     _create = &RemoteFileSystem::FuseCreate;
+}
+
+void RemoteFileSystem::FlushTimes()
+{
+    if (auto* client = dynamic_cast<FastTransport::TaskQueue::IClientTaskScheduler*>(scheduler); client != nullptr) {
+        client->ScheduleFlushTimes();
+    }
 }
 
 void RemoteFileSystem::FuseGetattr(fuse_req_t req, fuse_ino_t inode, fuse_file_info* fileInfo)
@@ -138,12 +146,15 @@ void RemoteFileSystem::FuseForget(fuse_req_t request, fuse_ino_t inode, std::uin
              << " nlookup: " << nlookup;
 
     fuse_forget_data forget = { .ino = inode, .nlookup = nlookup };
+    // Times the kernel set just before it forgot the file go first: after the
+    // forget the server may free the inode they name.
+    FlushTimes();
+    // RequestForgetMultiJob also releases the client's references (Leaf
+    // nlookup), the root's aside.
     scheduler->Schedule(std::make_unique<RequestForgetMultiJob>(request, std::span(&forget, 1)));
-    // Decrement client-side nlookup on _mainQueue so _selfPin / _orphans get
-    // released alongside the kernel forwarding above. Without this the local
-    // nlookup grows monotonically and orphan Leaves only get freed at
-    // ~FileTree.
-    scheduler->Schedule(std::make_unique<ReleaseLeafRefJob>(inode, nlookup));
+    if (inode == FUSE_ROOT_ID) {
+        scheduler->Schedule(std::make_unique<ReleaseLeafRefJob>(inode, nlookup));
+    }
 }
 
 void RemoteFileSystem::FuseForgetmulti(fuse_req_t request, size_t count, fuse_forget_data* forgets)
@@ -154,12 +165,15 @@ void RemoteFileSystem::FuseForgetmulti(fuse_req_t request, size_t count, fuse_fo
              << " count: " << count
              << " forgets: " << forgets;
 
-    // Capture the per-inode counts before scheduling RequestForgetMultiJob:
-    // its ctor rewrites forgets[i].ino in place to the server-side inode.
-    for (size_t i = 0; i < count; ++i) {
-        scheduler->Schedule(std::make_unique<ReleaseLeafRefJob>(forgets[i].ino, forgets[i].nlookup)); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    }
+    FlushTimes();
+    // RequestForgetMultiJob also releases the client's references, the root's
+    // aside.
     scheduler->Schedule(std::make_unique<RequestForgetMultiJob>(request, std::span(forgets, count)));
+    for (const auto& forget : std::span(forgets, count)) {
+        if (forget.ino == FUSE_ROOT_ID) {
+            scheduler->Schedule(std::make_unique<ReleaseLeafRefJob>(forget.ino, forget.nlookup));
+        }
+    }
 }
 
 void RemoteFileSystem::FuseRelease(fuse_req_t request, fuse_ino_t inode, fuse_file_info* fileInfo)
@@ -170,6 +184,8 @@ void RemoteFileSystem::FuseRelease(fuse_req_t request, fuse_ino_t inode, fuse_fi
              << " inode: " << inode
              << " fileInfo: " << fileInfo;
 
+    // The times set on the client reach the server with the next periodic
+    // flush (eventual consistency), or before a forget, unlink or rename.
     scheduler->Schedule(std::make_unique<RequestReleaseJob>(request, inode, &GetFileHandle(fileInfo)));
 }
 
@@ -274,6 +290,8 @@ void RemoteFileSystem::FuseUnlink(fuse_req_t request, fuse_ino_t parent, const c
              << " parent: " << parent
              << " name: " << name;
 
+    // Times of a file go to it before its name does (see FlushTimesJob).
+    FlushTimes();
     scheduler->Schedule(std::make_unique<RequestUnlinkJob>(request, parent, name, false));
 }
 
@@ -285,6 +303,7 @@ void RemoteFileSystem::FuseRmdir(fuse_req_t request, fuse_ino_t parent, const ch
              << " parent: " << parent
              << " name: " << name;
 
+    FlushTimes();
     scheduler->Schedule(std::make_unique<RequestUnlinkJob>(request, parent, name, true));
 }
 
@@ -299,6 +318,7 @@ void RemoteFileSystem::FuseRename(fuse_req_t request, fuse_ino_t parent, const c
              << " newName: " << newName
              << " flags: " << flags;
 
+    FlushTimes();
     scheduler->Schedule(std::make_unique<RequestRenameJob>(request, RequestRenameJob::Names { .parent = parent, .name = name, .newParent = newParent, .newName = newName }, flags));
 }
 

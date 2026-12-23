@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -17,7 +18,7 @@
 #include "IPacket.hpp"
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[Leaf] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[Leaf] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::FileSystem {
 
@@ -105,6 +106,7 @@ void Leaf::RemoveChild(const std::string& name)
             Leaf* current = queue.back();
             queue.pop_back();
             _tree->UnregisterLeaf(current->GetServerInode(), *current);
+            current->_detached = true;
             for (auto& [childName, grandchild] : current->children) {
                 queue.push_back(grandchild.get());
             }
@@ -236,7 +238,7 @@ void Leaf::DropPinsRecursively() noexcept
             // Pin-balance violation: kernel still believes it holds references
             // but we're tearing the tree down. Indicates lost forget delivery.
             try {
-                TRACER() << "DropPinsRecursively: " << current->GetFullPath()
+                LOGGER() << "[Leaf] " << "DropPinsRecursively: " << current->GetFullPath()
                          << " still has nlookup=" << nlookup << " at shutdown";
             } catch (...) { // NOLINT(bugprone-empty-catch)
                 // Logging is best-effort here: DropPinsRecursively is noexcept
@@ -258,6 +260,9 @@ void Leaf::ReleaseRef(uint64_t nlookup) const
     // moved out of the field first so the destructor runs after the local
     // shared_ptr falls out of scope, with no further `this->` access.
     const uint64_t prev = _nlookup.fetch_sub(nlookup, std::memory_order_relaxed);
+    if (prev < nlookup) {
+        LOGGER() << "[Leaf] " << "ReleaseRef underflow: " << GetFullPath() << " nlookup=" << prev << " forget=" << nlookup;
+    }
     assert(prev >= nlookup);
     if (prev == nlookup) {
         const std::shared_ptr<const Leaf> released = std::move(_selfPin);
@@ -285,7 +290,7 @@ void Leaf::Rescan()
             }
         }
     } catch (const std::filesystem::filesystem_error& e) {
-        TRACER() << "Error: " << e.what();
+        LOGGER() << "[Leaf] " << "Error: " << e.what();
         return;
     }
 }
@@ -476,6 +481,7 @@ Leaf::ExtractedBlock Leaf::ExtractBlock(size_t index)
     }
 
     _piecesStatus->SetStatus(index, PieceStatus::NotFound);
+    _evicting.insert(index);
 
     auto& ranges = block->second;
 
@@ -582,6 +588,22 @@ std::shared_ptr<PiecesStatus> Leaf::GetPiecesStatus()
     return _piecesStatus;
 }
 
+void Leaf::MarkFetchStale(std::size_t index)
+{
+    const auto pending = _pendingJobs.find(index);
+    _staleFetches[index] = pending == _pendingJobs.end() ? 0 : pending->second.size();
+}
+
+std::optional<std::size_t> Leaf::TakeStaleFetch(std::size_t blockIndex)
+{
+    const auto node = _staleFetches.extract(blockIndex);
+    if (node.empty()) {
+        return std::nullopt;
+    }
+    _piecesStatus->SetStatus(blockIndex, PieceStatus::NotFound);
+    return node.mapped();
+}
+
 bool Leaf::SetInFlight(size_t blockIndex)
 {
     if (_piecesStatus->GetStatus(blockIndex) == PieceStatus::NotFound) {
@@ -623,6 +645,42 @@ Leaf::Data Leaf::Resize(std::uintmax_t size)
     return DropBlocks(first, last);
 }
 
+Leaf::Data Leaf::Truncate(std::uintmax_t size)
+{
+    if (size == _size) {
+        return {};
+    }
+    const auto block = [](std::uintmax_t offset) { return static_cast<std::size_t>(offset / BlockSize); };
+    const std::uintmax_t low = std::min<std::uintmax_t>(size, _size);
+    const std::uintmax_t high = std::max<std::uintmax_t>(size, _size);
+    _size = size;
+    _piecesStatus->Grow(block(high) + 1);
+
+    Data freePackets;
+    // The block holding the lower end keeps its bytes before that end, which
+    // the client may not have: it is fetched again, unless it was all zeros.
+    const std::size_t first = block(low);
+    if (low % BlockSize == 0) {
+        freePackets.splice(ZeroBlock(first));
+    } else if (_piecesStatus->GetStatus(first) != PieceStatus::Zero) {
+        freePackets.splice(DropBlocks(first, first));
+    }
+    for (std::size_t index = first + 1; index <= block(high); ++index) {
+        freePackets.splice(ZeroBlock(index));
+    }
+    return freePackets;
+}
+
+Leaf::Data Leaf::ZeroBlock(std::size_t index)
+{
+    const PieceStatus status = _piecesStatus->GetStatus(index);
+    auto freePackets = DropBlocks(index, index);
+    if (status != PieceStatus::InFlight && !HasPendingWrite(index)) {
+        _piecesStatus->SetStatus(index, PieceStatus::Zero);
+    }
+    return freePackets;
+}
+
 Leaf::Data Leaf::ApplyWriteToCache(off_t offset, std::span<const std::byte> data)
 {
     Data freePackets;
@@ -644,6 +702,9 @@ Leaf::Data Leaf::ApplyWriteToCache(off_t offset, std::span<const std::byte> data
 Leaf::Data Leaf::FinishWrite(off_t offset, std::size_t length, bool failed, std::uintmax_t size)
 {
     Data freePackets;
+    if (!failed) {
+        freePackets.splice(Resize(size));
+    }
     if (length > 0) {
         const auto first = static_cast<std::size_t>(offset / BlockSize);
         const auto last = static_cast<std::size_t>((offset + static_cast<off_t>(length) - 1) / BlockSize);
@@ -658,9 +719,6 @@ Leaf::Data Leaf::FinishWrite(off_t offset, std::size_t length, bool failed, std:
         if (failed) {
             freePackets.splice(DropBlocks(first, last));
         }
-    }
-    if (!failed) {
-        freePackets.splice(Resize(size));
     }
     return freePackets;
 }
@@ -751,8 +809,14 @@ Leaf::Data Leaf::DropBlocks(std::size_t first, std::size_t last)
             }
             _data.erase(block);
         }
-        // A block on disk or in flight is stale as well: fetch it again.
-        _piecesStatus->SetStatus(index, PieceStatus::NotFound);
+        // A block on disk, in flight or on its way to disk is stale as well:
+        // fetch it again.
+        if (_piecesStatus->GetStatus(index) == PieceStatus::InFlight) {
+            MarkFetchStale(index);
+        } else {
+            _piecesStatus->SetStatus(index, PieceStatus::NotFound);
+        }
+        _evicting.erase(index);
     }
     return freePackets;
 }
@@ -766,7 +830,15 @@ Leaf::Data Leaf::InvalidateDataCache()
         }
     }
     _data.clear();
-    _piecesStatus = std::make_shared<PiecesStatus>((_size / BlockSize) + 1);
+    _evicting.clear();
+    const auto old = std::exchange(_piecesStatus, std::make_shared<PiecesStatus>((_size / BlockSize) + 1));
+    for (std::size_t index = 0; index < old->Size(); ++index) {
+        if (old->GetStatus(index) == PieceStatus::InFlight) {
+            _piecesStatus->Grow(index + 1);
+            _piecesStatus->SetStatus(index, PieceStatus::InFlight);
+            MarkFetchStale(index);
+        }
+    }
     return freePackets;
 }
 
@@ -788,6 +860,152 @@ void Leaf::CancelAllPendingJobs()
             queue.push_back(child.get());
         }
     }
+}
+
+void Leaf::UpdateAttributes(struct stat& attr)
+{
+    ShowPendingTimes(attr);
+    _attributes = FileAttributes {
+        .mode = attr.st_mode,
+        .size = attr.st_size,
+        .nlink = attr.st_nlink,
+        .uid = attr.st_uid,
+        .gid = attr.st_gid,
+        .atime = attr.st_atim,
+        .mtime = attr.st_mtim,
+        .ctime = attr.st_ctim,
+    };
+    _attributesReceived = std::chrono::steady_clock::now();
+}
+
+void Leaf::ShowPendingTimes(struct stat& attr) const noexcept
+{
+    if (_pendingTimes.hasAtime) {
+        attr.st_atim = _pendingTimes.atime;
+    }
+    if (_pendingTimes.hasMtime) {
+        attr.st_mtim = _pendingTimes.mtime;
+    }
+}
+
+void Leaf::InvalidateAttributes() noexcept
+{
+    _attributes.reset();
+    if (_tree != nullptr) {
+        _changedAt = _tree->NextChange();
+    }
+}
+
+void Leaf::DropLink() noexcept
+{
+    if (_attributes && _attributes->nlink > 0) {
+        --_attributes->nlink;
+    }
+    if (_tree != nullptr) {
+        _changedAt = _tree->NextChange();
+    }
+}
+
+bool Leaf::ChangedSince(std::uint64_t changes) const noexcept
+{
+    return _changedAt > changes || (_tree != nullptr && _tree->GetAllChangedAt() > changes);
+}
+
+bool Leaf::NoteServerMtime(const timespec& mtime) noexcept
+{
+    const auto known = std::exchange(_serverMtime, mtime);
+    return known && (known->tv_sec != mtime.tv_sec || known->tv_nsec != mtime.tv_nsec);
+}
+
+void Leaf::NoteMtimeSent(const timespec& mtime) noexcept
+{
+    _serverMtime = mtime;
+    if (_tree != nullptr) {
+        _changedAt = _tree->NextChange();
+    }
+}
+
+void Leaf::NoteWriteAnswered(const timespec* mtime) noexcept
+{
+    if (_writesInFlight > 0) {
+        --_writesInFlight;
+    }
+    // Replies to requests sent before now may have the old size and mtime.
+    if (_tree != nullptr) {
+        _changedAt = _tree->NextChange();
+    }
+    // Writes that ran at the same time may be answered in the other order.
+    if (mtime != nullptr && (!_serverMtime || std::pair(mtime->tv_sec, mtime->tv_nsec) > std::pair(_serverMtime->tv_sec, _serverMtime->tv_nsec))) {
+        _serverMtime = *mtime;
+    }
+}
+
+bool Leaf::IsFresh(std::chrono::steady_clock::time_point received) const noexcept
+{
+    return _tree == nullptr
+        || (received > _tree->GetMetadataInvalidatedAt() && std::chrono::steady_clock::now() - received < _tree->GetMetadataLifetime());
+}
+
+void Leaf::SetChildrenKnown(bool known) noexcept
+{
+    _childrenKnown = known;
+    _childrenKnownSince = std::chrono::steady_clock::now();
+}
+
+bool Leaf::ChildrenKnown() const noexcept
+{
+    return _childrenKnown && IsFresh(_childrenKnownSince);
+}
+
+void Leaf::SetTimesLocally(const timespec* atime, const timespec* mtime, const timespec& ctime)
+{
+    const bool wasPending = HasPendingTimes();
+    if (atime != nullptr) {
+        _pendingTimes.atime = *atime;
+        _pendingTimes.hasAtime = true;
+        if (_attributes) {
+            _attributes->atime = *atime;
+        }
+    }
+    if (mtime != nullptr) {
+        _pendingTimes.mtime = *mtime;
+        _pendingTimes.hasMtime = true;
+        if (_attributes) {
+            _attributes->mtime = *mtime;
+        }
+    }
+    if (_attributes) {
+        _attributes->ctime = ctime;
+    }
+    // A file out of the tree has no name on the server to set the times
+    // through (the kernel writes the times of an unlinked file back late).
+    if (!wasPending && HasPendingTimes() && _tree != nullptr && !_detached) {
+        _tree->AddPendingTimes(shared_from_this());
+    }
+}
+
+std::optional<struct stat> Leaf::GetCachedStat(std::uint64_t inode) const
+{
+    if (!_attributes || !IsFresh(_attributesReceived)) {
+        return std::nullopt;
+    }
+    struct stat reply {};
+    reply.st_ino = inode;
+    reply.st_mode = _attributes->mode;
+    reply.st_nlink = _attributes->nlink;
+    reply.st_uid = _attributes->uid;
+    reply.st_gid = _attributes->gid;
+    // Writes and truncates keep the Leaf's size current.
+    reply.st_size = S_ISREG(_attributes->mode) ? static_cast<off_t>(GetSize()) : _attributes->size; // NOLINT(hicpp-signed-bitwise)
+    reply.st_atim = _attributes->atime;
+    reply.st_mtim = _attributes->mtime;
+    reply.st_ctim = _attributes->ctime;
+    return reply;
+}
+
+PendingTimes Leaf::TakePendingTimes() noexcept
+{
+    return std::exchange(_pendingTimes, PendingTimes {});
 }
 
 } // namespace FastTransport::FileSystem

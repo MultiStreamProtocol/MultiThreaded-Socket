@@ -3,11 +3,12 @@
 
 #include <fuse3/fuse_lowlevel.h>
 
+#include "ClientLeaf.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
 
-#define TRACER() LOGGER() << "[RequestMknodJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[RequestMknodJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -27,6 +28,9 @@ FuseNetworkJob::Message RequestMknodJob::ExecuteMain(std::stop_token /*stop*/, W
              << " request: " << _request
              << " name: " << _name
              << " mode: " << _params.mode;
+
+    // A new entry changes the directory's times (and links, for mkdir).
+    InvalidateAttributes(_parent);
 
     writer << MessageType::RequestMknod;
     writer << _request;
