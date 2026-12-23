@@ -53,8 +53,11 @@ file the client knows is answered at once and sent without waiting.
 - The kernel may keep names and attributes for 1000 s (`entry_timeout`,
   `attr_timeout`), a constant unrelated to N.
 - No detection of a conflict between a local change and one on the server.
-- The kernel's writeback cache is a partial substitute: it delays writes, not
-  metadata, and its writes still wait for the server when they are flushed.
+- The kernel's writeback cache is off, on purpose: with it the kernel ignores the
+  size the server reports, so a file resized there is read cut at its old size. It
+  was also slower. Delaying writes is the client's job. Without it the kernel does
+  not send the times that `RequestSetAttrJob::SetTimesLocally` answers, so that
+  path and `FlushTimesJob` are idle until local answers use them.
 
 Decided by the user (2026-12-23): the cache holds only files used in the last N
 minutes, not the whole export. Metadata follows the same rule: only what the

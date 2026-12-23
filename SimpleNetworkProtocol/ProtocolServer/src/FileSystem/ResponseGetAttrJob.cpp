@@ -1,5 +1,6 @@
 #include "ResponseGetAttrJob.hpp"
 #include <Tracy.hpp>
+#include <cerrno>
 
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
@@ -57,9 +58,9 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
     // Before the attributes are read: the client keeps them.
     fileTree.WatchDirectory(GetLeaf(inode, fileTree));
     if (handleOwner != nullptr) {
-        error = handleOwner->file2->Stat(stbuf);
+        error = handleOwner->file2->Stat(stbuf) == 0 ? 0 : errno;
     } else {
-        error = stat(GetLeaf(inode, fileTree).GetFullPath().c_str(), &stbuf);
+        error = stat(GetFilePath(GetLeaf(inode, fileTree)).c_str(), &stbuf) == 0 ? 0 : errno;
     }
 
     writer << error;

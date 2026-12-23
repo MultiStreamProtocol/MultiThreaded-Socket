@@ -40,16 +40,17 @@ namespace {
         return { .tv_sec = 0, .tv_nsec = UTIME_OMIT };
     }
 
-    // Applies the attributes in `toSet`. Returns 0 or the errno of the first
+    // Applies the attributes in `toSet`. throughHandle: `path` is a link to
+    // the open file (GetFilePath). Returns 0 or the errno of the first
     // change that failed.
-    int ApplyAttributes(const std::filesystem::path& path, const Attributes& attr)
+    int ApplyAttributes(const std::filesystem::path& path, bool throughHandle, const Attributes& attr)
     {
         const int toSet = attr.toSet;
         // chown first: it may clear the set-user-ID bits that chmod sets.
         if ((toSet & (FUSE_SET_ATTR_UID | FUSE_SET_ATTR_GID)) != 0) { // NOLINT(hicpp-signed-bitwise)
             const uid_t uid = (toSet & FUSE_SET_ATTR_UID) != 0 ? attr.uid : static_cast<uid_t>(-1); // NOLINT(hicpp-signed-bitwise)
             const gid_t gid = (toSet & FUSE_SET_ATTR_GID) != 0 ? attr.gid : static_cast<gid_t>(-1); // NOLINT(hicpp-signed-bitwise)
-            if (lchown(path.c_str(), uid, gid) != 0) {
+            if ((throughHandle ? chown(path.c_str(), uid, gid) : lchown(path.c_str(), uid, gid)) != 0) {
                 return errno;
             }
         }
@@ -100,14 +101,16 @@ ResponseFuseNetworkJob::Message ResponseSetAttrJob::ExecuteResponse(std::stop_to
     const Leaf& leaf = GetLeaf(inode, fileTree);
     // Before the attributes are read: the client keeps them.
     fileTree.WatchDirectory(leaf);
-    const std::filesystem::path path = leaf.GetFullPath();
+    const std::filesystem::path path = GetFilePath(leaf);
 
     // Same message as a getattr: the client handles both the same way.
     writer << MessageType::ResponseGetAttr;
     writer << request;
 
-    int error = ApplyAttributes(path, attr);
-    fileTree.GetOwnChanges().Add(path);
+    int error = ApplyAttributes(path, leaf.IsDetached(), attr);
+    if (!leaf.IsDetached()) {
+        fileTree.GetOwnChanges().Add(path);
+    }
     struct stat stbuf {};
     if (error == 0 && stat(path.c_str(), &stbuf) != 0) {
         error = errno;

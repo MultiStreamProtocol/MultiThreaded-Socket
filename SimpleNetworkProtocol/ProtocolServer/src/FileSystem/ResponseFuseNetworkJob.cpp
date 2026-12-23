@@ -13,6 +13,8 @@
 #include "Inode.hpp"
 #include "Job.hpp"
 #include "Logger.hpp"
+#include "NativeFile.hpp"
+#include "RemoteFileHandle.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseFuseNetworkJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -120,6 +122,17 @@ ResponseFuseNetworkJob::Leaf* ResponseFuseNetworkJob::WriteEntry(Writer& writer,
     writer << stbuf.st_atim;
     writer << stbuf.st_ctim;
     return &leaf;
+}
+
+std::filesystem::path ResponseFuseNetworkJob::GetFilePath(const Leaf& leaf)
+{
+    if (leaf.IsDetached()) {
+        const auto handle = leaf.GetOpenHandle();
+        if (const auto* file = handle != nullptr ? dynamic_cast<const FileSystem::NativeFile*>(handle->file2.get()) : nullptr; file != nullptr) {
+            return std::filesystem::path("/proc/self/fd") / std::to_string(file->GetHandle());
+        }
+    }
+    return leaf.GetFullPath();
 }
 
 void ResponseFuseNetworkJob::SetCreatorAttributes(const std::filesystem::path& path, mode_t mode, uid_t uid, gid_t gid)

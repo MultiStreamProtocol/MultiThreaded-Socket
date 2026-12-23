@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "CacheTreeJob.hpp"
+#include "FileCache/FuseReadFileJob.hpp"
 #include "FileSystem/FlushTimesJob.hpp"
 #include "FileSystem/NotifyInvalAllJob.hpp"
 #include "FileSystem/RequestCreateJob.hpp"
@@ -57,6 +58,7 @@
 namespace {
 
 using namespace std::chrono_literals;
+using FastTransport::FileCache::FuseReadFileJob;
 using FastTransport::FileSystem::FileTree;
 using FastTransport::FileSystem::Leaf;
 using FastTransport::FileSystem::PieceStatus;
@@ -140,11 +142,16 @@ public:
     int Replies()
     {
         std::array<std::byte, 4096> reply {};
-        while (recv(_kernel, reply.data(), reply.size(), MSG_DONTWAIT) > 0) {
+        ssize_t size = 0;
+        // MSG_TRUNC: the whole length, also of a reply longer than the buffer.
+        while ((size = recv(_kernel, reply.data(), reply.size(), MSG_DONTWAIT | MSG_TRUNC)) > 0) { // NOLINT(hicpp-signed-bitwise)
             _replies++;
+            _lastReplySize = static_cast<std::size_t>(size) - sizeof(fuse_out_header);
         }
         return _replies;
     }
+    // Bytes in the last reply Replies() saw, without the header.
+    [[nodiscard]] std::size_t LastReplySize() const { return _lastReplySize; }
 
 private:
     template <class Body>
@@ -170,6 +177,7 @@ private:
     std::uint64_t _unique = 0;
     int _kernel = -1;
     int _replies = 0;
+    std::size_t _lastReplySize = 0;
 };
 
 // NOLINTBEGIN(cppcoreguidelines-rvalue-reference-param-not-moved)
@@ -190,7 +198,15 @@ public:
 
     void RunCacheTreeJobs(FileTree& tree)
     {
+        // A few steps are enough: more is a job that schedules itself forever.
+        constexpr int MaxJobs = 1000;
+        int jobs = 0;
         while (!_cacheTreeJobs.empty()) {
+            if (++jobs > MaxJobs) {
+                ADD_FAILURE() << "the cache tree jobs do not end";
+                _cacheTreeJobs.clear();
+                return;
+            }
             auto job = std::move(_cacheTreeJobs.front());
             _cacheTreeJobs.erase(_cacheTreeJobs.begin());
             job->ExecuteCachedTree(*this, {}, tree);
@@ -300,12 +316,18 @@ protected:
     // The block fetched from the server; empty: the server is at EOF there.
     void ReceiveBlock(const Leaf& leaf, std::size_t index, bool empty)
     {
+        ReceivePackets(leaf, index, empty ? 0 : static_cast<std::size_t>(Leaf::BlockSize) / FastTransport::Protocol::MaxPayloadSize);
+    }
+
+    // The block fetched from the server, whose file ends `packets` packets in.
+    void ReceivePackets(const Leaf& leaf, std::size_t index, std::size_t packets)
+    {
         MessageWriter message(UDPQueue::CreateBuffers(2));
         message << static_cast<fuse_req_t>(nullptr) << InodeOf(leaf) << static_cast<std::size_t>(Leaf::BlockSize)
                 << static_cast<off_t>(index * static_cast<std::size_t>(Leaf::BlockSize)) << static_cast<off_t>(0) << RemoteFileId::Invalid << 0;
         IPacket::List data;
-        if (!empty) {
-            data = UDPQueue::CreateBuffers(static_cast<std::size_t>(Leaf::BlockSize) / FastTransport::Protocol::MaxPayloadSize);
+        if (packets > 0) {
+            data = UDPQueue::CreateBuffers(packets);
             for (auto& packet : data) {
                 packet->SetPayloadSize(FastTransport::Protocol::MaxPayloadSize);
             }
@@ -722,6 +744,42 @@ TEST_F(MetadataCacheTest, OldMtimeAfterAnOwnWriteKeepsTheData)
 
     EXPECT_TRUE(HasBlock(file, 0));
     EXPECT_EQ(file.GetSize(), static_cast<std::uintmax_t>(DataSize + Length));
+}
+
+// The file shrank on the server and the client does not know yet: the block it
+// fetches ends before the read does. The read ran again and again, for ever.
+TEST_F(MetadataCacheTest, ReadOfAShrunkFileEnds)
+{
+    constexpr std::size_t Packet = FastTransport::Protocol::MaxPayloadSize;
+    const auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 10 * Packet, 1));
+    const int before = session.Replies();
+    // One read runs past the new end, the other starts there.
+    FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 10 * Packet, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    ReceivePackets(leaf, 0, 4);
+    EXPECT_EQ(session.Replies(), before + 1);
+    EXPECT_EQ(session.LastReplySize(), 4 * Packet);
+
+    FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 2 * Packet, 6 * Packet, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    scheduler.RunCacheTreeJobs(tree);
+    ReceivePackets(leaf, 0, 4);
+    EXPECT_EQ(session.Replies(), before + 2);
+    EXPECT_EQ(session.LastReplySize(), 0U);
+}
+
+// The cached block is shorter than the file is now: the rest is fetched, and
+// not taken for the end of the file.
+TEST_F(MetadataCacheTest, ShortCachedBlockIsFetchedAgain)
+{
+    constexpr std::size_t Packet = FastTransport::Protocol::MaxPayloadSize;
+    const auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 10 * Packet, 1));
+    ReceivePackets(leaf, 0, 4);
+    const int before = session.Replies();
+    FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 10 * Packet, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    scheduler.RunCacheTreeJobs(tree);
+    EXPECT_EQ(session.Replies(), before);
+    ReceivePackets(leaf, 0, 10);
+    EXPECT_EQ(session.Replies(), before + 1);
+    EXPECT_EQ(session.LastReplySize(), 10 * Packet);
 }
 
 // The server stops watching a directory the client has forgotten. What the

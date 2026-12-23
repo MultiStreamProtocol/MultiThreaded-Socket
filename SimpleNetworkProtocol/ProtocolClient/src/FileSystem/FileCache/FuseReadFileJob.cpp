@@ -1,4 +1,5 @@
 #include "FuseReadFileJob.hpp"
+#include "FreeRecvPacketsJob.hpp"
 #include <Tracy.hpp>
 
 #include <algorithm>
@@ -177,15 +178,25 @@ FuseReadFileJob::~FuseReadFileJob() // NOLINT(bugprone-exception-escape)
 
 // Requests blockIndex from the network and registers this job as pending so it re-runs
 // when the block arrives. Reads ahead if the read is sequential (TriggerPrefetch).
-// If the block is already InCache (arrived via prefetch before we registered), retries immediately.
+// If the block is InCache, it ends before the read does: the file had another size when it
+// was fetched. It is dropped and fetched again; ApplyBlockCacheJob ends the read if it is
+// still short.
 // If the block is already InFlight (another request is fetching it), just registers as pending.
-void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, TaskQueue::ITaskScheduler& scheduler)
+void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, FileTree& tree, TaskQueue::ITaskScheduler& scheduler)
 {
     ZoneScopedN("FuseReadFileJob::FetchBlock");
     auto makePendingJob = [&] {
         return std::make_unique<FuseReadFilePendingJob>(
             std::exchange(_request, nullptr), _inode, _size, _offset, _remoteFile, blockIndex, &leaf, &scheduler);
     };
+
+    if (leaf.GetPiecesStatus()->GetStatus(blockIndex) == FileSystem::PieceStatus::InCache) {
+        TRACER() << "FetchBlock: blockIndex=" << blockIndex << " is short"
+                 << " _offset=" << _offset << " _size=" << _size;
+        if (auto freePackets = tree.DropBlock(_inode, blockIndex); !freePackets.empty()) {
+            scheduler.ScheduleReadNetworkJob(std::make_unique<TaskQueue::FreeRecvPacketsJob>(std::move(freePackets)));
+        }
+    }
 
     if (leaf.SetInFlight(blockIndex)) {
         leaf.AddPendingJob(blockIndex, makePendingJob());
@@ -194,10 +205,6 @@ void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, Task
             nullptr, _inode, static_cast<size_t>(Leaf::BlockSize), blockOffset, 0, _remoteFile));
 
         TriggerPrefetch(leaf, blockIndex, scheduler);
-    } else if (leaf.GetPiecesStatus()->GetStatus(blockIndex) == FileSystem::PieceStatus::InCache) {
-        TRACER() << "[loop-C] FetchBlock: blockIndex=" << blockIndex << " InCache (SetInFlight returned false)"
-                 << " _offset=" << _offset << " _size=" << _size;
-        dynamic_cast<TaskQueue::IClientTaskScheduler&>(scheduler).ScheduleCacheTreeJob(std::make_unique<FuseReadFileJob>(std::exchange(_request, nullptr), _inode, _size, _offset, _remoteFile));
     } else {
         leaf.AddPendingJob(blockIndex, makePendingJob());
     }
@@ -248,7 +255,7 @@ bool FuseReadFileJob::ReplyZeros(FileSystem::Leaf& leaf, FileTree& tree, TaskQue
     const FileSystem::PieceStatus dataStatus = status.GetStatus(dataIndex);
     if (dataStatus == FileSystem::PieceStatus::NotFound || dataStatus == FileSystem::PieceStatus::InFlight) {
         // Runs again when the data block arrives; the Zero block stays.
-        FetchBlock(leaf, dataIndex, scheduler);
+        FetchBlock(leaf, dataIndex, tree, scheduler);
         return true;
     }
     // The data is on disk or only partly in memory: read the usual way.
@@ -385,7 +392,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
         // Use pending mechanism so FuseReadFileJob re-runs when the block arrives. Embedding
         // _request directly in RequestReadFileJob would produce a short reply for cross-block
         // reads: replySize covers only bytes within block B, missing the B+1 tail.
-        FetchBlock(leaf, blockIndex, scheduler);
+        FetchBlock(leaf, blockIndex, tree, scheduler);
         return;
     }
 
@@ -411,7 +418,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
 
         // Block B may be evicted during the network round-trip for B+1. Re-running via pending
         // re-evaluates block B's state (InCache / OnDisk / NotFound) at reply time.
-        FetchBlock(leaf, nextBlockIndex, scheduler);
+        FetchBlock(leaf, nextBlockIndex, tree, scheduler);
         return;
     }
 

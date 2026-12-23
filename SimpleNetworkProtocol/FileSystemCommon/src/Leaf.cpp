@@ -98,6 +98,8 @@ void Leaf::RemoveChild(const std::string& name)
     if (entry == children.end()) {
         return;
     }
+    // One link less, if the file is still in use.
+    entry->second->InvalidateAttributes();
     if (_tree != nullptr) {
         // Unregister the entire subtree before erasing so no stale pointers
         // remain in the index.
@@ -899,14 +901,20 @@ void Leaf::InvalidateAttributes() noexcept
     }
 }
 
-void Leaf::DropLink() noexcept
+void Leaf::NoteOpened(const std::shared_ptr<RemoteFileHandle>& handle) const
 {
-    if (_attributes && _attributes->nlink > 0) {
-        --_attributes->nlink;
+    std::erase_if(_openHandles, [](const auto& opened) { return opened.expired(); });
+    _openHandles.push_back(handle);
+}
+
+std::shared_ptr<RemoteFileHandle> Leaf::GetOpenHandle() const
+{
+    for (const auto& opened : _openHandles) {
+        if (auto handle = opened.lock(); handle != nullptr) {
+            return handle;
+        }
     }
-    if (_tree != nullptr) {
-        _changedAt = _tree->NextChange();
-    }
+    return nullptr;
 }
 
 bool Leaf::ChangedSince(std::uint64_t changes) const noexcept

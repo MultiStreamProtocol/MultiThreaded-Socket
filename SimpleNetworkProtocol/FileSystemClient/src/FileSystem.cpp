@@ -310,13 +310,8 @@ void FileSystem::FuseInit(void* userdata, struct fuse_conn_info* conn)
         conn->want |= FUSE_CAP_ASYNC_READ;
     }
 
-    // The kernel keeps writes in its page cache and sends them in large
-    // batches (on close, fsync, memory pressure or its writeback timer)
-    // instead of one request per write(2).
-    if ((conn->capable & FUSE_CAP_WRITEBACK_CACHE) != 0U) {
-        conn->want |= FUSE_CAP_WRITEBACK_CACHE;
-        writebackCache = true;
-    }
+    // Not FUSE_CAP_WRITEBACK_CACHE: the kernel then ignores the size and times
+    // the server reports for a file, and a change made there stays hidden.
 
     conn->max_readahead = 4 * 1024 * 1024;
     // Must match the max_read mount option (FileSystem::Start).

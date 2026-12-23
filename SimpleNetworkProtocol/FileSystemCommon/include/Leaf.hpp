@@ -27,6 +27,7 @@
 #include "IDirectoryWatcher.hpp"
 #include "IPendingJob.hpp"
 #include "PiecesStatus.hpp"
+#include "RemoteFileHandle.hpp"
 
 namespace FastTransport::Containers {
 template <class T>
@@ -226,6 +227,11 @@ public:
     // Whether SetServerInode gave this Leaf the inode of a server Leaf.
     [[nodiscard]] bool HasServerInode() const noexcept { return _serverInode != 0; }
 
+    // Server, main queue: the open handles of the file. An unlinked file is
+    // reached through them, its name is gone or another file's.
+    void NoteOpened(const std::shared_ptr<RemoteFileHandle>& handle) const;
+    [[nodiscard]] std::shared_ptr<RemoteFileHandle> GetOpenHandle() const;
+
     // Server, main queue: the directory's watch (FileTree::WatchDirectory).
     [[nodiscard]] int GetWatch() const noexcept { return _watch; }
     void SetWatch(int watch) const noexcept { _watch = watch; }
@@ -242,8 +248,6 @@ public:
     // The file changed on the server: the kept attributes may be stale, and so
     // are replies to requests sent before now (ChangedSince).
     void InvalidateAttributes() noexcept;
-    // One name of the file was removed: one link less in the kept attributes.
-    void DropLink() noexcept;
     // Whether the file changed after a request was sent, `changes` being
     // FileTree::SentRequest::changes: the reply may predate the change.
     [[nodiscard]] bool ChangedSince(std::uint64_t changes) const noexcept;
@@ -341,6 +345,7 @@ private:
     mutable std::shared_ptr<const Leaf> _selfPin;
     std::uint64_t _serverInode = 0;
     FileTree* _tree = nullptr;
+    mutable std::vector<std::weak_ptr<RemoteFileHandle>> _openHandles;
     mutable int _watch = IDirectoryWatcher::NotWatched;
     const std::uint64_t _cacheId;
     // Set once GetCachePath was asked, i.e. a cache file may exist.

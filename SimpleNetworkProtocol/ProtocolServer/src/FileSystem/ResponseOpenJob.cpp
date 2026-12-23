@@ -49,8 +49,9 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
     writer << fileInfo;
     // The registry owns the handle; a never-reused RemoteFileId goes on the
     // wire. See RemoteFileHandleRegistry.hpp for the hazards this avoids.
-    const auto remoteFile = fileTree.GetRemoteFileHandleRegistry().Register(
-        std::make_shared<FileSystem::RemoteFileHandle>(std::move(file)));
+    auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file));
+    leaf.NoteOpened(handle);
+    const auto remoteFile = fileTree.GetRemoteFileHandleRegistry().Register(std::move(handle));
     writer << remoteFile;
 
     return {};

@@ -3,6 +3,7 @@
 
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
+#include <utility>
 
 #include "FileCache/FuseReplyBufVec.hpp"
 #include "FileCache/PinnedFuseBufVec.hpp"
@@ -67,8 +68,16 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
         freePackets.splice(tree.DropBlock(_inode, blockIndex));
         pendingJobs.erase(pendingJobs.begin(), pendingJobs.begin() + static_cast<std::ptrdiff_t>(std::min(*stale, pendingJobs.size())));
     }
+    // The server's file ends in this block, before the size the client knows:
+    // it shrank. The reads end there too.
+    const auto endOffset = _offset + _skipped + static_cast<off_t>(readed);
+    const bool endsEarly = readed < static_cast<size_t>(FileSystem::Leaf::BlockSize) && std::cmp_less(endOffset, leaf.GetSize());
     for (auto& pendingJob : pendingJobs) {
-        pendingJob->Execute();
+        if (endsEarly && !stale) {
+            pendingJob->Eof(endOffset);
+        } else {
+            pendingJob->Execute();
+        }
     }
     // A write to this block may not have reached the server when it read the
     // block: it is dropped when the write ends (see Leaf::ApplyWriteToCache).

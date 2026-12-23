@@ -1691,7 +1691,6 @@ bool WriteOpsBody(const char* mountPoint) // NOLINT(readability-function-cogniti
     result = result && SameContent(ReadWhole(mountFile), "hello world", "read back through the mount");
     // The data is cached on the client now; overwrite part of it.
     result = result && Check(WriteAll(file, "HELLO", 0), "overwrite");
-    // With the writeback cache the kernel sends the data on fsync or close.
     result = result && Check(fsync(file) == 0, "fsync");
     result = result && SameContent(ReadWhole(serverFile), "HELLO world", "server sees the overwrite");
     result = result && SameContent(ReadWhole(mountFile), "HELLO world", "mount sees the overwrite, not cached data");
@@ -1726,11 +1725,7 @@ bool WriteOpsBody(const char* mountPoint) // NOLINT(readability-function-cogniti
     result = result && Check(stat(mountFile.c_str(), &mountStat) == 0 && stat(serverFile.c_str(), &serverStat) == 0, "stat");
     result = result && Check(mountStat.st_size == 5, "mount size after truncate");
     result = result && Check(mountStat.st_mtim.tv_sec == serverStat.st_mtim.tv_sec && mountStat.st_mtim.tv_nsec == serverStat.st_mtim.tv_nsec, "mtime is the server's");
-    // With the writeback cache the kernel keeps the ctime it set itself, and
-    // the server's is the moment it applied the change: a little later. No
-    // call sets a file's ctime, so they cannot be equal; they must be close.
-    const auto ctimeDiff = std::chrono::seconds(serverStat.st_ctim.tv_sec - mountStat.st_ctim.tv_sec) + std::chrono::nanoseconds(serverStat.st_ctim.tv_nsec - mountStat.st_ctim.tv_nsec);
-    result = result && Check(std::chrono::abs(ctimeDiff) < std::chrono::seconds(1), "ctime is close to the server's");
+    result = result && Check(mountStat.st_ctim.tv_sec == serverStat.st_ctim.tv_sec && mountStat.st_ctim.tv_nsec == serverStat.st_ctim.tv_nsec, "ctime is the server's");
     return result;
 }
 
@@ -2023,6 +2018,21 @@ bool CachedAttrsBody(const char* mountPoint) // NOLINT(readability-function-cogn
         close(file);
     }
 
+    // A temporary file: used after its name is gone, and after another file has
+    // taken the name.
+    const int temporary = open((mount / "t").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+    result = result && Check(temporary >= 0, "create t");
+    result = result && Check(unlink((mount / "t").c_str()) == 0, "unlink t");
+    result = result && Check(CreateWith(mount / "t", "another file"), "create another t");
+    result = result && Check(WriteAll(temporary, "hello", 0), "write to the unlinked t");
+    result = result && Check(fstat(temporary, &after) == 0 && after.st_nlink == 0 && after.st_size == 5, "fstat of the unlinked t");
+    result = result && Check(ftruncate(temporary, 2) == 0 && fchmod(temporary, NewMode) == 0, "ftruncate and fchmod of the unlinked t");
+    result = result && Check(fstat(temporary, &after) == 0 && after.st_size == 2 && (after.st_mode & PermissionBits) == NewMode, "the unlinked t is changed"); // NOLINT(hicpp-signed-bitwise)
+    if (temporary >= 0) {
+        close(temporary);
+    }
+    result = result && SameContent(ReadWhole(server / "t"), "another file", "the other t is not touched");
+
     result = result && Check(CreateWith(mount / "h", "data"), "create h");
     result = result && Check(StatOf(mount / "h", before), "stat h");
     std::error_code error;
@@ -2294,6 +2304,23 @@ bool UsedDirectoriesBody(const char* mountPoint)
         std::this_thread::sleep_for(100ms);
     }
     result = result && SameContent(ReadWhole(mount / "a" / "b" / "file"), "NEW", "mount reads the changed a/b/file");
+
+    // Another size, while the client has the file open. With the kernel's
+    // writeback cache the kernel kept the old size.
+    const int file = open((mount / "a" / "b" / "file").c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+    result = result && Check(file >= 0, "open a/b/file");
+    for (const std::string content : { "longer than before", "short" }) {
+        std::ofstream(server / "a" / "b" / "file") << content;
+        for (int i = 0; result && i < 50 && ReadWhole(mount / "a" / "b" / "file") != content; ++i) {
+            std::this_thread::sleep_for(100ms);
+        }
+        struct stat opened {};
+        result = Check(fstat(file, &opened) == 0 && std::cmp_equal(opened.st_size, content.size()), "fstat gives the new size") && result;
+        result = SameContent(ReadWhole(mount / "a" / "b" / "file"), content, "mount reads the resized a/b/file") && result;
+    }
+    if (file >= 0) {
+        close(file);
+    }
 
     std::filesystem::rename(server / "a" / "b", server / "a" / "moved");
     result = result && Check(WaitForExists(mount / "a" / "moved" / "c" / "deep", true), "the renamed directory appears");

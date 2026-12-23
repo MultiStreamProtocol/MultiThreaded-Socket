@@ -51,12 +51,9 @@ ResponseInFuseNetworkJob::Message ResponseWriteInJob::ExecuteResponse(ITaskSched
     // failure the bytes ApplyWriteToCacheJob put into the cache are dropped.
     Leaf& leaf = GetLeaf(inode, fileTree);
     leaf.NoteWriteAnswered(error == 0 ? &mtime : nullptr);
-    // The write changed the file's times on the server. With the writeback
-    // cache the kernel keeps them itself; without it the next getattr must
-    // ask the server.
-    if (!FastTransport::FileSystem::FileSystem::writebackCache) {
-        leaf.InvalidateAttributes();
-    }
+    // The write changed the file's times on the server: the next getattr must
+    // ask for them.
+    leaf.InvalidateAttributes();
     const ResizeLeafCacheJob::Written finished { .offset = offset, .length = length, .failed = error != 0 };
     if (error != 0) {
         scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, leaf.GetSize(), finished, request,

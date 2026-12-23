@@ -42,6 +42,9 @@ protected:
     // the name was just created, so that Leaf is stale. Returns the Leaf, or
     // nullptr if the error is not 0.
     Leaf* WriteEntry(Writer& writer, Leaf& parent, const std::string& name, bool replace);
+    // The path to reach the file by. For an unlinked file that is one of its
+    // open handles, a link in /proc: valid until the next job.
+    static std::filesystem::path GetFilePath(const Leaf& leaf);
     // Gives a new file the exact mode bits (the server's umask must not apply)
     // and, when the server runs as root, the caller's owner.
     static void SetCreatorAttributes(const std::filesystem::path& path, mode_t mode, uid_t uid, gid_t gid);

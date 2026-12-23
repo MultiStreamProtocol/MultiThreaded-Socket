@@ -22,7 +22,7 @@ public:
     [[nodiscard]] std::uint64_t GetInode() const noexcept override { return _inode; }
 
 private:
-    void FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, TaskQueue::ITaskScheduler& scheduler);
+    void FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, FileTree& tree, TaskQueue::ITaskScheduler& scheduler);
     // Reads touching a Zero block (Leaf::Truncate): replies with its zeros
     // and the cached bytes of the other block, or waits for that block. Returns
     // false, the Zero block made NotFound, when the other block's bytes are on

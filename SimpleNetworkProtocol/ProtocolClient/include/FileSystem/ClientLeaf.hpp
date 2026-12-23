@@ -40,20 +40,11 @@ inline void InvalidateChildAttributes(fuse_ino_t parent, const std::string& name
 }
 
 // The client is about to remove the name `name` from the directory `parent`.
-// The file loses a link and its ctime changes; with the writeback cache the
-// kernel keeps the ctime of a regular file itself, so the client only counts
-// the link down and keeps answering for the file, which may still be open.
+// The file loses a link and its ctime changes.
 inline void NoteChildUnlinked(fuse_ino_t parent, const std::string& name)
 {
     auto* leaf = ToClientLeaf(parent);
-    auto child = leaf != nullptr ? leaf->FindChild(name) : nullptr;
-    if (child == nullptr) {
-        return;
-    }
-    const auto& attributes = child->GetAttributes();
-    if (FastTransport::FileSystem::FileSystem::writebackCache && attributes && S_ISREG(attributes->mode) && attributes->nlink > 0) { // NOLINT(hicpp-signed-bitwise)
-        child->DropLink();
-    } else {
+    if (auto child = leaf != nullptr ? leaf->FindChild(name) : nullptr; child != nullptr) {
         child->InvalidateAttributes();
     }
 }

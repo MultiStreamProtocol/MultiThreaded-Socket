@@ -100,8 +100,9 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
     // The open handle holds its own reference; ResponseReleaseJob drops it.
     leaf->AddRef();
     writer << fileInfo;
-    const auto remoteFile = fileTree.GetRemoteFileHandleRegistry().Register(
-        std::make_shared<FileSystem::RemoteFileHandle>(std::move(file)));
+    auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file));
+    leaf->NoteOpened(handle);
+    const auto remoteFile = fileTree.GetRemoteFileHandleRegistry().Register(std::move(handle));
     writer << remoteFile;
 
     return {};
