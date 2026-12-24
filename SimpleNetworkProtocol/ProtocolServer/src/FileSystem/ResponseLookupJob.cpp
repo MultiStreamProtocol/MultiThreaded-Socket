@@ -8,7 +8,7 @@
 #include "Logger.hpp"
 #include "MessageType.hpp"
 
-#define TRACER() LOGGER() << "[ResponseLookupJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseLookupJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -33,7 +33,7 @@ ResponseFuseNetworkJob::Message ResponseLookupJob::ExecuteResponse(std::stop_tok
     writer << request;
     writer << parentId;
     writer << name;
-    WriteEntry(writer, parent, name, false);
+    WriteEntry(writer, parent, name, false, 0);
 
     return {};
 }

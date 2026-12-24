@@ -28,7 +28,7 @@ void TaskQueue::ProcessQueue(std::stop_token stop, TaskQueue& queue)
         List taskQueue;
 
         queue._taskQueue.LockedSwap(taskQueue);
-        LOGGER() << "Task queue size: " << taskQueue.size();
+        TRACE_LOGGER() << "Task queue size: " << taskQueue.size();
 
         for (auto& task : taskQueue) {
             task(stop);

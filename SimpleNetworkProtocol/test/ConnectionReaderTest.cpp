@@ -29,11 +29,13 @@ namespace {
         ~MockConnection() override = default;
 
         MOCK_METHOD(bool, IsConnected, (), (const, override));
+        MOCK_METHOD(std::chrono::steady_clock::duration, GetSilence, (), (const, override));
         MOCK_METHOD(IStatistics&, GetStatistics, (), (const, override));
         MOCK_METHOD(ConnectionContext&, GetContext, ());
 
         MOCK_METHOD(IPacket::List, GetFreeSendPackets, (std::stop_token));
         MOCK_METHOD(IPacket::List, TryGetFreeSendPackets, ());
+        MOCK_METHOD(std::shared_ptr<SendPool>, GetSendPool, (), (override));
         MOCK_METHOD(void, Send, (IPacket::List&&));
         MOCK_METHOD(IPacket::List, Send2, (std::stop_token, IPacket::List&&));
         MOCK_METHOD(IPacket::List, Recv, (std::stop_token, IPacket::List&&));

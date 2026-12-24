@@ -1,0 +1,41 @@
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+#include <functional>
+#include <memory>
+#include <stop_token>
+
+#include "IPacket.hpp"
+#include "LockedList.hpp"
+
+namespace FastTransport::Protocol {
+
+class SharedPackets;
+
+// The free packets of an application for what it sends. They come back when the
+// other side has them. Any thread may use it.
+class SendPool : public std::enable_shared_from_this<SendPool> {
+public:
+    [[nodiscard]] IPacket::List TakeAll();
+    // Waits until there is a packet, or `giveUp`, and takes all.
+    [[nodiscard]] IPacket::List WaitAndTakeAll(const std::stop_token& stop, const std::function<bool()>& giveUp);
+    // Waits until there are `least` packets besides `leave` others, and takes up
+    // to `most`. Nothing after `patience`.
+    [[nodiscard]] IPacket::List Take(const std::stop_token& stop, std::size_t least, std::size_t most, std::size_t leave, std::chrono::milliseconds patience);
+    // Those that are shared go to their SharedPackets first.
+    void GiveBack(IPacket::List&& packets);
+    [[nodiscard]] std::size_t CountFree() const { return _packets.LockedSize(); }
+    // Those that wait look at their `giveUp`.
+    void WakeAll() noexcept { _packets.NotifyAll(); }
+
+    // `packets` are a message, or will be, with `size` bytes of data at `offset`
+    // of the first payload. Others may read the data as long as they hold the
+    // result, also after the message was sent.
+    [[nodiscard]] std::shared_ptr<SharedPackets> Share(IPacket::List& packets, std::size_t offset, std::size_t size);
+
+private:
+    Containers::LockedList<IPacket::Ptr> _packets;
+};
+
+} // namespace FastTransport::Protocol

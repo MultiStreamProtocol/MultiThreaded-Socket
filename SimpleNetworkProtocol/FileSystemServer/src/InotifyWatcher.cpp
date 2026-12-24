@@ -1,5 +1,6 @@
 #include "InotifyWatcher.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <climits>
@@ -15,7 +16,7 @@
 
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[InotifyWatcher] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[InotifyWatcher] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::FileSystem {
 
@@ -28,6 +29,12 @@ namespace {
         std::array<char, 256> buf {};
         // NOLINTNEXTLINE(concurrency-mt-unsafe)
         return strerror_r(err, buf.data(), buf.size()) != nullptr ? buf.data() : "unknown error";
+    }
+
+    // Whether `path` is `directory` or lies in it.
+    bool IsBelow(const std::filesystem::path& path, const std::filesystem::path& directory)
+    {
+        return std::ranges::mismatch(directory, path).in1 == directory.end();
     }
 } // namespace
 
@@ -48,7 +55,7 @@ InotifyWatcher::InotifyWatcher(std::filesystem::path root, WatchCallback callbac
         close(_inotifyFd);
         throw std::runtime_error(std::string("eventfd failed: ") + ErrnoToString(errno));
     }
-    AddWatch(_root);
+    InotifyWatcher::Watch(_root);
 }
 
 InotifyWatcher::~InotifyWatcher()
@@ -61,72 +68,165 @@ InotifyWatcher::~InotifyWatcher()
     }
 }
 
-void InotifyWatcher::AddWatch(const std::filesystem::path& startDir)
+int InotifyWatcher::Watch(const std::filesystem::path& directory)
 {
-    // Iterative BFS to avoid recursion (misc-no-recursion).
-    std::vector<std::filesystem::path> queue { startDir };
-    while (!queue.empty()) {
-        const std::filesystem::path dir = std::move(queue.back());
-        queue.pop_back();
-
-        const int watchDesc = inotify_add_watch(_inotifyFd, dir.c_str(), WatchMask);
-        if (watchDesc < 0) {
-            TRACER() << "inotify_add_watch failed for " << dir << ": " << ErrnoToString(errno);
-            continue;
-        }
-        _wdToPath[watchDesc] = dir;
-        _pathToWd[dir.string()] = watchDesc;
-
-        std::error_code err;
-        for (const auto& entry : std::filesystem::directory_iterator(dir, err)) {
-            if (entry.is_directory(err)) {
-                queue.push_back(entry.path());
-            }
-        }
+    // Held over the call too: an event of the new watch must find it.
+    const std::scoped_lock lock(_mutex);
+    const int watchDesc = AddWatch(directory);
+    if (watchDesc != NotWatched) {
+        ++_watches[watchDesc].holders;
     }
+    return watchDesc;
+}
+
+void InotifyWatcher::Unwatch(int watch)
+{
+    const std::scoped_lock lock(_mutex);
+    if (const auto entry = _watches.find(watch); entry != _watches.end() && --entry->second.holders <= 0) {
+        RemoveWatch(watch);
+    }
+}
+
+bool InotifyWatcher::IsWatched(int watch) const
+{
+    const std::scoped_lock lock(_mutex);
+    return _watches.contains(watch);
+}
+
+int InotifyWatcher::AddWatch(const std::filesystem::path& directory)
+{
+    const int watchDesc = inotify_add_watch(_inotifyFd, directory.c_str(), WatchMask);
+    if (watchDesc < 0) {
+        // ENOSPC: fs.inotify.max_user_watches. The client then relies on
+        // FileTree::GetMetadataLifetime.
+        LOGGER() << "[InotifyWatcher] " << "inotify_add_watch failed for " << directory << ": " << ErrnoToString(errno);
+        return NotWatched;
+    }
+    _watches[watchDesc].path = directory;
+    return watchDesc;
 }
 
 void InotifyWatcher::RemoveWatch(int watchDesc)
 {
-    auto watchIt = _wdToPath.find(watchDesc);
-    if (watchIt == _wdToPath.end()) {
-        return;
-    }
-    _pathToWd.erase(watchIt->second.string());
-    _wdToPath.erase(watchIt);
+    _watches.erase(watchDesc);
     inotify_rm_watch(_inotifyFd, watchDesc);
+}
+
+std::vector<int> InotifyWatcher::WatchesBelow(const std::filesystem::path& directory) const
+{
+    std::vector<int> watches;
+    for (const auto& [watchDesc, watched] : _watches) {
+        if (IsBelow(watched.path, directory)) {
+            watches.push_back(watchDesc);
+        }
+    }
+    return watches;
+}
+
+void InotifyWatcher::NoteMovedFrom(std::uint32_t cookie, const std::filesystem::path& from)
+{
+    auto displaced = _displaced.extract(from);
+    _moves[cookie] = { .from = from, .watches = displaced.empty() ? WatchesBelow(from) : std::move(displaced.mapped()) };
+}
+
+void InotifyWatcher::NoteMovedTo(std::uint32_t cookie, const std::filesystem::path& target)
+{
+    const auto move = _moves.extract(cookie);
+    if (move.empty()) {
+        return; // from outside: watched when the client uses it
+    }
+    const auto& [from, watches] = move.mapped();
+    if (auto displaced = WatchesBelow(target); !displaced.empty()) {
+        // Without the watches a request already found under the new path.
+        std::erase_if(displaced, [&watches](int watchDesc) { return std::ranges::find(watches, watchDesc) != watches.end(); });
+        _displaced[target] = std::move(displaced);
+    }
+    for (const int watchDesc : watches) {
+        if (const auto entry = _watches.find(watchDesc); entry != _watches.end() && IsBelow(entry->second.path, from)) {
+            const auto below = entry->second.path.lexically_relative(from);
+            entry->second.path = below == "." ? target : target / below;
+        }
+    }
+}
+
+void InotifyWatcher::EndMoves()
+{
+    for (const auto& [cookie, move] : _moves) {
+        for (const int watchDesc : move.watches) {
+            const auto entry = _watches.find(watchDesc);
+            if (entry == _watches.end() || !IsBelow(entry->second.path, move.from)) {
+                continue;
+            }
+            // It may be back under its old name.
+            const int current = inotify_add_watch(_inotifyFd, entry->second.path.c_str(), WatchMask);
+            if (current == watchDesc) {
+                continue;
+            }
+            if (current >= 0 && !_watches.contains(current)) {
+                inotify_rm_watch(_inotifyFd, current);
+            }
+            RemoveWatch(watchDesc);
+        }
+    }
+    _moves.clear();
+    _displaced.clear();
+}
+
+void InotifyWatcher::CheckPaths()
+{
+    _moves.clear();
+    _displaced.clear();
+    std::vector<std::pair<int, std::filesystem::path>> watches;
+    watches.reserve(_watches.size());
+    for (const auto& [watchDesc, watched] : _watches) {
+        watches.emplace_back(watchDesc, watched.path);
+    }
+    for (const auto& [watchDesc, path] : watches) {
+        // Another directory has the path now: it is watched instead, until a
+        // request takes the watch over.
+        if (AddWatch(path) != watchDesc) {
+            RemoveWatch(watchDesc);
+        }
+    }
 }
 
 void InotifyWatcher::ProcessEvent(const inotify_event* event)
 {
-    auto dirIt = _wdToPath.find(event->wd);
-    if (dirIt == _wdToPath.end()) {
+    const auto mask = static_cast<uint32_t>(event->mask);
+    if ((mask & static_cast<uint32_t>(IN_Q_OVERFLOW)) != 0U) {
+        LOGGER() << "[InotifyWatcher] " << "event queue overflow";
+        {
+            const std::scoped_lock lock(_mutex);
+            CheckPaths();
+        }
+        _callback(WatchEvent { .path = {}, .name = {}, .type = WatchEventType::Overflow, .isDir = false });
         return;
     }
 
-    // Kernel signals that the watch has been removed (target deleted, unmounted,
-    // or auto-removed by the kernel). Drop the bookkeeping entries; do not call
-    // inotify_rm_watch — the descriptor is already invalid.
-    if ((static_cast<uint32_t>(event->mask) & static_cast<uint32_t>(IN_IGNORED)) != 0U) {
-        _pathToWd.erase(dirIt->second.string());
-        _wdToPath.erase(dirIt);
-        return;
-    }
-
-    const std::filesystem::path& dir = dirIt->second;
-    const bool isDir = (static_cast<uint32_t>(event->mask) & static_cast<uint32_t>(IN_ISDIR)) != 0U;
+    const bool isDir = (mask & static_cast<uint32_t>(IN_ISDIR)) != 0U;
     std::filesystem::path name;
     if (event->len > 0) {
         name = event->name; // NOLINT(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
     }
-    const std::filesystem::path fullPath = name.empty() ? dir : dir / name;
-
-    if ((static_cast<uint32_t>(event->mask) & static_cast<uint32_t>(IN_CREATE)) != 0U && isDir) {
-        AddWatch(fullPath);
-    } else if ((static_cast<uint32_t>(event->mask) & static_cast<uint32_t>(IN_DELETE | IN_MOVED_FROM)) != 0U && isDir) {
-        auto pdIt = _pathToWd.find(fullPath.string());
-        if (pdIt != _pathToWd.end()) {
-            RemoveWatch(pdIt->second);
+    std::filesystem::path fullPath;
+    {
+        const std::scoped_lock lock(_mutex);
+        const auto entry = _watches.find(event->wd);
+        if (entry == _watches.end()) {
+            return;
+        }
+        // Kernel signals that the watch has been removed (target deleted,
+        // unmounted). Do not call inotify_rm_watch — the descriptor is already
+        // invalid.
+        if ((mask & static_cast<uint32_t>(IN_IGNORED)) != 0U) {
+            _watches.erase(entry);
+            return;
+        }
+        fullPath = name.empty() ? entry->second.path : entry->second.path / name;
+        if (isDir && (mask & static_cast<uint32_t>(IN_MOVED_FROM)) != 0U) {
+            NoteMovedFrom(event->cookie, fullPath);
+        } else if (isDir && (mask & static_cast<uint32_t>(IN_MOVED_TO)) != 0U) {
+            NoteMovedTo(event->cookie, fullPath);
         }
     }
 
@@ -171,7 +271,7 @@ void InotifyWatcher::Run(std::stop_token stop)
             if (errno == EINTR) {
                 continue;
             }
-            TRACER() << "poll failed: " << ErrnoToString(errno);
+            LOGGER() << "[InotifyWatcher] " << "poll failed: " << ErrnoToString(errno);
             break;
         }
 
@@ -195,12 +295,16 @@ void InotifyWatcher::Run(std::stop_token stop)
                     continue;
                 }
                 if (errno == EAGAIN) {
+                    {
+                        const std::scoped_lock lock(_mutex);
+                        EndMoves();
+                    }
                     if (_drainHooks.drained) {
                         _drainHooks.drained();
                     }
                     break;
                 }
-                TRACER() << "read inotify failed: " << ErrnoToString(errno);
+                LOGGER() << "[InotifyWatcher] " << "read inotify failed: " << ErrnoToString(errno);
                 return;
             }
 

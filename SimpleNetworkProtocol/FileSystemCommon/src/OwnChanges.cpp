@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <iterator>
+#include <mutex>
 #include <sys/eventfd.h>
 #include <unistd.h>
 
@@ -21,9 +22,18 @@ OwnChanges::~OwnChanges()
     }
 }
 
+void OwnChanges::Begin(const std::filesystem::path& path)
+{
+    const std::scoped_lock lock(_mutex);
+    _paths[path.lexically_normal().string()] = Unfinished;
+}
+
 void OwnChanges::Add(const std::filesystem::path& path)
 {
-    _paths[path.lexically_normal().string()] = ++_sequence;
+    {
+        const std::scoped_lock lock(_mutex);
+        _paths[path.lexically_normal().string()] = ++_sequence;
+    }
     // One wakeup per pass: StartPass clears the flag before it takes the
     // sequence, so an Add it misses requests the next pass.
     if (!_drainRequested.exchange(true) && _drainFd >= 0) {
@@ -34,6 +44,7 @@ void OwnChanges::Add(const std::filesystem::path& path)
 
 bool OwnChanges::IsOwnChange(const std::filesystem::path& path) const
 {
+    const std::scoped_lock lock(_mutex);
     return _paths.contains(path.lexically_normal().string());
 }
 
@@ -49,6 +60,7 @@ std::uint64_t OwnChanges::StartPass()
 
 void OwnChanges::ForgetUpTo(std::uint64_t sequence)
 {
+    const std::scoped_lock lock(_mutex);
     for (auto it = _paths.begin(); it != _paths.end();) {
         it = it->second <= sequence ? _paths.erase(it) : std::next(it);
     }

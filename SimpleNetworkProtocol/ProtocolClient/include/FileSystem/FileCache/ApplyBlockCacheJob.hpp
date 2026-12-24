@@ -23,6 +23,9 @@ public:
     [[nodiscard]] fuse_ino_t GetInode() const noexcept override { return _inode; }
 
 private:
+    // The client wrote parts of the block that are not in memory.
+    void MergeWithWrites(FileSystem::Leaf& leaf, std::size_t blockIndex, std::size_t size);
+
     fuse_req_t _request;
     fuse_ino_t _inode;
     size_t _size;

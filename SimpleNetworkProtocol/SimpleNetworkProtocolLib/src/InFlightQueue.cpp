@@ -36,6 +36,7 @@ std::pair<IPacket::List, IPacket::List> InFlightQueue::AddQueue(OutgoingPacket::
         receivedAcks.swap(_receivedAcks);
     }
 
+    const auto now = clock::now();
     size_t servicePacketNumber = 0;
     size_t doubleSentPacketNumber = 0;
     for (auto&& packet : packets) {
@@ -46,6 +47,7 @@ std::pair<IPacket::List, IPacket::List> InFlightQueue::AddQueue(OutgoingPacket::
                 queue[packetNumber] = std::move(packet);
             } else {
                 doubleSentPacketNumber++;
+                _speedController.OnAck(packet.GetStamp(), packet.GetSendTime(), now);
                 receivedAcks.erase(ack);
                 freePackets.push_back(std::move(packet.GetPacket()));
             }
@@ -87,9 +89,11 @@ IPacket::List InFlightQueue::ProcessAcks()
         receivedAcks = std::exchange(_receivedAcks, std::unordered_set<SeqNumberType>());
     }
 
+    const SeqNumberType lastAck = _lastAckNumber;
     for (auto& sample : _samples) {
-        freePackets.splice(sample.ProcessAcks(receivedAcks, _lastAckNumber));
+        freePackets.splice(sample.ProcessAcks(receivedAcks, lastAck, _speedController));
     }
+    _speedController.OnAcksEnd(clock::now());
 
     {
         const std::scoped_lock lock(_receivedAcksMutex);
@@ -103,30 +107,27 @@ OutgoingPacket::List InFlightQueue::CheckTimeouts()
 {
     OutgoingPacket::List needToSend;
 
-    const clock::duration timeout = _speedController.GetTimeout();
     for (auto& sample : _samples) {
-        needToSend.splice(sample.CheckTimeouts(timeout));
+        needToSend.splice(sample.CheckTimeouts(_speedController));
     }
+    _speedController.OnLostEnd();
 
-    _samples.remove_if([this](const auto& sample) {
-        if (sample.IsDead()) {
-            _speedController.UpdateStats(sample.GetStats());
-        }
-
-        return sample.IsDead();
-    });
+    _samples.remove_if([](const auto& sample) { return sample.IsDead(); });
 
     return needToSend;
 }
 
 std::size_t InFlightQueue::GetNumberPacketToSend()
 {
-    return _speedController.GetNumberPacketToSend();
+    return _speedController.GetAllowance(clock::now());
 }
 
-void InFlightQueue::RevertNumberPacketToSend(size_t number)
+void InFlightQueue::OnSend(OutgoingPacket::List& packets)
 {
-    _speedController.RevertNumberPacketToSend(number);
+    const auto stamp = _speedController.OnSend(packets.size(), clock::now());
+    for (auto& packet : packets) {
+        packet.SetStamp(stamp);
+    }
 }
 
 IPacket::List InFlightQueue::GetAllPackets()

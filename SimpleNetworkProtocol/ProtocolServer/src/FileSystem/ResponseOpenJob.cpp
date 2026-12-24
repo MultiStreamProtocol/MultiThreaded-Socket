@@ -1,16 +1,19 @@
 #include "ResponseOpenJob.hpp"
 #include <Tracy.hpp>
 
+#include <cerrno>
 #include <fcntl.h>
 #include <fuse3/fuse_lowlevel.h>
+#include <memory>
 #include <stop_token>
+#include <utility>
 
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "NativeFile.hpp"
 #include "RemoteFileHandle.hpp"
 
-#define TRACER() LOGGER() << "[ResponseOpenJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseOpenJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -21,37 +24,61 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
     fuse_req_t request = nullptr;
     fuse_ino_t inode = 0;
     fuse_file_info fileInfo {};
+    // Chosen by the client if it does not wait; then only a failure is answered.
+    auto remoteFile = FileSystem::RemoteFileId::Invalid;
     reader >> request;
     reader >> inode;
     reader >> fileInfo;
+    reader >> remoteFile;
+    const bool clientWaits = remoteFile == FileSystem::RemoteFileId::Invalid;
 
     TRACER() << "Execute"
              << " request: " << request;
 
     const Leaf& leaf = GetLeaf(inode, fileTree);
 
-    writer << MessageType::ResponseOpen;
-    writer << request;
-
     // The kernel strips O_CREAT/O_EXCL and handles O_TRUNC with a setattr;
     // only the access mode matters here. Writes come at explicit offsets, so
     // O_APPEND is not used either (the kernel computes the append offset).
     auto file = std::make_unique<FileSystem::NativeFile>(leaf.GetFullPath());
     file->Open(fileInfo.flags & O_ACCMODE); // NOLINT(hicpp-signed-bitwise)
-    if (!file->IsOpened()) {
-        writer << errno;
+    const int error = file->IsOpened() ? 0 : errno;
+
+    if (!clientWaits) {
+        auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file), error);
+        if (!fileTree.GetRemoteFileHandleRegistry().RegisterAs(remoteFile, handle)) {
+            LOGGER() << "[ResponseOpenJob] " << "the client sent a wrong ID for a file: " << remoteFile;
+            return {};
+        }
+        // ResponseReleaseJob drops it, also when the open failed.
+        leaf.AddRef();
+        if (error == 0) {
+            leaf.NoteOpened(handle);
+        } else {
+            writer << MessageType::ResponseOpen;
+            writer << request;
+            writer << error;
+            writer << inode;
+        }
+        return {};
+    }
+
+    writer << MessageType::ResponseOpen;
+    writer << request;
+    if (error != 0) {
+        writer << error;
         return {};
     }
 
     leaf.AddRef();
 
-    writer << 0; // No error
+    writer << error;
     writer << fileInfo;
     // The registry owns the handle; a never-reused RemoteFileId goes on the
     // wire. See RemoteFileHandleRegistry.hpp for the hazards this avoids.
-    const auto remoteFile = fileTree.GetRemoteFileHandleRegistry().Register(
-        std::make_shared<FileSystem::RemoteFileHandle>(std::move(file)));
-    writer << remoteFile;
+    auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file));
+    leaf.NoteOpened(handle);
+    writer << fileTree.GetRemoteFileHandleRegistry().Register(std::move(handle));
 
     return {};
 }

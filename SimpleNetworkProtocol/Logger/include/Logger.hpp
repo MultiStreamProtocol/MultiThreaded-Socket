@@ -2,6 +2,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <format>
 #include <iostream> // IWYU pragma: export
 #include <memory_resource>
@@ -16,7 +17,31 @@ class LogHelper;
     if (2 > 1) \
     FastTransport::Logger::LogHelper
 
+// Per-request traces (TRACER in each file). Each line takes a process-wide
+// lock and a write(2), which costs more than the requests themselves, so
+// they are off unless SNP_TRACE=1, or on in a Debug build unless SNP_TRACE=0.
+// A loop that runs once at most: an `if` would take the `else` of the caller.
+#define TRACE_LOGGER                                                                           \
+    for (bool traceLine = FastTransport::Logger::TraceEnabled(); traceLine; traceLine = false) \
+    FastTransport::Logger::LogHelper
+
 namespace FastTransport::Logger {
+
+inline bool TraceEnabled() noexcept
+{
+    static const bool enabled = [] {
+        const char* value = std::getenv("SNP_TRACE"); // NOLINT(concurrency-mt-unsafe): read once
+        if (value != nullptr && *value != '\0') {
+            return *value != '0';
+        }
+#ifdef NDEBUG
+        return false;
+#else
+        return true;
+#endif
+    }();
+    return enabled;
+}
 
 class LogHelper {
 public:

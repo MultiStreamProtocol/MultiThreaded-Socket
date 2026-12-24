@@ -19,7 +19,7 @@ TEST(MessageReader, Payload)
 {
     std::vector<std::uint32_t> testData(100);
     testData[0] = 1;
-    testData[1] = 2;
+    testData[1] = 2; // the ID, two words
     testData[2] = 3;
     testData[3] = 0xFFFFFFFF;
 
@@ -28,11 +28,12 @@ TEST(MessageReader, Payload)
     IPacket::List packets;
     packets.push_back(std::move(packet));
     MessageReader reader(std::move(packets));
+    EXPECT_EQ(reader.GetId(), 0x0000000300000002U);
 
-    std::array<std::uint32_t, 99> payload {};
+    std::array<std::uint32_t, 97> payload {};
     auto bytePayload = std::as_writable_bytes(std::span<std::uint32_t>(payload));
     reader.read(bytePayload.data(), bytePayload.size());
-    EXPECT_THAT(payload, ::testing::ElementsAreArray(testData.begin() + 1, testData.end()));
+    EXPECT_THAT(payload, ::testing::ElementsAreArray(testData.begin() + 3, testData.end()));
 }
 
 // One read() that spans several packets must continue in the next packet. It

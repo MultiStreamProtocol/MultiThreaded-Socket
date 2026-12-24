@@ -1,10 +1,14 @@
 #include "FuseNetworkJob.hpp"
 
 #include <memory>
+#include <utility>
 
+#include "FileTree.hpp"
 #include "IClientTaskScheduler.hpp"
 #include "ITaskScheduler.hpp"
 #include "Job.hpp"
+#include "Leaf.hpp"
+#include "RequestLog.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -17,6 +21,107 @@ void FuseNetworkJob::Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>&& jo
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
     std::unique_ptr<FuseNetworkJob> fuseNetworkJob(static_cast<FuseNetworkJob*>(job.release()));
     dynamic_cast<IClientTaskScheduler&>(scheduler).ScheduleFuseNetworkJob(std::move(fuseNetworkJob));
+}
+
+void FuseNetworkJob::NoteRequestSent(fuse_req_t request)
+{
+    if (_tree != nullptr) {
+        _tree->NoteRequestSent(request);
+    }
+}
+
+void FuseNetworkJob::NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime)
+{
+    if (_tree != nullptr) {
+        _tree->NoteSetAttrSent(request, truncate, setsMtime);
+    }
+}
+
+void FuseNetworkJob::KeepOrder(FileSystem::Leaf* leaf) const noexcept
+{
+    if (leaf != nullptr) {
+        leaf->NoteRequest(_requestId);
+        leaf->NoteFixedRequest(_requestId);
+    }
+}
+
+void FuseNetworkJob::KeepFileOrder(FileSystem::Leaf& leaf) const
+{
+    leaf.NoteRequest(_requestId);
+    if (_requests == nullptr) {
+        leaf.NoteFixedRequest(_requestId);
+        return;
+    }
+    auto& changes = leaf.GetChanges();
+    while (!changes.empty() && !_requests->IsPending(changes.front())) {
+        changes.pop_front();
+    }
+    leaf.NoteChange(_requestId);
+}
+
+bool FuseNetworkJob::HurryChanges(FileSystem::Leaf& leaf)
+{
+    if (_requests == nullptr || _tree == nullptr || !MayOvertakeSince(leaf.GetLastFixedRequest())) {
+        return false;
+    }
+    auto& changes = leaf.GetChanges();
+    std::erase_if(changes, [this](std::uint64_t request) { return !_requests->IsPending(request); });
+    if (!changes.empty()) {
+        // Changes made by another name of the file would lose their order.
+        const auto& attributes = leaf.GetAttributes();
+        if (!attributes || attributes->nlink != 1) {
+            return false;
+        }
+        if (changes.front() == leaf.GetCreateRequest() && (leaf.GetParent() == nullptr || !MayOvertakeSince(leaf.GetParent()->GetLastNamesRequest()))) {
+            // The server may not have the directory yet.
+            return false;
+        }
+    }
+    std::vector<std::uint64_t> needed(changes.begin(), changes.end());
+    if ((!needed.empty() && !_requests->OthersWait(needed)) || !_requests->Hurry(needed)) {
+        return false;
+    }
+    _needed = std::move(needed);
+    Overtake();
+    return true;
+}
+
+void FuseNetworkJob::KeepNamesOrder(FileSystem::Leaf* directory, bool known) const noexcept
+{
+    KeepOrder(directory);
+    if (directory != nullptr && !known) {
+        directory->NoteNamesRequest(_requestId);
+    }
+}
+
+void FuseNetworkJob::NoteCreates(FileSystem::Leaf* directory, FileSystem::Leaf* leaf) const noexcept
+{
+    KeepNamesOrder(directory, leaf != nullptr);
+    if (leaf != nullptr) {
+        // Nothing can be looked up in a directory the server does not have.
+        KeepNamesOrder(leaf, false);
+    }
+}
+
+bool FuseNetworkJob::MayOvertakeSince(std::uint64_t request) const noexcept
+{
+    return _tree != nullptr && _tree->GetRequestOrder().IsDone(request);
+}
+
+void FuseNetworkJob::OvertakeOthers(FileSystem::Leaf* leaf) noexcept
+{
+    if (leaf != nullptr && MayOvertakeSince(leaf->GetLastRequest())) {
+        Overtake();
+    } else if (leaf != nullptr) {
+        leaf->NoteRequest(_requestId);
+    }
+}
+
+void FuseNetworkJob::LogRequest(Writer& writer)
+{
+    if (const Log log = std::exchange(_log, {}); log) {
+        log(writer);
+    }
 }
 
 void FuseNetworkJob::InitReader(Reader&& reader)

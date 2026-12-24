@@ -1,7 +1,11 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <stop_token>
+#include <vector>
 
 #include "IPacket.hpp"
 
@@ -9,6 +13,7 @@ namespace FastTransport::Protocol {
 
 class ConnectionContext;
 class IStatistics;
+class SendPool;
 
 class IConnection {
 public:
@@ -27,6 +32,8 @@ public:
 
     [[nodiscard]] virtual IPacket::List GetFreeSendPackets(std::stop_token stop) = 0;
     [[nodiscard]] virtual IPacket::List TryGetFreeSendPackets() = 0;
+    // Where the free send packets are. It may outlive the connection.
+    [[nodiscard]] virtual std::shared_ptr<SendPool> GetSendPool() = 0;
     virtual void Send(IPacket::List&& data) = 0;
     [[nodiscard]] virtual IPacket::List Send2(std::stop_token stop, IPacket::List&& data) = 0;
     [[nodiscard]] virtual IPacket::List Recv(std::stop_token stop, IPacket::List&& freePackets) = 0;
@@ -34,6 +41,35 @@ public:
 
     virtual void AddFreeRecvPackets(IPacket::List&& freePackets) = 0;
     virtual void AddFreeSendPackets(IPacket::List&& freePackets) = 0;
+
+    // How long nothing has come from the other side. While it is alive and
+    // reachable, this stays below a few KeepAliveInterval.
+    [[nodiscard]] virtual std::chrono::steady_clock::duration GetSilence() const = 0;
+    static constexpr std::chrono::seconds KeepAliveInterval { 3 };
+
+    // The program on the other side may be started anew. It knows nothing of this
+    // connection then, and what was on its way is lost. An application that can
+    // recover from that calls ExpectRestart at start; the connection is then lost
+    // (IsLost) instead of closed, Recv returns nothing once everything received
+    // before is taken, and packets to send go straight back to the free ones.
+    // Restart begins the next session, with the same packet pools; it waits for
+    // the other side if that is the one that connects, and returns false on `stop`.
+    // A transport without this never loses a connection.
+    virtual void ExpectRestart() { }
+    [[nodiscard]] virtual bool IsLost() const { return false; }
+    [[nodiscard]] virtual bool Restart(std::stop_token /*stop*/) { return false; }
+    // Grows with each Restart. A message made for an earlier session is not sent.
+    [[nodiscard]] virtual std::uint32_t GetSession() const { return 0; }
+    virtual void SendInSession(std::uint32_t /*session*/, IPacket::List&& data) { Send(std::move(data)); }
+    // The same for a message that may arrive before those given earlier: it goes
+    // ahead of what still waits to be sent, but not into the middle of what was
+    // given to one call. Urgent messages keep their order. A transport may have
+    // only the common order.
+    virtual void SendUrgent(std::uint32_t session, IPacket::List&& data) { SendInSession(session, std::move(data)); }
+    // The same for a message that needs those with the IDs `needed` (MessageWriter)
+    // to arrive first: what of them still waits goes just before it, in the order
+    // it was given, marked with MessageWriter::HurriedBit.
+    virtual void SendHurrying(std::uint32_t session, IPacket::List&& data, std::vector<std::uint64_t>&& /*needed*/) { SendUrgent(session, std::move(data)); } // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
 
     virtual void Close() = 0;
     [[nodiscard]] virtual bool IsClosed() const = 0;

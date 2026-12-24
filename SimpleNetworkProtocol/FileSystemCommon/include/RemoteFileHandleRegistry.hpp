@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <unordered_map>
 
 #include "RemoteFileHandle.hpp"
@@ -42,6 +43,11 @@ public:
     // Inserts a new handle and returns a fresh, never-reused wire ID.
     RemoteFileId Register(std::shared_ptr<RemoteFileHandle> handle);
 
+    // The same under the ID the client chose, so it need not wait for one.
+    // Returns false, and keeps nothing, if the ID is not one a client may issue
+    // or is in use.
+    [[nodiscard]] bool RegisterAs(RemoteFileId handleId, std::shared_ptr<RemoteFileHandle> handle);
+
     // Returns the shared_ptr for `handleId` if still registered, or nullptr if it
     // was never issued or has already been Take-n by a Release. Call this on
     // the worker thread that is about to dereference the handle.
@@ -52,9 +58,17 @@ public:
     // copy), or nullptr if `handleId` is unknown (duplicate/stale Release).
     std::shared_ptr<RemoteFileHandle> Take(RemoteFileId handleId);
 
+    // The client had this handle before the server was started anew.
+    void Reclaim(RemoteFileId handleId, std::shared_ptr<RemoteFileHandle> handle);
+    // Another client begins.
+    void Clear();
+
 private:
     std::mutex _mutex;
-    std::uint64_t _nextId { 1 };
+    // Runs of the server count from different numbers: a client may still hold
+    // IDs of an earlier one (Reclaim). Below ClientFileIdBit.
+    static constexpr std::uint64_t Epochs = 1ULL << 31U;
+    std::uint64_t _nextId { ((std::random_device {}() % Epochs) << 32U) + 1 };
     std::unordered_map<RemoteFileId, std::shared_ptr<RemoteFileHandle>> _handles;
 };
 

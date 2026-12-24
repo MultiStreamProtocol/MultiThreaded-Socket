@@ -11,7 +11,7 @@
 #include "NativeFile.hpp"
 #include "RemoteFileHandle.hpp"
 
-#define TRACER() LOGGER() << "[ResponseOpenDirJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseOpenDirJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -29,7 +29,7 @@ ResponseFuseNetworkJob::Message ResponseOpenDirJob::ExecuteResponse(std::stop_to
     TRACER() << "Execute"
              << " request: " << request;
 
-    const Leaf& leaf = GetLeaf(inode, fileTree);
+    Leaf& leaf = GetLeaf(inode, fileTree);
     leaf.AddRef();
 
     writer << MessageType::ResponseOpenDir;
@@ -39,9 +39,12 @@ ResponseFuseNetworkJob::Message ResponseOpenDirJob::ExecuteResponse(std::stop_to
     file->Open();
     if (!file->IsOpened()) {
         writer << errno;
+        // No releasedir comes for it.
+        fileTree.ReleaseReferences(leaf, 1);
         return {};
     }
 
+    leaf.NoteListing(1);
     writer << 0; // No error
     writer << fileInfo;
     const auto remoteFile = fileTree.GetRemoteFileHandleRegistry().Register(

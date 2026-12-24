@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <fuse3/fuse_lowlevel.h>
@@ -14,21 +15,32 @@
 #include <string>
 #include <sys/types.h>
 #include <utility>
+#include <vector>
 
 #include "FileHandle.hpp"
+#include "FileSystem/ResponseCreateJob.hpp"
+#include "FileSystem/ResponseFsyncJob.hpp"
+#include "FileSystem/ResponseGetAttrJob.hpp"
+#include "FileSystem/ResponseLookupJob.hpp"
+#include "FileSystem/ResponseOpenJob.hpp"
 #include "FileSystem/ResponseReadFileJob.hpp"
+#include "FileSystem/ResponseReclaimLeavesJob.hpp"
 #include "FileSystem/ResponseReleaseDirJob.hpp"
 #include "FileSystem/ResponseReleaseJob.hpp"
+#include "FileSystem/ResponseWriteJob.hpp"
 #include "FileTree.hpp"
 #include "HeaderTypes.hpp"
+#include "Inode.hpp"
 #include "Leaf.hpp"
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
 #include "MessageWriter.hpp"
 #include "NativeFile.hpp"
+#include "OwnChanges.hpp"
 #include "Packet.hpp"
 #include "RemoteFileHandle.hpp"
 #include "RemoteFileHandleRegistry.hpp"
+#include "RequestProgress.hpp"
 
 namespace {
 
@@ -101,7 +113,7 @@ private:
 
 std::uint64_t InodeOf(const Leaf& leaf)
 {
-    // Server-side inode on the wire is the Leaf address (see ResponseFuseNetworkJob::GetINode).
+    // Until the server issues an ID (FileTree::IssueServerInode) it finds the Leaf by its address.
     return reinterpret_cast<std::uint64_t>(&leaf); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 }
 
@@ -368,7 +380,7 @@ ReadReply RunBlockRead(const std::filesystem::path& root, const std::filesystem:
 
 // A failed preadv used to `return {}`, destroying the ~1000 data packets taken
 // from the send pool. A few such reads shrink the pool below the 1100 packets
-// ScheduleResponseReadDiskJob waits for, and every later read blocks forever.
+// ScheduleResponseDiskJob waits for, and every later read blocks forever.
 TEST(RemoteFileHandleRegistryTest, FailedReadReturnsAllPackets)
 {
     const TempDir dir;
@@ -450,6 +462,456 @@ TEST(RemoteFileHandleRegistryTest, ReadWithTooFewDataPacketsRepliesError)
     const auto reply = RunBlockRead(dir.Path(), path, WriterPackets);
     EXPECT_NE(reply.error, 0);
     EXPECT_EQ(reply.packetCount, WriterPackets);
+}
+
+TEST(RemoteFileHandleRegistryTest, ClientIdsAreChecked)
+{
+    RemoteFileHandleRegistry registry;
+    const auto clientId = static_cast<RemoteFileId>(FastTransport::FileSystem::ClientFileIdBit | 1U); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
+    const auto handle = MakeHandle();
+    EXPECT_TRUE(registry.RegisterAs(clientId, handle));
+    EXPECT_EQ(registry.Acquire(clientId), handle);
+    EXPECT_FALSE(registry.RegisterAs(clientId, MakeHandle())) << "in use";
+    EXPECT_EQ(registry.Acquire(clientId), handle);
+    EXPECT_FALSE(registry.RegisterAs(RemoteFileId::Invalid, MakeHandle()));
+    EXPECT_FALSE(registry.RegisterAs(static_cast<RemoteFileId>(100), MakeHandle())) << "the server's own range"; // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
+    EXPECT_NE(registry.Register(MakeHandle()), clientId);
+}
+
+namespace {
+
+constexpr auto ClientFile = static_cast<RemoteFileId>(FastTransport::FileSystem::ClientFileIdBit | 5U); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
+
+// The client opens `leaf` as `remoteFile`. Returns the server's answer.
+IPacket::List RunOpen(FileTree& tree, const Leaf& leaf, int flags, RemoteFileId remoteFile)
+{
+    fuse_file_info fileInfo {};
+    fileInfo.flags = flags;
+    MessageWriter request(MakeFreePackets(4));
+    request << static_cast<fuse_req_t>(nullptr) << InodeOf(leaf) << fileInfo << remoteFile;
+    FastTransport::TaskQueue::ResponseOpenJob job;
+    job.InitReader(MessageReader(request.GetWritedPackets()));
+    MessageWriter writer(MakeFreePackets(4));
+    job.ExecuteResponse({}, writer, tree);
+    return writer.GetWritedPackets();
+}
+
+// The error in the reply to a write, after its type and ID.
+int RunWrite(FileTree& tree, RemoteFileId remoteFile)
+{
+    const std::vector<std::byte> data(10);
+    MessageWriter request(MakeFreePackets(4));
+    request << std::uint64_t { 1 } << remoteFile << off_t { 0 } << timespec {} << std::span<const std::byte>(data);
+    FastTransport::TaskQueue::ResponseWriteJob job;
+    job.InitReader(MessageReader(request.GetWritedPackets()));
+    MessageWriter writer(MakeFreePackets(4));
+    job.ExecuteResponse({}, writer, tree);
+    MessageReader reader(writer.GetWritedPackets());
+    MessageType type {};
+    std::uint64_t writeId = 0;
+    int error = -1;
+    reader >> type >> writeId >> error;
+    return error;
+}
+
+int RunFsync(FileTree& tree, RemoteFileId remoteFile)
+{
+    MessageWriter request(MakeFreePackets(4));
+    request << std::uint64_t { 0 } << std::uint64_t { 0 } << std::uint64_t { 0 } << remoteFile << false;
+    FastTransport::TaskQueue::ResponseFsyncJob job;
+    job.InitReader(MessageReader(request.GetWritedPackets()));
+    job.ReadRequest();
+    MessageWriter writer(MakeFreePackets(4));
+    job.ExecuteResponse({}, writer, tree);
+    MessageReader reader(writer.GetWritedPackets());
+    MessageType type {};
+    std::uint64_t ignored = 0;
+    int error = -1;
+    reader >> type >> ignored >> ignored >> ignored >> error;
+    return error;
+}
+
+} // namespace
+
+// The client did not wait for the open: nothing to answer, and the ID it chose
+// works for what it sends next.
+TEST(RemoteFileHandleRegistryTest, OpenUnderTheClientsIdIsNotAnswered)
+{
+    const TempDir dir;
+    const auto path = dir.WriteFile("file", "0123456789");
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    const auto& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 10);
+    leaf.AddRef();
+
+    EXPECT_TRUE(RunOpen(tree, leaf, O_RDWR, ClientFile).empty());
+    EXPECT_EQ(leaf.GetNlookup(), 2U);
+    EXPECT_EQ(RunWrite(tree, ClientFile), 0);
+    EXPECT_EQ(RunFsync(tree, ClientFile), 0);
+    std::ifstream stream(path, std::ios::binary);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(stream), {}), std::string(10, '\0'));
+
+    const FileHandle handle;
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile, &handle).error, 0);
+    EXPECT_EQ(leaf.GetNlookup(), 1U);
+}
+
+// Regression: the release of a reader marked the path as changed by the client,
+// so a change someone made on the server at that moment never reached it.
+TEST(RemoteFileHandleRegistryTest, OnlyAWritersReleaseIsAnOwnChange)
+{
+    const TempDir dir;
+    const auto path = dir.WriteFile("file", "data");
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    const auto& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 4);
+    leaf.AddRef();
+    const FileHandle handle;
+
+    RunOpen(tree, leaf, O_RDONLY, ClientFile);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile, &handle).error, 0);
+    EXPECT_FALSE(tree.GetOwnChanges().IsOwnChange(path));
+
+    RunOpen(tree, leaf, O_WRONLY, ClientFile);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile, &handle).error, 0);
+    EXPECT_TRUE(tree.GetOwnChanges().IsOwnChange(path)) << "its close raises IN_CLOSE_WRITE";
+}
+
+// Regression: the server asked the file that was not opened, and stopped at an
+// assertion.
+TEST(RemoteFileHandleRegistryTest, AttributesThroughARefusedOpen)
+{
+    const TempDir dir;
+    std::filesystem::create_directory(dir.Path() / "file");
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    const auto& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 4);
+    leaf.AddRef();
+    ASSERT_FALSE(RunOpen(tree, leaf, O_RDWR, ClientFile).empty()) << "a directory is not opened for writing, by root neither";
+
+    MessageWriter message(MakeFreePackets(4));
+    message << static_cast<fuse_req_t>(nullptr) << fuse_ino_t { 5 } << InodeOf(leaf) << ClientFile;
+    FastTransport::TaskQueue::ResponseGetAttrJob job;
+    job.InitReader(MessageReader(message.GetWritedPackets()));
+    MessageWriter writer(MakeFreePackets(4));
+    job.ExecuteResponse({}, writer, tree);
+    MessageReader reader(writer.GetWritedPackets());
+    MessageType type {};
+    fuse_req_t request = nullptr;
+    int error = -1;
+    reader >> type >> request >> error;
+    EXPECT_EQ(error, 0);
+
+    const FileHandle handle;
+    RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile, &handle);
+}
+
+// The open failed after the application was told it succeeded: the client hears
+// about it, and writes and fsync get the reason, not EBADF.
+TEST(RemoteFileHandleRegistryTest, RefusedOpenGivesItsErrorToTheHandle)
+{
+    const TempDir dir;
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    const auto& leaf = tree.GetRoot().AddChild("missing", std::filesystem::file_type::regular, 10);
+    leaf.AddRef();
+
+    MessageReader reader(RunOpen(tree, leaf, O_RDWR, ClientFile));
+    MessageType type {};
+    fuse_req_t request = nullptr;
+    int error = 0;
+    std::uint64_t inode = 0;
+    reader >> type >> request >> error >> inode;
+    EXPECT_EQ(type, MessageType::ResponseOpen);
+    EXPECT_EQ(request, nullptr);
+    EXPECT_EQ(error, ENOENT);
+    EXPECT_EQ(inode, InodeOf(leaf));
+
+    EXPECT_EQ(RunWrite(tree, ClientFile), ENOENT);
+    EXPECT_EQ(RunFsync(tree, ClientFile), ENOENT);
+
+    const FileHandle handle;
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile, &handle).error, 0);
+    EXPECT_EQ(leaf.GetNlookup(), 1U) << "the release drops the reference of the open, failed or not";
+}
+
+// fsync also syncs the directory with the file's name, which may have changed
+// since the open, or be gone.
+TEST(RemoteFileHandleRegistryTest, FsyncOfARenamedOrUnlinkedFile)
+{
+    const TempDir dir;
+    const auto path = dir.WriteFile("file", "data");
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    const auto& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 4);
+    leaf.AddRef();
+    RunOpen(tree, leaf, O_RDWR, ClientFile);
+    EXPECT_EQ(RunFsync(tree, ClientFile), 0);
+
+    std::filesystem::create_directory(dir.Path() / "d");
+    std::filesystem::rename(path, dir.Path() / "d" / "renamed");
+    EXPECT_EQ(RunFsync(tree, ClientFile), 0);
+    std::filesystem::remove_all(dir.Path() / "d");
+    EXPECT_EQ(RunFsync(tree, ClientFile), 0);
+}
+
+namespace {
+
+template <class Job>
+IPacket::List RunJob(FileTree& tree, MessageWriter& request)
+{
+    Job job;
+    job.InitReader(MessageReader(request.GetWritedPackets()));
+    MessageWriter writer(MakeFreePackets(4));
+    job.ExecuteResponse({}, writer, tree);
+    return writer.GetWritedPackets();
+}
+
+void ReclaimLeaf(FileTree& tree, std::uint64_t inode, std::uint64_t parent, std::uint64_t lookups, bool directory, const std::string& name)
+{
+    MessageWriter request(MakeFreePackets(4));
+    request << std::uint32_t { 1 } << inode << parent << lookups << static_cast<std::uint8_t>(directory ? 1 : 0) << name;
+    EXPECT_TRUE(RunJob<FastTransport::TaskQueue::ResponseReclaimLeavesJob>(tree, request).empty());
+}
+
+void ReclaimFile(FileTree& tree, RemoteFileId remoteFile, std::uint64_t inode, int flags, bool directory)
+{
+    MessageWriter request(MakeFreePackets(4));
+    request << std::uint32_t { 1 } << remoteFile << inode << flags << static_cast<std::uint8_t>(directory ? 1 : 0);
+    EXPECT_TRUE(RunJob<FastTransport::TaskQueue::ResponseReclaimFilesJob>(tree, request).empty());
+}
+
+int RunLookup(FileTree& tree, std::uint64_t parent, const std::string& name, std::uint64_t& inode)
+{
+    MessageWriter request(MakeFreePackets(4));
+    request << static_cast<fuse_req_t>(nullptr) << parent << name;
+    MessageReader reader(RunJob<FastTransport::TaskQueue::ResponseLookupJob>(tree, request));
+    MessageType type {};
+    fuse_req_t ignored = nullptr;
+    std::uint64_t parentAgain = 0;
+    std::string nameAgain;
+    int error = -1;
+    reader >> type >> ignored >> parentAgain >> nameAgain >> error;
+    if (error == 0) {
+        reader >> inode;
+    }
+    return error;
+}
+
+constexpr std::uint64_t OldDirectory = 1000; // IDs of the last run of the server
+constexpr std::uint64_t OldFile = 1001;
+
+} // namespace
+
+// They were addresses: a new server would have followed the old one's.
+TEST(RemoteFileHandleRegistryTest, InodesAreNotUsedAgain)
+{
+    const TempDir dir;
+    (void)dir.WriteFile("file", "data");
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+    {
+        FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+        EXPECT_EQ(RunLookup(tree, FastTransport::FileSystem::RootInode, "file", first), 0);
+        EXPECT_NE(first, InodeOf(*tree.GetRoot().FindChild("file")));
+        EXPECT_EQ(RunLookup(tree, FastTransport::FileSystem::RootInode, "file", second), 0);
+        EXPECT_EQ(first, second) << "the same file";
+        tree.GetRoot().FindChild("file")->ReleaseRef(2);
+    }
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    EXPECT_EQ(RunLookup(tree, FastTransport::FileSystem::RootInode, "file", second), 0);
+    EXPECT_NE(first, second);
+    tree.GetRoot().FindChild("file")->ReleaseRef();
+}
+
+// The client may ask about an unlinked file it holds open, until it forgets it.
+TEST(RemoteFileHandleRegistryTest, UnlinkedFileKeepsItsInode)
+{
+    const TempDir dir;
+    (void)dir.WriteFile("file", "data");
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    std::uint64_t inode = 0;
+    ASSERT_EQ(RunLookup(tree, FastTransport::FileSystem::RootInode, "file", inode), 0);
+    tree.GetRoot().RemoveChild("file");
+    const std::weak_ptr<Leaf> leaf = tree.FindIssuedLeaf(inode);
+    ASSERT_FALSE(leaf.expired());
+    tree.ReleaseReferences(*leaf.lock(), 1);
+    EXPECT_TRUE(leaf.expired());
+    EXPECT_EQ(tree.FindIssuedLeaf(inode), nullptr);
+
+    // Another client begins instead of the forget.
+    (void)dir.WriteFile("file", "data");
+    ASSERT_EQ(RunLookup(tree, FastTransport::FileSystem::RootInode, "file", inode), 0);
+    tree.GetRoot().RemoveChild("file");
+    const std::weak_ptr<Leaf> second = tree.FindIssuedLeaf(inode);
+    ASSERT_FALSE(second.expired());
+    tree.ForgetClient();
+    EXPECT_TRUE(second.expired());
+}
+
+// Requests about a file nobody knows fail, each in its own way.
+TEST(RemoteFileHandleRegistryTest, UnknownInodeIsAnError)
+{
+    const TempDir dir;
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    std::uint64_t inode = 0;
+    EXPECT_NE(RunLookup(tree, OldDirectory, "name", inode), 0);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, OldFile, ClientFile, nullptr).error, EBADF);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseDirJob>(tree, OldDirectory, ClientFile, nullptr).error, EBADF);
+
+    ReclaimFile(tree, ClientFile, OldFile, O_RDWR, false);
+    EXPECT_NE(RunWrite(tree, ClientFile), 0);
+    EXPECT_NE(RunFsync(tree, ClientFile), 0);
+    constexpr auto DirectoryFile = static_cast<RemoteFileId>(77); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
+    ReclaimFile(tree, DirectoryFile, OldDirectory, O_RDONLY, true);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseDirJob>(tree, OldDirectory, DirectoryFile, nullptr).error, 0);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, OldFile, ClientFile, nullptr).error, 0);
+}
+
+TEST(RemoteFileHandleRegistryTest, NewServerTakesOverFilesAndHandles)
+{
+    const TempDir dir;
+    std::filesystem::create_directory(dir.Path() / "d");
+    const auto path = dir.WriteFile("d/file", "0123456789");
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    constexpr auto DirectoryFile = static_cast<RemoteFileId>(77); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
+
+    // NOLINTNEXTLINE(readability-suspicious-call-argument)
+    ReclaimLeaf(tree, OldDirectory, FastTransport::FileSystem::RootInode, 1, true, "d");
+    ReclaimLeaf(tree, OldFile, OldDirectory, 2, false, "file");
+    ReclaimFile(tree, ClientFile, OldFile, O_RDWR, false);
+    ReclaimFile(tree, DirectoryFile, OldDirectory, O_RDONLY, true);
+
+    const auto leaf = tree.FindLeafByServerInode(OldFile);
+    ASSERT_NE(leaf, nullptr);
+    EXPECT_EQ(leaf->GetFullPath(), path);
+    EXPECT_EQ(leaf->GetNlookup(), 3U) << "two lookups and the handle";
+    std::uint64_t inode = 0;
+    EXPECT_EQ(RunLookup(tree, OldDirectory, "file", inode), 0);
+    EXPECT_EQ(inode, OldFile) << "the client's ID stays";
+    EXPECT_EQ(RunWrite(tree, ClientFile), 0);
+    EXPECT_EQ(RunFsync(tree, ClientFile), 0);
+    EXPECT_EQ(RunFsync(tree, DirectoryFile), 0);
+
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, OldFile, ClientFile, nullptr).error, 0);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseDirJob>(tree, OldDirectory, DirectoryFile, nullptr).error, 0);
+    EXPECT_EQ(leaf->GetNlookup(), 3U);
+
+    // Another client: nothing is left of this one.
+    ReclaimFile(tree, ClientFile, OldFile, O_RDWR, false);
+    tree.ForgetClient();
+    EXPECT_EQ(leaf->GetNlookup(), 0U);
+    EXPECT_TRUE(tree.GetRoot().GetChildren().empty());
+    EXPECT_EQ(tree.GetRemoteFileHandleRegistry().Acquire(ClientFile), nullptr);
+}
+
+namespace {
+
+using Repeat = FastTransport::TaskQueue::ResponseFuseNetworkJob::Repeat;
+constexpr std::uint64_t ClientInode = (1ULL << 63U) | 77U;
+
+// The client created `name` in the root and does not wait. Returns the error
+// and the inode in the answer.
+std::pair<int, std::uint64_t> RunCreate(FileTree& tree, FastTransport::TaskQueue::RequestProgress& progress, Repeat repeat, const std::string& name)
+{
+    constexpr mode_t Mode = S_IFREG | 0640; // NOLINT(hicpp-signed-bitwise)
+    fuse_file_info fileInfo {};
+    fileInfo.flags = O_RDWR | O_CREAT | O_TRUNC; // NOLINT(hicpp-signed-bitwise)
+    MessageWriter request(MakeFreePackets(4));
+    request << static_cast<fuse_req_t>(nullptr) << std::uint64_t { FastTransport::FileSystem::RootInode } << name << fileInfo << Mode << getuid() << getgid() << ClientInode << ClientFile << timespec { .tv_sec = 1234, .tv_nsec = 0 };
+    FastTransport::TaskQueue::ResponseCreateJob job;
+    job.InitReader(MessageReader(request.GetWritedPackets()));
+    job.SetProgress(progress, repeat);
+    MessageWriter writer(MakeFreePackets(4));
+    job.ExecuteResponse({}, writer, tree);
+    MessageReader reader(writer.GetWritedPackets());
+    MessageType type {};
+    fuse_req_t ignored = nullptr;
+    std::uint64_t parent = 0;
+    std::string answered;
+    int error = -1;
+    std::uint64_t inode = 0;
+    reader >> type >> ignored >> parent >> answered >> error;
+    if (error == 0) {
+        reader >> inode;
+    }
+    return { error, inode };
+}
+
+std::string ContentOf(const std::filesystem::path& path)
+{
+    std::ifstream stream(path, std::ios::binary);
+    return { std::istreambuf_iterator<char>(stream), {} };
+}
+
+} // namespace
+
+TEST(LocalCreateTest, ServerTakesTheClientsIdsAndTime)
+{
+    const TempDir dir;
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    FastTransport::TaskQueue::RequestProgress progress(dir.Path() / "progress");
+    EXPECT_EQ(RunCreate(tree, progress, Repeat::No, "file"), std::make_pair(0, ClientInode));
+    struct stat status {};
+    ASSERT_EQ(stat((dir.Path() / "file").c_str(), &status), 0);
+    EXPECT_EQ(status.st_mtim.tv_sec, 1234);
+    EXPECT_EQ(status.st_mode, S_IFREG | 0640U); // NOLINT(hicpp-signed-bitwise)
+    EXPECT_EQ(RunWrite(tree, ClientFile), 0);
+    EXPECT_EQ(ContentOf(dir.Path() / "file").size(), 10U);
+}
+
+// Someone else made the file before the client's create came: their data stays
+// (the user's rule for conflicts), and both IDs mean the one file.
+TEST(LocalCreateTest, ConflictKeepsWhatIsThere)
+{
+    const TempDir dir;
+    const auto path = dir.WriteFile("file", "0123456789abc");
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    FastTransport::TaskQueue::RequestProgress progress(dir.Path() / "progress");
+    auto& known = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 13);
+    const auto inode = tree.IssueServerInode(known);
+    EXPECT_EQ(RunCreate(tree, progress, Repeat::No, "file"), std::make_pair(0, inode));
+    EXPECT_EQ(tree.FindIssuedLeaf(ClientInode).get(), &known);
+    EXPECT_EQ(ContentOf(path), "0123456789abc");
+    EXPECT_EQ(RunWrite(tree, ClientFile), 0);
+    EXPECT_EQ(ContentOf(dir.Path() / "file"), std::string(10, '\0') + "abc") << "only the client's range";
+}
+
+// It was done, only the answer was lost: whatever has the name now stays.
+TEST(LocalCreateTest, WhatWasDoneIsOnlyAnswered)
+{
+    const TempDir dir;
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    FastTransport::TaskQueue::RequestProgress progress(dir.Path() / "progress");
+    EXPECT_EQ(RunCreate(tree, progress, Repeat::Done, "gone").first, ENOENT);
+    EXPECT_FALSE(std::filesystem::exists(dir.Path() / "gone"));
+}
+
+// An fsync had it done before earlier requests. The next run of the server was
+// not told of the file: the client expects this create to make it known.
+TEST(LocalCreateTest, WhatWasDoneEarlyIsTakenAsItIs)
+{
+    const TempDir dir;
+    const auto path = dir.WriteFile("file", "0123456789abc");
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    FastTransport::TaskQueue::RequestProgress progress(dir.Path() / "progress");
+    EXPECT_EQ(RunCreate(tree, progress, Repeat::DoneEarly, "file"), std::make_pair(0, ClientInode));
+    EXPECT_EQ(ContentOf(path), "0123456789abc");
+    EXPECT_EQ(RunWrite(tree, ClientFile), 0);
+}
+
+TEST(LocalCreateTest, WhatWasDoneEarlyMayBeGone)
+{
+    const TempDir dir;
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    FastTransport::TaskQueue::RequestProgress progress(dir.Path() / "progress");
+    EXPECT_EQ(RunCreate(tree, progress, Repeat::DoneEarly, "gone").first, ENOENT);
+    EXPECT_FALSE(std::filesystem::exists(dir.Path() / "gone"));
+}
+
+TEST(LocalCreateTest, RefusedCreateFailsWhatFollows)
+{
+    const TempDir dir;
+    std::filesystem::create_directory(dir.Path() / "file");
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    FastTransport::TaskQueue::RequestProgress progress(dir.Path() / "progress");
+    EXPECT_EQ(RunCreate(tree, progress, Repeat::No, "file").first, EISDIR);
+    EXPECT_EQ(RunWrite(tree, ClientFile), EISDIR);
 }
 
 #endif

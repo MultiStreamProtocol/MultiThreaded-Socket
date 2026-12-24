@@ -48,6 +48,8 @@ public:
     // otherwise the fuse_session_loop thread races against the scheduler's destructor
     // (FUSE callbacks keep calling scheduler->Schedule() while queues are being torn down).
     void RequestStopAndWait();
+    // Returns when the filesystem was unmounted or a signal ended the session.
+    void WaitUntilUnmounted();
 
 protected:
     // NOLINTBEGIN
@@ -71,6 +73,9 @@ protected:
     std::function<void(fuse_req_t, fuse_ino_t, const char*)> _rmdir;
     std::function<void(fuse_req_t, fuse_ino_t, const char*, fuse_ino_t, const char*, unsigned int)> _rename;
     std::function<void(fuse_req_t, fuse_ino_t, const char*, mode_t, fuse_file_info*)> _create;
+    std::function<void(fuse_req_t, fuse_ino_t, fuse_file_info*)> _flush;
+    std::function<void(fuse_req_t, fuse_ino_t, int, fuse_file_info*)> _fsync;
+    std::function<void(fuse_req_t, fuse_ino_t, int, fuse_file_info*)> _fsyncDir;
     std::function<void(fuse_req_t, fuse_ino_t, off_t, fuse_file_info*, fuse_ino_t, off_t, fuse_file_info*, size_t, int)> _copyFileRange = &FileSystem::FuseCopyFileRange;
     // NOLINTEND
 

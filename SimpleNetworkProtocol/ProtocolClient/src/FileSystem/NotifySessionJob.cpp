@@ -1,0 +1,58 @@
+#include "NotifySessionJob.hpp"
+
+#include <cerrno>
+#include <cstdint>
+#include <stop_token>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "FileTree.hpp"
+#include "IClientTaskScheduler.hpp"
+#include "Leaf.hpp"
+#include "Logger.hpp"
+#include "ResponseInFuseNetworkJob.hpp"
+
+namespace FastTransport::TaskQueue {
+
+ResponseInFuseNetworkJob::Message NotifySessionJob::ExecuteResponse(ITaskScheduler& scheduler, std::stop_token stop, FileTree& fileTree)
+{
+    std::string boot;
+    std::uint64_t done = 0;
+    std::uint64_t begun = 0;
+    FileTree::ServerIdentity identity {};
+    auto& reader = GetReader();
+    reader >> boot;
+    reader >> done;
+    reader >> begun;
+    reader >> identity.uid;
+    reader >> identity.gid;
+    reader >> identity.rootMode;
+    reader >> identity.rootLinks;
+    reader >> identity.share;
+    fileTree.SetServerIdentity(identity);
+    if (fileTree.NoteServerBoot(std::move(boot))) {
+        ReportLostWrites(fileTree);
+    }
+    dynamic_cast<IClientTaskScheduler&>(scheduler).OnServerReady(std::move(stop), done, begun);
+    return {};
+}
+
+void NotifySessionJob::ReportLostWrites(FileTree& fileTree)
+{
+    std::vector<Leaf*> leaves { &fileTree.GetRoot() };
+    while (!leaves.empty()) {
+        Leaf* const leaf = leaves.back();
+        leaves.pop_back();
+        if (leaf->HasUnsyncedWrites()) {
+            LOGGER() << "[NotifySessionJob] " << "the server's system was started anew, writes may be lost: " << leaf->GetFullPath();
+            leaf->NoteWriteFailed(EIO);
+            leaf->NoteAllSynced();
+        }
+        for (const auto& [name, child] : leaf->GetChildren()) {
+            leaves.push_back(child.get());
+        }
+    }
+}
+
+} // namespace FastTransport::TaskQueue

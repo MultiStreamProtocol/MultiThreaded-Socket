@@ -3,17 +3,25 @@
 #include <cerrno>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <string>
 #include <sys/stat.h>
+#include <utility>
 
+#include "ClientLeaf.hpp"
+#include "FileCache/ResizeLeafCacheJob.hpp"
 #include "FileTree.hpp"
+#include "FuseRequestTracker.hpp"
 #include "IClientTaskScheduler.hpp"
 #include "ITaskScheduler.hpp"
 #include "Inode.hpp"
 #include "Job.hpp"
 #include "Leaf.hpp"
+#include "LocalChanges.hpp"
+#include "Logger.hpp"
+#include "RemoteFileSystem.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -60,8 +68,70 @@ std::uint64_t ResponseInFuseNetworkJob::GetINode(const Leaf& leaf)
     return reinterpret_cast<std::uint64_t>(&leaf); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 }
 
-int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_entry_param& entry)
+void ResponseInFuseNetworkJob::ReadAttributes(struct stat& attr)
 {
+    _reader >> attr.st_ino;
+    _reader >> attr.st_mode;
+    _reader >> attr.st_nlink;
+    _reader >> attr.st_size;
+    _reader >> attr.st_uid;
+    _reader >> attr.st_gid;
+    _reader >> attr.st_mtim;
+    _reader >> attr.st_atim;
+    _reader >> attr.st_ctim;
+}
+
+bool ResponseInFuseNetworkJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTree& fileTree, fuse_req_t request)
+{
+    if (request != nullptr) {
+        return false;
+    }
+    std::uint64_t parentId = 0;
+    std::string name;
+    int error = 0;
+    _reader >> parentId;
+    _reader >> name;
+    _reader >> error;
+    if (_change.Empty()) {
+        LOGGER() << "[ResponseInFuseNetworkJob] " << "answer to an unknown change: " << name;
+        return true;
+    }
+    LocalChanges::End(fileTree, _change);
+    Leaf& leaf = *_change.leaf;
+    if (error != 0) {
+        // Removed again before the server was started anew.
+        if (!leaf.IsDetached()) {
+            LocalChanges::Refuse(fileTree, _change, error);
+        }
+        return true;
+    }
+    struct stat attr {};
+    ReadAttributes(attr);
+    const bool existed = attr.st_ino != leaf.GetServerInode();
+    if (existed) {
+        fileTree.ReplaceServerInode(leaf, attr.st_ino);
+    }
+    if (!leaf.HasWritesInFlight()) {
+        leaf.SetServerMtime(attr.st_mtim);
+    }
+    if (!leaf.ChangedSince(_change.changes)) {
+        attr.st_ino = GetINode(leaf);
+        leaf.UpdateAttributes(attr);
+    }
+    if (S_ISREG(attr.st_mode) && std::cmp_not_equal(attr.st_size, 0) && existed) { // NOLINT(hicpp-signed-bitwise)
+        // Someone else was faster: their data stays where the client wrote none.
+        LOGGER() << "[ResponseInFuseNetworkJob] " << "conflict: created by the client and by someone else: " << name;
+        leaf.NoteForeignChange();
+        leaf.InvalidateAttributes();
+        const auto size = leaf.GetLocalSize().value_or(static_cast<std::uintmax_t>(attr.st_size));
+        UpdateData(scheduler, leaf, GetINode(leaf), size, DataChange::Foreign, nullptr, [](fuse_req_t) { return 0; });
+    }
+    return true;
+}
+
+int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_req_t request, fuse_entry_param& entry)
+{
+    const auto sent = fileTree.TakeSentRequest(request);
     auto& reader = GetReader();
     fuse_ino_t parentId = 0;
     std::string name;
@@ -70,22 +140,16 @@ int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_entry_param& en
     reader >> name;
     reader >> error;
     if (error != 0) {
+        _missingIn = parentId;
+        _missingName = std::move(name);
         return error;
     }
 
     entry = {};
-    reader >> entry.attr.st_ino;
-    reader >> entry.attr.st_mode;
-    reader >> entry.attr.st_nlink;
-    reader >> entry.attr.st_size;
-    reader >> entry.attr.st_uid;
-    reader >> entry.attr.st_gid;
-    reader >> entry.attr.st_mtim;
-    reader >> entry.attr.st_atim;
-    reader >> entry.attr.st_ctim;
+    ReadAttributes(entry.attr);
 
-    entry.attr_timeout = 1000.0;
-    entry.entry_timeout = 1000.0;
+    entry.attr_timeout = fileTree.GetKernelTimeout();
+    entry.entry_timeout = fileTree.GetKernelTimeout();
 
     const std::filesystem::file_type type = S_ISDIR(entry.attr.st_mode) ? std::filesystem::file_type::directory : std::filesystem::file_type::regular; // NOLINT(hicpp-signed-bitwise)
     const uintmax_t size = entry.attr.st_size;
@@ -97,7 +161,15 @@ int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_entry_param& en
         return ENOENT;
     }
 
-    const Leaf& newLeaf = parentLeaf->AddOrReplaceChild(std::filesystem::path(name), type, size, entry.attr.st_ino);
+    Leaf& newLeaf = parentLeaf->AddOrReplaceChild(std::filesystem::path(name), type, size, entry.attr.st_ino);
+    if (newLeaf.ChangedSince(sent.changes)) {
+        // The attributes may predate the change: nobody keeps them.
+        newLeaf.ShowOwnChanges(entry.attr);
+        entry.attr_timeout = 0.0;
+    } else {
+        _entryChange = CheckData(newLeaf, entry.attr);
+        newLeaf.UpdateAttributes(entry.attr);
+    }
     entry.ino = GetINode(newLeaf);
     entry.attr.st_ino = entry.ino;
 
@@ -105,8 +177,50 @@ int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_entry_param& en
     // until it sends forget. Track that locally so the Leaf survives a later
     // RemoveChild (e.g. via NotifyInvalEntry or unlink) that drops the
     // parent's shared_ptr while the kernel still references the inode.
-    newLeaf.AddRef();
+    newLeaf.AddServerLookup();
     return 0;
+}
+
+void ResponseInFuseNetworkJob::NoteMissing(FileTree& fileTree)
+{
+    const auto parent = _missingIn == FastTransport::FileSystem::RootInode ? fileTree.GetRoot().shared_from_this() : fileTree.FindLeafByServerInode(_missingIn);
+    if (parent != nullptr && !fileTree.IsNameChanging(*parent, _missingName)) {
+        parent->RemoveChild(_missingName);
+        parent->NoteMissing(_missingName);
+    }
+}
+
+ResponseInFuseNetworkJob::DataChange ResponseInFuseNetworkJob::CheckData(Leaf& leaf, const struct stat& attr)
+{
+    // A write on its way brings the size and the mtime itself.
+    if (!S_ISREG(attr.st_mode) || leaf.HasWritesInFlight()) { // NOLINT(hicpp-signed-bitwise)
+        return DataChange::None;
+    }
+    if (leaf.NoteServerMtime(attr.st_mtim)) {
+        leaf.NoteForeignChange();
+        return DataChange::Foreign;
+    }
+    return leaf.GetSize() != static_cast<std::uintmax_t>(attr.st_size) ? DataChange::Resized : DataChange::None;
+}
+
+void ResponseInFuseNetworkJob::UpdateData(ITaskScheduler& scheduler, Leaf& leaf, fuse_ino_t inode, std::uintmax_t size, DataChange change, fuse_req_t request, std::function<int(fuse_req_t)> reply)
+{
+    if (change == DataChange::Foreign) {
+        TRACE_LOGGER() << "[ResponseInFuseNetworkJob] " << "changed by someone else, cache dropped: " << leaf.GetName() << " inode: " << inode;
+        scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, size,
+            ResizeLeafCacheJob::ForeignChange { .notifier = RemoteFileSystem::notifier.load() }, request, std::move(reply)));
+    } else {
+        scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, size, ResizeLeafCacheJob::Written {}, request, std::move(reply)));
+    }
+}
+
+void ResponseInFuseNetworkJob::ReplyEntry(ITaskScheduler& scheduler, fuse_req_t request, const fuse_entry_param& entry, std::function<int(fuse_req_t)> reply)
+{
+    if (auto* leaf = ToClientLeaf(entry.ino); leaf != nullptr && _entryChange != DataChange::None) {
+        UpdateData(scheduler, *leaf, entry.ino, static_cast<std::uintmax_t>(entry.attr.st_size), _entryChange, request, std::move(reply));
+        return;
+    }
+    FUSE_ASSERT_REPLY(reply(FUSE_UNTRACK(request)));
 }
 
 } // namespace FastTransport::TaskQueue

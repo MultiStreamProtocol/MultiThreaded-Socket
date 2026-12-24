@@ -282,6 +282,11 @@ TEST(FastTransportProtocolTest, PingPongLatency) // NOLINT(readability-function-
             freePackets = UDPQueue::CreateBuffers(ping.size());
             dstConnection->Send(std::move(ping)); // echo
         }
+        // Destroying the context now could lose the last echo, or the ping it
+        // must send again: the other side says when it has everything.
+        while (!stop.stop_requested()) {
+            std::this_thread::sleep_for(1ms);
+        }
     });
 
     std::chrono::steady_clock::duration elapsed {};
@@ -294,6 +299,15 @@ TEST(FastTransportProtocolTest, PingPongLatency) // NOLINT(readability-function-
             std::this_thread::sleep_for(10ms);
         }
 
+        // Recv has no timeout of its own: without this a lost packet hangs the
+        // test instead of failing it.
+        const std::jthread watchdog([&stopSource, deadline](std::stop_token stop) {
+            while (!stop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(10ms);
+            }
+            stopSource.request_stop();
+        });
+
         IPacket::List freePackets = UDPQueue::CreateBuffers(10);
         const auto start = std::chrono::steady_clock::now();
         for (; completed < RoundTrips && std::chrono::steady_clock::now() < deadline; ++completed) {
@@ -304,6 +318,9 @@ TEST(FastTransportProtocolTest, PingPongLatency) // NOLINT(readability-function-
             IPacket::List pong;
             while (pong.empty() && std::chrono::steady_clock::now() < deadline) {
                 pong = srcConnection->Recv(stopSource.get_token(), std::exchange(freePackets, IPacket::List()));
+            }
+            if (pong.empty()) {
+                break;
             }
             freePackets = std::move(pong);
         }

@@ -1,0 +1,96 @@
+#include <gtest/gtest.h>
+
+#ifdef __linux__
+
+#include <chrono>
+#include <cstdint>
+#include <initializer_list>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "ClientSettings.hpp"
+#include "FileTree.hpp"
+
+namespace {
+
+using namespace std::chrono_literals;
+using FastTransport::TaskQueue::ClientSettings;
+
+ClientSettings Parse(std::initializer_list<const char*> options)
+{
+    std::vector<const char*> args { "127.0.0.1", "1234", "/mnt/x", "/tmp/cache" };
+    args.insert(args.end(), options);
+    return ClientSettings::Parse(args);
+}
+
+} // namespace
+
+TEST(ClientSettingsTest, Defaults)
+{
+    const auto settings = Parse({});
+    EXPECT_EQ(settings.bindAddress, "127.0.0.1");
+    EXPECT_EQ(settings.bindPort, 1234);
+    EXPECT_EQ(settings.mountPoint, "/mnt/x");
+    EXPECT_EQ(settings.cacheDir, "/tmp/cache");
+    EXPECT_EQ(settings.fuseOptions, "");
+    EXPECT_EQ(settings.cacheLifetime, 30min);
+    EXPECT_EQ(settings.cacheSize, 10ULL << 30U);
+    EXPECT_EQ(settings.maxUnsynced, 32ULL << 20U);
+    EXPECT_EQ(settings.serverTimeout, 30s);
+}
+
+TEST(ClientSettingsTest, OptionsMayStandAnywhere)
+{
+    const std::vector<const char*> args { "--cache-size=500M", "127.0.0.1", "1234", "--cache-lifetime=2h", "/mnt/x", "/tmp/cache", "fsname=snp" };
+    const auto settings = ClientSettings::Parse(args);
+    EXPECT_EQ(settings.mountPoint, "/mnt/x");
+    EXPECT_EQ(settings.fuseOptions, "fsname=snp");
+    EXPECT_EQ(settings.cacheLifetime, 2h);
+    EXPECT_EQ(settings.cacheSize, 500ULL << 20U);
+}
+
+TEST(ClientSettingsTest, Units)
+{
+    EXPECT_EQ(Parse({ "--cache-lifetime=90s" }).cacheLifetime, 90s);
+    EXPECT_EQ(Parse({ "--cache-lifetime=5m" }).cacheLifetime, 5min);
+    EXPECT_EQ(Parse({ "--cache-size=2048K" }).cacheSize, 2ULL << 20U);
+    EXPECT_EQ(Parse({ "--max-unsynced=1M" }).maxUnsynced, 1ULL << 20U);
+    EXPECT_EQ(Parse({ "--max-unsynced=0K" }).maxUnsynced, 0U);
+    EXPECT_EQ(Parse({ "--cache-size=2T" }).cacheSize, 2ULL << 40U);
+    EXPECT_EQ(Parse({ "--server-timeout=1m" }).serverTimeout, 1min);
+}
+
+// Every packet is created at start, so the limit decides how many.
+TEST(ClientSettingsTest, PacketsForUnsyncedWrites)
+{
+    EXPECT_EQ(Parse({}).GetSendPackets(), 10000U + ((32U << 20U) / 1300U));
+    EXPECT_EQ(Parse({ "--max-unsynced=0K" }).GetSendPackets(), 30000U);
+    EXPECT_EQ(Parse({ "--max-unsynced=130M" }).GetSendPackets(), 10000U + ((130U << 20U) / 1300U));
+    EXPECT_EQ(Parse({ "--max-unsynced=1T" }).GetSendPackets(), 200000U);
+}
+
+TEST(ClientSettingsTest, MistakesAreRefused)
+{
+    for (const char* option : { "--cache-lifetime=", "--cache-lifetime=30", "--cache-lifetime=0s", "--cache-lifetime=-5m", "--cache-lifetime=5x", "--cache-lifetime=5mm",
+             "--cache-lifetime=99999999999999999h", "--cache-size=", "--cache-size=G", "--cache-size=-1G", "--cache-size=1.5G", "--cache-size=10", "--cache-size=0G",
+             "--cache-size=99999999999T", "--cache-size", "--max-unsynced=0", "--server-timeout=9s", "--cache-sise=1G" }) {
+        EXPECT_THROW(Parse({ option }), std::invalid_argument) << option;
+    }
+    EXPECT_THROW(Parse({ "fsname=snp", "extra" }), std::invalid_argument);
+    EXPECT_THROW(ClientSettings::Parse(std::vector<const char*> { "127.0.0.1", "1234", "/mnt/x" }), std::invalid_argument);
+    for (const char* port : { "x", "-1", "65536", "12x" }) {
+        EXPECT_THROW(ClientSettings::Parse(std::vector<const char*> { "127.0.0.1", port, "/mnt/x", "/tmp/cache" }), std::invalid_argument) << port;
+    }
+}
+
+TEST(ClientSettingsTest, ApplySetsTheTree)
+{
+    FastTransport::FileSystem::FileTree tree("/tmp/test_client_settings", "/tmp/test_client_settings/cache");
+    Parse({ "--cache-lifetime=5m", "--cache-size=1M" }).Apply(tree);
+    EXPECT_EQ(tree.GetMetadataLifetime(), 5min);
+    EXPECT_EQ(tree.GetDataLifetime(), 5min);
+    EXPECT_FALSE(tree.NeedsDiskEviction());
+}
+
+#endif // __linux__

@@ -43,7 +43,7 @@ using FastTransport::TaskQueue::ResponseReadFileInJob;
 
 // Collects cache-tree jobs so the test can run them on the tree in order.
 // NOLINTBEGIN(cppcoreguidelines-rvalue-reference-param-not-moved)
-class RecordingClientScheduler : public FastTransport::TaskQueue::IClientTaskScheduler {
+class RecordingClientScheduler : public FastTransport::TaskQueue::IClientTaskScheduler { // NOLINT(fuchsia-multiple-inheritance,misc-multiple-inheritance)
 public:
     void Schedule(std::unique_ptr<FastTransport::TaskQueue::Job>&& /*job*/) override { }
     void Wait(std::stop_token /*stop*/) override { }
@@ -56,6 +56,7 @@ public:
     void ReturnFreeDiskPackets(IPacket::List&& /*packets*/) override { }
     void ScheduleFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::FuseNetworkJob>&& /*job*/) override { }
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
+    void ScheduleFlushTimes() override { }
 
     void RunCacheTreeJobs(FileTree& tree)
     {
@@ -237,6 +238,28 @@ TEST(ReadBlockErrorTest, EofReplyEndsWaitingReadsAtEof)
     EXPECT_EQ(state.failedError, 0);
     EXPECT_EQ(state.eofOffset, static_cast<off_t>(BlockIndex * Leaf::BlockSize));
     EXPECT_TRUE(leaf.TakePendingJobs(BlockIndex).empty());
+}
+
+// An open the server refused gives its error to every read through that handle.
+// A read through another handle, which the server did open, must not get it.
+TEST(ReadBlockErrorTest, RefusedOpenDoesNotFailReadsOfAnotherHandle)
+{
+    FileTree tree("/tmp/test", "/tmp/test/cache");
+    Leaf& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3 * Leaf::BlockSize);
+    constexpr size_t BlockIndex = 1;
+
+    ASSERT_TRUE(leaf.SetInFlight(BlockIndex));
+    PendingJobState refused;
+    PendingJobState opened;
+    leaf.AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(refused, FetchHandle));
+    leaf.AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(opened, OtherHandle));
+
+    RecordingClientScheduler scheduler;
+    RunReadReply(tree, leaf, BlockIndex, EACCES, scheduler);
+
+    EXPECT_EQ(refused.failedError, EACCES);
+    EXPECT_EQ(opened.failedError, 0);
+    EXPECT_EQ(opened.executed, 1);
 }
 
 #endif

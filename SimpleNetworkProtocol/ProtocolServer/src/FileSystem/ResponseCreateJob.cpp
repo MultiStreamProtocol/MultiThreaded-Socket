@@ -17,7 +17,7 @@
 #include "RemoteFileHandle.hpp"
 #include "RemoteFileHandleRegistry.hpp"
 
-#define TRACER() LOGGER() << "[ResponseCreateJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseCreateJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -60,6 +60,15 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
     reader >> mode;
     reader >> uid;
     reader >> gid;
+    // Chosen by the client; 0 and Invalid if it leaves that to the server.
+    std::uint64_t newInode = 0;
+    auto remoteFile = FileSystem::RemoteFileId::Invalid;
+    timespec mtime {};
+    reader >> newInode;
+    reader >> remoteFile;
+    reader >> mtime;
+    // The client told the application already that the file is there.
+    const bool clientWaits = request != nullptr;
 
     TRACER() << "Execute"
              << " request: " << request
@@ -75,33 +84,70 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
     writer << parentId;
     writer << name;
 
+    if (IsDone()) {
+        const auto known = clientWaits ? nullptr : fileTree.FindIssuedLeaf(newInode);
+        if (const int error = GetDoneResult(); error != 0 || (!clientWaits && known == nullptr && !(IsDoneEarly() && std::filesystem::exists(path)))) {
+            // ENOENT: removed again since.
+            writer << (error != 0 ? error : ENOENT);
+            return {};
+        }
+        if (known != nullptr) {
+            WriteKnownEntry(writer, *known);
+            writer << fileInfo;
+            writer << remoteFile;
+            return {};
+        }
+    }
+
+    int flags = fileInfo.flags;
+    if (IsDone() || MayBeDone() || !clientWaits) {
+        flags &= ~O_EXCL; // NOLINT(hicpp-signed-bitwise)
+    }
+    if (!clientWaits) {
+        // Of a file someone else created meanwhile the client changes only what
+        // it writes.
+        flags &= ~O_TRUNC; // NOLINT(hicpp-signed-bitwise)
+    }
     bool created = false;
-    if (const int error = CreateFile(path, fileInfo.flags, mode, created); error != 0) {
-        writer << error;
-        return {};
+    int error = CreateFile(path, flags, mode, created);
+    if (!created && error == 0 && !clientWaits && !MayBeDone() && !IsDone()) {
+        LOGGER() << "[ResponseCreateJob] " << "conflict: created by the client and by someone else: " << path;
     }
-    if (created) {
-        SetCreatorAttributes(path, mode, uid, gid);
-    }
-
     auto file = std::make_unique<FileSystem::NativeFile>(path);
-    file->Open(fileInfo.flags & O_ACCMODE); // NOLINT(hicpp-signed-bitwise)
-    // After the last change to the file: see OwnChanges.
-    fileTree.GetOwnChanges().Add(path);
-    if (!file->IsOpened()) {
-        writer << errno;
+    if (error == 0) {
+        // Before the mode is set: it may forbid what this open may do.
+        file->Open(fileInfo.flags & O_ACCMODE); // NOLINT(hicpp-signed-bitwise)
+        error = file->IsOpened() ? 0 : errno;
+        if (created || MayBeDone()) {
+            SetCreatorAttributes(path, mode, uid, gid, mtime);
+        }
+        // After the last change to the file: see OwnChanges.
+        fileTree.GetOwnChanges().Add(path);
+    }
+    auto& registry = fileTree.GetRemoteFileHandleRegistry();
+    if (SetResult(error) != 0) {
+        writer << error;
+        // What the application does with the file fails with the reason.
+        if (!clientWaits && !registry.RegisterAs(remoteFile, std::make_shared<FileSystem::RemoteFileHandle>(std::move(file), error))) {
+            LOGGER() << "[ResponseCreateJob] " << "the client sent a wrong ID for a file: " << remoteFile;
+        }
         return {};
     }
 
-    const Leaf* const leaf = WriteEntry(writer, parent, name, created);
+    const Leaf* const leaf = WriteEntry(writer, parent, name, created, newInode);
     if (leaf == nullptr) {
         return {};
     }
     // The open handle holds its own reference; ResponseReleaseJob drops it.
     leaf->AddRef();
     writer << fileInfo;
-    const auto remoteFile = fileTree.GetRemoteFileHandleRegistry().Register(
-        std::make_shared<FileSystem::RemoteFileHandle>(std::move(file)));
+    auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file));
+    leaf->NoteOpened(handle);
+    if (remoteFile == FileSystem::RemoteFileId::Invalid) {
+        remoteFile = registry.Register(std::move(handle));
+    } else if (!registry.RegisterAs(remoteFile, std::move(handle))) {
+        LOGGER() << "[ResponseCreateJob] " << "the client sent a wrong ID for a file: " << remoteFile;
+    }
     writer << remoteFile;
 
     return {};

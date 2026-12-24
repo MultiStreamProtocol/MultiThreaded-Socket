@@ -2,13 +2,17 @@
 #include <Tracy.hpp>
 
 #include <fuse3/fuse_lowlevel.h>
+#include <utility>
 
+#include "ClientLeaf.hpp"
 #include "FuseNetworkJob.hpp"
+#include "FuseRequestTracker.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
 
-#define TRACER() LOGGER() << "[RequestReleaseJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[RequestReleaseJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -25,13 +29,20 @@ FuseNetworkJob::Message RequestReleaseJob::ExecuteMain(std::stop_token /*stop*/,
     ZoneScopedN("RequestReleaseJob::ExecuteMain");
     TRACER() << "Execute"
              << " request: " << _request;
+    NoteUsed(_inode);
 
+    OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
     writer << MessageType::RequestRelease;
-    writer << _request;
+    writer << static_cast<fuse_req_t>(nullptr);
     writer << ToServerInode(_inode);
     writer << _handle->remoteFile;
     writer << _handle;
 
+    // The kernel does not use the answer, but it has only a few of these on
+    // their way at once: waiting for the server would let creates and opens,
+    // which do not wait, run ahead of the closes until the server has no
+    // descriptors left. After an unmount nobody takes the reply.
+    FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), 0));
     return {};
 }
 

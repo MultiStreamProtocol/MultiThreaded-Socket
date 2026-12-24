@@ -24,7 +24,10 @@ public:
     [[nodiscard]] virtual IPacket::List ProcessAcks() = 0;
     [[nodiscard]] virtual OutgoingPacket::List CheckTimeouts() = 0;
     [[nodiscard]] virtual size_t GetNumberPacketToSend() = 0;
-    virtual void RevertNumberPacketToSend(size_t number) = 0;
+    // These go now. Fewer than allowed: there is no more to send.
+    virtual void OnSend(OutgoingPacket::List& packets) = 0;
+    // More may be sent soon, though no ack comes.
+    [[nodiscard]] virtual bool WaitsForTime() const = 0;
     [[nodiscard]] virtual IPacket::List GetAllPackets() = 0;
 };
 } // namespace FastTransport::Protocol

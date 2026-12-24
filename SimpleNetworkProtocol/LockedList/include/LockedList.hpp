@@ -36,6 +36,9 @@ public:
     void LockedSplice(MultiList<T>&& list);
     void LockedSwap(MultiList<T>& list);
     MultiList<T> LockedTryGenerate(size_t size);
+    // Waits until there are `least` besides `leave` others, and takes up to
+    // `most`. Nothing after `patience`.
+    MultiList<T> WaitAndGenerate(std::stop_token stop, size_t least, size_t most, size_t leave, std::chrono::milliseconds patience);
     void LockedPushBack(T&& element);
     T LockedGetBack();
     [[nodiscard]] bool LockedEmpty() const;
@@ -145,6 +148,22 @@ MultiList<T> LockedList<T>::LockedTryGenerate(size_t size)
         _list.swap(result);
     }
 
+    return result;
+}
+
+template <class T>
+MultiList<T> LockedList<T>::WaitAndGenerate(std::stop_token stop, size_t least, size_t most, size_t leave, std::chrono::milliseconds patience)
+{
+    MultiList<T> result;
+    std::unique_lock<Mutex> lock(_mutex);
+    if (!_condition.wait_for(lock, stop, patience, [&]() { return _list.size() >= least + leave; })) {
+        return result;
+    }
+    if (const size_t count = std::min(most, _list.size() - leave); count < _list.size()) {
+        result = _list.TryGenerate(count);
+    } else {
+        _list.swap(result);
+    }
     return result;
 }
 

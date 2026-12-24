@@ -7,7 +7,7 @@
 namespace FastTransport::TaskQueue {
 
 class ResponseFuseNetworkJob;
-class ResponseReadFileJob;
+class ResponseDiskJob;
 class InotifyWatcherJob;
 
 class IServerTaskScheduler : public virtual ITaskScheduler {
@@ -20,7 +20,7 @@ public:
     ~IServerTaskScheduler() override = default;
 
     virtual void ScheduleResponseFuseNetworkJob(std::unique_ptr<ResponseFuseNetworkJob>&& job) = 0;
-    virtual void ScheduleResponseReadDiskJob(std::unique_ptr<ResponseReadFileJob>&& job) = 0;
+    virtual void ScheduleResponseDiskJob(std::unique_ptr<ResponseDiskJob>&& job) = 0;
     virtual void ScheduleInotifyWatcherJob(std::unique_ptr<InotifyWatcherJob>&& job) = 0;
 };
 

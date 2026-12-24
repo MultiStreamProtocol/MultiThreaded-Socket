@@ -1,16 +1,31 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <fuse3/fuse_lowlevel.h>
 #include <memory>
+#include <optional>
 #include <stop_token>
+#include <utility>
+#include <vector>
 
+#include "ChangeJournal.hpp"
 #include "FileHandle.hpp"
 #include "IPacket.hpp"
 #include "Job.hpp"
+#include "LocalChange.hpp"
 #include "MessageReader.hpp"
 #include "MessageWriter.hpp"
 
+namespace FastTransport::FileSystem {
+class FileTree;
+class Leaf;
+} // namespace FastTransport::FileSystem
+
 namespace FastTransport::TaskQueue {
+
+class RequestLog;
 
 class FuseNetworkJob : public Job {
 protected:
@@ -25,12 +40,106 @@ public:
     // cannot grow past the packets it was given.
     [[nodiscard]] virtual std::size_t GetWriterPacketsNeeded() const { return 1; }
 
+    // The packets for the message, if the job brings its own. Then it needs no others.
+    [[nodiscard]] virtual Message TakePackets() { return {}; }
+
+    // The client's tree, set by the scheduler before ExecuteMain; null in tests
+    // that run a job on its own.
+    void AttachTree(FileSystem::FileTree& tree) noexcept { _tree = &tree; }
+
+    // The ID of the message ExecuteMain writes (RequestLog).
+    void SetRequestId(std::uint64_t requestId) noexcept { _requestId = requestId; }
+    // What ExecuteMain did in the client's tree without waiting for the answer.
+    [[nodiscard]] LocalChange TakeChange() { return std::exchange(_change, {}); }
+
+    // The requests the server has not answered; null in tests that run a job on
+    // its own.
+    void AttachRequests(RequestLog& requests) noexcept { _requests = &requests; }
+    // After ExecuteMain: what must arrive before this message, if it overtakes
+    // the others (IConnection::SendHurrying).
+    [[nodiscard]] std::vector<std::uint64_t> TakeNeededRequests() noexcept { return std::exchange(_needed, {}); }
+
+    // Keeps the message ExecuteMain wrote until the server has answered it.
+    using Log = std::function<void(Writer& writer)>;
+    void SetLog(Log log) { _log = std::move(log); }
+    // The message is complete. A job that tells the application of a change
+    // before the server has it calls this first, and replies with WhenSafe. The
+    // scheduler calls it for the others. Takes the change.
+    void LogRequest(Writer& writer);
+    [[nodiscard]] const JournalContext& GetLoggedContext() const noexcept { return _context; }
+    [[nodiscard]] const ChangeJournal::Data& GetLoggedData() const noexcept { return _data; }
+
+    // Runs a reply once the logged change outlives the process.
+    using Reply = ChangeJournal::Reply;
+    using Gate = std::function<void(Reply reply)>;
+    void SetGate(Gate gate) { _gate = std::move(gate); }
+
+    // After ExecuteMain: the message may be sent ahead of those that wait.
+    [[nodiscard]] bool Overtakes() const noexcept { return _overtakes; }
+
     void InitReader(Reader&& reader);
     Reader& GetReader();
     Message GetFreeReadPackets();
     void Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>&& job) override;
 
+protected:
+    // The reply to `request` will tell whether the files changed since now
+    // (FileTree::SentRequest).
+    void NoteRequestSent(fuse_req_t request);
+    void NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime);
+
+    // Requests keep the order they were made in, unless they say otherwise.
+    // One that changes files, or that needs what waits to be sent, says which
+    // files it is about: nothing asked of them later overtakes it. Null is allowed.
+    void KeepOrder(FileSystem::Leaf* leaf) const noexcept;
+    // The same for a change of nothing but the file, or an open of it: an fsync
+    // may have it done before what is about others.
+    void KeepFileOrder(FileSystem::Leaf& leaf) const;
+    // An fsync of the file: only its own changes need to be done before. False if
+    // it has to wait for the others too.
+    bool HurryChanges(FileSystem::Leaf& leaf);
+    // The same for one that changes names in `directory` with the application
+    // waiting for the answer (`known`: they are in the LocalChange).
+    void KeepNamesOrder(FileSystem::Leaf* directory, bool known) const noexcept;
+    // And for one that makes `leaf` there; null if the application waits.
+    void NoteCreates(FileSystem::Leaf* directory, FileSystem::Leaf* leaf) const noexcept;
+    // One that only asks about a file overtakes what is not about it.
+    void OvertakeOthers(FileSystem::Leaf* leaf) noexcept;
+    // Whether the server has done everything up to `request`, so that this one
+    // need not wait for it.
+    [[nodiscard]] bool MayOvertakeSince(std::uint64_t request) const noexcept;
+    void Overtake() noexcept { _overtakes = true; }
+
+    [[nodiscard]] const std::vector<std::uint64_t>& GetNeededRequests() const noexcept { return _needed; }
+    [[nodiscard]] FileSystem::FileTree* GetTree() const noexcept { return _tree; }
+
+    [[nodiscard]] std::uint64_t GetRequestId() const noexcept { return _requestId; }
+    [[nodiscard]] LocalChange& GetChange() noexcept { return _change; }
+    // Set for what goes into the journal.
+    [[nodiscard]] JournalContext& GetContext() noexcept { return _context; }
+    // The message ends with the data in its packets: the log need not copy it.
+    void SetLoggedData(ChangeJournal::Data data) noexcept { _data = std::move(data); }
+
+    // After LogRequest. `reply` runs now or later, on any thread, perhaps after
+    // the job is gone.
+    void WhenSafe(Reply reply) const { GetGate()(std::move(reply)); }
+    // The same for a reply that others make; may be called on any thread.
+    [[nodiscard]] Gate GetGate() const
+    {
+        return _gate ? _gate : [](const Reply& reply) { reply(); };
+    }
+
 private:
+    FileSystem::FileTree* _tree = nullptr;
+    RequestLog* _requests = nullptr;
+    std::vector<std::uint64_t> _needed;
+    std::uint64_t _requestId = 0;
+    bool _overtakes = false;
+    LocalChange _change;
+    JournalContext _context;
+    ChangeJournal::Data _data;
+    Log _log;
+    Gate _gate;
     Reader _reader;
 };
 

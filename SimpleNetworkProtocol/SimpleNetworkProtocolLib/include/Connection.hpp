@@ -2,6 +2,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
 #include <span>
 #include <stop_token>
 #include <unordered_map>
@@ -16,6 +19,7 @@
 #include "IStatistics.hpp"
 #include "LockedList.hpp"
 #include "OutgoingPacket.hpp"
+#include "SendPool.hpp"
 #include "Statistics.hpp"
 
 namespace FastTransport::Protocol {
@@ -57,6 +61,7 @@ public:
 
     [[nodiscard]] IPacket::List GetFreeSendPackets(std::stop_token stop) override;
     [[nodiscard]] IPacket::List TryGetFreeSendPackets() override;
+    [[nodiscard]] std::shared_ptr<SendPool> GetSendPool() override { return _sendPool; }
     void Send(IPacket::List&& data) override;
     [[nodiscard]] IPacket::List Send2(std::stop_token stop, IPacket::List&& data) override;
     [[nodiscard]] IPacket::List Recv(std::stop_token stop, IPacket::List&& freePackets) override;
@@ -65,16 +70,41 @@ public:
     void AddFreeRecvPackets(IPacket::List&& freePackets) override;
     void AddFreeSendPackets(IPacket::List&& freePackets) override;
 
+    [[nodiscard]] clock::duration GetSilence() const override;
     void Close() override;
     [[nodiscard]] bool IsClosed() const override;
     [[nodiscard]] bool CanBeDeleted() const;
+
+    void ExpectRestart() override { _expectsRestart = true; }
+    [[nodiscard]] bool IsLost() const override { return _lost; }
+    [[nodiscard]] bool Restart(std::stop_token stop) override;
+    [[nodiscard]] std::uint32_t GetSession() const override { return _session; }
+    void SendInSession(std::uint32_t session, IPacket::List&& data) override;
+    void SendUrgent(std::uint32_t session, IPacket::List&& data) override;
+    void SendHurrying(std::uint32_t session, IPacket::List&& data, std::vector<std::uint64_t>&& needed) override;
+
+    // Receive thread. A SYN came from the address of the other side: `peer`
+    // is its connection, `instance` the FastTransportContext it belongs to.
+    // Returns false if the SYN is not about this connection. Otherwise the caller
+    // passes it on (OnRecvPackets).
+    [[nodiscard]] bool OnSyn(ConnectionID peer, std::uint32_t instance);
+    // The other side does not know the connection `peer` of ours (receive thread).
+    void OnReset(ConnectionID peer);
+    void SetPeerInstance(std::uint32_t instance) { _peerInstance = instance; }
+    // What our SYN carries.
+    void SetInstance(std::uint32_t instance) { _instance = instance; }
+    [[nodiscard]] std::uint32_t GetInstance() const override { return _instance; }
 
     [[nodiscard]] IPacket::List OnRecvPackets(IPacket::Ptr&& packet);
 
     [[nodiscard]] const ConnectionKey& GetConnectionKey() const override;
     [[nodiscard]] OutgoingPacket::List GetPacketsToSend();
 
-    void SetInternalFreePackets(IPacket::List&& freeInternalSendPackets, IPacket::List&& freeRecvPackets);
+    // The packets for SYN and acknowledgements, shared by all connections of a
+    // FastTransportContext. Used only in its send thread.
+    // Send thread: GetPacketsToSend may give more after SpeedController::PaceInterval.
+    [[nodiscard]] bool WaitsForTime() const;
+    void SetServicePackets(std::shared_ptr<IPacket::List> servicePackets);
 
     void ProcessSentPackets(OutgoingPacket::List&& packets);
     void ProcessRecvPackets();
@@ -82,6 +112,7 @@ public:
     void Run();
 
     void SendDataPackets(IPacket::List&& packets) override;
+    void SendUrgentDataPackets(IPacket::List&& packets, const std::vector<std::uint64_t>& needed) override;
     void SendServicePackets(IPacket::List&& packets) override;
     void ReSendPackets(OutgoingPacket::List&& packets) override;
 
@@ -91,9 +122,10 @@ public:
     [[nodiscard]] OutgoingPacket::List CheckTimeouts() override;
     void AddAcks(std::span<SeqNumberType> acks) override;
     void SetLastAck(SeqNumberType acks) override;
+    void SetSendWindowEnd(SeqNumberType end) override;
 
     IRecvQueue& GetRecvQueue() override;
-    IPacket::List GetSendUserData() override;
+    UserData GetSendUserData() override;
 
     void SetDestinationID(ConnectionID destinationId) override;
     [[nodiscard]] ConnectionID GetDestinationID() const override;
@@ -107,23 +139,26 @@ public:
     void AddFreeUserSendPackets(IPacket::List&& freePackets) override;
 
     void NotifySendPacketsEvent() const override;
+    [[nodiscard]] bool NeedsKeepAlive() const override;
 
 private:
     std::shared_ptr<ConnectionContext> _context;
     ConnectionKey _key;
 
-    IPacket::List _freeInternalSendPackets;
+    std::shared_ptr<IPacket::List> _servicePackets;
     LockedList<IPacket::Ptr> _freeRecvPackets;
     LockedList<std::vector<char>> _recvUserData;
 
     std::atomic<clock::time_point> _lastPacketReceive;
     static_assert(decltype(_lastPacketReceive)::is_always_lock_free);
+    clock::time_point _lastPacketSend; // send thread
 
     std::unique_ptr<IInFlightQueue> _inFlightQueue;
     std::unique_ptr<IRecvQueue> _recvQueue;
     std::unique_ptr<ISendQueue> _sendQueue;
 
-    LockedList<IPacket::Ptr> _freeUserSendPackets;
+    // Shared packets may come back after the connection is gone.
+    std::shared_ptr<SendPool> _sendPool = std::make_shared<SendPool>();
 
     std::atomic<bool> _connected { false };
     std::atomic<bool> _closed;
@@ -134,9 +169,34 @@ private:
     std::unordered_map<ConnectionState, std::unique_ptr<IConnectionState>> _states;
     Statistics _statistics;
 
-    LockedList<IPacket::Ptr> _sendUserData;
+    UserData _sendUserData; // under _sessionMutex
 
-    ConnectionID _destinationId { 0 };
+    void AddUserData(std::uint32_t session, IPacket::List&& data, bool urgent, std::vector<std::uint64_t>&& needed);
+
+    std::atomic<ConnectionID> _destinationId { 0 };
+
+    void OnLost();
+    void DrainSend();
+
+    struct Peer {
+        ConnectionID connection = 0; // 0: none
+        std::uint32_t instance = 0;
+    } __attribute__((aligned(8)));
+    const bool _connects;
+    std::uint32_t _instance = 0;
+    std::atomic<bool> _expectsRestart { false };
+    // Send and SendInSession see _lost and _session under the mutex, so nothing
+    // is added to _sendUserData once the connection is lost.
+    std::mutex _sessionMutex;
+    std::atomic<bool> _lost { false };
+    std::atomic<std::uint32_t> _session { 0 };
+    std::uint32_t _peerInstance = 0; // receive thread, or under _sessionMutex
+    Peer _nextPeer; // under _sessionMutex
+    // The queues hold nothing of the lost session: set by the send thread, then
+    // by the receive thread.
+    std::atomic<bool> _sendDrained { false };
+    std::atomic<bool> _recvDrained { false };
+    std::size_t _packetsInUdp = 0; // send thread
 
     std::vector<std::reference_wrapper<ConnectionEvents>> _eventSubscribers;
 };

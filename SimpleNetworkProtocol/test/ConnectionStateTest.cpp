@@ -1,14 +1,30 @@
 #include "IConnectionState.hpp"
 #include <gtest/gtest.h>
 
+#include <arpa/inet.h>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <future>
+#include <memory>
+#include <netinet/in.h>
+#include <span>
 #include <stop_token>
+#include <string>
+#include <sys/socket.h>
+#include <sys/types.h>
 #include <thread>
+#include <unistd.h>
+#include <utility>
 
 #include "Connection.hpp"
 #include "ConnectionAddr.hpp"
 #include "ConnectionEvents.hpp"
+#include "FastTransportProtocol.hpp"
 #include "HeaderTypes.hpp"
+#include "IConnection.hpp"
 #include "UDPQueue.hpp"
 
 namespace FastTransport::Protocol {
@@ -62,7 +78,7 @@ TEST(ConnectionStateTest, ConnectionState)
     auto sourceState = ConnectionState::SendingSynState;
     NullConnectionEvents events;
     Connection connection(sourceState, destinationAddress, sourceID, events);
-    connection.SetInternalFreePackets(UDPQueue::CreateBuffers(10000), UDPQueue::CreateBuffers(10000));
+    connection.SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
     sourceState = states[sourceState]->SendPackets(connection);
     EXPECT_EQ(sourceState, ConnectionState::WaitingSynAckState);
     auto packets = GetSendPackets(connection);
@@ -73,7 +89,7 @@ TEST(ConnectionStateTest, ConnectionState)
     const ConnectionID destinationID = 1;
     auto [destinationConnection, freePackets] = ListenState::Listen(std::move(packets.front().GetPacket()), destinationID, events);
     EXPECT_EQ(destinationConnection != nullptr, true);
-    destinationConnection->SetInternalFreePackets(UDPQueue::CreateBuffers(10000), UDPQueue::CreateBuffers(10000));
+    destinationConnection->SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
     auto destinationState = ConnectionState::SendingSynAckState;
 
     destinationState = states[destinationState]->SendPackets(*destinationConnection);
@@ -96,7 +112,7 @@ TEST(ConnectionStateTest, ConnectionStateDropSynPacket)
     auto sourceState = ConnectionState::SendingSynState;
     NullConnectionEvents events2;
     Connection connection(sourceState, destinationAddress, sourceID, events2);
-    connection.SetInternalFreePackets(UDPQueue::CreateBuffers(10000), UDPQueue::CreateBuffers(10000));
+    connection.SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
     sourceState = states[sourceState]->SendPackets(connection);
     EXPECT_EQ(sourceState, ConnectionState::WaitingSynAckState);
 
@@ -123,7 +139,7 @@ TEST(ConnectionStateTest, ConnectionStateDropSynPacket)
     const ConnectionID destinationID = 1;
     auto [destinationConnection, freePackets] = ListenState::Listen(std::move(packets.front().GetPacket()), destinationID, events2);
     EXPECT_EQ(destinationConnection != nullptr, true);
-    destinationConnection->SetInternalFreePackets(UDPQueue::CreateBuffers(10000), UDPQueue::CreateBuffers(10000));
+    destinationConnection->SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
     auto destinationState = ConnectionState::SendingSynAckState;
 
     {
@@ -141,6 +157,47 @@ TEST(ConnectionStateTest, ConnectionStateDropSynPacket)
         sourceState = nextState;
         EXPECT_EQ(sourceState, ConnectionState::DataState);
     }
+}
+
+// Regression: the send thread stored the state SendPackets returned over the
+// one the receive thread had just set. The SYN-ACK was lost that way: the
+// connection stayed in WaitingSynAckState, sent SYN every 30 s and never any
+// data, while the other side was connected.
+TEST(ConnectionStateTest, SynAckArrivesWhileTheConnectionRuns)
+{
+    constexpr int Attempts = 30; // without the fix every third one is stuck
+    NullConnectionEvents events;
+    int stuck = 0;
+    for (int attempt = 0; attempt < Attempts; ++attempt) {
+        Connection connection(ConnectionState::WaitingSynAckState, ConnectionAddr(), 1, events);
+        connection.SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
+        auto synAck = std::move(UDPQueue::CreateBuffers(1).front());
+        synAck->SetMagic();
+        synAck->SetPacketType(PacketType::SynAck);
+        synAck->SetSrcConnectionID(2);
+        synAck->SetPayload(std::span<IPacket::ElementType>());
+
+        std::atomic<bool> running { false };
+        std::jthread sendThread([&](const std::stop_token& stop) {
+            while (!stop.stop_requested()) {
+                connection.Run();
+                running = true;
+            }
+        });
+        while (!running) {
+            std::this_thread::yield();
+        }
+        (void)connection.OnRecvPackets(std::move(synAck));
+        sendThread.request_stop();
+        sendThread.join();
+        ASSERT_TRUE(connection.IsConnected());
+
+        connection.Send(UDPQueue::CreateBuffers(1));
+        connection.Run();
+        // Only DataState takes the user's data to send it.
+        stuck += connection.GetSendUserData().Empty() ? 0 : 1;
+    }
+    EXPECT_EQ(stuck, 0) << "of " << Attempts;
 }
 
 // Regression: AddFreeSendPackets did not wake a Send2 waiting for free
@@ -165,6 +222,233 @@ TEST(ConnectionStateTest, AddFreeSendPacketsWakesSend2)
         stop.request_stop();
     }
     EXPECT_EQ(waiter.get(), woken ? 3U : 0U);
+}
+
+namespace {
+    IPacket::Ptr MakePacket(PacketType type, ConnectionID source, ConnectionID destination)
+    {
+        auto packet = std::move(UDPQueue::CreateBuffers(1).front());
+        packet->SetMagic();
+        packet->SetPacketType(type);
+        packet->SetSrcConnectionID(source);
+        packet->SetDstConnectionID(destination);
+        packet->SetPayload(std::span<IPacket::ElementType>());
+        return packet;
+    }
+} // namespace
+
+// The SYN-ACK got lost: the next packet of the other side tells the same.
+// It used to end the process.
+TEST(ConnectionStateTest, KeepAliveReplacesALostSynAck)
+{
+    NullConnectionEvents events;
+    Connection connection(ConnectionState::WaitingSynAckState, ConnectionAddr(), 1, events);
+    (void)connection.OnRecvPackets(MakePacket(PacketType::Sack, 2, 1));
+    EXPECT_TRUE(connection.IsConnected());
+    EXPECT_EQ(connection.GetDestinationID(), 2);
+}
+
+// The answer to a repeated SYN is another SYN-ACK.
+TEST(ConnectionStateTest, RepeatedSynIsAnsweredAgain)
+{
+    NullConnectionEvents events;
+    auto [connection, freePackets] = ListenState::Listen(MakePacket(PacketType::Syn, 7, 0), 1, events);
+    connection->SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
+    for (int i = 0; i < 2; ++i) {
+        connection->Run();
+        auto packets = connection->GetPacketsToSend();
+        ASSERT_EQ(packets.size(), 1U);
+        EXPECT_EQ(packets.front().GetPacket()->GetPacketType(), PacketType::SynAck);
+        EXPECT_EQ(connection->OnRecvPackets(MakePacket(PacketType::Syn, 7, 0)).size(), 1U);
+    }
+}
+
+// Without data both sides still tell each other that they are there. The
+// connection used to be closed after 300 s of silence.
+TEST(ConnectionStateTest, IdleConnectionIsKeptAlive)
+{
+    FastTransportContext server(ConnectionAddr("127.0.0.1", 24700));
+    FastTransportContext client(ConnectionAddr("127.0.0.1", 24800));
+    const auto connection = client.Connect(ConnectionAddr("127.0.0.1", 24700));
+    const std::stop_source stop;
+    const auto accepted = server.Accept(stop.get_token());
+    ASSERT_NE(accepted, nullptr);
+
+    std::this_thread::sleep_for((2 * IConnection::KeepAliveInterval) + 500ms);
+    EXPECT_LT(connection->GetSilence(), IConnection::KeepAliveInterval + 500ms);
+    EXPECT_LT(accepted->GetSilence(), IConnection::KeepAliveInterval + 500ms);
+}
+
+// A datagram from someone else used to end the process.
+TEST(ConnectionStateTest, StrayPacketsAreIgnored)
+{
+    FastTransportContext server(ConnectionAddr("127.0.0.1", 24900));
+    const int file = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0); // NOLINT(hicpp-signed-bitwise)
+    ASSERT_GE(file, 0);
+    sockaddr_in address {};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(24900);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const std::string garbage(100, 'x');
+    for (const std::size_t size : { std::size_t { 0 }, std::size_t { 3 }, garbage.size() }) {
+        EXPECT_EQ(sendto(file, garbage.data(), size, 0, reinterpret_cast<const sockaddr*>(&address), sizeof(address)), static_cast<ssize_t>(size)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    }
+    close(file);
+
+    FastTransportContext client(ConnectionAddr("127.0.0.1", 25000));
+    const auto connection = client.Connect(ConnectionAddr("127.0.0.1", 24900));
+    std::stop_source stop;
+    const std::jthread watchdog([&stop](const std::stop_token& done) {
+        for (int i = 0; i < 100 && !done.stop_requested(); ++i) {
+            std::this_thread::sleep_for(100ms);
+        }
+        stop.request_stop();
+    });
+    EXPECT_NE(server.Accept(stop.get_token()), nullptr);
+}
+
+namespace {
+    constexpr std::size_t RestartPackets = 3000;
+
+    // Everything the connection had is free again.
+    std::size_t CountFreeSendPackets(IConnection& connection, std::size_t expected)
+    {
+        IPacket::List packets;
+        const auto end = std::chrono::steady_clock::now() + TestTimeout;
+        while (packets.size() < expected && std::chrono::steady_clock::now() < end) {
+            packets.splice(connection.TryGetFreeSendPackets());
+            std::this_thread::sleep_for(10ms);
+        }
+        const std::size_t count = packets.size();
+        connection.AddFreeSendPackets(std::move(packets));
+        return count;
+    }
+
+    bool WaitUntilLost(const IConnection& connection)
+    {
+        const auto end = std::chrono::steady_clock::now() + TestTimeout;
+        while (!connection.IsLost() && std::chrono::steady_clock::now() < end) {
+            std::this_thread::sleep_for(10ms);
+        }
+        return connection.IsLost();
+    }
+
+    // Sends `count` numbered packets and checks that they arrive in order.
+    void SendNumbered(IConnection& from, IConnection& destination, std::uint32_t count)
+    {
+        std::stop_source stop;
+        const std::jthread watchdog([&stop](const std::stop_token& done) {
+            const auto end = std::chrono::steady_clock::now() + TestTimeout;
+            while (!done.stop_requested() && std::chrono::steady_clock::now() < end) {
+                std::this_thread::sleep_for(10ms);
+            }
+            stop.request_stop();
+        });
+        IPacket::List packets = from.TryGetFreeSendPackets();
+        while (packets.size() < count && !stop.stop_requested()) {
+            packets.splice(from.Send2(stop.get_token(), IPacket::List()));
+        }
+        std::uint32_t number = 0;
+        IPacket::List message = packets.TryGenerate(count);
+        for (auto& packet : message) {
+            std::memcpy(packet->GetPayload().data(), &number, sizeof(number));
+            ++number;
+        }
+        from.AddFreeSendPackets(std::move(packets));
+        from.Send(std::move(message));
+
+        std::uint32_t received = 0;
+        while (received < count && !stop.stop_requested()) {
+            IPacket::List data = destination.Recv(stop.get_token(), IPacket::List());
+            for (auto& packet : data) {
+                std::memcpy(&number, packet->GetPayload().data(), sizeof(number));
+                ASSERT_EQ(number, received);
+                ++received;
+            }
+            destination.AddFreeRecvPackets(std::move(data));
+        }
+        EXPECT_EQ(received, count);
+    }
+} // namespace
+
+// The side that connects was killed and started again: the other side goes on
+// with the same connection object and all its packets, in a new session.
+TEST(ConnectionStateTest, ConnectingSideStartsAnew)
+{
+    FastTransportContext client(ConnectionAddr("127.0.0.1", 25200));
+    auto server = std::make_unique<FastTransportContext>(ConnectionAddr("127.0.0.1", 25100));
+    auto serverSide = server->Connect(ConnectionAddr("127.0.0.1", 25200));
+    const std::stop_source stop;
+    const auto clientSide = client.Accept(stop.get_token());
+    clientSide->ExpectRestart();
+    clientSide->AddFreeSendPackets(UDPQueue::CreateBuffers(RestartPackets));
+    clientSide->AddFreeRecvPackets(UDPQueue::CreateBuffers(RestartPackets));
+    serverSide->AddFreeRecvPackets(UDPQueue::CreateBuffers(RestartPackets));
+    SendNumbered(*clientSide, *serverSide, 100);
+
+    for (std::uint32_t session = 1; session <= 2; ++session) {
+        serverSide.reset();
+        server.reset();
+        // Nobody will ever get these.
+        IPacket::List lost = clientSide->TryGetFreeSendPackets();
+        clientSide->Send(lost.TryGenerate(500));
+        clientSide->AddFreeSendPackets(std::move(lost));
+
+        server = std::make_unique<FastTransportContext>(ConnectionAddr("127.0.0.1", 25100));
+        serverSide = server->Connect(ConnectionAddr("127.0.0.1", 25200));
+        serverSide->AddFreeSendPackets(UDPQueue::CreateBuffers(RestartPackets));
+        serverSide->AddFreeRecvPackets(UDPQueue::CreateBuffers(RestartPackets));
+        ASSERT_TRUE(WaitUntilLost(*clientSide));
+        EXPECT_TRUE(clientSide->Recv(stop.get_token(), IPacket::List()).empty()) << "does not wait";
+        ASSERT_TRUE(clientSide->Restart(stop.get_token()));
+        EXPECT_EQ(clientSide->GetSession(), session);
+
+        // A message made for the lost session.
+        IPacket::List late = clientSide->Send2(stop.get_token(), IPacket::List());
+        clientSide->SendInSession(session - 1, std::move(late));
+        SendNumbered(*clientSide, *serverSide, 1000);
+        // More than the credit at once.
+        SendNumbered(*serverSide, *clientSide, 2000);
+        SendNumbered(*serverSide, *clientSide, 2000);
+        EXPECT_EQ(CountFreeSendPackets(*clientSide, RestartPackets), RestartPackets);
+    }
+}
+
+// The side that accepts was started again: it answers that it does not know
+// the connection, and the other side connects anew.
+TEST(ConnectionStateTest, AcceptingSideStartsAnew)
+{
+    auto client = std::make_unique<FastTransportContext>(ConnectionAddr("127.0.0.1", 25400));
+    FastTransportContext server(ConnectionAddr("127.0.0.1", 25300));
+    const auto serverSide = server.Connect(ConnectionAddr("127.0.0.1", 25400));
+    serverSide->ExpectRestart();
+    serverSide->AddFreeSendPackets(UDPQueue::CreateBuffers(RestartPackets));
+    const std::stop_source stop;
+    auto clientSide = client->Accept(stop.get_token());
+    clientSide->AddFreeRecvPackets(UDPQueue::CreateBuffers(RestartPackets));
+    SendNumbered(*serverSide, *clientSide, 100);
+
+    clientSide.reset();
+    client.reset();
+    client = std::make_unique<FastTransportContext>(ConnectionAddr("127.0.0.1", 25400));
+    ASSERT_TRUE(WaitUntilLost(*serverSide)) << "a keep-alive is enough to notice";
+    ASSERT_TRUE(serverSide->Restart(stop.get_token()));
+    clientSide = client->Accept(stop.get_token());
+    clientSide->AddFreeRecvPackets(UDPQueue::CreateBuffers(RestartPackets));
+    SendNumbered(*serverSide, *clientSide, 1000);
+    EXPECT_EQ(CountFreeSendPackets(*serverSide, RestartPackets), RestartPackets);
+}
+
+// Without ExpectRestart nobody would begin the next session.
+TEST(ConnectionStateTest, ResetClosesAConnectionThatDoesNotExpectIt)
+{
+    NullConnectionEvents events;
+    Connection connection(ConnectionState::WaitingSynAckState, ConnectionAddr(), 1, events);
+    (void)connection.OnRecvPackets(MakePacket(PacketType::SynAck, 2, 1));
+    connection.OnReset(3);
+    EXPECT_FALSE(connection.IsClosed()) << "about another connection";
+    connection.OnReset(2);
+    EXPECT_TRUE(connection.IsClosed());
 }
 
 } // namespace FastTransport::Protocol

@@ -3,17 +3,47 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <filesystem>
+#include <functional>
+#include <fuse3/fuse_lowlevel.h>
 #include <memory>
+#include <mutex>
+#include <span>
 #include <stop_token>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
+#include "ChangeJournal.hpp"
+#include "FileSystem/DropUnusedMetadataJob.hpp"
+#include "FileSystem/FileCache/DropUnusedCacheJob.hpp"
+#include "FileSystem/FlushTimesJob.hpp"
+#include "FileSystem/NotifyInvalAllJob.hpp"
+#include "FileSystem/NotifySessionJob.hpp"
+#include "FileTree.hpp"
 #include "FreeRecvPacketsJob.hpp"
 #include "FuseNetworkJob.hpp"
+#include "FuseRequestTracker.hpp"
+#include "JournalReplay.hpp"
+#include "Leaf.hpp"
+#include "LocalChange.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
+#include "MessageType.hpp"
+#include "MessageWriter.hpp"
 #include "ResponseInFuseNetworkJob.hpp"
 #include "SendMessageJob.hpp"
+#include "SharedPackets.hpp"
 
-#define TRACER() LOGGER() << "[TaskScheduler] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[TaskScheduler] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -22,17 +52,57 @@ namespace FastTransport::TaskQueue {
 // responses, and FUSE-side cache tree work.
 // ===========================================================================
 
-ClientTaskScheduler::ClientTaskScheduler(IConnection& connection, FileTree& fileTree)
+ClientTaskScheduler::ClientTaskScheduler(IConnection& connection, FileTree& fileTree, ChangeJournal* journal)
     : TaskSchedulerBase(connection, fileTree)
+    , _sendPool(connection.GetSendPool())
+    , _requestLog(journal)
+    , _journal(journal)
+    , _housekeeper([this](std::stop_token stop) {
+        static constexpr auto Interval = std::chrono::seconds(1);
+        std::mutex mutex;
+        std::condition_variable_any wake;
+        std::unique_lock lock(mutex);
+        auto lastDrop = std::chrono::steady_clock::now();
+        while (!wake.wait_for(lock, stop, Interval, [] { return false; }) && !stop.stop_requested()) {
+            FailSyncsIfServerIsGone();
+            if (Tree().HasPendingTimes()) {
+                ScheduleFlushTimes();
+            }
+            // Often enough to keep data at most a tenth longer than asked.
+            const auto now = std::chrono::steady_clock::now();
+            const bool dropNow = now - lastDrop >= std::min<std::chrono::steady_clock::duration>(Tree().GetDataLifetime() / 10, std::chrono::minutes(1));
+            if (dropNow || Tree().HasMoreToDrop()) {
+                ScheduleFuseNetworkJob(std::make_unique<DropUnusedMetadataJob>(Tree()));
+            }
+            if (dropNow) {
+                lastDrop = now;
+                for (std::size_t shard = 0; shard < FileTree::ShardCount; ++shard) {
+                    ScheduleCacheTreeJob(std::make_unique<DropUnusedCacheJob>(shard));
+                }
+            }
+        }
+    })
 {
+    PostToMainQueue([this](std::stop_token stop) {
+        BeginNextReplay();
+        // Requests wait for it.
+        _recovering = _replay.has_value();
+        SendHello(stop);
+    });
 }
 
 ClientTaskScheduler::~ClientTaskScheduler() // NOLINT(bugprone-exception-escape)
 {
+    _housekeeper.request_stop();
+    _housekeeper.join();
     // Drain the common queues BEFORE returning so the vptr transition into
     // ~TaskSchedulerBase happens with no live workers that could observe a
     // half-changed vtable via virtual dispatch on `*this`.
     ShutdownCommonQueues();
+    if (_journal != nullptr) {
+        // It still replies to applications.
+        _journal->Drain();
+    }
 }
 
 void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>&& job)
@@ -40,22 +110,49 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
     PostToMainQueue([job = std::move(job), this](std::stop_token stop) mutable {
         ZoneScopedN("TaskScheduler::ScheduleFuseNetworkJob");
         static constexpr size_t MaxWriterPackets = 1100;
-        const size_t neededPackets = std::max<size_t>(job->GetWriterPacketsNeeded(), 1);
-        assert(neededPackets <= MaxWriterPackets);
-        while (FreeSendPackets().size() < neededPackets && !stop.stop_requested()) {
-            auto freePackets = Connection().Send2(stop, IPacket::List());
-            FreeSendPackets().splice(std::move(freePackets));
+        // The longest paths need a few.
+        static constexpr size_t MinWriterPackets = 8;
+        auto writerPackets = job->TakePackets();
+        if (writerPackets.empty()) {
+            const size_t neededPackets = std::max(job->GetWriterPacketsNeeded(), MinWriterPackets);
+            assert(neededPackets <= MaxWriterPackets);
+            while (!FillFreeSendPackets(stop, neededPackets) && !stop.stop_requested()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            assert(!FreeSendPackets().empty());
+            writerPackets = FreeSendPackets().TryGenerate(MaxWriterPackets);
         }
-        assert(!FreeSendPackets().empty());
-        auto writerPackets = FreeSendPackets().TryGenerate(MaxWriterPackets);
         Protocol::MessageWriter writer(std::move(writerPackets));
+        const auto requestId = _requestLog.NextId();
+        writer.SetId(requestId);
+        job->SetRequestId(requestId);
+        job->AttachTree(Tree());
+        job->AttachRequests(_requestLog);
+        if (_journal != nullptr) {
+            Tree().GetUnsyncedChanges().SetDurable(_journal->IsReady());
+            job->SetGate([journal = _journal, requestId](FuseNetworkJob::Reply reply) { journal->WhenSafe(requestId, std::move(reply)); });
+        }
+        job->SetLog([this, &job = *job](Protocol::MessageWriter& message) {
+            if (message.GetWrittenSize() > 0) {
+                _requestLog.Add(message, job.TakeChange(), job.GetLoggedContext(), job.GetLoggedData(), job.Overtakes());
+            }
+        });
         Message freePackets = job->ExecuteMain(stop, writer);
         freePackets.splice(job->GetFreeReadPackets());
 
+        job->LogRequest(writer);
+        if (job->Overtakes()) {
+            writer.SetId(requestId | Protocol::MessageWriter::OvertakesBit);
+        }
         auto writedPackets = writer.GetWritedPackets();
         TRACER() << "writedPackets.size() 2: " << writedPackets.size();
-        if (!writedPackets.empty()) {
-            ScheduleWriteNetworkJob(std::make_unique<SendMessageJob>(std::move(writedPackets)));
+        if (_recovering) {
+            // Recover sends it.
+            Connection().AddFreeSendPackets(std::move(writedPackets));
+        } else if (!writedPackets.empty()) {
+            ScheduleWriteNetworkJob(job->Overtakes()
+                    ? SendMessageJob::CreateUrgent(std::move(writedPackets), GetSession(), job->TakeNeededRequests())
+                    : std::make_unique<SendMessageJob>(std::move(writedPackets), GetSession()));
         }
 
         if (!freePackets.empty()) {
@@ -66,11 +163,297 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
     });
 }
 
+namespace {
+    std::size_t PacketsFor(std::size_t bytes)
+    {
+        return ((bytes + Protocol::MessageWriter::HeaderSize) / Protocol::MaxPayloadSize) + 1;
+    }
+} // namespace
+
+bool ClientTaskScheduler::FillFreeSendPackets(const std::stop_token& stop, std::size_t packets)
+{
+    constexpr std::size_t Spare = 100;
+    constexpr auto Patience = std::chrono::milliseconds(50);
+    while (FreeSendPackets().size() < packets) {
+        if (stop.stop_requested() || Connection().IsClosed()) {
+            return false;
+        }
+        const std::size_t missing = packets - FreeSendPackets().size();
+        FreeSendPackets().splice(_sendPool->Take(stop, 1, missing + Spare, 0, Patience));
+    }
+    return true;
+}
+
+void ClientTaskScheduler::SendMessage(const std::stop_token& stop, std::uint64_t messageId, std::size_t packets, const std::function<void(Protocol::MessageWriter&)>& write)
+{
+    if (!FillFreeSendPackets(stop, packets)) {
+        return;
+    }
+    Protocol::MessageWriter writer(FreeSendPackets().TryGenerate(packets));
+    writer.SetId(messageId);
+    write(writer);
+    ScheduleWriteNetworkJob(std::make_unique<SendMessageJob>(writer.GetWritedPackets(), GetSession()));
+    FreeSendPackets().splice(writer.GetPackets());
+}
+
+void ClientTaskScheduler::SendHello(const std::stop_token& stop)
+{
+    SendMessage(stop, 0, 1, [this](Protocol::MessageWriter& writer) {
+        writer << MessageType::RequestHello;
+        writer << (_replay ? _replay->GetClientId() : _requestLog.GetClientId());
+        writer << static_cast<std::uint8_t>(_replay ? 1 : 0);
+    });
+}
+
+void ClientTaskScheduler::BeginSession(std::stop_token stop)
+{
+    LOGGER() << "[ClientTaskScheduler] " << "the server was started anew, unanswered requests: " << _requestLog.Size();
+    _recovering = true;
+    Tree().GetRequestOrder().BeginSession();
+    if (_replay) {
+        _replay->NoteServerRestarted();
+    }
+    SendHello(stop);
+}
+
+void ClientTaskScheduler::OnServerReady(std::stop_token stop, std::uint64_t done, std::uint64_t begun)
+{
+    if (_replay) {
+        Replay(stop, *_replay, done, begun);
+        return;
+    }
+    if (_journal != nullptr) {
+        _journal->SetOwner(_requestLog.GetClientId(), GetShare());
+    }
+    if (_recovering) {
+        Recover(stop, done, begun);
+        _recovering = false;
+        Tree().GetRequestOrder().ResumeAfter(_requestLog.GetLastId());
+    }
+}
+
+std::uint64_t ClientTaskScheduler::GetShare()
+{
+    const auto& identity = Tree().GetServerIdentity();
+    return identity ? identity->share : 0;
+}
+
+void ClientTaskScheduler::BeginNextReplay()
+{
+    _replay.reset();
+    if (_journal == nullptr) {
+        return;
+    }
+    for (const auto& unfinished : _journal->GetUnfinished()) {
+        if (!_skipped.contains(unfinished.client)) {
+            _replay.emplace(unfinished);
+            return;
+        }
+    }
+}
+
+void ClientTaskScheduler::Replay(const std::stop_token& stop, JournalReplay& replay, std::uint64_t done, std::uint64_t begun)
+{
+    const std::uint64_t client = replay.GetClientId();
+    const auto unfinished = std::ranges::find_if(_journal->GetUnfinished(), [client](const auto& other) { return other.client == client; });
+    if (unfinished->share != GetShare()) {
+        LOGGER() << "[ClientTaskScheduler] " << "changes of an earlier client are for another server or directory, or the server has forgotten the client. They are not sent, but kept in "
+                 << unfinished->files.front().parent_path() << ": " << unfinished->records.size();
+        _skipped.insert(client);
+        BeginNextReplay();
+    } else if (replay.Continue(done, begun, [this, &stop](std::uint64_t messageId, std::size_t bytes, const auto& write) { SendMessage(stop, messageId, PacketsFor(bytes), write); })) {
+        LOGGER() << "[ClientTaskScheduler] " << "the server has all changes of an earlier client";
+        _journal->DropUnfinished(client);
+        BeginNextReplay();
+    }
+    // Of the next one; or the same again, to hear when all is done.
+    SendHello(stop);
+}
+
+void ClientTaskScheduler::Recover(const std::stop_token& stop, std::uint64_t done, std::uint64_t begun)
+{
+    LOGGER() << "[ClientTaskScheduler] " << "the server had done requests up to " << done << ", begun " << begun;
+    // Nobody watched the files meanwhile.
+    NotifyInvalAllJob::InvalidateAll(Tree());
+    Tree().DropServerForgets();
+    _requestLog.DropDone(done);
+    SendReclaimedLeaves(stop, done);
+    // The server has to look at the disk for these: whether they were done, and
+    // the client does not know their result yet or the server does not.
+    for (const auto& [requestId, request] : _requestLog.GetRequests()) {
+        const bool unknown = request.change.Empty() ? requestId <= begun : (requestId > done && requestId <= begun);
+        if (unknown && RequestLog::TypeOf(*request.head) == MessageType::RequestRename) {
+            SendMessage(stop, 0, PacketsFor(request.head->size()), [&content = *request.head](Protocol::MessageWriter& writer) {
+                writer << MessageType::RequestReclaimRename;
+                writer.write(&content[sizeof(MessageType)], content.size() - sizeof(MessageType));
+            });
+        }
+    }
+    SendReclaimedFiles(stop, done);
+    for (const auto& [requestId, request] : _requestLog.GetRequests()) {
+        if (const auto shared = _requestLog.GetPackets(requestId, request); shared != nullptr) {
+            // The connection gives back what it had of the last session.
+            auto packets = Protocol::SharedPackets::TakeAgain(shared, stop);
+            if (packets.empty()) {
+                return;
+            }
+            Protocol::MessageWriter::WriteId(*packets.front(), requestId | Protocol::MessageWriter::RepeatedBit);
+            ScheduleWriteNetworkJob(std::make_unique<SendMessageJob>(std::move(packets), GetSession()));
+            continue;
+        }
+        SendMessage(stop, requestId | Protocol::MessageWriter::RepeatedBit, PacketsFor(request.size), [this, repeated = requestId, &message = request](Protocol::MessageWriter& writer) {
+            _requestLog.Write(repeated, message, writer);
+        });
+    }
+}
+
+void ClientTaskScheduler::SendReclaimedLeaves(const std::stop_token& stop, std::uint64_t done)
+{
+    struct Place {
+        const FileSystem::Leaf* directory;
+        std::string name;
+    } __attribute__((aligned(64)));
+    std::unordered_map<const FileSystem::Leaf*, Place> places;
+    const FileSystem::Leaf* const root = &Tree().GetRoot();
+    std::deque<const FileSystem::Leaf*> queue { root };
+    while (!queue.empty()) {
+        const auto* const directory = queue.front();
+        queue.pop_front();
+        for (const auto& [name, child] : directory->GetChildren()) {
+            if (child->HasServerInode()) {
+                places.insert_or_assign(child.get(), Place { .directory = directory, .name = name });
+                queue.push_back(child.get());
+            }
+        }
+    }
+    // Back in time, to what the server knows.
+    const auto& requests = _requestLog.GetRequests();
+    for (auto request = requests.rbegin(); request != requests.rend() && request->first > done; ++request) {
+        const auto& change = request->second.change;
+        const auto put = [&places](const auto& leaf, const auto& directory, const std::string& name) {
+            if (leaf != nullptr) {
+                places.insert_or_assign(leaf.get(), Place { .directory = directory.get(), .name = name });
+            }
+        };
+        switch (change.kind) {
+        case LocalChange::Kind::Create:
+            places.erase(change.leaf.get());
+            break;
+        case LocalChange::Kind::Remove:
+            put(change.leaf, change.parent, change.name);
+            break;
+        case LocalChange::Kind::Rename:
+            put(change.leaf, change.parent, change.name);
+            put(change.replaced, change.newParent, change.newName);
+            break;
+        case LocalChange::Kind::SetAttributes:
+        case LocalChange::Kind::None:
+            break;
+        }
+    }
+    std::unordered_map<const FileSystem::Leaf*, std::vector<const FileSystem::Leaf*>> entries;
+    // Parents go before their children; the order in a directory does not matter.
+    for (const auto& [leaf, place] : places) { // NOLINT(bugprone-nondeterministic-pointer-iteration-order)
+        entries[place.directory].push_back(leaf);
+    }
+
+    // Names are at most 255 bytes long.
+    constexpr std::size_t LeavesPerMessage = 500;
+    constexpr std::size_t MostBytesPerLeaf = 300;
+    constexpr std::size_t Packets = (LeavesPerMessage * MostBytesPerLeaf / Protocol::MaxPayloadSize) + 2;
+    std::vector<const FileSystem::Leaf*> leaves;
+    const auto send = [&] {
+        SendMessage(stop, 0, Packets, [&](Protocol::MessageWriter& writer) {
+            writer << MessageType::RequestReclaimLeaves;
+            writer << static_cast<std::uint32_t>(leaves.size());
+            for (const auto* leaf : leaves) {
+                const auto& place = places.at(leaf);
+                writer << leaf->GetServerInode();
+                writer << LocalChanges::WireInode(*place.directory);
+                writer << leaf->GetServerLookups();
+                writer << static_cast<std::uint8_t>(leaf->GetType() == std::filesystem::file_type::directory ? 1 : 0);
+                writer << place.name;
+            }
+        });
+        leaves.clear();
+    };
+    queue.push_back(root);
+    while (!queue.empty()) {
+        const auto* const directory = queue.front();
+        queue.pop_front();
+        for (const auto* const leaf : entries[directory]) {
+            leaves.push_back(leaf);
+            queue.push_back(leaf);
+            if (leaves.size() == LeavesPerMessage) {
+                send();
+            }
+        }
+    }
+    if (!leaves.empty()) {
+        send();
+    }
+}
+
+void ClientTaskScheduler::SendReclaimedFiles(const std::stop_token& stop, std::uint64_t done)
+{
+    constexpr std::size_t FilesPerMessage = 1000;
+    constexpr std::size_t MostBytesPerFile = 32;
+    constexpr std::size_t Packets = (FilesPerMessage * MostBytesPerFile / Protocol::MaxPayloadSize) + 2;
+    std::vector<std::pair<FileSystem::RemoteFileId, FileTree::OpenFile>> files;
+    for (const auto& [remoteFile, file] : Tree().GetOpenFiles()) {
+        // The others are opened by the requests sent again. An open is not among
+        // the changes `done` counts: it may be later and yet answered for.
+        if (file.request <= done || !_requestLog.GetRequests().contains(file.request)) {
+            files.emplace_back(remoteFile, file);
+        }
+    }
+    for (std::span left(files); !left.empty();) {
+        const auto part = left.first(std::min(left.size(), FilesPerMessage));
+        SendMessage(stop, 0, Packets, [&](Protocol::MessageWriter& writer) {
+            writer << MessageType::RequestReclaimFiles;
+            writer << static_cast<std::uint32_t>(part.size());
+            for (const auto& [remoteFile, file] : part) {
+                writer << remoteFile;
+                writer << file.serverInode;
+                writer << file.flags;
+                writer << static_cast<std::uint8_t>(file.directory ? 1 : 0);
+            }
+        });
+        left = left.subspan(part.size());
+    }
+}
+
+void ClientTaskScheduler::FailSyncsIfServerIsGone()
+{
+    if (!Connection().IsClosed() && Connection().GetSilence() < Tree().GetServerTimeout()) {
+        return;
+    }
+    for (auto* const request : GetPendingSyncs().TakeAll()) {
+        LOGGER() << "[ClientTaskScheduler] " << "the server does not answer, fsync fails";
+        // The process may be gone by now.
+        FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(request), EIO));
+    }
+}
+
+void ClientTaskScheduler::ScheduleFlushTimes()
+{
+    ScheduleFuseNetworkJob(std::make_unique<FlushTimesJob>(Tree()));
+}
+
 void ClientTaskScheduler::ScheduleResponseInFuseNetworkJob(std::unique_ptr<ResponseInFuseNetworkJob>&& job)
 {
     PostToMainQueue([job = std::move(job), this](std::stop_token stop) mutable {
         ZoneScopedN("TaskScheduler::ScheduleResponseInFuseNetworkJob");
-        assert(!FreeSendPackets().empty());
+        if (_replay && dynamic_cast<NotifySessionJob*>(job.get()) == nullptr) {
+            // All answers are for the earlier client.
+            _replay->NoteAnswer(job->GetReader().GetId(), job->GetReader());
+            ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(job->GetFreeReadPackets()));
+            return;
+        }
+        if (const auto answered = job->GetReader().GetId(); answered != 0) {
+            job->SetChange(_requestLog.Answered(answered));
+            Tree().GetRequestOrder().NoteDone(_requestLog.GetDone());
+        }
         Message freePackets = job->ExecuteResponse(*this, stop, Tree());
         freePackets.splice(job->GetFreeReadPackets());
 

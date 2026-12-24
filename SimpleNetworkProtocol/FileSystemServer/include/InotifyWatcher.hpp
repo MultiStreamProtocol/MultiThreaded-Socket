@@ -1,11 +1,16 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <stop_token>
 #include <sys/inotify.h>
 #include <unordered_map>
+#include <vector>
 
+#include "IDirectoryWatcher.hpp"
 #include "WatchEventType.hpp"
 
 namespace FastTransport::FileSystem {
@@ -29,10 +34,10 @@ struct DrainHooks {
     int drainFd = -1;
 } __attribute__((aligned(128)));
 
-class InotifyWatcher {
+class InotifyWatcher : public IDirectoryWatcher {
 public:
     InotifyWatcher(std::filesystem::path root, WatchCallback callback, DrainHooks drainHooks);
-    ~InotifyWatcher();
+    ~InotifyWatcher() override;
 
     InotifyWatcher(const InotifyWatcher&) = delete;
     InotifyWatcher& operator=(const InotifyWatcher&) = delete;
@@ -41,9 +46,34 @@ public:
 
     void Run(std::stop_token stop);
 
+    int Watch(const std::filesystem::path& directory) override;
+    void Unwatch(int watch) override;
+    [[nodiscard]] bool IsWatched(int watch) const override;
+
 private:
-    void AddWatch(const std::filesystem::path& dir);
+    struct WatchedDirectory {
+        std::filesystem::path path;
+        int holders = 0; // Watch calls without their Unwatch
+    } __attribute__((aligned(64)));
+    // A directory on its way from one name to another: its watches and those
+    // below it.
+    struct Move {
+        std::filesystem::path from;
+        std::vector<int> watches;
+    } __attribute__((aligned(64)));
+
+    // All need _mutex.
+    int AddWatch(const std::filesystem::path& directory);
     void RemoveWatch(int watchDesc);
+    [[nodiscard]] std::vector<int> WatchesBelow(const std::filesystem::path& directory) const;
+    void NoteMovedFrom(std::uint32_t cookie, const std::filesystem::path& from);
+    void NoteMovedTo(std::uint32_t cookie, const std::filesystem::path& target);
+    // The queue is empty: what has not turned up again left the tree.
+    void EndMoves();
+    // Events were lost, renames too: checks that every watch still belongs to
+    // its path.
+    void CheckPaths();
+
     void ProcessEvent(const struct inotify_event* event);
 
     std::filesystem::path _root;
@@ -51,8 +81,15 @@ private:
     DrainHooks _drainHooks;
     int _inotifyFd = -1;
     int _stopFd = -1;
-    std::unordered_map<int, std::filesystem::path> _wdToPath;
-    std::unordered_map<std::string, int> _pathToWd;
+    // Watch and Unwatch come from the main queue, the rest runs on the
+    // watcher's thread. The kernel gives a directory the same descriptor each
+    // time and never uses one again.
+    mutable std::mutex _mutex;
+    std::unordered_map<int, WatchedDirectory> _watches;
+    std::unordered_map<std::uint32_t, Move> _moves; // by the cookie of the event pair
+    // What a moved directory took the place of (RENAME_EXCHANGE): it moves on
+    // with the next event pair.
+    std::map<std::filesystem::path, std::vector<int>> _displaced;
 };
 
 } // namespace FastTransport::FileSystem

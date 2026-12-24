@@ -59,10 +59,13 @@ public:
     std::tuple<ConnectionState, IPacket::List> OnRecvPackets(IPacket::Ptr&& packet, IConnectionInternal& connection) override;
     ConnectionState SendPackets(IConnectionInternal& connection) override;
     ConnectionState OnTimeOut(IConnectionInternal& connection) override;
+    // The other side may not be there yet: SYN is repeated this often.
+    [[nodiscard]] std::chrono::milliseconds GetTimeout() const override;
 };
 
 class SendingSynAckState final : public BasicConnectionState {
 public:
+    std::tuple<ConnectionState, IPacket::List> OnRecvPackets(IPacket::Ptr&& packet, IConnectionInternal& connection) override;
     ConnectionState SendPackets(IConnectionInternal& connection) override;
 };
 

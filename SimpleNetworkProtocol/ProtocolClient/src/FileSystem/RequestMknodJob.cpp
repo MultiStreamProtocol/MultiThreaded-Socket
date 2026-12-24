@@ -3,11 +3,16 @@
 
 #include <fuse3/fuse_lowlevel.h>
 
+#include "ClientLeaf.hpp"
+#include "FileTree.hpp"
+#include "FuseRequestTracker.hpp"
+#include "Leaf.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
 
-#define TRACER() LOGGER() << "[RequestMknodJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[RequestMknodJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -28,14 +33,40 @@ FuseNetworkJob::Message RequestMknodJob::ExecuteMain(std::stop_token /*stop*/, W
              << " name: " << _name
              << " mode: " << _params.mode;
 
+    const timespec now = LocalChanges::Now();
+    std::uint64_t newInode = 0;
+    fuse_req_t request = _request;
+    const auto entry = LocalChanges::Create(GetTree(), _parent, { .name = _name, .mode = _params.mode, .uid = _params.uid, .gid = _params.gid }, now, GetChange());
+    if (entry) {
+        newInode = GetChange().leaf->GetServerInode();
+        request = nullptr;
+        GetContext().Need(*GetChange().parent);
+        GetContext().createdInode = newInode;
+    } else {
+        // A new entry changes the directory's times (and links, for mkdir).
+        InvalidateAttributes(_parent);
+        newInode = GetTree() != nullptr ? GetTree()->NewClientInode() : 0;
+    }
+
+    NoteCreates(LocalChanges::ToLeaf(GetTree(), _parent), GetChange().leaf.get());
     writer << MessageType::RequestMknod;
-    writer << _request;
+    writer << request;
     writer << ToServerInode(_parent);
     writer << _name;
     writer << _params.mode;
     writer << _params.rdev;
     writer << _params.uid;
     writer << _params.gid;
+    writer << newInode;
+    writer << now;
+    LogRequest(writer);
+
+    if (entry) {
+        TRACER() << "created on the client" << " request: " << _request;
+        WhenSafe([waiting = std::exchange(_request, nullptr), reply = *entry] {
+            FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(waiting), &reply));
+        });
+    }
 
     return {};
 }

@@ -26,14 +26,11 @@ log() { echo "mount.fuse.snp: $*" >&2; }
 stop_source() {
     local state="$SNP_STATE_DIR/$1"
     local pidfile pid
+    # The client first: it exits when the server has its last changes.
     for pidfile in "$state"/client.pid "$state"/server.pid; do
         [ -f "$pidfile" ] || continue
         pid=$(cat "$pidfile")
         kill -TERM "$pid" 2>/dev/null || true
-    done
-    for pidfile in "$state"/client.pid "$state"/server.pid; do
-        [ -f "$pidfile" ] || continue
-        pid=$(cat "$pidfile")
         for _ in $(seq 50); do
             kill -0 "$pid" 2>/dev/null || break
             sleep 0.1

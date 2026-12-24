@@ -8,12 +8,13 @@
 #include <utility>
 
 #include "FreeRecvPacketsJob.hpp"
+#include "FuseNotifier.hpp"
 #include "FuseRequestTracker.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[ResizeLeafCacheJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResizeLeafCacheJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -25,6 +26,18 @@ ResizeLeafCacheJob::ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, f
     , _request(request)
     , _reply(std::move(reply))
 {
+}
+
+ResizeLeafCacheJob::ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, OwnTruncate /*truncate*/, fuse_req_t request, Reply reply)
+    : ResizeLeafCacheJob(std::move(leaf), clientInode, size, Written {}, request, std::move(reply))
+{
+    _ownTruncate = true;
+}
+
+ResizeLeafCacheJob::ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, ForeignChange change, fuse_req_t request, Reply reply)
+    : ResizeLeafCacheJob(std::move(leaf), clientInode, size, Written {}, request, std::move(reply))
+{
+    _foreignChange = change;
 }
 
 ResizeLeafCacheJob::~ResizeLeafCacheJob() // NOLINT(bugprone-exception-escape)
@@ -40,11 +53,28 @@ void ResizeLeafCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
 {
     ZoneScopedN("ResizeLeafCacheJob::ExecuteCachedTree");
     TRACER() << "inode: " << _clientInode << " size: " << _size;
-    auto freePackets = _written.length > 0
-        ? tree.FinishWrite(_clientInode, _written.offset, _written.length, _written.failed, _size)
-        : tree.ResizeData(_clientInode, _size);
+    if (_foreignChange) {
+        auto dropped = tree.InvalidateData(_clientInode);
+        if (!dropped.empty()) {
+            scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(dropped)));
+        }
+        if (_foreignChange->notifier != nullptr) {
+            _foreignChange->notifier->InvalidateInode(_clientInode);
+        }
+    }
+    FileSystem::FileTree::Data freePackets;
+    if (_written.length > 0) {
+        freePackets = tree.FinishWrite(_clientInode, _written.offset, _written.length, _written.failed, _size);
+    } else if (_ownTruncate) {
+        freePackets = tree.TruncateData(_clientInode, _size);
+    } else {
+        freePackets = tree.ResizeData(_clientInode, _size);
+    }
     if (!freePackets.empty()) {
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
+    }
+    if (_written.failed && _written.notifier != nullptr) {
+        _written.notifier->InvalidateInode(_clientInode);
     }
     FUSE_ASSERT_REPLY(_reply(FUSE_UNTRACK(std::exchange(_request, nullptr))));
 }

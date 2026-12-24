@@ -1,6 +1,7 @@
 #include "RemoteFileSystem.hpp"
 
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <fcntl.h>
@@ -9,16 +10,20 @@
 #include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <vector>
+#include <utility>
 
-#include "ApplyWriteToCacheJob.hpp"
 #include "FuseReadFileJob.hpp"
 #include "FuseRequestTracker.hpp"
+#include "IClientTaskScheduler.hpp"
+#include "IPacket.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
+#include "ReadFuseBuffer.hpp"
 #include "ReleaseLeafRefJob.hpp"
 #include "RequestCreateJob.hpp"
+#include "RequestFlushJob.hpp"
 #include "RequestForgetMultiJob.hpp"
+#include "RequestFsyncJob.hpp"
 #include "RequestGetAttrJob.hpp"
 #include "RequestLookupJob.hpp"
 #include "RequestMknodJob.hpp"
@@ -32,8 +37,9 @@
 #include "RequestSetAttrJob.hpp"
 #include "RequestUnlinkJob.hpp"
 #include "RequestWriteJob.hpp"
+#include "SendPool.hpp"
 
-#define TRACER() LOGGER() << "[RemoteFileSystem] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[RemoteFileSystem] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace {
 FastTransport::FileSystem::FileHandle& GetFileHandle(fuse_file_info* fileInfo)
@@ -71,6 +77,16 @@ RemoteFileSystem::RemoteFileSystem(std::string_view mountPoint, std::string_view
     _rmdir = &RemoteFileSystem::FuseRmdir;
     _rename = &RemoteFileSystem::FuseRename;
     _create = &RemoteFileSystem::FuseCreate;
+    _flush = &RemoteFileSystem::FuseFlush;
+    _fsync = &RemoteFileSystem::FuseFsync;
+    _fsyncDir = &RemoteFileSystem::FuseFsyncDir;
+}
+
+void RemoteFileSystem::FlushTimes()
+{
+    if (auto* client = dynamic_cast<FastTransport::TaskQueue::IClientTaskScheduler*>(scheduler); client != nullptr) {
+        client->ScheduleFlushTimes();
+    }
 }
 
 void RemoteFileSystem::FuseGetattr(fuse_req_t req, fuse_ino_t inode, fuse_file_info* fileInfo)
@@ -126,12 +142,15 @@ void RemoteFileSystem::FuseForget(fuse_req_t request, fuse_ino_t inode, std::uin
              << " nlookup: " << nlookup;
 
     fuse_forget_data forget = { .ino = inode, .nlookup = nlookup };
+    // Times the kernel set just before it forgot the file go first: after the
+    // forget the server may free the inode they name.
+    FlushTimes();
+    // RequestForgetMultiJob also releases the client's references (Leaf
+    // nlookup), the root's aside.
     scheduler->Schedule(std::make_unique<RequestForgetMultiJob>(request, std::span(&forget, 1)));
-    // Decrement client-side nlookup on _mainQueue so _selfPin / _orphans get
-    // released alongside the kernel forwarding above. Without this the local
-    // nlookup grows monotonically and orphan Leaves only get freed at
-    // ~FileTree.
-    scheduler->Schedule(std::make_unique<ReleaseLeafRefJob>(inode, nlookup));
+    if (inode == FUSE_ROOT_ID) {
+        scheduler->Schedule(std::make_unique<ReleaseLeafRefJob>(inode, nlookup));
+    }
 }
 
 void RemoteFileSystem::FuseForgetmulti(fuse_req_t request, size_t count, fuse_forget_data* forgets)
@@ -142,12 +161,15 @@ void RemoteFileSystem::FuseForgetmulti(fuse_req_t request, size_t count, fuse_fo
              << " count: " << count
              << " forgets: " << forgets;
 
-    // Capture the per-inode counts before scheduling RequestForgetMultiJob:
-    // its ctor rewrites forgets[i].ino in place to the server-side inode.
-    for (size_t i = 0; i < count; ++i) {
-        scheduler->Schedule(std::make_unique<ReleaseLeafRefJob>(forgets[i].ino, forgets[i].nlookup)); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    }
+    FlushTimes();
+    // RequestForgetMultiJob also releases the client's references, the root's
+    // aside.
     scheduler->Schedule(std::make_unique<RequestForgetMultiJob>(request, std::span(forgets, count)));
+    for (const auto& forget : std::span(forgets, count)) {
+        if (forget.ino == FUSE_ROOT_ID) {
+            scheduler->Schedule(std::make_unique<ReleaseLeafRefJob>(forget.ino, forget.nlookup));
+        }
+    }
 }
 
 void RemoteFileSystem::FuseRelease(fuse_req_t request, fuse_ino_t inode, fuse_file_info* fileInfo)
@@ -158,6 +180,8 @@ void RemoteFileSystem::FuseRelease(fuse_req_t request, fuse_ino_t inode, fuse_fi
              << " inode: " << inode
              << " fileInfo: " << fileInfo;
 
+    // The times set on the client reach the server with the next periodic
+    // flush (eventual consistency), or before a forget, unlink or rename.
     scheduler->Schedule(std::make_unique<RequestReleaseJob>(request, inode, &GetFileHandle(fileInfo)));
 }
 
@@ -223,7 +247,7 @@ void RemoteFileSystem::FuseSetattr(fuse_req_t request, fuse_ino_t inode, struct 
              << " toSet: " << toSet;
 
     const FastTransport::FileSystem::RemoteFileId remoteFile = fileInfo != nullptr ? GetFileHandle(fileInfo).remoteFile : FastTransport::FileSystem::RemoteFileId::Invalid;
-    scheduler->Schedule(std::make_unique<RequestSetAttrJob>(request, inode, *attr, toSet, remoteFile));
+    scheduler->Schedule(std::make_unique<RequestSetAttrJob>(request, inode, *attr, toSet, remoteFile, scheduler));
 }
 
 void RemoteFileSystem::FuseMknod(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode, dev_t rdev)
@@ -262,6 +286,8 @@ void RemoteFileSystem::FuseUnlink(fuse_req_t request, fuse_ino_t parent, const c
              << " parent: " << parent
              << " name: " << name;
 
+    // Times of a file go to it before its name does (see FlushTimesJob).
+    FlushTimes();
     scheduler->Schedule(std::make_unique<RequestUnlinkJob>(request, parent, name, false));
 }
 
@@ -273,6 +299,7 @@ void RemoteFileSystem::FuseRmdir(fuse_req_t request, fuse_ino_t parent, const ch
              << " parent: " << parent
              << " name: " << name;
 
+    FlushTimes();
     scheduler->Schedule(std::make_unique<RequestUnlinkJob>(request, parent, name, true));
 }
 
@@ -287,6 +314,7 @@ void RemoteFileSystem::FuseRename(fuse_req_t request, fuse_ino_t parent, const c
              << " newName: " << newName
              << " flags: " << flags;
 
+    FlushTimes();
     scheduler->Schedule(std::make_unique<RequestRenameJob>(request, RequestRenameJob::Names { .parent = parent, .name = name, .newParent = newParent, .newName = newName }, flags));
 }
 
@@ -315,25 +343,70 @@ void RemoteFileSystem::FuseWriteBuf(fuse_req_t request, fuse_ino_t inode, fuse_b
              << " size: " << size
              << " off: " << offset;
 
-    // The buffers may be a pipe (splice): copy the data out before replying
-    // asynchronously.
-    std::vector<std::byte> data(size);
-    fuse_bufvec destination = FUSE_BUFVEC_INIT(size);
-    destination.buf[0].mem = data.data(); // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
-    const ssize_t copied = fuse_buf_copy(&destination, bufv, static_cast<fuse_buf_copy_flags>(0));
-    if (copied < 0) {
-        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), static_cast<int>(-copied)));
+    const auto pool = dynamic_cast<IClientTaskScheduler&>(*scheduler).GetSendPool();
+    Protocol::IPacket::List packets;
+    while (packets.empty()) {
+        // The other requests must find some: those of the writes come back only
+        // after the main queue has sent them.
+        constexpr std::size_t ForOtherRequests = 4000;
+        constexpr auto Patience = std::chrono::milliseconds(50);
+        const std::size_t count = RequestWriteJob::PacketsFor(size);
+        packets = pool->Take({}, count, count, ForOtherRequests, Patience);
+        const auto* const kernel = notifier.load();
+        if (packets.empty() && (fuse_req_interrupted(request) != 0 || (kernel != nullptr && kernel->IsSessionOver()))) {
+            FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EINTR));
+            return;
+        }
+    }
+    const ssize_t count = ReadFuseBuffer(*bufv, packets, RequestWriteJob::DataOffset);
+    if (count < 0) {
+        pool->GiveBack(std::move(packets));
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), static_cast<int>(-count)));
         return;
     }
-    data.resize(static_cast<size_t>(copied));
-    auto shared = std::make_shared<const std::vector<std::byte>>(std::move(data));
 
-    // The cache takes the new bytes first; the cacheTreeQueue shard runs this
-    // before the reply ends the write (see ApplyWriteToCacheJob). The kernel
-    // holds the inode for the whole request, so its Leaf is alive.
-    auto* const leaf = reinterpret_cast<FastTransport::FileSystem::Leaf*>(inode); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
-    scheduler->Schedule(std::make_unique<ApplyWriteToCacheJob>(leaf->shared_from_this(), inode, offset, shared));
-    scheduler->Schedule(std::make_unique<RequestWriteJob>(request, inode, GetFileHandle(fileInfo).remoteFile, offset, std::move(shared)));
+    scheduler->Schedule(std::make_unique<RequestWriteJob>(*scheduler, request, inode, GetFileHandle(fileInfo).remoteFile, offset,
+        RequestWriteJob::Prepare(*pool, std::move(packets), static_cast<std::size_t>(count))));
+}
+
+void RemoteFileSystem::FuseFlush(fuse_req_t request, fuse_ino_t inode, fuse_file_info* fileInfo)
+{
+    FUSE_TRACK(request, "flush");
+    TRACER() << "[flush]"
+             << " request: " << request
+             << " inode: " << inode;
+
+    scheduler->Schedule(std::make_unique<RequestFlushJob>(request, inode, &GetFileHandle(fileInfo)));
+}
+
+void RemoteFileSystem::FuseFsync(fuse_req_t request, fuse_ino_t inode, int dataOnly, fuse_file_info* fileInfo)
+{
+    FUSE_TRACK(request, "fsync");
+    TRACER() << "[fsync]"
+             << " request: " << request
+             << " inode: " << inode
+             << " dataOnly: " << dataOnly;
+
+    ScheduleFsync(request, inode, dataOnly != 0, fileInfo);
+}
+
+void RemoteFileSystem::FuseFsyncDir(fuse_req_t request, fuse_ino_t inode, int dataOnly, fuse_file_info* fileInfo)
+{
+    FUSE_TRACK(request, "fsyncdir");
+    TRACER() << "[fsyncdir]"
+             << " request: " << request
+             << " inode: " << inode;
+
+    ScheduleFsync(request, inode, dataOnly != 0, fileInfo);
+}
+
+void RemoteFileSystem::ScheduleFsync(fuse_req_t request, fuse_ino_t inode, bool dataOnly, fuse_file_info* fileInfo)
+{
+    // Here, not in the job: the main queue may be blocked when the server is gone,
+    // and the fsync must fail then too.
+    auto& pending = dynamic_cast<IClientTaskScheduler&>(*scheduler).GetPendingSyncs();
+    const auto syncId = pending.Add(request);
+    scheduler->Schedule(std::make_unique<RequestFsyncJob>(pending, syncId, inode, &GetFileHandle(fileInfo), dataOnly));
 }
 
 void RemoteFileSystem::FuseCopyFileRange(fuse_req_t request, fuse_ino_t /*inodeIn*/, off_t /*offsetIn*/, fuse_file_info* /*fileInfoIn*/,
