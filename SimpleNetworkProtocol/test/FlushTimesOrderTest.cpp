@@ -28,7 +28,7 @@ enum class Step : std::uint8_t {
 
 // Records the order in which FUSE callbacks hand work to the scheduler.
 // NOLINTBEGIN(cppcoreguidelines-rvalue-reference-param-not-moved)
-class RecordingScheduler : public FastTransport::TaskQueue::IClientTaskScheduler {
+class RecordingScheduler : public FastTransport::TaskQueue::IClientTaskScheduler { // NOLINT(fuchsia-multiple-inheritance,misc-multiple-inheritance)
 public:
     void Schedule(std::unique_ptr<FastTransport::TaskQueue::Job>&& job) override
     {

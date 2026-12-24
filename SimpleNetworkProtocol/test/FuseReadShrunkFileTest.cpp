@@ -71,7 +71,7 @@ constexpr char FileByte = 'x';
 constexpr int MaxCacheTreeJobs = 100;
 
 // NOLINTBEGIN(cppcoreguidelines-rvalue-reference-param-not-moved)
-class ClientScheduler : public FastTransport::TaskQueue::IClientTaskScheduler {
+class ClientScheduler : public FastTransport::TaskQueue::IClientTaskScheduler { // NOLINT(fuchsia-multiple-inheritance,misc-multiple-inheritance)
 public:
     void Schedule(std::unique_ptr<FastTransport::TaskQueue::Job>&& /*job*/) override { }
     void Wait(std::stop_token /*stop*/) override { }
@@ -241,6 +241,7 @@ TEST(FuseReadShrunkFileTest, ReadAcrossServerEofReturnsBytesBeforeIt)
     std::array<char*, 1> argv = { program.data() };
     fuse_args args = FUSE_ARGS_INIT(static_cast<int>(argv.size()), argv.data());
     fuse_session* session = fuse_session_new(&args, &operations, sizeof(operations), &context);
+    fuse_opt_free_args(&args);
     ASSERT_NE(session, nullptr);
     ASSERT_EQ(fuse_session_mount(session, MountPoint), 0);
     std::jthread loop([session]() { fuse_session_loop(session); });
@@ -262,6 +263,7 @@ TEST(FuseReadShrunkFileTest, ReadAcrossServerEofReturnsBytesBeforeIt)
 
     Unmount(MountPoint);
     loop.join();
+    fuse_session_unmount(session); // frees the name of the mount point
     fuse_session_destroy(session);
 }
 

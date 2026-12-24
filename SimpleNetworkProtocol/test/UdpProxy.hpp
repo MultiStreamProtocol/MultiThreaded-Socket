@@ -114,25 +114,7 @@ private:
             }
             poll(polled.data(), polled.size(), 1);
             for (std::size_t i = 0; i < Ports; ++i) {
-                sockaddr_in from {};
-                socklen_t length = sizeof(from);
-                ssize_t received = 0;
-                while ((received = recvfrom(_sockets.at(i), buffer.data(), buffer.size(), 0, reinterpret_cast<sockaddr*>(&from), &length)) >= 0) { // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-                    const bool fromClient = ntohs(from.sin_port) == _clientPort + i;
-                    if (!fromClient && _dropAnswers) {
-                        continue;
-                    }
-                    const auto data = std::span(buffer).first(static_cast<std::size_t>(received));
-                    if (!fromClient && _dropSyns && IsSyn(data)) {
-                        continue;
-                    }
-                    auto sent = Clock::now();
-                    if (const auto rate = _rate.load(); fromClient && rate != 0) {
-                        sent = std::max(sent, busyUntil) + std::chrono::nanoseconds(data.size() * std::nano::den / rate);
-                        busyUntil = sent;
-                    }
-                    waiting.at(fromClient ? 1 : 0).push_back({ .due = sent + _delay.load(), .index = i, .port = static_cast<std::uint16_t>((fromClient ? _serverPort : _clientPort) + i), .data = { data.begin(), data.end() } });
-                }
+                Receive(i, buffer, waiting, busyUntil);
             }
             const bool drop = _dropHeld.exchange(false);
             for (auto& direction : waiting) {
@@ -141,6 +123,33 @@ private:
                 }
                 Deliver(direction);
             }
+        }
+    }
+
+    // Whether the test loses this answer of the server.
+    [[nodiscard]] bool IsDropped(std::span<const std::byte> answer) const
+    {
+        return _dropAnswers || (_dropSyns && IsSyn(answer));
+    }
+
+    // All that came to a port; `busyUntil` is when the client's link is free.
+    void Receive(std::size_t index, std::span<std::byte> buffer, std::array<std::deque<Datagram>, 2>& waiting, Clock::time_point& busyUntil)
+    {
+        sockaddr_in from {};
+        socklen_t length = sizeof(from);
+        ssize_t received = 0;
+        while ((received = recvfrom(_sockets.at(index), buffer.data(), buffer.size(), 0, reinterpret_cast<sockaddr*>(&from), &length)) >= 0) { // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            const bool fromClient = ntohs(from.sin_port) == _clientPort + index;
+            const auto data = buffer.first(static_cast<std::size_t>(received));
+            if (!fromClient && IsDropped(data)) {
+                continue;
+            }
+            auto sent = Clock::now();
+            if (const auto rate = _rate.load(); fromClient && rate != 0) {
+                sent = std::max(sent, busyUntil) + std::chrono::nanoseconds(data.size() * std::nano::den / rate);
+                busyUntil = sent;
+            }
+            waiting.at(fromClient ? 1 : 0).push_back({ .due = sent + _delay.load(), .index = index, .port = static_cast<std::uint16_t>((fromClient ? _serverPort : _clientPort) + index), .data = { data.begin(), data.end() } });
         }
     }
 

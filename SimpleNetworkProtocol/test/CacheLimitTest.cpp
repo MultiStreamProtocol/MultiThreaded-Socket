@@ -47,7 +47,7 @@ constexpr auto BlockSize = static_cast<std::size_t>(Leaf::BlockSize);
 constexpr std::size_t PacketsPerBlock = BlockSize / PacketSize;
 
 // NOLINTBEGIN(cppcoreguidelines-rvalue-reference-param-not-moved)
-class NullScheduler : public FastTransport::TaskQueue::IClientTaskScheduler {
+class NullScheduler : public FastTransport::TaskQueue::IClientTaskScheduler { // NOLINT(fuchsia-multiple-inheritance,misc-multiple-inheritance)
 public:
     void Schedule(std::unique_ptr<FastTransport::TaskQueue::Job>&& /*job*/) override { }
     void Wait(std::stop_token /*stop*/) override { }

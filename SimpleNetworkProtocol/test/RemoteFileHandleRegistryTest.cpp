@@ -580,12 +580,11 @@ TEST(RemoteFileHandleRegistryTest, OnlyAWritersReleaseIsAnOwnChange)
 TEST(RemoteFileHandleRegistryTest, AttributesThroughARefusedOpen)
 {
     const TempDir dir;
-    const auto path = dir.WriteFile("file", "data");
-    std::filesystem::permissions(path, std::filesystem::perms::owner_read);
+    std::filesystem::create_directory(dir.Path() / "file");
     FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
     const auto& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 4);
     leaf.AddRef();
-    ASSERT_FALSE(RunOpen(tree, leaf, O_RDWR, ClientFile).empty()) << "it is read-only";
+    ASSERT_FALSE(RunOpen(tree, leaf, O_RDWR, ClientFile).empty()) << "a directory is not opened for writing, by root neither";
 
     MessageWriter message(MakeFreePackets(4));
     message << static_cast<fuse_req_t>(nullptr) << fuse_ino_t { 5 } << InodeOf(leaf) << ClientFile;

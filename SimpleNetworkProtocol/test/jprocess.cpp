@@ -2,6 +2,22 @@
 
 #ifdef __linux__
 
+#include <array>
+#include <string>
+#include <string_view>
+
+void jprocess::closeFuseDescriptors() noexcept // NOLINT(bugprone-exception-escape)
+{
+    constexpr int MaxDescriptors = 1024;
+    for (int descriptor = STDERR_FILENO + 1; descriptor < MaxDescriptors; ++descriptor) {
+        std::array<char, 64> target {};
+        const ssize_t length = readlink(("/proc/self/fd/" + std::to_string(descriptor)).c_str(), target.data(), target.size());
+        if (length > 0 && std::string_view(target.data(), static_cast<std::size_t>(length)) == "/dev/fuse") {
+            close(descriptor);
+        }
+    }
+}
+
 jprocess::jprocess(jprocess&& other) noexcept
     : stopFlag_(std::exchange(other.stopFlag_, nullptr))
     , pid_(std::exchange(other.pid_, -1))

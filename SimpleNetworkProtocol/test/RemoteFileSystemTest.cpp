@@ -829,6 +829,8 @@ TEST(RemoteFileSystemTest, ParallelListAndReadFiles) // NOLINT(readability-funct
             std::cerr << "[shutdown] step: filesystem.reset() begin\n";
             filesystem.reset();
             std::cerr << "[shutdown] step: filesystem.reset() done\n";
+            // A request nobody replied to may still hold one.
+            jprocess::closeFuseDescriptors();
         }
 
         std::cerr << "[shutdown] joining procList (pid=" << procList.pid() << ")\n";
@@ -867,7 +869,8 @@ TEST(RemoteFileSystemTest, ParallelListAndReadFiles) // NOLINT(readability-funct
         }
     });
 
-    auto deadline = std::chrono::steady_clock::now() + 130s;
+    // Longer than TestTimeout: this one ends the session under the children.
+    auto deadline = std::chrono::steady_clock::now() + 360s;
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -2177,7 +2180,7 @@ bool TruncateZerosBody(const char* mountPoint) // NOLINT(readability-function-co
     if (file >= 0) {
         close(file);
     }
-    std::copy(patch.begin(), patch.end(), expected.begin() + PatchAt);
+    std::ranges::copy(patch, expected.begin() + PatchAt);
     result = result && SameContent(ReadWhole(mount / "f"), expected, "mount reads the patch among the zeros");
     result = result && SameContent(ReadWhole(server / "f"), expected, "server file after the patch");
 

@@ -57,6 +57,7 @@ public:
 
         pid_ = fork();
         if (pid_ == 0) {
+            closeFuseDescriptors();
             bool result = false;
             if constexpr (requires { std::forward<Func>(func)(stop_token { stopFlag_ }); }) {
                 result = std::forward<Func>(func)(stop_token { stopFlag_ });
@@ -74,6 +75,10 @@ public:
     jprocess& operator=(jprocess&& other) noexcept;
 
     ~jprocess();
+
+    // While one is open, the connection outlives its session, and who waits for
+    // a reply waits forever. The child closes those it inherited.
+    static void closeFuseDescriptors() noexcept;
 
     void request_stop() noexcept;
 

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <sstream>
 
 #include "ByteStream.hpp"
@@ -736,4 +737,37 @@ TEST(LeafTest, ReadAheadFollowsTheReader)
     EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
     file.NoteReaderWaits(100);
     EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
+}
+
+// Regression: a file removed while the kernel (or the client) still held it was
+// not under the root any more, so ~FileTree did not release it: it leaked if the
+// last forget never came.
+TEST(LeafTest, TreeReleasesRemovedLeavesStillReferenced)
+{
+    std::weak_ptr<const Leaf> removed;
+    std::weak_ptr<const Leaf> inRemovedDirectory;
+    std::weak_ptr<const Leaf> forgotten;
+    {
+        FastTransport::FileSystem::FileTree tree("/tmp/test_removed_leaves", "/tmp/test_removed_leaves/cache");
+        auto& root = tree.GetRoot();
+        const auto& file = root.AddChild("file", std::filesystem::file_type::regular, 1);
+        file.AddRef();
+        removed = file.weak_from_this();
+        const auto& child = root.AddChild("directory", std::filesystem::file_type::directory, 0).AddChild("child", std::filesystem::file_type::regular, 1);
+        child.AddRef();
+        inRemovedDirectory = child.weak_from_this();
+        const auto& other = root.AddChild("other", std::filesystem::file_type::regular, 1);
+        other.AddRef();
+        forgotten = other.weak_from_this();
+
+        root.RemoveChild("file");
+        root.RemoveChild("directory");
+        root.RemoveChild("other");
+        EXPECT_FALSE(removed.expired());
+        EXPECT_FALSE(inRemovedDirectory.expired());
+        other.ReleaseRef();
+        EXPECT_TRUE(forgotten.expired());
+    }
+    EXPECT_TRUE(removed.expired());
+    EXPECT_TRUE(inRemovedDirectory.expired());
 }

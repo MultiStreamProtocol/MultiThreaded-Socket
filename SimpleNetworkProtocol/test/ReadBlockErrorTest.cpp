@@ -43,7 +43,7 @@ using FastTransport::TaskQueue::ResponseReadFileInJob;
 
 // Collects cache-tree jobs so the test can run them on the tree in order.
 // NOLINTBEGIN(cppcoreguidelines-rvalue-reference-param-not-moved)
-class RecordingClientScheduler : public FastTransport::TaskQueue::IClientTaskScheduler {
+class RecordingClientScheduler : public FastTransport::TaskQueue::IClientTaskScheduler { // NOLINT(fuchsia-multiple-inheritance,misc-multiple-inheritance)
 public:
     void Schedule(std::unique_ptr<FastTransport::TaskQueue::Job>&& /*job*/) override { }
     void Wait(std::stop_token /*stop*/) override { }

@@ -28,6 +28,18 @@
 #include <utility>
 #include <vector>
 
+#ifdef __has_feature
+#if __has_feature(address_sanitizer)
+#define SNP_LEAK_CHECK
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) && !defined(SNP_LEAK_CHECK)
+#define SNP_LEAK_CHECK
+#endif
+#ifdef SNP_LEAK_CHECK
+#include <sanitizer/lsan_interface.h>
+#endif
+
 #include "CacheTreeJob.hpp"
 #include "FileCache/FuseReadFileJob.hpp"
 #include "FileHandle.hpp"
@@ -150,7 +162,7 @@ public:
             throw std::runtime_error("socketpair failed");
         }
         _kernel = sockets[0];
-        if (fuse_session_mount(_session, ("/dev/fd/" + std::to_string(sockets[1])).c_str()) != 0) {
+        if (MountDescriptor(_session, sockets[1]) != 0) {
             throw std::runtime_error("fuse_session_mount failed");
         }
         fuse_init_in init {};
@@ -166,11 +178,23 @@ public:
     FakeSession& operator=(FakeSession&&) = delete;
     ~FakeSession()
     {
+        // libfuse does not free the requests nobody replied to.
+        Replies();
+        for (const auto& [unique, request] : _waiting) {
+            fuse_reply_none(request);
+        }
         fuse_session_destroy(_session);
         close(_kernel);
     }
 
     fuse_req_t NewRequest()
+    {
+        auto* const request = NewRequestWithoutReply();
+        _waiting.emplace(_unique, request);
+        return request;
+    }
+    // For a job that frees it with fuse_reply_none.
+    fuse_req_t NewRequestWithoutReply()
     {
         Process(FUSE_GETATTR, fuse_getattr_in {});
         return std::exchange(_request, nullptr);
@@ -184,6 +208,9 @@ public:
         while ((size = recv(_kernel, reply.data(), reply.size(), MSG_DONTWAIT | MSG_TRUNC)) > 0) { // NOLINT(hicpp-signed-bitwise)
             _replies++;
             _lastReply = reply;
+            fuse_out_header header {};
+            std::memcpy(&header, reply.data(), sizeof(header));
+            _waiting.erase(header.unique);
             _lastReplySize = static_cast<std::size_t>(size) - sizeof(fuse_out_header);
         }
         return _replies;
@@ -227,6 +254,16 @@ public:
     }
 
 private:
+    static int MountDescriptor(fuse_session* session, int descriptor)
+    {
+#ifdef SNP_LEAK_CHECK
+        // libfuse 3.18 copies the name of the mount point and forgets the copy
+        // if it is a descriptor.
+        const __lsan::ScopedDisabler disabler;
+#endif
+        return fuse_session_mount(session, ("/dev/fd/" + std::to_string(descriptor)).c_str());
+    }
+
     template <class Body>
     void Process(std::uint32_t opcode, const Body& body)
     {
@@ -248,6 +285,7 @@ private:
     fuse_session* _session = nullptr;
     fuse_req_t _request = nullptr;
     std::uint64_t _unique = 0;
+    std::map<std::uint64_t, fuse_req_t> _waiting; // without a reply yet
     int _kernel = -1;
     int _replies = 0;
     std::size_t _lastReplySize = 0;
@@ -255,7 +293,7 @@ private:
 };
 
 // NOLINTBEGIN(cppcoreguidelines-rvalue-reference-param-not-moved)
-class ClientScheduler : public FastTransport::TaskQueue::IClientTaskScheduler {
+class ClientScheduler : public FastTransport::TaskQueue::IClientTaskScheduler { // NOLINT(fuchsia-multiple-inheritance,misc-multiple-inheritance)
 public:
     void Schedule(std::unique_ptr<FastTransport::TaskQueue::Job>&& job) override { job->Accept(*this, std::move(job)); }
     void Wait(std::stop_token /*stop*/) override { }
@@ -483,7 +521,7 @@ protected:
         auto change = Change(RequestCreateJob(session.NewRequest(), parent, std::string(name), fileInfo, { .mode = FileMode, .uid = Caller, .gid = Caller }));
         session.Replies();
         if (!change.Empty()) {
-            const std::unique_ptr<FileHandle> handle(reinterpret_cast<FileHandle*>(session.LastCreated().fh)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+            const auto* const handle = reinterpret_cast<const FileHandle*>(session.LastCreated().fh); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
             EXPECT_TRUE(tree.GetOpenFiles().contains(handle->remoteFile));
         }
         return change;
@@ -534,7 +572,7 @@ protected:
         for (const auto* leaf : leaves) {
             forgets.push_back({ .ino = InodeOf(*leaf), .nlookup = 1 });
         }
-        return Send(RequestForgetMultiJob(session.NewRequest(), forgets));
+        return Send(RequestForgetMultiJob(session.NewRequestWithoutReply(), forgets));
     }
 
     struct Opened {
@@ -560,7 +598,7 @@ protected:
         if (opened.answered) {
             EXPECT_EQ(session.LastError(), 0);
             opened.flags = session.LastOpen().open_flags;
-            const std::unique_ptr<FileHandle> handle(reinterpret_cast<FileHandle*>(session.LastOpen().fh)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+            const auto* const handle = reinterpret_cast<const FileHandle*>(session.LastOpen().fh); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
             EXPECT_EQ(handle->remoteFile, opened.remoteFile);
             EXPECT_EQ(handle->failedWritesSeen, leaf.GetFailedWrites());
         }
@@ -1797,7 +1835,7 @@ TEST_F(MetadataCacheTest, CloseDoesNotWaitForTheServer)
     EXPECT_EQ(session.Replies(), 2);
 
     MessageWriter message(UDPQueue::CreateBuffers(2));
-    message << static_cast<fuse_req_t>(nullptr) << 0 << new FileHandle; // NOLINT(cppcoreguidelines-owning-memory): the job frees it
+    message << static_cast<fuse_req_t>(nullptr) << 0 << tree.NewFileHandle(RemoteFileId::Invalid, 0);
     Receive(FastTransport::TaskQueue::ResponseReleaseInJob {}, message);
     EXPECT_EQ(session.Replies(), 2);
 }
