@@ -34,6 +34,7 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
 
     static constexpr std::string_view Usage = "<bind_addr> <bind_port> <mount_point> <cache_dir> [fuse_options] [options]\n"
                                               "  fuse_options: comma-separated FUSE mount options, e.g. fsname=snp\n"
+                                              "                         allow_other lets other users in (default if root mounts)\n"
                                               "  --cache-lifetime=TIME  drop what was not used for TIME, e.g. 90s, 30m, 2h (default 30m)\n"
                                               "  --cache-size=SIZE      limit of the cache on disk, e.g. 500M, 10G (default 10G)\n"
                                               "  --max-unsynced=SIZE    writes confirmed before the server has them, 0K for none (default 32M);\n"

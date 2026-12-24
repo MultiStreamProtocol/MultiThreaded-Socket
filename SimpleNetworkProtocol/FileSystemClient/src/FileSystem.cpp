@@ -13,6 +13,7 @@
 #include <fuse3/fuse_common.h>
 #include <fuse3/fuse_lowlevel.h>
 #include <fuse3/fuse_opt.h>
+#include <ranges>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
@@ -87,6 +88,24 @@ FileSystem::FileSystem(std::string_view mountpoint, std::string_view mountOption
 {
 }
 
+std::string FileSystem::GetMountOptions(std::string_view options, bool isRoot)
+{
+    std::string result(options);
+    const auto has = [&result](std::string_view name) {
+        return std::ranges::any_of(std::views::split(result, ','), [name](const auto& option) { return std::string_view(option) == name; });
+    };
+    const auto add = [&result](std::string_view name) {
+        result.append(result.empty() ? "" : ",").append(name);
+    };
+    if (isRoot && !has("allow_other") && !has("allow_root")) {
+        add("allow_other");
+    }
+    if ((has("allow_other") || has("allow_root")) && !has("default_permissions")) {
+        add("default_permissions");
+    }
+    return result;
+}
+
 void FileSystem::Init()
 {
     if (_session != nullptr) {
@@ -125,8 +144,8 @@ void FileSystem::Init()
     fuse_opt_add_arg(&args, "-oauto_unmount");
     // A read must fit in two cache blocks (see Leaf::BlockSize).
     fuse_opt_add_arg(&args, ("-omax_read=" + std::to_string(Leaf::MaxKernelRead)).c_str());
-    if (!_mountOptions.empty()) {
-        fuse_opt_add_arg(&args, ("-o" + _mountOptions).c_str());
+    if (const std::string options = GetMountOptions(_mountOptions, geteuid() == 0); !options.empty()) {
+        fuse_opt_add_arg(&args, ("-o" + options).c_str());
     }
 
     _session = fuse_session_new(&args, &_fuseOperations, sizeof(_fuseOperations), &_tree);

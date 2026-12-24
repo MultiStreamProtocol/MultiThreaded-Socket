@@ -266,7 +266,9 @@ and no packets are created while running.
 - The server acts as its own user; the caller's uid and gid are used only for
   new files.
 - Locks work only inside one client.
-- The root's attributes are made up: zero times, fixed mode.
+- The kernel checks permissions (`default_permissions`) if other users are let in: always
+  when root mounts, else with the option `allow_other` (`FileSystem::GetMountOptions`).
+  It compares the caller's uid and gid with the server's numbers; nothing maps them.
 
 ## Cache consistency
 

@@ -603,6 +603,39 @@ TEST(RemoteFileHandleRegistryTest, AttributesThroughARefusedOpen)
     RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile, &handle);
 }
 
+// Regression: the root always belonged to root with mode 0755, so the kernel let
+// nobody else create anything there.
+TEST(RemoteFileHandleRegistryTest, RootHasTheAttributesOfTheDirectory)
+{
+    const TempDir dir;
+    constexpr mode_t Mode = 01770;
+    ASSERT_EQ(chmod(dir.Path().c_str(), Mode), 0);
+    struct stat expected {};
+    ASSERT_EQ(stat(dir.Path().c_str(), &expected), 0);
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+
+    MessageWriter message(MakeFreePackets(4));
+    message << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << static_cast<fuse_ino_t>(FastTransport::FileSystem::RootInode) << RemoteFileId::Invalid;
+    FastTransport::TaskQueue::ResponseGetAttrJob job;
+    job.InitReader(MessageReader(message.GetWritedPackets()));
+    MessageWriter writer(MakeFreePackets(4));
+    job.ExecuteResponse({}, writer, tree);
+    MessageReader reader(writer.GetWritedPackets());
+    MessageType type {};
+    fuse_req_t request = nullptr;
+    int error = -1;
+    fuse_ino_t inode = 0;
+    struct stat attr {};
+    reader >> type >> request >> error >> inode;
+    reader >> attr.st_mode >> attr.st_nlink >> attr.st_size >> attr.st_uid >> attr.st_gid >> attr.st_mtim;
+    EXPECT_EQ(error, 0);
+    EXPECT_EQ(inode, static_cast<fuse_ino_t>(FUSE_ROOT_ID));
+    EXPECT_EQ(attr.st_mode, static_cast<mode_t>(S_IFDIR) | Mode); // NOLINT(hicpp-signed-bitwise)
+    EXPECT_EQ(attr.st_uid, expected.st_uid);
+    EXPECT_EQ(attr.st_gid, expected.st_gid);
+    EXPECT_EQ(attr.st_mtim.tv_sec, expected.st_mtim.tv_sec);
+}
+
 // The open failed after the application was told it succeeded: the client hears
 // about it, and writes and fsync get the reason, not EBADF.
 TEST(RemoteFileHandleRegistryTest, RefusedOpenGivesItsErrorToTheHandle)
