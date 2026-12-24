@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "FileCache/BufferView.hpp"
+#include "FileHandle.hpp"
 #include "IDirectoryWatcher.hpp"
 #include "IPacket.hpp"
 #include "OwnChanges.hpp"
@@ -221,6 +222,18 @@ public:
     void RegisterLeaf(std::uint64_t serverInode, const std::shared_ptr<Leaf>& leaf);
     void UnregisterLeaf(std::uint64_t serverInode, const Leaf& leaf);
 
+    // Main queue: a Leaf that left the tree while the other side still holds it
+    // (Leaf::_selfPin). ~FileTree does not reach it from the root, so it is
+    // kept here until its last ReleaseRef.
+    void NoteDetached(const std::shared_ptr<const Leaf>& leaf);
+    void ForgetDetached(const Leaf& leaf);
+
+    // Client, main queue: the handles the kernel holds (fuse_file_info::fh).
+    // The tree owns them: the answer to a release, which deletes one, may
+    // never come.
+    [[nodiscard]] FileHandle* NewFileHandle(RemoteFileId remoteFile, std::uint64_t failedWritesSeen);
+    void DeleteFileHandle(const FileHandle* handle);
+
     // Cancel all pending jobs across the entire file tree. Must be called after
     // stopping the scheduler (so no new jobs are being added) and before destroying
     // the filesystem session (so fuse_reply_err can still be called).
@@ -403,6 +416,8 @@ private:
     std::unordered_map<std::uint64_t, std::weak_ptr<Leaf>> _serverInodeIndex;
     LeafPtr _root;
     LeafPtr _staleLeaf;
+    std::unordered_map<const Leaf*, LeafPtr> _detachedLeaves;
+    std::unordered_map<const FileHandle*, std::unique_ptr<FileHandle>> _fileHandles;
 
     // Per-shard cache index; each shard is owned exclusively by its
     // corresponding cacheTreeQueue worker, so no cross-shard locking is

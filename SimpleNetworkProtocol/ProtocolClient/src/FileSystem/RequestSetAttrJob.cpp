@@ -84,7 +84,7 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     }
     // Whether the server may reach what is in a directory depends on these.
     constexpr int Access = FUSE_SET_ATTR_MODE | FUSE_SET_ATTR_UID | FUSE_SET_ATTR_GID; // NOLINT(hicpp-signed-bitwise)
-    if (GetTree() != nullptr && (_toSet & Access) != 0 && leaf->GetType() == std::filesystem::file_type::directory) { // NOLINT(hicpp-signed-bitwise)
+    if (leaf != nullptr && (_toSet & Access) != 0 && leaf->GetType() == std::filesystem::file_type::directory) { // NOLINT(hicpp-signed-bitwise)
         GetTree()->GetRequestOrder().NoteBarrier(GetRequestId());
     }
     writer << MessageType::RequestSetAttr;

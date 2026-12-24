@@ -36,7 +36,7 @@ ResponseInFuseNetworkJob::Message ResponseCreateInJob::ExecuteResponse(ITaskSche
 
     fuse_file_info fileInfo {};
     reader >> fileInfo;
-    fileInfo.fh = reinterpret_cast<std::uint64_t>(new FileHandle()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-owning-memory)
+    fileInfo.fh = reinterpret_cast<std::uint64_t>(fileTree.NewFileHandle(FileSystem::RemoteFileId::Invalid, 0)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     reader >> GetFileHandle(&fileInfo).remoteFile;
     if (const auto* leaf = ToClientLeaf(entry.ino); leaf != nullptr) {
         GetFileHandle(&fileInfo).failedWritesSeen = leaf->GetFailedWrites();

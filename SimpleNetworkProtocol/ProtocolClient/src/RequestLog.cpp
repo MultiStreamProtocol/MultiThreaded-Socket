@@ -56,7 +56,7 @@ void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, con
     message.CopyWritten(begin);
     const auto head = std::make_shared<const std::vector<std::byte>>(std::move(begin));
     const bool journaled = _journal != nullptr && !context.Empty() && _journal->Add(_lastId, context, head, data);
-    Request request { .head = head, .data = journaled ? nullptr : std::move(data), .size = size, .change = std::move(change), .overtakes = overtakes };
+    Request request { .change = std::move(change), .size = size, .head = head, .data = journaled ? nullptr : std::move(data), .overtakes = overtakes };
 
     switch (TypeOf(*head)) {
     case MessageType::RequestForgetMulti:

@@ -24,7 +24,7 @@ namespace {
     struct Entry {
         std::uint64_t serverInode;
         FileSystem::PendingTimes times;
-    } __attribute__((aligned(64)));
+    } __attribute__((aligned(128)));
 } // namespace
 
 FlushTimesJob::FlushTimesJob(FileSystem::FileTree& tree)

@@ -20,10 +20,10 @@ class LogHelper;
 // Per-request traces (TRACER in each file). Each line takes a process-wide
 // lock and a write(2), which costs more than the requests themselves, so
 // they are off unless SNP_TRACE=1, or on in a Debug build unless SNP_TRACE=0.
-#define TRACE_LOGGER \
-    if (!FastTransport::Logger::TraceEnabled()) { \
-    } else \
-        FastTransport::Logger::LogHelper
+// A loop that runs once at most: an `if` would take the `else` of the caller.
+#define TRACE_LOGGER                                                                           \
+    for (bool traceLine = FastTransport::Logger::TraceEnabled(); traceLine; traceLine = false) \
+    FastTransport::Logger::LogHelper
 
 namespace FastTransport::Logger {
 

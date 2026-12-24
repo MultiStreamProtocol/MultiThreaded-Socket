@@ -62,9 +62,14 @@ void ResizeLeafCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
             _foreignChange->notifier->InvalidateInode(_clientInode);
         }
     }
-    auto freePackets = _written.length > 0
-        ? tree.FinishWrite(_clientInode, _written.offset, _written.length, _written.failed, _size)
-        : (_ownTruncate ? tree.TruncateData(_clientInode, _size) : tree.ResizeData(_clientInode, _size));
+    FileSystem::FileTree::Data freePackets;
+    if (_written.length > 0) {
+        freePackets = tree.FinishWrite(_clientInode, _written.offset, _written.length, _written.failed, _size);
+    } else if (_ownTruncate) {
+        freePackets = tree.TruncateData(_clientInode, _size);
+    } else {
+        freePackets = tree.ResizeData(_clientInode, _size);
+    }
     if (!freePackets.empty()) {
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
     }

@@ -49,7 +49,7 @@ ResponseInFuseNetworkJob::Message ResponseOpenInJob::ExecuteResponse(ITaskSchedu
 
     fuse_file_info fileInfo {};
     reader >> fileInfo;
-    fileInfo.fh = reinterpret_cast<std::uint64_t>(new FileHandle()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-owning-memory)
+    fileInfo.fh = reinterpret_cast<std::uint64_t>(fileTree.NewFileHandle(FileSystem::RemoteFileId::Invalid, 0)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     reader >> GetFileHandle(&fileInfo).remoteFile;
     GetFileHandle(&fileInfo).failedWritesSeen = sent.failedWrites;
     fileTree.NoteFileOpened(GetFileHandle(&fileInfo).remoteFile, { .serverInode = sent.serverInode, .flags = fileInfo.flags, .directory = false });

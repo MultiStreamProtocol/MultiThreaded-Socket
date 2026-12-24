@@ -32,9 +32,9 @@ public:
     void SetStamp(const SpeedController::Stamp& stamp) noexcept;
 
 private:
+    SpeedController::Stamp _stamp;
     IPacket::Ptr _packet;
     clock::time_point _sendTime;
-    SpeedController::Stamp _stamp;
     bool _sent {};
     bool _needAck {};
 };

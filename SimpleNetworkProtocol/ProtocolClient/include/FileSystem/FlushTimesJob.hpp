@@ -27,7 +27,7 @@ public:
     static constexpr std::size_t MaxFiles = 30000;
 
 private:
-    FileSystem::FileTree& _tree;
+    FileSystem::FileTree& _tree; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
 };
 
 } // namespace FastTransport::TaskQueue

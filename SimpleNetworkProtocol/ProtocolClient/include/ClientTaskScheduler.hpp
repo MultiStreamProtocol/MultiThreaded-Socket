@@ -18,7 +18,7 @@
 
 namespace FastTransport::TaskQueue {
 
-class ClientTaskScheduler final : public TaskSchedulerBase, public IClientTaskScheduler {
+class ClientTaskScheduler final : public TaskSchedulerBase, public IClientTaskScheduler { // NOLINT(fuchsia-multiple-inheritance,misc-multiple-inheritance)
 public:
     // The journal keeps changes the server does not have; without one they are
     // lost with the process.

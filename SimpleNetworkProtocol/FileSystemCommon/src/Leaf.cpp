@@ -109,6 +109,9 @@ void Leaf::RemoveChild(const std::string& name)
             queue.pop_back();
             _tree->UnregisterLeaf(current->GetServerInode(), *current);
             current->_detached = true;
+            if (current->_selfPin != nullptr) {
+                _tree->NoteDetached(current->_selfPin);
+            }
             _tree->StopTracking(*current);
             for (auto& [childName, grandchild] : current->children) {
                 queue.push_back(grandchild.get());
@@ -230,6 +233,9 @@ void Leaf::AddRef() const
     // RemoveChild that drops the parent's shared_ptr.
     if (_nlookup.fetch_add(1, std::memory_order_relaxed) == 0) {
         _selfPin = shared_from_this();
+        if (_detached && _tree != nullptr) {
+            _tree->NoteDetached(_selfPin);
+        }
     }
 }
 
@@ -249,8 +255,9 @@ void Leaf::DropPinsRecursively() noexcept
         if (nlookup != 0 && current->_selfPin != nullptr) {
             // Pin-balance violation: kernel still believes it holds references
             // but we're tearing the tree down. Indicates lost forget delivery.
+            // Not the full path: the parent of a removed Leaf may be gone.
             try {
-                LOGGER() << "[Leaf] " << "DropPinsRecursively: " << current->GetFullPath()
+                LOGGER() << "[Leaf] " << "DropPinsRecursively: " << current->GetName()
                          << " still has nlookup=" << nlookup << " at shutdown";
             } catch (...) { // NOLINT(bugprone-empty-catch)
                 // Logging is best-effort here: DropPinsRecursively is noexcept
@@ -280,6 +287,9 @@ void Leaf::ReleaseRef(uint64_t nlookup) const
     if (prev == nlookup) {
         if (_tree != nullptr) {
             _tree->UnwatchDirectory(*this);
+            if (_detached) {
+                _tree->ForgetDetached(*this);
+            }
         }
         const std::shared_ptr<const Leaf> released = std::move(_selfPin);
     }

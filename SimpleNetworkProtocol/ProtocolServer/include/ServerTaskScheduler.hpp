@@ -17,7 +17,7 @@
 
 namespace FastTransport::TaskQueue {
 
-class ServerTaskScheduler final : public TaskSchedulerBase, public IServerTaskScheduler {
+class ServerTaskScheduler final : public TaskSchedulerBase, public IServerTaskScheduler { // NOLINT(fuchsia-multiple-inheritance,misc-multiple-inheritance)
 public:
     ServerTaskScheduler(IConnection& connection, FileTree& fileTree);
     ServerTaskScheduler(const ServerTaskScheduler&) = delete;

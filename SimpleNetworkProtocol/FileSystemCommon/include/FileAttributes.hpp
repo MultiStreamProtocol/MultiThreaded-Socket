@@ -17,14 +17,16 @@ struct FileAttributes {
     timespec atime {};
     timespec mtime {};
     timespec ctime {};
-} __attribute__((aligned(64)));
+} __attribute__((aligned(128)));
 
 // File times set on the client and not sent to the server yet.
 struct PendingTimes {
+    // NOLINTBEGIN(misc-non-private-member-variables-in-classes)
     timespec atime {};
     timespec mtime {};
     bool hasAtime = false;
     bool hasMtime = false;
+    // NOLINTEND(misc-non-private-member-variables-in-classes)
 
     [[nodiscard]] bool Empty() const noexcept { return !hasAtime && !hasMtime; }
 } __attribute__((aligned(64)));

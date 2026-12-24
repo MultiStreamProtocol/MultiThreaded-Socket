@@ -41,7 +41,7 @@ FastTransport::FileSystem::FileCache::PinnedFuseBufVec WithZeros(FastTransport::
     bufvec->count = count;
     bufvec->idx = 0;
     bufvec->off = 0;
-    std::span<fuse_buf> bufs(static_cast<fuse_buf*>(bufvec->buf), count);
+    const std::span<fuse_buf> bufs(static_cast<fuse_buf*>(bufvec->buf), count);
     const std::size_t zeroAt = zerosFirst ? 0 : count - 1;
     std::size_t span = 0;
     for (std::size_t i = 0; i < count; ++i) {

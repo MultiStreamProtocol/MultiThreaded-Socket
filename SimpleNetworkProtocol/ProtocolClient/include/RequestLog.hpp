@@ -23,13 +23,13 @@ namespace FastTransport::TaskQueue {
 class RequestLog {
 public:
     struct Request {
+        // What the client did without waiting for the answer.
+        LocalChange change;
+        std::size_t size = 0;
         // What follows the header of the message: this and then the data.
         ChangeJournal::Bytes head;
         // Null if there is none, or if the journal has it.
         ChangeJournal::Data data;
-        std::size_t size = 0;
-        // What the client did without waiting for the answer.
-        LocalChange change;
         // Sent ahead of earlier requests that waited (FileSystem::RequestOrder).
         bool overtakes = false;
         // An fsync asked for it to be done ahead of its order (Hurry).

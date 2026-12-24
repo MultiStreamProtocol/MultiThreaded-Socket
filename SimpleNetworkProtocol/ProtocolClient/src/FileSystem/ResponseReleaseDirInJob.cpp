@@ -31,8 +31,8 @@ ResponseInFuseNetworkJob::Message ResponseReleaseDirInJob::ExecuteResponse(ITask
     // error (e.g. EBADF for an unknown remote handle).
     if (handle != nullptr) {
         fileTree.NoteFileReleased(handle->remoteFile);
+        fileTree.DeleteFileHandle(handle);
     }
-    delete handle; // NOLINT(cppcoreguidelines-owning-memory)
 
     // The kernel has its reply already (RequestReleaseDirJob).
     if (request != nullptr) {

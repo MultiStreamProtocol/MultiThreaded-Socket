@@ -70,12 +70,17 @@ FileTree::FileTree(FileTree&& that) noexcept
     , _fileCache(std::move(that._fileCache))
     , _serverInodeIndex(std::move(that._serverInodeIndex))
     , _root(std::move(that._root))
+    , _detachedLeaves(std::move(that._detachedLeaves))
+    , _fileHandles(std::move(that._fileHandles))
     , _cachePerShard(std::move(that._cachePerShard))
     , _grandTotalCachedPackets(that._grandTotalCachedPackets.load())
     , _remoteFileHandleRegistry(std::move(that._remoteFileHandleRegistry))
 {
     if (_root != nullptr) {
         RebindSubtreeTree(*_root, this);
+    }
+    for (const auto& [key, leaf] : _detachedLeaves) {
+        RebindSubtreeTree(*leaf, this);
     }
 }
 
@@ -110,8 +115,13 @@ FileTree& FileTree::operator=(FileTree&& that) noexcept
         _staleLeaf->SetTree(this);
     }
     _ownChanges = std::move(that._ownChanges);
+    _detachedLeaves = std::move(that._detachedLeaves);
+    _fileHandles = std::move(that._fileHandles);
     if (_root != nullptr) {
         RebindSubtreeTree(*_root, this);
+    }
+    for (const auto& [key, leaf] : _detachedLeaves) {
+        RebindSubtreeTree(*leaf, this);
     }
     return *this;
 }
@@ -135,6 +145,11 @@ FileTree::~FileTree()
     // matching _selfPin'd Leaves would still hold themselves alive. Walk
     // the tree and force the pins down so the cascading shared_ptr
     // destruction frees everything.
+    // Leaves that left the tree are not under the root.
+    for (const auto& [key, leaf] : _detachedLeaves) {
+        leaf->DropPinsRecursively();
+    }
+    _detachedLeaves.clear();
     if (_root != nullptr) {
         _root->DropPinsRecursively();
     }
@@ -520,6 +535,29 @@ void FileTree::UnregisterLeaf(std::uint64_t serverInode, const Leaf& leaf)
     if (current == nullptr || current.get() == &leaf) {
         _serverInodeIndex.erase(entry);
     }
+}
+
+void FileTree::NoteDetached(const std::shared_ptr<const Leaf>& leaf)
+{
+    _detachedLeaves.insert_or_assign(leaf.get(), std::const_pointer_cast<Leaf>(leaf));
+}
+
+void FileTree::ForgetDetached(const Leaf& leaf)
+{
+    _detachedLeaves.erase(&leaf);
+}
+
+FileHandle* FileTree::NewFileHandle(RemoteFileId remoteFile, std::uint64_t failedWritesSeen)
+{
+    auto handle = std::make_unique<FileHandle>(FileHandle { .localFile = {}, .remoteFile = remoteFile, .failedWritesSeen = failedWritesSeen });
+    auto* const key = handle.get();
+    _fileHandles.emplace(key, std::move(handle));
+    return key;
+}
+
+void FileTree::DeleteFileHandle(const FileHandle* handle)
+{
+    _fileHandles.erase(handle);
 }
 
 void FileTree::CancelAllPendingJobs()
