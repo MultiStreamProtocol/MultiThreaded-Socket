@@ -1304,6 +1304,11 @@ bool Leaf::IsFresh(std::chrono::steady_clock::time_point received) const noexcep
 void Leaf::SetChildrenKnown(bool known) noexcept
 {
     _childrenKnown = known;
+    if (!known) {
+        // Nor by the end of a listing that has begun: its pages may have had the
+        // name that is gone from here.
+        _listedUpTo = -1;
+    }
     _childrenKnownSince = std::chrono::steady_clock::now();
 }
 

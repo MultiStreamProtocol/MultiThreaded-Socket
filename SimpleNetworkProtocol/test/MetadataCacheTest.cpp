@@ -1661,6 +1661,24 @@ TEST_F(MetadataCacheTest, MissingNamesAreRemembered)
     EXPECT_FALSE(IsMissing(FUSE_ROOT_ID, "none")) << "something had the name since";
 }
 
+// A file nobody used was dropped between two pages of a listing it was in: at
+// the end the client took it for one that does not exist.
+TEST_F(MetadataCacheTest, FileDroppedDuringAListingIsNotMissing)
+{
+    tree.SetMetadataLifetime(1h);
+    const auto now = std::chrono::steady_clock::now() + 2h;
+    auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
+    directory.NoteListed(0, 5, tree.NextChange());
+    auto& file = directory.AddOrReplaceChild("file", std::filesystem::file_type::regular, 0, ServerInode + 1);
+    file.AddServerLookup();
+    KernelForgets({ &file });
+    tree.NoteUsed(file, now - 2h);
+    (void)tree.DropUnusedLeaves(now);
+    ASSERT_EQ(directory.FindChild("file"), nullptr);
+    directory.NoteListed(5, 5, tree.NextChange());
+    EXPECT_FALSE(directory.IsKnownMissing("file"));
+}
+
 // A listing read from beginning to end without a change tells all names.
 TEST_F(MetadataCacheTest, WholeListingMakesTheNamesKnown)
 {
