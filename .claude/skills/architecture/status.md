@@ -7,8 +7,8 @@ the failures described were not reproduced. Remove an entry when it is done.
 
 1. **Sessions for several clients.** The server listens, clients connect.
    Keepalive, a restart of either side and repeated requests work for one client.
-2. **Written data in the disk cache** with valid and unsynced ranges, so that a file
-   just written is read without the server, and the conflict rule for writes.
+2. **`pwrite` off the server's main queue**, in order per file. `fsync` of one file
+   then need not wait for the changes of others before it.
 3. **Remaining file semantics and scaling.**
 
 Encryption, authentication and server-side locks depend on the intended use,
@@ -59,7 +59,13 @@ done in the client's tree, answered at once and sent without waiting
   application that calls neither does not hear of it: only the log tells.
 - The client's clock gives the times of new and written files, on the server too if
   the server owns them. `ctime` cannot be set: it changes to the server's later.
-- Data just written is not read without the server unless its whole block is cached.
+- Data just written is read without the server. It goes to the block in memory if that
+  is whole, else to the cache file, and `Leaf::_written` tells which bytes of the block
+  are good there (`Leaf::IsOnDisk`). A block fetched later only fills the gaps
+  (`Leaf::MergeBlock`). Past `Leaf::MaxWrittenRanges` (64) pieces a block is
+  dropped and fetched again. Each such write costs a `pwrite` on the client.
+- `fsync` of a file waits for all changes sent before it, those of other files too:
+  recovery and the journal rely on one ordered stream of requests.
 - Confirmed changes the server has not answered are in the journal, mapped files in
   `<cache>/journal` (`ChangeJournal`): they survive a crash of the client, but not of its
   operating system (nothing is synced to the disk per change; `fsync` is for that).
@@ -114,8 +120,12 @@ done in the client's tree, answered at once and sent without waiting
 - The kernel may keep names and attributes for the lifetime, at most 1000 s
   (`FileTree::GetKernelTimeout`), on top of the client's own.
 - A conflict is noticed only for a create: if someone else made the name first, both
-  get the one file, with their data where the client wrote none. A conflict in the
-  data of a file, or in a rename, is not detected: the client's change wins.
+  get the one file, with their data where the client wrote none. In the data of a
+  file the client's bytes win where it wrote and the rest is the server's, because
+  the server applies the writes to the changed file; it is logged if the
+  notification comes while writes are unanswered (`NotifyInvalInodeJob`). One found
+  only by the mtime is not logged. A conflict in a rename is not detected: the client's
+  change wins.
 - The kernel's writeback cache is off, on purpose: with it the kernel ignores the
   size the server reports, so a file resized there is read cut at its old size. It
   was also slower. Delaying writes is the client's job. Without it the kernel does
@@ -131,7 +141,7 @@ Writes are confirmed before the server has them; `fsync` waits for the server.
 
 Decided by the user (2026-12-24): if a file changed on the client and on the server,
 the client's data stays in the ranges the client wrote, the rest comes from the
-server, and the conflict is logged. Implemented for creates only.
+server, and the conflict is logged. Implemented for creates and writes.
 
 Not decided by the user:
 - Whether the mount must work while the server is unreachable.

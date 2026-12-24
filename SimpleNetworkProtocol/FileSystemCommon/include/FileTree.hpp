@@ -45,6 +45,7 @@ struct FreeData {
     // Keeps the Leaf alive until `data` is written to its cache file; null
     // when there is nothing to write.
     std::shared_ptr<Leaf> leaf;
+    std::uint64_t eviction = 0; // Leaf::FinishEviction
 } __attribute__((aligned(128)));
 
 class File;

@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "ByteRanges.hpp"
 #include "FileAttributes.hpp"
 #include "FileCache/BufferView.hpp"
 #include "FileCache/Range.hpp"
@@ -41,6 +42,7 @@ class IPacket;
 namespace FastTransport::FileSystem {
 
 class File;
+class NativeFile;
 class FileTree;
 
 // Lifetime model: Leaf is owned by std::shared_ptr. The parent keeps a
@@ -83,10 +85,10 @@ public:
     // A write of `data` at `offset` is on its way to the server: the file grows
     // at once if it ends past the end. Cached blocks
     // that hold the whole written range in memory, unpinned, take the new
-    // bytes; the other blocks it touches are dropped. Until FinishWrite, the
-    // touched blocks count as being written: a block fetched meanwhile may
-    // predate the write on the server, so it is dropped when the last write
-    // to it ends (NoteBlockArrived).
+    // bytes. Otherwise they go to the cache file, and the block's ranges that
+    // are good there are noted (IsOnDisk): the client reads what it wrote
+    // without the server. Until FinishWrite, the touched blocks count as being
+    // written.
     [[nodiscard]] Data ApplyWriteToCache(off_t offset, std::span<const std::byte> data);
     // The server answered that write: it failed (the touched blocks are
     // dropped, they may hold bytes the server does not have), or the file is
@@ -108,8 +110,21 @@ public:
     // once in as many blocks as were read ahead: the kernel sends many reads at
     // once, and all of them wait.
     void NoteReaderWaits(std::size_t blockIndex) noexcept;
-    // A fetched block was added to the cache (see ApplyWriteToCache).
-    void NoteBlockArrived(std::size_t blockIndex);
+    // Whether these bytes, of a block that is not in memory, are in the cache file.
+    [[nodiscard]] bool IsOnDisk(off_t offset, std::size_t size) const;
+    // The block is in the cache file in part: what the client wrote.
+    [[nodiscard]] bool HasWrittenRanges(std::size_t blockIndex) const { return _written.contains(blockIndex); }
+    // The server's `size` bytes at `offset` for such a block. It may have read
+    // them before a write reached it, so they only fill the gaps between the
+    // written ranges. `data` stays the caller's.
+    enum class Merge : std::uint8_t {
+        Done,
+        // The server's file ends before the client's: returned with that end.
+        EndsEarly,
+        // The block was dropped, or a gap is left that a new fetch fills.
+        FetchAgain,
+    };
+    [[nodiscard]] std::pair<Merge, off_t> MergeBlock(std::size_t blockIndex, off_t offset, std::size_t size, Data& data);
     bool IsDeleted() const;
     Leaf& AddChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size);
     Leaf& AddChild(std::shared_ptr<Leaf> leaf);
@@ -171,12 +186,14 @@ public:
         off_t offset; // offset of the first range
         size_t contiguousSize; // bytes from `offset` without holes or overlaps; 0 if the ranges are not one run
         Data data;
+        std::uint64_t eviction; // for FinishEviction
     } __attribute__((aligned(64)));
     ExtractedBlock ExtractBlock(size_t index);
-    // The block ExtractBlock took out was written to the cache file: returns
-    // whether it may become OnDisk, i.e. it was not dropped meanwhile (a
-    // write, a truncate), which makes the copy on disk stale.
-    [[nodiscard]] bool FinishEviction(size_t index) { return _evicting.erase(index) != 0; }
+    // The block ExtractBlock took out is about to be written to the cache file:
+    // returns whether it may be. Not if it was dropped, written or fetched
+    // again meanwhile: the copy is stale then, and a newer one of the same
+    // block may wait behind it.
+    [[nodiscard]] bool FinishEviction(size_t index, std::uint64_t eviction);
     // A reply is about to read [offset, offset + size) from the cache file:
     // these blocks are not freed while the returned pin lives.
     [[nodiscard]] std::shared_ptr<const void> PinDisk(off_t offset, std::size_t size);
@@ -213,6 +230,21 @@ private:
     bool OverwriteCachedBlock(std::size_t index, off_t offset, std::span<const std::byte> data);
     // The block is InFlight and was dropped: see TakeStaleFetch.
     void MarkFetchStale(std::size_t index);
+    [[nodiscard]] std::shared_ptr<NativeFile> OpenCacheFile();
+    // The file grows to `size` with a write at `offset`.
+    [[nodiscard]] Data Extend(off_t offset, std::uintmax_t size);
+    // The block is good only up to `end`, a place in the file. Moves it to the
+    // cache file.
+    [[nodiscard]] Data KeepOnDisk(std::size_t index, std::uintmax_t end);
+    // Moves a block from memory to the cache file, whole or not.
+    [[nodiscard]] Data MoveToDisk(std::size_t index);
+    // The client's own bytes. False if they are not in the cache file: the
+    // block has to be dropped.
+    [[nodiscard]] bool WriteToDisk(std::size_t index, off_t offset, std::span<const std::byte> data);
+    // These bytes of the block are good in the cache file. False if there are too many
+    // pieces to remember.
+    [[nodiscard]] bool AddWritten(std::size_t index, off_t begin, off_t end);
+    void DropWritten(std::size_t index);
     // Truncate: the block at `index` holds only zeros now.
     [[nodiscard]] Data ZeroBlock(std::size_t index);
 
@@ -485,8 +517,9 @@ private:
     mutable int _listings = 0;
     // Block index -> its pending jobs when it was dropped (TakeStaleFetch).
     std::unordered_map<size_t, std::size_t> _staleFetches;
-    // Blocks ExtractBlock took out on their way to the cache file.
-    std::unordered_set<size_t> _evicting;
+    // Blocks on their way to the cache file -> their last ExtractBlock.
+    std::unordered_map<size_t, std::uint64_t> _evicting;
+    std::uint64_t _lastEviction = 0;
     std::set<std::size_t> _diskBlocks;
     // First and last block of the reads of the cache file (PinDisk).
     using DiskRead = std::pair<std::size_t, std::size_t>;
@@ -497,8 +530,15 @@ private:
     std::shared_ptr<Leaf> _fetchPin;
     // Block index -> writes sent to the server and not answered yet.
     std::unordered_map<size_t, int> _pendingWrites;
-    // Blocks fetched while a write to them was pending: dropped when it ends.
-    std::unordered_set<size_t> _arrivedDuringWrite;
+    struct Written {
+        ByteRanges ranges;
+        // The reads that waited for the block before the first of these writes
+        // (TakeStaleFetch), if it was being fetched.
+        std::size_t readsBefore = 0;
+    } __attribute__((aligned(64)));
+    static constexpr std::size_t MaxWrittenRanges = 64;
+    // Blocks NotFound or InFlight that are in the cache file in part.
+    std::unordered_map<std::size_t, Written> _written;
     // Where the last read ended (NoteRead).
     off_t _readEnd = 0;
     std::size_t _readAhead = MinReadAhead;

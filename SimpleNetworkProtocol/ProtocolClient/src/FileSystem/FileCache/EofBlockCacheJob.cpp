@@ -57,9 +57,12 @@ void EofBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::sto
     // A read that came after a change of the file asks again: the file may
     // have grown since the server answered.
     const auto stale = leaf.TakeStaleFetch(blockIndex);
+    // So does one that waits while the client's own writes to the block are on
+    // their way.
+    const bool written = leaf.HasWrittenRanges(blockIndex);
     auto pendingJobs = leaf.TakePendingJobs(blockIndex);
     for (size_t i = 0; i < pendingJobs.size(); ++i) {
-        if (stale && i >= *stale) {
+        if (written || (stale && i >= *stale)) {
             pendingJobs[i]->Execute();
         } else {
             pendingJobs[i]->Eof(eofOffset);

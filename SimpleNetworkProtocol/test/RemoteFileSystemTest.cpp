@@ -1910,6 +1910,15 @@ constexpr const char* CacheDir13 = "/tmp/name_cache_cache";
 constexpr const char* ServerRoot13 = "/tmp/name_cache_server";
 
 // Waits until `exists(path)` matches `expected` through the mount.
+template <class Condition>
+bool WaitFor(const Condition& condition)
+{
+    for (int i = 0; i < 500 && !condition(); ++i) {
+        std::this_thread::sleep_for(20ms);
+    }
+    return condition();
+}
+
 bool WaitForExists(const std::filesystem::path& path, bool expected)
 {
     const auto deadline = std::chrono::steady_clock::now() + 3s;
@@ -2820,6 +2829,64 @@ TEST(DelayedWriteTest, FsyncReportsAFailedWrite)
     (void)std::signal(SIGXFSZ, oldHandler);
 }
 
+// The client has what it wrote.
+TEST(DelayedWriteTest, WrittenDataIsReadWithoutTheServer)
+{
+    RunWithSlowServer("delayed_read_back", 42500, [](SlowServer& setup) {
+        std::string text = Pattern(700UL * 1024, 5);
+        const int file = OpenNew(setup.mount / "file");
+        const int direct = open((setup.mount / "file").c_str(), O_RDONLY | O_DIRECT | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+        bool result = Check(file >= 0 && direct >= 0 && fsync(file) == 0, "create");
+        std::this_thread::sleep_for(300ms); // notifications about our own changes
+
+        setup.link.Hold();
+        auto work = std::async(std::launch::async, [&] {
+            bool done = WriteAll(file, text, 0) && WriteAll(file, "over", 200000);
+            text.replace(200000, 4, "over");
+            std::string all(text.size(), '\0');
+            std::size_t got = 0;
+            while (done && got < all.size()) {
+                const ssize_t count = pread(direct, all.data() + got, all.size() - got, static_cast<off_t>(got)); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+                done = count > 0;
+                got += static_cast<std::size_t>(std::max<ssize_t>(count, 0));
+            }
+            return done && SameContent(all, text, "read back") && SameContent(ReadWhole(setup.mount / "file"), text, "through the kernel's cache");
+        });
+        result = Check(Finishes(work, 10s), "the reads return while the server is out of reach") && result;
+        setup.link.Release();
+        result = Check(work.get(), "work") && result;
+        result = Check(fsync(file) == 0, "fsync") && SameContent(ReadWhole(setup.server / "file"), text, "server") && result;
+        close(file);
+        close(direct);
+        return result;
+    });
+}
+
+// Both sides changed the file: the client's data stays where the client wrote,
+// the rest is the server's.
+TEST(DelayedWriteTest, BothSidesChangeAFile)
+{
+    RunWithSlowServer("delayed_conflict", 42800, [](SlowServer& setup) {
+        std::string text = Pattern(300UL * 1024, 6);
+        std::ofstream(setup.server / "file") << text;
+        const int file = open((setup.mount / "file").c_str(), O_RDWR | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+        bool result = Check(file >= 0, "open") && SameContent(ReadWhole(setup.mount / "file"), text, "before");
+        setup.link.Hold();
+        result = Check(WriteAll(file, "client", 1000) && WriteAll(file, "client", 200000), "write") && result;
+        {
+            std::fstream other(setup.server / "file", std::ios::in | std::ios::out);
+            other.seekp(1003) << "SERVER";
+            other.seekp(100000) << "SERVER";
+        }
+        text.replace(1003, 6, "SERVER").replace(100000, 6, "SERVER").replace(1000, 6, "client").replace(200000, 6, "client");
+        setup.link.Release();
+        result = Check(fsync(file) == 0, "fsync") && SameContent(ReadWhole(setup.server / "file"), text, "server") && result;
+        result = Check(WaitFor([&] { return ReadWhole(setup.mount / "file") == text; }), "the client sees both changes") && result;
+        close(file);
+        return result;
+    });
+}
+
 // Every operation must see the ones before it, though the server is behind.
 TEST(DelayedWriteTest, OwnChangesAreSeenAtOnce)
 {
@@ -3154,15 +3221,6 @@ void RunWithRestartableServer(const std::string& name, uint16_t clientPort, cons
 void RunWithRestartableServer(const std::string& name, uint16_t clientPort, const std::vector<std::function<bool(RestartSetup&)>>& clients)
 {
     RunWithRestartableServer(name, clientPort, clients, {});
-}
-
-template <class Condition>
-bool WaitFor(const Condition& condition)
-{
-    for (int i = 0; i < 500 && !condition(); ++i) {
-        std::this_thread::sleep_for(20ms);
-    }
-    return condition();
 }
 
 } // namespace

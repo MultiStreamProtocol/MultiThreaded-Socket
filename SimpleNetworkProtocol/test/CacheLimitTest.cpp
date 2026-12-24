@@ -107,7 +107,7 @@ protected:
     {
         auto evicted = tree.GetFreeData(shard);
         const auto inode = evicted.inode;
-        WriteFileCacheJob(evicted.inode, evicted.size, evicted.offset, std::move(evicted.data), std::move(evicted.leaf)).ExecuteCachedTree(scheduler, {}, tree);
+        WriteFileCacheJob(evicted.inode, evicted.size, evicted.offset, std::move(evicted.data), std::move(evicted.leaf), evicted.eviction).ExecuteCachedTree(scheduler, {}, tree);
         return inode;
     }
     void PutOnDisk(const Leaf& leaf, std::size_t block)

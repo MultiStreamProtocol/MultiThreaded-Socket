@@ -34,6 +34,9 @@ void ApplyWriteToCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::sto
     if (_reply) {
         _reply(0);
     }
+    const std::size_t shard = FileTree::ShardForInode(_clientInode);
+    while (tree.NeedsDiskEviction() && tree.FreeDiskBlock(shard)) {
+    }
 }
 
 } // namespace FastTransport::TaskQueue

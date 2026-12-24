@@ -11,8 +11,8 @@ class WriteFileCacheJob : public TaskQueue::CacheTreeJob {
 public:
     using Message = Protocol::IPacket::List;
 
-    // `leaf` keeps the Leaf alive until the block is written; needed when size != 0.
-    WriteFileCacheJob(std::uint64_t inode, size_t size, off_t offset, Message&& data, std::shared_ptr<FileSystem::Leaf> leaf);
+    // `eviction` is the block's (Leaf::FinishEviction). `leaf` keeps the Leaf alive until the block is written; needed when size != 0.
+    WriteFileCacheJob(std::uint64_t inode, size_t size, off_t offset, Message&& data, std::shared_ptr<FileSystem::Leaf> leaf, std::uint64_t eviction);
     void ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, std::stop_token stop, FileTree& fileTree) override;
 
     [[nodiscard]] std::uint64_t GetInode() const noexcept override { return _inode; }
@@ -23,5 +23,6 @@ private:
     off_t _offset;
     Message _data;
     std::shared_ptr<FileSystem::Leaf> _leaf;
+    std::uint64_t _eviction;
 };
 } // namespace FastTransport::FileCache

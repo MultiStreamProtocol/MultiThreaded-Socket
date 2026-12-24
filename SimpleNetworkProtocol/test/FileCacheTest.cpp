@@ -279,26 +279,6 @@ TEST(FileTreeCacheTest, WriteDropsABlockItCannotUpdate)
     EXPECT_EQ(tree.GetFreeData(FileTree::ShardForInode(inode)).data.size(), 10);
 }
 
-// A block the server read before the write reached it must not stay cached.
-TEST(FileTreeCacheTest, BlockFetchedDuringAWriteIsDroppedWhenItEnds)
-{
-    FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
-    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
-    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
-
-    const std::string written = "new";
-    EXPECT_EQ(tree.ApplyWriteToCache(inode, Leaf::BlockSize + 10, AsBytes(written)).size(), 0);
-    EXPECT_TRUE(file.HasPendingWrite(1));
-
-    tree.AddData(inode, Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 'o'));
-    file.NoteBlockArrived(1);
-    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(1), PieceStatus::InCache);
-
-    EXPECT_EQ(tree.FinishWrite(inode, Leaf::BlockSize + 10, written.size(), false, 3LL * Leaf::BlockSize).size(), 4);
-    EXPECT_FALSE(file.HasPendingWrite(1));
-    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(1), PieceStatus::NotFound);
-}
-
 TEST(FileTreeCacheTest, FailedWriteDropsWhatItCached)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
@@ -415,13 +395,15 @@ TEST(FileTreeCacheTest, EvictedBlockDroppedMeanwhileDoesNotGoOnDisk)
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
     tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 'a'));
-    EXPECT_EQ(file.ExtractBlock(0).data.size(), 10);
-    EXPECT_TRUE(file.FinishEviction(0));
+    auto evicted = file.ExtractBlock(0);
+    EXPECT_EQ(evicted.data.size(), 10);
+    EXPECT_TRUE(file.FinishEviction(0, evicted.eviction));
 
     tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 'a'));
-    EXPECT_EQ(file.ExtractBlock(0).data.size(), 10);
+    evicted = file.ExtractBlock(0);
+    EXPECT_EQ(evicted.data.size(), 10);
     EXPECT_TRUE(tree.TruncateData(inode, 0).empty());
-    EXPECT_FALSE(file.FinishEviction(0));
+    EXPECT_FALSE(file.FinishEviction(0, evicted.eviction));
 }
 
 TEST(FileTreeCacheTest, GetFreeDataSetsStatusNotFound)

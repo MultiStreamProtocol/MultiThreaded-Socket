@@ -264,7 +264,7 @@ bool FuseReadFileJob::ReplyZeros(FileSystem::Leaf& leaf, FileTree& tree, TaskQue
     }
     view = {};
     const FileSystem::PieceStatus dataStatus = status.GetStatus(dataIndex);
-    if (dataStatus == FileSystem::PieceStatus::NotFound || dataStatus == FileSystem::PieceStatus::InFlight) {
+    if ((dataStatus == FileSystem::PieceStatus::NotFound || dataStatus == FileSystem::PieceStatus::InFlight) && !leaf.IsOnDisk(dataOffset, dataSize)) {
         // Runs again when the data block arrives; the Zero block stays.
         FetchBlock(leaf, dataIndex, tree, scheduler);
         return true;
@@ -304,7 +304,7 @@ FileSystem::NativeFile::Ptr FuseReadFileJob::OpenCacheFile(FileSystem::Leaf& lea
     auto file = tree.GetFileCache().GetFile(tree.GetCacheFolder() / leaf.GetCachePath());
     if (file == nullptr) {
         LOGGER() << "[FuseReadFileJob] " << "cache file cannot be opened, errno=" << errno << ", fetching block " << blockIndex << " again";
-        leaf.GetPiecesStatus()->SetStatus(blockIndex, FileSystem::PieceStatus::NotFound);
+        (void)leaf.DropBlocks(blockIndex, blockIndex); // nothing of it is in memory
     }
     return file;
 }
@@ -350,19 +350,19 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
     if (!buffer.HasData()) {
         const size_t blockIndex = static_cast<size_t>(_offset) / static_cast<size_t>(Leaf::BlockSize);
 
-        const FileSystem::NativeFile::Ptr file = leaf.GetPiecesStatus()->GetStatus(blockIndex) == FileSystem::PieceStatus::OnDisk
+        const size_t blockEnd = (blockIndex + 1) * static_cast<size_t>(Leaf::BlockSize);
+        const FileSystem::NativeFile::Ptr file = leaf.IsOnDisk(_offset, std::min(_size, blockEnd - static_cast<size_t>(_offset)))
             ? OpenCacheFile(leaf, blockIndex, tree)
             : nullptr;
         if (file != nullptr) {
             // The blocks after those on disk may be missing.
             TriggerPrefetch(leaf, blockIndex, tree, scheduler);
 
-            const size_t blockEnd = (blockIndex + 1) * static_cast<size_t>(Leaf::BlockSize);
             if (static_cast<size_t>(_offset) + _size > blockEnd) {
                 const size_t nextBlockIndex = blockEnd / static_cast<size_t>(Leaf::BlockSize);
                 const auto nextStatus = leaf.GetPiecesStatus()->GetStatus(nextBlockIndex);
 
-                if (nextStatus != FileSystem::PieceStatus::OnDisk) {
+                if (!leaf.IsOnDisk(static_cast<off_t>(blockEnd), static_cast<size_t>(_offset) + _size - blockEnd)) {
                     // B+1 is not on disk — try to get it from memory.
                     const size_t secondPartSize = static_cast<size_t>(_offset) + _size - blockEnd;
                     auto pinned = leaf.GetData(static_cast<off_t>(blockEnd), secondPartSize);
@@ -417,7 +417,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
         TRACER() << "[partial] totalBytes=" << totalBytes << " _size=" << _size << " _offset=" << _offset;
         const auto skipped = static_cast<off_t>(totalBytes);
         const size_t nextBlockIndex = static_cast<size_t>(_offset + skipped) / static_cast<size_t>(Leaf::BlockSize);
-        const FileSystem::NativeFile::Ptr file = leaf.GetPiecesStatus()->GetStatus(nextBlockIndex) == FileSystem::PieceStatus::OnDisk
+        const FileSystem::NativeFile::Ptr file = leaf.IsOnDisk(_offset + skipped, _size - totalBytes)
             ? OpenCacheFile(leaf, nextBlockIndex, tree)
             : nullptr;
         if (file != nullptr) {
@@ -425,7 +425,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
             // Do NOT read from disk at _offset: block B is not on disk, so the disk cache at
             // _offset is stale/empty. Use buffer as a prefix and read only the B+1 portion from disk.
             const size_t secondPartSize = _size - totalBytes;
-            const auto diskOffset = static_cast<off_t>(nextBlockIndex * static_cast<size_t>(Leaf::BlockSize));
+            const off_t diskOffset = _offset + skipped;
             scheduler.Schedule(std::make_unique<PrefixDiskReadFileCacheJob>(std::exchange(_request, nullptr), buildPinnedBufVec(std::move(buffer)), file, diskOffset, secondPartSize, leaf.PinDisk(diskOffset, secondPartSize)));
             return;
         }

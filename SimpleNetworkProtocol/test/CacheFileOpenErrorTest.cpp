@@ -10,6 +10,7 @@
 #include <stop_token>
 #include <string>
 #include <unistd.h>
+#include <utility>
 
 #include "FileCache/FileCache.hpp"
 #include "FileCache/WriteFileCacheJob.hpp"
@@ -96,11 +97,14 @@ TEST(CacheFileOpenErrorTest, WriteWithoutCacheFileLeavesBlockNotFound)
     const auto inode = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&leaf)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 
     StubScheduler scheduler;
-    FastTransport::FileCache::WriteFileCacheJob job(inode, 1300, 0, MakePackets(1), nullptr);
+    ASSERT_TRUE(leaf.AddData(0, 1300, MakePackets(1)).empty());
+    auto evicted = leaf.ExtractBlock(0);
+    FastTransport::FileCache::WriteFileCacheJob job(inode, 1300, 0, std::move(evicted.data), nullptr, evicted.eviction);
     const std::stop_source stopSource;
     job.ExecuteCachedTree(scheduler, stopSource.get_token(), tree);
 
     EXPECT_EQ(leaf.GetPiecesStatus()->GetStatus(0), PieceStatus::NotFound);
+    EXPECT_FALSE(leaf.FinishEviction(0, evicted.eviction)) << "the job got to the file";
 }
 
 #endif
