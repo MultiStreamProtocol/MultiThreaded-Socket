@@ -89,12 +89,6 @@ jobs:
         needs: clang-format-job
         runs-on: ubuntu-24.04
         timeout-minutes: 30
-        # Each on its own runner: the tests share the host's network and many
-        # depend on time.
-        strategy:
-            fail-fast: false
-            matrix:
-                shard: [0, 1]
         steps:
             - name: Checkout
               uses: actions/checkout@v3
@@ -121,30 +115,17 @@ jobs:
                 password: ${{ secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
 
             - name: Build and Run tests
-              run: |
-                docker run --rm \
-                  --privileged \
-                  -e GTEST_TOTAL_SHARDS=2 \
-                  -e GTEST_SHARD_INDEX=${{ matrix.shard }} \
-                  --network=host \
-                  --device /dev/fuse \
-                  --security-opt apparmor:unconfined \
-                  --entrypoint "" \
-                  -v ${{ github.workspace }}:/workspace \
-                  -w /workspace \
-                  ghcr.io/drlk/clang-tidy-image:v16 \
-                  bash -c "cd SimpleNetworkProtocol/build && CC=clang CXX=clang++ cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug .. && cmake --build . -- -j\$(nproc) && TSAN_OPTIONS='halt_on_error=0:exitcode=66' UBSAN_OPTIONS='halt_on_error=0:print_stacktrace=1:exitcode=66' ./SimpleNetworkProtocolTest"
+              env:
+                CC: clang
+                CXX: clang++
+                TSAN_OPTIONS: halt_on_error=0:exitcode=66
+                UBSAN_OPTIONS: halt_on_error=0:print_stacktrace=1:exitcode=66
+              run: .github/scripts/run-tests.sh ghcr.io/drlk/clang-tidy-image:v16
 
     test-asan-job:
         needs: clang-format-job
         runs-on: ubuntu-24.04
         timeout-minutes: 30
-        # Each on its own runner: the tests share the host's network and many
-        # depend on time.
-        strategy:
-            fail-fast: false
-            matrix:
-                shard: [0, 1]
         steps:
             - name: Checkout
               uses: actions/checkout@v3
@@ -171,30 +152,17 @@ jobs:
                 password: ${{ secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
 
             - name: Build and Run tests with AddressSanitizer
-              run: |
-                docker run --rm \
-                  --privileged \
-                  -e GTEST_TOTAL_SHARDS=2 \
-                  -e GTEST_SHARD_INDEX=${{ matrix.shard }} \
-                  --network=host \
-                  --device /dev/fuse \
-                  --security-opt apparmor:unconfined \
-                  --entrypoint "" \
-                  -v ${{ github.workspace }}:/workspace \
-                  -w /workspace \
-                  ghcr.io/drlk/clang-tidy-image:v16 \
-                  bash -c "cd SimpleNetworkProtocol/build && CC=clang CXX=clang++ cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug -DENABLE_TSAN=OFF -DENABLE_ASAN=ON .. && cmake --build . -- -j\$(nproc) && ASAN_OPTIONS='halt_on_error=0:abort_on_error=0:exitcode=66' UBSAN_OPTIONS='halt_on_error=0:print_stacktrace=1:exitcode=66' ./SimpleNetworkProtocolTest"
+              env:
+                CC: clang
+                CXX: clang++
+                ASAN_OPTIONS: halt_on_error=0:abort_on_error=0:exitcode=66
+                UBSAN_OPTIONS: halt_on_error=0:print_stacktrace=1:exitcode=66
+              run: .github/scripts/run-tests.sh ghcr.io/drlk/clang-tidy-image:v16 -DENABLE_TSAN=OFF -DENABLE_ASAN=ON
 
     test-gcc-job:
         needs: clang-format-job
         runs-on: ubuntu-24.04
         timeout-minutes: 30
-        # Each on its own runner: the tests share the host's network and many
-        # depend on time.
-        strategy:
-            fail-fast: false
-            matrix:
-                shard: [0, 1]
         steps:
             - name: Checkout
               uses: actions/checkout@v3
@@ -221,30 +189,17 @@ jobs:
                 password: ${{ secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
 
             - name: Build and Run tests with g++ (TSAN + UBSAN)
-              run: |
-                docker run --rm \
-                  --privileged \
-                  -e GTEST_TOTAL_SHARDS=2 \
-                  -e GTEST_SHARD_INDEX=${{ matrix.shard }} \
-                  --network=host \
-                  --device /dev/fuse \
-                  --security-opt apparmor:unconfined \
-                  --entrypoint "" \
-                  -v ${{ github.workspace }}:/workspace \
-                  -w /workspace \
-                  ghcr.io/drlk/clang-tidy-image:v16 \
-                  bash -c "cd SimpleNetworkProtocol/build && CC=gcc CXX=g++ cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug .. && cmake --build . -- -j\$(nproc) && TSAN_OPTIONS='halt_on_error=0:exitcode=66' UBSAN_OPTIONS='halt_on_error=0:print_stacktrace=1:exitcode=66' ./SimpleNetworkProtocolTest"
+              env:
+                CC: gcc
+                CXX: g++
+                TSAN_OPTIONS: halt_on_error=0:exitcode=66
+                UBSAN_OPTIONS: halt_on_error=0:print_stacktrace=1:exitcode=66
+              run: .github/scripts/run-tests.sh ghcr.io/drlk/clang-tidy-image:v16
 
     test-asan-gcc-job:
         needs: clang-format-job
         runs-on: ubuntu-24.04
         timeout-minutes: 30
-        # Each on its own runner: the tests share the host's network and many
-        # depend on time.
-        strategy:
-            fail-fast: false
-            matrix:
-                shard: [0, 1]
         steps:
             - name: Checkout
               uses: actions/checkout@v3
@@ -271,16 +226,9 @@ jobs:
                 password: ${{ secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
 
             - name: Build and Run tests with g++ (ASAN + UBSAN)
-              run: |
-                docker run --rm \
-                  --privileged \
-                  -e GTEST_TOTAL_SHARDS=2 \
-                  -e GTEST_SHARD_INDEX=${{ matrix.shard }} \
-                  --network=host \
-                  --device /dev/fuse \
-                  --security-opt apparmor:unconfined \
-                  --entrypoint "" \
-                  -v ${{ github.workspace }}:/workspace \
-                  -w /workspace \
-                  ghcr.io/drlk/clang-tidy-image:v16 \
-                  bash -c "cd SimpleNetworkProtocol/build && CC=gcc CXX=g++ cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug -DENABLE_TSAN=OFF -DENABLE_ASAN=ON .. && cmake --build . -- -j\$(nproc) && ASAN_OPTIONS='halt_on_error=0:abort_on_error=0:exitcode=66' UBSAN_OPTIONS='halt_on_error=0:print_stacktrace=1:exitcode=66' ./SimpleNetworkProtocolTest"
+              env:
+                CC: gcc
+                CXX: g++
+                ASAN_OPTIONS: halt_on_error=0:abort_on_error=0:exitcode=66
+                UBSAN_OPTIONS: halt_on_error=0:print_stacktrace=1:exitcode=66
+              run: .github/scripts/run-tests.sh ghcr.io/drlk/clang-tidy-image:v16 -DENABLE_TSAN=OFF -DENABLE_ASAN=ON
