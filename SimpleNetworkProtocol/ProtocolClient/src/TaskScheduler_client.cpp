@@ -97,6 +97,10 @@ ClientTaskScheduler::~ClientTaskScheduler() // NOLINT(bugprone-exception-escape)
     // ~TaskSchedulerBase happens with no live workers that could observe a
     // half-changed vtable via virtual dispatch on `*this`.
     ShutdownCommonQueues();
+    if (_journal != nullptr) {
+        // It still replies to applications.
+        _journal->Drain();
+    }
 }
 
 void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>&& job)
@@ -118,11 +122,12 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         job->SetRequestId(requestId);
         job->AttachTree(Tree());
         if (_journal != nullptr) {
-            Tree().GetUnsyncedChanges().SetDurable(_journal->Prepare());
+            Tree().GetUnsyncedChanges().SetDurable(_journal->IsReady());
+            job->SetGate([journal = _journal, requestId](FuseNetworkJob::Reply reply) { journal->WhenSafe(requestId, std::move(reply)); });
         }
         job->SetLog([this, &job = *job](Protocol::MessageWriter& message) {
             if (message.GetWrittenSize() > 0) {
-                _requestLog.Add(message, job.TakeChange(), job.GetLoggedContext(), job.Overtakes());
+                _requestLog.Add(message, job.TakeChange(), job.GetLoggedContext(), job.GetLoggedData(), job.Overtakes());
             }
         });
         Message freePackets = job->ExecuteMain(stop, writer);
@@ -262,8 +267,8 @@ void ClientTaskScheduler::Recover(const std::stop_token& stop, std::uint64_t don
     // the client does not know their result yet or the server does not.
     for (const auto& [requestId, request] : _requestLog.GetRequests()) {
         const bool unknown = request.change.Empty() ? requestId <= begun : (requestId > done && requestId <= begun);
-        if (unknown && RequestLog::TypeOf(request.content) == MessageType::RequestRename) {
-            SendMessage(stop, 0, PacketsFor(request.content.size()), [&content = request.content](Protocol::MessageWriter& writer) {
+        if (unknown && RequestLog::TypeOf(*request.head) == MessageType::RequestRename) {
+            SendMessage(stop, 0, PacketsFor(request.head->size()), [&content = *request.head](Protocol::MessageWriter& writer) {
                 writer << MessageType::RequestReclaimRename;
                 writer.write(&content[sizeof(MessageType)], content.size() - sizeof(MessageType));
             });
@@ -271,8 +276,8 @@ void ClientTaskScheduler::Recover(const std::stop_token& stop, std::uint64_t don
     }
     SendReclaimedFiles(stop, done);
     for (const auto& [requestId, request] : _requestLog.GetRequests()) {
-        SendMessage(stop, requestId | Protocol::MessageWriter::RepeatedBit, PacketsFor(request.content.size()), [&content = request.content](Protocol::MessageWriter& writer) {
-            writer.write(content.data(), content.size());
+        SendMessage(stop, requestId | Protocol::MessageWriter::RepeatedBit, PacketsFor(request.size), [this, repeated = requestId, &message = request](Protocol::MessageWriter& writer) {
+            _requestLog.Write(repeated, message, writer);
         });
     }
 }

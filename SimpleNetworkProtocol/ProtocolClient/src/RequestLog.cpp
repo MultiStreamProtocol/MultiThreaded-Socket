@@ -6,13 +6,16 @@
 #include <cstring>
 #include <fuse3/fuse_lowlevel.h>
 #include <iterator>
+#include <memory>
 #include <random>
 #include <span>
 #include <utility>
 #include <vector>
 
+#include "ChangeJournal.hpp"
 #include "LocalChange.hpp"
 #include "MessageType.hpp"
+#include "MessageWriter.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -44,25 +47,16 @@ MessageType RequestLog::TypeOf(std::span<const std::byte> content)
     return type;
 }
 
-void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, bool overtakes)
+void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, ChangeJournal::Bytes data, bool overtakes)
 {
     const std::size_t size = message.GetWrittenSize();
-    Request request { .content = {}, .copy = {}, .change = std::move(change), .overtakes = overtakes };
-    std::span<std::byte> content;
-    if (_journal != nullptr && !context.Empty()) {
-        content = _journal->Add(_lastId, context, size);
-    }
-    if (content.empty()) {
-        request.copy.resize(size);
-        content = request.copy;
-    }
-    message.CopyWritten(content);
-    request.content = content;
-    if (_journal != nullptr) {
-        _journal->Commit();
-    }
+    std::vector<std::byte> begin(size - (data != nullptr ? data->size() : 0));
+    message.CopyWritten(begin);
+    const auto head = std::make_shared<const std::vector<std::byte>>(std::move(begin));
+    const bool journaled = _journal != nullptr && !context.Empty() && _journal->Add(_lastId, context, head, data);
+    Request request { .head = head, .data = journaled ? nullptr : std::move(data), .size = size, .change = std::move(change), .overtakes = overtakes };
 
-    switch (TypeOf(content)) {
+    switch (TypeOf(*head)) {
     case MessageType::RequestForgetMulti:
         // A new server is told what the client still holds.
         return;
@@ -70,12 +64,23 @@ void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, con
         (overtakes ? _silentOvertaking : _silent).push_back(_lastId);
         break;
     default:
-        if (IsSilentOpen(content)) {
+        if (IsSilentOpen(*head)) {
             (overtakes ? _silentOvertaking : _silent).push_back(_lastId);
         }
         break;
     }
     _requests.emplace(_lastId, std::move(request));
+}
+
+void RequestLog::Write(std::uint64_t requestId, const Request& request, Protocol::MessageWriter& writer) const
+{
+    writer.write(request.head->data(), request.head->size());
+    if (request.data != nullptr) {
+        writer.write(request.data->data(), request.data->size());
+    } else if (request.size > request.head->size()) {
+        const auto data = _journal->GetData(requestId);
+        writer.write(data.bytes.data(), data.bytes.size());
+    }
 }
 
 LocalChange RequestLog::Answered(std::uint64_t requestId)

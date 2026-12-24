@@ -47,7 +47,7 @@ public:
     // What was written, without the header. Not for messages that took over
     // packets (operator<<(IPacket::List&&)). Before GetWritedPackets.
     [[nodiscard]] std::vector<std::byte> CopyWritten();
-    // The same into `content`, which has GetWrittenSize bytes.
+    // The same into `content`: the first bytes, if it is smaller than GetWrittenSize.
     void CopyWritten(std::span<std::byte> content);
     [[nodiscard]] std::size_t GetWrittenSize();
 

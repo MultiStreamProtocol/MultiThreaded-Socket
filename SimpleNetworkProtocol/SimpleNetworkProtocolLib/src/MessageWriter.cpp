@@ -153,11 +153,11 @@ void MessageWriter::CopyWritten(std::span<std::byte> content)
     for (auto packet = _packets.begin();; ++packet) {
         const bool last = packet == _packet;
         const auto payload = (*packet)->GetPayload();
-        const auto written = payload.subspan(begin, (last ? _offset : payload.size()) - begin);
+        const auto written = payload.subspan(begin, std::min((last ? _offset : payload.size()) - begin, content.size()));
         std::ranges::copy(written, content.begin());
         content = content.subspan(written.size());
         begin = 0;
-        if (last) {
+        if (last || content.empty()) {
             return;
         }
     }

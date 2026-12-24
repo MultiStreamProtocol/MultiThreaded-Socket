@@ -21,7 +21,8 @@ class Leaf;
 // answers them in the order they were sent. Main queue only, unless said otherwise.
 class UnsyncedChanges {
 public:
-    // Ends the application's write: 0 or an errno.
+    // Ends the application's write: 0 or an errno. A write that succeeded may
+    // still have to wait for the journal (FuseNetworkJob::GetGate).
     using Reply = std::function<void(int error)>;
 
     struct Write {

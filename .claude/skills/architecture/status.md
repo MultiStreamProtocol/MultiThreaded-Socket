@@ -7,10 +7,9 @@ the failures described were not reproduced. Remove an entry when it is done.
 
 1. **Sessions for several clients.** The server listens, clients connect.
    Keepalive, a restart of either side and repeated requests work for one client.
-2. **The client's journal off its main queue.** It is written through mapped memory
-   (`ChangeJournal`), and on a slow disk of the client a page fault there holds up
-   every request: lookups waited up to 2-5 s while a file was written at the limit of
-   a 60 MB/s disk. A change may be confirmed only once it is in the journal.
+2. **`fsync` of one file only.** It waits for all changes made before it, so during a
+   big write it takes as long as what waits: 2-11 s on a 60 MB/s disk. Recovery and
+   the journal rely on one ordered stream of requests, which this has to keep.
 3. **Remaining file semantics and scaling.**
 
 Encryption, authentication and server-side locks depend on the intended use,
@@ -81,8 +80,10 @@ done in the client's tree, answered at once and sent without waiting
   `<cache>/journal` (`ChangeJournal`): they survive a crash of the client, but not of its
   operating system (nothing is synced to the disk per change; `fsync` is for that).
   The next client sends them under the old client's ID before its own requests
-  (`JournalReplay`). A job must call `LogRequest` before it answers the application,
-  and set `GetContext()` to what a server that knows nothing of the client must be told
+  (`JournalReplay`). A thread of the journal writes it, so a slow disk does not hold up
+  the main queue; the application is told of a change when it is written or when the
+  server has answered, whichever is first (`ChangeJournal::WhenSafe`). A job must call
+  `LogRequest` before it answers the application, answer with `WhenSafe`, and set `GetContext()` to what a server that knows nothing of the client must be told
   first. If the journal cannot be written (disk full), changes wait for the server.
 - What the journal does not cover:
   - Writes to an open file whose name is gone, also if it has another hard link.

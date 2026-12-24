@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cassert>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -11,11 +10,14 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <system_error>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -208,10 +210,14 @@ ChangeJournal::ChangeJournal(std::filesystem::path directory)
         throw std::system_error(error, std::generic_category(), "another client uses " + _directory.string());
     }
     ReadUnfinished();
+    _thread = std::jthread([this](const std::stop_token& stop) { Run(stop); });
 }
 
 ChangeJournal::~ChangeJournal()
 {
+    // It writes what waits first.
+    _thread.request_stop();
+    _thread.join();
     for (auto* const list : { &_segments, &_spare }) {
         for (const auto& segment : *list) {
             if (segment->live == 0) {
@@ -233,10 +239,160 @@ ChangeJournal::BootId ChangeJournal::ReadBootId()
     return boot;
 }
 
-void ChangeJournal::SetOwner(std::uint64_t client, std::uint64_t share) noexcept
+void ChangeJournal::SetOwner(std::uint64_t client, std::uint64_t share)
 {
-    _client = client;
-    _share = share;
+    const std::scoped_lock lock(_mutex);
+    if (_isAbandoned || (client == _owner && share == _ownerShare)) {
+        return;
+    }
+    _owner = client;
+    _ownerShare = share;
+    Push({ .kind = Task::Kind::SetOwner, .entry = nullptr, .client = client, .share = share });
+}
+
+bool ChangeJournal::IsReady()
+{
+    const std::scoped_lock lock(_mutex);
+    if (_ownerShare == 0) {
+        return false;
+    }
+    if (_failed && !std::exchange(_retrying, true)) {
+        Push({ .kind = Task::Kind::Retry, .entry = nullptr, .client = 0, .share = 0 });
+    }
+    return !_failed;
+}
+
+bool ChangeJournal::Add(std::uint64_t request, const JournalContext& context, Bytes head, Bytes data)
+{
+    auto entry = std::make_shared<Entry>(Entry { .request = request, .context = Encode(context), .head = std::move(head), .data = std::move(data), .state = State::Queued, .replies = {}, .written = {}, .segment = nullptr, .header = nullptr });
+    const std::scoped_lock lock(_mutex);
+    if (_ownerShare == 0) {
+        return false;
+    }
+    _entries.insert_or_assign(request, entry);
+    Push({ .kind = Task::Kind::Write, .entry = std::move(entry), .client = 0, .share = 0 });
+    return true;
+}
+
+void ChangeJournal::WhenSafe(std::uint64_t request, Reply reply)
+{
+    {
+        const std::scoped_lock lock(_mutex);
+        if (const auto entry = _entries.find(request); entry != _entries.end() && entry->second->state != State::Written) {
+            entry->second->replies.push_back(std::move(reply));
+            return;
+        }
+    }
+    reply();
+}
+
+ChangeJournal::Data ChangeJournal::GetData(std::uint64_t request) const
+{
+    const std::scoped_lock lock(_mutex);
+    const auto found = _entries.find(request);
+    if (found == _entries.end()) {
+        return {};
+    }
+    const Entry& entry = *found->second;
+    if (entry.state == State::Written) {
+        return { .bytes = entry.written, .holder = nullptr };
+    }
+    return { .bytes = entry.data != nullptr ? std::span(*entry.data) : std::span<const std::byte>(), .holder = entry.data };
+}
+
+void ChangeJournal::Answered(std::uint64_t request)
+{
+    std::vector<Reply> replies;
+    std::shared_ptr<Entry> entry;
+    {
+        const std::scoped_lock lock(_mutex);
+        const auto found = _entries.find(request);
+        if (found == _entries.end()) {
+            return;
+        }
+        entry = std::move(found->second);
+        _entries.erase(found);
+        replies.swap(entry->replies);
+        if (entry->state == State::Queued) {
+            entry->state = State::Dropped;
+        } else if (entry->state != State::Failed && !_isAbandoned) {
+            Push({ .kind = Task::Kind::Release, .entry = entry, .client = 0, .share = 0 });
+        }
+    }
+    for (const auto& reply : replies) {
+        reply();
+    }
+}
+
+std::size_t ChangeJournal::Size() const
+{
+    const std::scoped_lock lock(_mutex);
+    return _entries.size();
+}
+
+void ChangeJournal::Drain()
+{
+    std::unique_lock lock(_mutex);
+    _idle.wait(lock, [this] { return _tasks.empty() && !_busy; });
+}
+
+void ChangeJournal::Pause(bool paused)
+{
+    const std::scoped_lock lock(_mutex);
+    _paused = paused;
+    _wake.notify_one();
+}
+
+// Under _mutex.
+void ChangeJournal::Push(Task&& task)
+{
+    _tasks.push_back(std::move(task));
+    if (_tasks.size() == 1) {
+        _wake.notify_one();
+    }
+}
+
+void ChangeJournal::Run(const std::stop_token& stop)
+{
+    std::unique_lock lock(_mutex);
+    while (true) {
+        _wake.wait(lock, stop, [this] { return !_tasks.empty() && !_paused; });
+        if (_tasks.empty()) {
+            return;
+        }
+        const Task task = std::move(_tasks.front());
+        _tasks.pop_front();
+        _busy = true;
+        lock.unlock();
+        Execute(task);
+        lock.lock();
+        _busy = false;
+        if (_tasks.empty()) {
+            _idle.notify_all();
+        }
+    }
+}
+
+void ChangeJournal::Execute(const Task& task)
+{
+    switch (task.kind) {
+    case Task::Kind::Write:
+        WriteEntry(*task.entry);
+        break;
+    case Task::Kind::Release:
+        Release(*task.entry);
+        break;
+    case Task::Kind::SetOwner:
+        _client = task.client;
+        _share = task.share;
+        break;
+    case Task::Kind::Retry: {
+        (void)Prepare(0);
+        const std::scoped_lock lock(_mutex);
+        _retrying = false;
+        break;
+    }
+    }
 }
 
 void ChangeJournal::ReadUnfinished()
@@ -341,15 +497,20 @@ std::unique_ptr<ChangeJournal::Segment> ChangeJournal::NewSegment()
         }
         close(descriptor);
     }
+    bool failed = error != 0;
+    {
+        const std::scoped_lock lock(_mutex);
+        std::swap(failed, _failed);
+    }
     if (error != 0) {
         std::error_code ignored;
         std::filesystem::remove(file, ignored);
-        if (!std::exchange(_failed, true)) {
+        if (!failed) {
             LOGGER() << "[ChangeJournal] " << "cannot write to " << _directory << ", changes wait for the server. Error: " << error;
         }
         return nullptr;
     }
-    if (std::exchange(_failed, false)) {
+    if (failed) {
         LOGGER() << "[ChangeJournal] " << "can write to " << _directory << " again";
     }
     return std::make_unique<Segment>(file, std::span(static_cast<std::byte*>(memory), SegmentSize));
@@ -363,16 +524,19 @@ void ChangeJournal::Reset(Segment& segment)
     *segment.At<SegmentHeader>(0) = { .magic = Magic, .sequence = ++_lastSequence, .client = _client, .share = _share, .boot = _boot, .closed = 0 };
 }
 
-bool ChangeJournal::Prepare()
+bool ChangeJournal::Prepare(std::size_t size)
 {
-    if (_share == 0) {
+    // And the end mark after it.
+    const std::size_t needed = size + sizeof(RecordHeader);
+    if (FirstRecord + needed > SegmentSize) {
+        LOGGER() << "[ChangeJournal] " << "no room for a change of " << size << " bytes";
         return false;
     }
     if (_current != nullptr && _current->live == 0 && _current->end > FirstRecord) {
         // The same few pages again and again, instead of all the file.
         Reset(*_current);
     }
-    if (_current != nullptr && _current->end + MaxRecord <= SegmentSize) {
+    if (_current != nullptr && _current->end + needed <= SegmentSize) {
         return true;
     }
     auto segment = NewSegment();
@@ -385,49 +549,65 @@ bool ChangeJournal::Prepare()
     return true;
 }
 
-std::span<std::byte> ChangeJournal::Add(std::uint64_t request, const JournalContext& context, std::size_t contentSize)
+void ChangeJournal::WriteEntry(Entry& entry)
 {
-    assert(_uncommitted == nullptr);
-    if (_current == nullptr) {
-        return {};
+    {
+        const std::scoped_lock lock(_mutex);
+        if (entry.state == State::Dropped) {
+            return;
+        }
+        entry.state = State::Writing;
     }
-    const auto encoded = Encode(context);
-    const std::size_t size = Align(sizeof(RecordHeader) + encoded.size() + contentSize);
-    // And the end mark after it.
-    if (_current->end + size + sizeof(RecordHeader) > SegmentSize) {
-        LOGGER() << "[ChangeJournal] " << "no room for a change of " << size << " bytes";
-        return {};
-    }
-    auto* const header = _current->At<RecordHeader>(_current->end);
-    header->contextSize = static_cast<std::uint32_t>(encoded.size());
-    header->contentSize = contentSize;
-    header->request = request;
-    std::ranges::copy(encoded, _current->memory.subspan(_current->end + sizeof(RecordHeader)).begin());
-    const auto content = _current->memory.subspan(_current->end + sizeof(RecordHeader) + encoded.size(), contentSize);
-    _current->end += size;
-    _current->At<RecordHeader>(_current->end)->state = Free;
-    _uncommitted = header;
-    ++_current->live;
-    _records.insert_or_assign(request, Live { .segment = _current, .header = header });
-    return content;
-}
-
-void ChangeJournal::Commit()
-{
-    if (_uncommitted != nullptr) {
-        std::atomic_ref(_uncommitted->state).store(Waiting, std::memory_order_release);
-        _uncommitted = nullptr;
-    }
-}
-
-void ChangeJournal::Answered(std::uint64_t request)
-{
-    const auto record = _records.extract(request);
-    if (record.empty()) {
+    // Nobody changes these while it is being written.
+    const std::span<const std::byte> head(*entry.head);
+    const std::span<const std::byte> data = entry.data != nullptr ? std::span(*entry.data) : std::span<const std::byte>();
+    const std::size_t size = Align(sizeof(RecordHeader) + entry.context.size() + head.size() + data.size());
+    if (!Prepare(size)) {
+        const std::scoped_lock lock(_mutex);
+        entry.state = State::Failed;
         return;
     }
-    record.mapped().header->state = Done;
-    auto& segment = *record.mapped().segment;
+    auto* const header = _current->At<RecordHeader>(_current->end);
+    header->contextSize = static_cast<std::uint32_t>(entry.context.size());
+    header->contentSize = head.size() + data.size();
+    header->request = entry.request;
+    auto place = _current->memory.subspan(_current->end + sizeof(RecordHeader));
+    for (const auto part : { std::span<const std::byte>(entry.context), head, data }) {
+        std::ranges::copy(part, place.begin());
+        place = place.subspan(part.size());
+    }
+    const auto written = _current->memory.subspan(_current->end + sizeof(RecordHeader) + entry.context.size() + head.size(), data.size());
+    _current->end += size;
+    _current->At<RecordHeader>(_current->end)->state = Free;
+    std::atomic_ref(header->state).store(Waiting, std::memory_order_release);
+    ++_current->live;
+
+    std::vector<Reply> replies;
+    Bytes writtenHead;
+    Bytes writtenData;
+    {
+        const std::scoped_lock lock(_mutex);
+        entry.state = State::Written;
+        entry.segment = _current;
+        entry.header = header;
+        entry.written = written;
+        replies.swap(entry.replies);
+        writtenHead.swap(entry.head);
+        writtenData.swap(entry.data);
+    }
+    for (const auto& reply : replies) {
+        reply();
+    }
+}
+
+void ChangeJournal::Release(const Entry& entry)
+{
+    if (entry.header == nullptr) {
+        // There was no room for it.
+        return;
+    }
+    entry.header->state = Done;
+    auto& segment = *entry.segment;
     --segment.live;
     if (segment.live == 0 && &segment != _current) {
         Retire(segment);
@@ -448,6 +628,11 @@ void ChangeJournal::Retire(Segment& segment)
 
 void ChangeJournal::Abandon(bool rebooted)
 {
+    Drain();
+    // The thread has nothing more to do.
+    const std::scoped_lock lock(_mutex);
+    _isAbandoned = true;
+    _ownerShare = 0;
     for (auto* const list : { &_segments, &_spare }) {
         for (const auto& segment : *list) {
             if (rebooted) {
@@ -458,9 +643,7 @@ void ChangeJournal::Abandon(bool rebooted)
         std::ranges::move(*list, std::back_inserter(_abandoned));
         list->clear();
     }
-    _records.clear();
     _current = nullptr;
-    _share = 0;
 }
 
 } // namespace FastTransport::TaskQueue

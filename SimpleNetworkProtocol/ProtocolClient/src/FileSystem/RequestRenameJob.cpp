@@ -49,7 +49,9 @@ FuseNetworkJob::Message RequestRenameJob::ExecuteMain(std::stop_token /*stop*/, 
     if (renamed) {
         WriteRequest(writer, nullptr);
         LogRequest(writer);
-        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), 0));
+        WhenSafe([waiting = std::exchange(_request, nullptr)] {
+            FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(waiting), 0));
+        });
         return {};
     }
 

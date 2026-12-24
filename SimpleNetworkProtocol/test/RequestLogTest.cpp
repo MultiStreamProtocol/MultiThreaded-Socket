@@ -5,9 +5,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <fuse3/fuse_lowlevel.h>
+#include <memory>
+#include <span>
 #include <vector>
 
+#include "ChangeJournal.hpp"
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
 #include "MessageWriter.hpp"
@@ -18,6 +22,8 @@ namespace {
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
 using FastTransport::Protocol::UDPQueue;
+using FastTransport::TaskQueue::ChangeJournal;
+using FastTransport::TaskQueue::JournalContext;
 using FastTransport::TaskQueue::RequestLog;
 
 // Adds a request that begins as `type` does; returns its ID.
@@ -26,7 +32,7 @@ std::uint64_t Add(RequestLog& log, MessageType type, std::uint64_t first, bool o
     const auto requestId = log.NextId();
     MessageWriter writer(UDPQueue::CreateBuffers(2));
     writer << type << first;
-    log.Add(writer, {}, {}, overtakes);
+    log.Add(writer, {}, {}, nullptr, overtakes);
     return requestId;
 }
 
@@ -47,7 +53,7 @@ TEST(RequestLogTest, AnsweredRequestsAreDropped)
     log.Answered(first);
     ASSERT_EQ(log.Size(), 1U) << "a read may be answered after a later request";
     EXPECT_EQ(log.GetRequests().begin()->first, second);
-    EXPECT_EQ(RequestLog::TypeOf(log.GetRequests().begin()->second.content), MessageType::RequestRead);
+    EXPECT_EQ(RequestLog::TypeOf(*log.GetRequests().begin()->second.head), MessageType::RequestRead);
 }
 
 // They have no answer: that to a later request tells that they were done.
@@ -119,6 +125,51 @@ TEST(RequestLogTest, RepeatedRequestsOvertakeNothing)
     log.Answered(read);
     EXPECT_EQ(log.Size(), 0U);
     EXPECT_EQ(log.GetDone(), read);
+}
+
+// The data of a write is shared with the cache, or is in the journal only.
+TEST(RequestLogTest, DataIsNotCopied)
+{
+    const auto directory = std::filesystem::temp_directory_path() / "request_log_journal";
+    std::filesystem::remove_all(directory);
+    {
+        ChangeJournal journal(directory);
+        journal.SetOwner(1, 1);
+        RequestLog log(&journal);
+        std::vector<std::byte> bytes(5000);
+        for (std::size_t i = 0; i < bytes.size(); ++i) {
+            bytes[i] = static_cast<std::byte>(i % 251);
+        }
+        const auto data = std::make_shared<const std::vector<std::byte>>(bytes);
+        JournalContext context;
+        context.needed = true;
+        std::vector<std::byte> sent;
+        for (const bool journaled : { false, true }) {
+            (void)log.NextId();
+            MessageWriter writer(UDPQueue::CreateBuffers(10));
+            writer << MessageType::RequestWrite;
+            writer << std::span<const std::byte>(*data);
+            sent = writer.CopyWritten();
+            log.Add(writer, {}, journaled ? context : JournalContext {}, data, false);
+        }
+        const auto check = [&] {
+            for (const auto& [requestId, request] : log.GetRequests()) {
+                EXPECT_LT(request.head->size(), 100U);
+                EXPECT_EQ(request.size, sent.size());
+                MessageWriter writer(UDPQueue::CreateBuffers(10));
+                log.Write(requestId, request, writer);
+                EXPECT_EQ(writer.CopyWritten(), sent) << requestId;
+            }
+        };
+        check();
+        journal.Drain();
+        EXPECT_EQ(data.use_count(), 2) << "this test and the write that is not in the journal";
+        check();
+        log.Answered(1);
+        log.Answered(2);
+        EXPECT_EQ(journal.Size(), 0U);
+    }
+    std::filesystem::remove_all(directory);
 }
 
 TEST(RequestLogTest, MessageIsRepeatedAsItWas)

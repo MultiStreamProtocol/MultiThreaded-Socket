@@ -4,6 +4,8 @@
 #ifdef __linux__
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +15,7 @@
 #include <ios>
 #include <iterator>
 #include <memory>
+#include <span>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -79,18 +82,20 @@ std::vector<std::byte> Content(std::uint64_t request, std::size_t size)
     return content;
 }
 
+// Not written yet when it returns.
+bool Add(ChangeJournal& journal, std::uint64_t request, std::size_t size, const JournalContext& context)
+{
+    // A write has both parts.
+    const auto content = Content(request, size);
+    const auto middle = content.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(size, 50));
+    return journal.Add(request, context, std::make_shared<const std::vector<std::byte>>(content.begin(), middle), std::make_shared<const std::vector<std::byte>>(middle, content.end()));
+}
+
 bool Write(ChangeJournal& journal, std::uint64_t request, std::size_t size, const JournalContext& context)
 {
-    if (!journal.Prepare()) {
-        return false;
-    }
-    const auto place = journal.Add(request, context, size);
-    if (place.size() != size) {
-        return false;
-    }
-    std::ranges::copy(Content(request, size), place.begin());
-    journal.Commit();
-    return true;
+    const bool taken = Add(journal, request, size, context);
+    journal.Drain();
+    return taken && journal.IsReady();
 }
 
 bool Write(ChangeJournal& journal, std::uint64_t request, std::size_t size)
@@ -215,10 +220,22 @@ TEST_F(ChangeJournalTest, HalfWrittenRecordIsIgnored)
 {
     auto journal = Open();
     EXPECT_TRUE(Write(*journal, 1, 100));
-    ASSERT_TRUE(journal->Prepare());
-    EXPECT_EQ(journal->Add(2, {}, 100).size(), 100U);
+    EXPECT_TRUE(Write(*journal, 2, 100));
     journal->Abandon(false);
     journal.reset();
+    // The state of the second record as it is while the record is being copied.
+    // Records begin at 128 with a header of 24 bytes; the second of its numbers is
+    // the size of the context.
+    for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+        if (entry.path().filename() != "lock") {
+            std::fstream file(entry.path(), std::ios::in | std::ios::out | std::ios::binary);
+            std::array<char, 4> bytes {};
+            file.seekg(132);
+            file.read(bytes.data(), bytes.size());
+            file.seekp(128 + ((24 + std::bit_cast<std::uint32_t>(bytes) + 100 + 7) / 8 * 8));
+            file.write("\0\0\0\0", 4);
+        }
+    }
     journal = Open();
     ASSERT_EQ(journal->GetUnfinished().size(), 1U);
     ASSERT_EQ(journal->GetUnfinished().front().records.size(), 1U);
@@ -235,6 +252,7 @@ TEST_F(ChangeJournalTest, FilesAreUsedAgain)
             journal->Answered(request - 10);
         }
     }
+    journal->Drain();
     EXPECT_LE(Files(), 4U) << "150 MB went through it, 5 MB are left";
     for (std::uint64_t request = 291; request <= 300; ++request) {
         journal->Answered(request);
@@ -313,8 +331,11 @@ TEST_F(ChangeJournalTest, OneClientPerDirectory)
 TEST_F(ChangeJournalTest, NothingIsTakenBeforeTheServerIsKnown)
 {
     ChangeJournal journal(directory);
-    EXPECT_FALSE(journal.Prepare());
-    EXPECT_TRUE(journal.Add(1, {}, 10).empty());
+    EXPECT_FALSE(journal.IsReady());
+    EXPECT_FALSE(Add(journal, 1, 10, {}));
+    bool replied = false;
+    journal.WhenSafe(1, [&] { replied = true; });
+    EXPECT_TRUE(replied) << "the server's answer counts";
 }
 
 // Changes wait for the server then, until there is room again.
@@ -322,9 +343,92 @@ TEST_F(ChangeJournalTest, DiskCannotBeWritten)
 {
     auto journal = Open();
     std::filesystem::remove_all(directory);
-    EXPECT_FALSE(journal->Prepare());
+    EXPECT_FALSE(Write(*journal, 1, 100));
+    std::atomic<int> replies = 0;
+    journal->WhenSafe(1, [&] { ++replies; });
+    EXPECT_FALSE(journal->IsReady());
+    journal->Drain();
+    EXPECT_EQ(replies, 0) << "the change would be lost with the client";
+    EXPECT_EQ(journal->GetData(1).bytes.size(), 50U) << "it may have to be sent again";
+    journal->Answered(1);
+    EXPECT_EQ(replies, 1);
+
     std::filesystem::create_directories(directory);
-    EXPECT_TRUE(Write(*journal, 1, 100));
+    EXPECT_FALSE(journal->IsReady()) << "looks again in the background";
+    journal->Drain();
+    EXPECT_TRUE(journal->IsReady());
+    EXPECT_TRUE(Write(*journal, 2, 100));
+}
+
+// The main queue goes on while the disk is slow; the application is not told of
+// a change that a crash would undo.
+TEST_F(ChangeJournalTest, RepliesWaitForTheDiskOrTheServer)
+{
+    auto journal = Open();
+    journal->Drain();
+    journal->Pause(true);
+    std::atomic<int> written = 0;
+    std::atomic<int> answered = 0;
+    ASSERT_TRUE(Add(*journal, 1, 100, {}));
+    ASSERT_TRUE(Add(*journal, 2, 1'000'000, {}));
+    ASSERT_TRUE(Add(*journal, 3, 100, {}));
+    journal->WhenSafe(1, [&] { ++written; });
+    journal->WhenSafe(2, [&] { ++answered; });
+    journal->WhenSafe(3, [&] { ++written; });
+    EXPECT_TRUE(journal->IsReady()) << "slow is not full";
+    EXPECT_EQ(written + answered, 0);
+    journal->Answered(2);
+    EXPECT_EQ(answered, 1);
+    EXPECT_EQ(written, 0);
+    const auto data = journal->GetData(1);
+    EXPECT_NE(data.holder, nullptr);
+    EXPECT_EQ(data.bytes.size(), 50U);
+
+    journal->Pause(false);
+    journal->Drain();
+    EXPECT_EQ(written, 2);
+    EXPECT_EQ(journal->GetData(1).holder, nullptr) << "only the journal has it now";
+    EXPECT_TRUE(std::ranges::equal(journal->GetData(1).bytes, std::span(*data.holder)));
+    journal->WhenSafe(1, [&] { ++written; });
+    EXPECT_EQ(written, 3) << "at once";
+
+    journal->Abandon(false);
+    journal.reset();
+    journal = Open();
+    ASSERT_EQ(journal->GetUnfinished().size(), 1U);
+    const auto& records = journal->GetUnfinished().front().records;
+    ASSERT_EQ(records.size(), 2U) << "what the server has was not written";
+    EXPECT_EQ(records[0].request, 1U);
+    EXPECT_EQ(records[1].request, 3U);
+}
+
+// What waits when the client ends is written.
+TEST_F(ChangeJournalTest, NothingIsLostAtTheEnd)
+{
+    auto journal = Open();
+    journal->Pause(true);
+    for (std::uint64_t request = 1; request <= 50; ++request) {
+        ASSERT_TRUE(Add(*journal, request, 300'000, {}));
+    }
+    journal->Pause(false);
+    journal.reset();
+    journal = Open();
+    ASSERT_EQ(journal->GetUnfinished().size(), 1U);
+    EXPECT_EQ(journal->GetUnfinished().front().records.size(), 50U);
+}
+
+TEST_F(ChangeJournalTest, TooLargeAChangeWaitsForTheServer)
+{
+    auto journal = Open();
+    std::atomic<int> replies = 0;
+    ASSERT_TRUE(Add(*journal, 1, ChangeJournal::SegmentSize, {}));
+    journal->WhenSafe(1, [&] { ++replies; });
+    journal->Drain();
+    EXPECT_EQ(replies, 0);
+    EXPECT_TRUE(journal->IsReady());
+    journal->Answered(1);
+    EXPECT_EQ(replies, 1);
+    EXPECT_TRUE(Write(*journal, 2, 100));
 }
 
 // A change that would be lost with the client waits for the server.

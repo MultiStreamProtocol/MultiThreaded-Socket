@@ -22,10 +22,11 @@ namespace FastTransport::TaskQueue {
 class RequestLog {
 public:
     struct Request {
-        // What follows the header of the message.
-        std::span<const std::byte> content;
-        // Holds it, unless the journal does.
-        std::vector<std::byte> copy;
+        // What follows the header of the message: this and then the data.
+        ChangeJournal::Bytes head;
+        // Null if there is none, or if the journal has it.
+        ChangeJournal::Bytes data;
+        std::size_t size = 0;
         // What the client did without waiting for the answer.
         LocalChange change;
         // Sent ahead of earlier requests that waited (FileSystem::RequestOrder).
@@ -48,8 +49,11 @@ public:
     [[nodiscard]] std::uint64_t GetClientId() const noexcept { return _clientId; }
 
     // The message with the last ID was sent.
-    // `context` is for the journal: empty for what need not go there.
-    void Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, bool overtakes);
+    // `context` is for the journal: empty for what need not go there. `data`, if
+    // not null, is what the message ends with; it is not copied.
+    void Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, ChangeJournal::Bytes data, bool overtakes);
+    // Writes the message once more, without the header.
+    void Write(std::uint64_t requestId, const Request& request, Protocol::MessageWriter& writer) const;
     // The server answers its requests in order, save for those it hands to a
     // disk thread, and those come to its main queue in order too. So with this
     // answer it has also done all earlier requests that get none. If this one

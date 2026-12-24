@@ -53,8 +53,12 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
     auto& leaf = *ToClientLeaf(_inode);
     const timespec now = LocalChanges::Now();
     leaf.NoteWriteSent(static_cast<std::uintmax_t>(_offset) + _data->size(), now);
-    FileSystem::UnsyncedChanges::Reply reply = [request = _request, length = _data->size()](int error) {
-        FUSE_ASSERT_REPLY(error == 0 ? fuse_reply_write(FUSE_UNTRACK(request), length) : fuse_reply_err(FUSE_UNTRACK(request), error));
+    FileSystem::UnsyncedChanges::Reply reply = [gate = GetGate(), request = _request, length = _data->size()](int error) {
+        if (error != 0) {
+            FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
+            return;
+        }
+        gate([request, length] { FUSE_ASSERT_REPLY(fuse_reply_write(FUSE_UNTRACK(request), length)); });
     };
     const auto writeId = GetTree()->GetUnsyncedChanges().AddWrite(leaf.shared_from_this(), _offset, _data->size(), reply);
 
@@ -72,6 +76,7 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
         GetContext().file = _remoteFile;
         GetContext().fileInode = leaf.GetServerInode();
     }
+    SetLoggedData(_data);
     LogRequest(writer);
 
     // From here, not from the FUSE thread: a block that a read asks for after

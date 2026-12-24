@@ -79,7 +79,9 @@ FuseNetworkJob::Message RequestUnlinkJob::ExecuteMain(std::stop_token /*stop*/, 
     writer << static_cast<std::uint8_t>(_directory ? 1 : 0);
     LogRequest(writer);
     if (request == nullptr && _request != nullptr) {
-        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), 0));
+        WhenSafe([waiting = std::exchange(_request, nullptr)] {
+            FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(waiting), 0));
+        });
     }
 
     return {};

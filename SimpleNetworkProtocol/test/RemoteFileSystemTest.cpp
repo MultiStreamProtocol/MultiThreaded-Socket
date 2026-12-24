@@ -3209,6 +3209,7 @@ struct RestartSetup {
     std::filesystem::path server;
     // From here on the client leaves nothing behind, as if it had crashed.
     std::function<void()> crash;
+    FastTransport::TaskQueue::ChangeJournal& journal; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
 } __attribute__((aligned(128)));
 
 // One client after another, each with its own mount, for one server. They have
@@ -3260,8 +3261,12 @@ void RunWithRestartableServer(const std::string& name, uint16_t clientPort, cons
                                     scheduler->Schedule(std::make_unique<CrashJob>(journal, crashed));
                                     crashed.get_future().wait();
                                     hasCrashed = true;
-                                } };
+                                },
+                .journal = journal };
             result = body(setup);
+            // The kernel sends the releases of closed files on its own time, and
+            // drops them when the filesystem is unmounted.
+            std::this_thread::sleep_for(200ms);
             RemoteFileSystem::notifier = nullptr;
             done = true;
             UnmountAt(mountPoint.c_str());
@@ -3408,6 +3413,55 @@ TEST(ServerRestartTest, FileOpenedAfterTheLastChangeStaysOpen)
         result = Check(WriteAll(file, "AB", 2) && fsync(file) == 0, "write through the open file") && result;
         close(file);
         return SameContent(ReadWhole(setup.server / "file"), "01AB456789", "server") && result;
+    } });
+}
+
+// The client's disk is slow: everything else went on hold with the journal.
+TEST(ServerRestartTest, SlowJournalHoldsUpOnlyChanges)
+{
+    RunWithRestartableServer("slow_journal", 44300, { [](RestartSetup& setup) {
+        const auto& mount = setup.mount;
+        std::ofstream(setup.server / "other") << "other";
+        const int file = OpenNew(mount / "file");
+        const std::string text = Pattern(100000, 5);
+        bool result = Check(file >= 0 && WriteAll(file, text, 0) && fsync(file) == 0, "before");
+        for (const char* name : { "1", "2", "3", "4" }) {
+            result = Check(mkdir((mount / name).c_str(), 0755) == 0, name) && result;
+        }
+        std::ofstream(mount / "3" / "old") << "x";
+        result = Check(fsync(file) == 0, "all is on the server") && result;
+
+        // The server has it before the disk does.
+        setup.journal.Pause(true);
+        result = Check(WriteAll(file, "first", 0) && mkdir((mount / "1" / "dir").c_str(), 0755) == 0, "the server's answer is enough") && result;
+        result = Check(fsync(file) == 0, "fsync") && result;
+
+        // Neither has it: the application must not be told that it is done.
+        setup.link.DropAnswers(true);
+        auto written = std::async(std::launch::async, [&] { return WriteAll(file, "second", 10); });
+        auto made = std::async(std::launch::async, [&] { return mkdir((mount / "2" / "dir").c_str(), 0755) == 0; });
+        auto removed = std::async(std::launch::async, [&] { return unlink((mount / "3" / "old").c_str()) == 0; });
+        auto created = std::async(std::launch::async, [&] { return OpenNew(mount / "4" / "new"); });
+        std::this_thread::sleep_for(500ms);
+        result = Check(!Finishes(written, 0ms) && !Finishes(made, 0ms) && !Finishes(removed, 0ms) && !Finishes(created, 0ms), "changes wait") && result;
+        setup.journal.Pause(false);
+        result = Check(Finishes(written, 10s) && written.get() && Finishes(made, 10s) && made.get() && Finishes(removed, 10s) && removed.get(), "until they are in the journal") && result;
+        const int fresh = Finishes(created, 10s) ? created.get() : -1;
+        result = Check(fresh >= 0, "create") && result;
+
+        // Requests that change nothing do not wait for the disk.
+        setup.link.DropAnswers(false);
+        result = Check(fsync(file) == 0, "fsync after the link is back") && result;
+        setup.journal.Pause(true);
+        auto truncated = std::async(std::launch::async, [&] { return ftruncate(file, 50000) == 0; });
+        result = SameContent(ReadWhole(mount / "other"), "other", "read") && result;
+        result = Check(Finishes(truncated, 10s) && truncated.get(), "truncate") && result;
+        setup.journal.Pause(false);
+
+        std::string expected = text.substr(0, 50000);
+        expected.replace(0, 5, "first").replace(10, 6, "second");
+        result = Check(fsync(file) == 0 && close(file) == 0 && close(fresh) == 0, "the end") && result;
+        return SameContent(ReadWhole(setup.server / "file"), expected, "server") && result;
     } });
 }
 

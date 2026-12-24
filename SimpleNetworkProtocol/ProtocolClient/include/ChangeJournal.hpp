@@ -1,12 +1,18 @@
 #pragma once
 
 #include <array>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <span>
+#include <stop_token>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -57,10 +63,14 @@ struct JournalContext {
 
 // Client: the changes confirmed to applications that the server has not
 // answered yet, in files that outlive the process. The next client sends them
-// (JournalReplay). Main queue only.
+// (JournalReplay).
 //
 // The files are mapped: a record is in the page cache once it is copied, so it
-// survives a crash of the client, but not one of the system.
+// survives a crash of the client, but not one of the system. On a slow disk that
+// copy may take seconds, so a thread of the journal makes it, in the order of
+// Add; until then the application is not told that the change is done (WhenSafe).
+//
+// WhenSafe and GetData may be called on any thread, the others on the main queue.
 class ChangeJournal {
 public:
     struct Record {
@@ -77,8 +87,13 @@ public:
     } __attribute__((aligned(64)));
 
     static constexpr std::size_t SegmentSize = 8UL * 1024 * 1024;
-    // The largest record there is always room for after Prepare.
-    static constexpr std::size_t MaxRecord = 2UL * 1024 * 1024;
+    using Bytes = std::shared_ptr<const std::vector<std::byte>>;
+    using Reply = std::function<void()>;
+    struct Data {
+        std::span<const std::byte> bytes;
+        // Holds them, unless the journal does: until Answered.
+        Bytes holder;
+    } __attribute__((aligned(32)));
 
     // Throws if another process uses the directory.
     explicit ChangeJournal(std::filesystem::path directory);
@@ -91,16 +106,25 @@ public:
 
     // Whose changes follow, and of which exported directory. Before it nothing
     // can be added.
-    void SetOwner(std::uint64_t client, std::uint64_t share) noexcept;
-    // Makes room for the next record. False if the disk is full: a change
-    // must not be confirmed then before the server has it.
-    [[nodiscard]] bool Prepare();
-    // `content` is written by the caller to what Add returns, before Commit.
-    // Empty if there is no room. The bytes stay until Answered.
-    [[nodiscard]] std::span<std::byte> Add(std::uint64_t request, const JournalContext& context, std::size_t contentSize);
-    void Commit();
+    void SetOwner(std::uint64_t client, std::uint64_t share);
+    // False if the disk is full or the owner not known: a change must not be made
+    // then before the server has it. Tries again meanwhile.
+    [[nodiscard]] bool IsReady();
+    // The record is `head` and then `data`, which may be null. Returns at once.
+    // False if it was not taken: there is no owner.
+    bool Add(std::uint64_t request, const JournalContext& context, Bytes head, Bytes data);
+    // Runs `reply` when the change would survive the client: it is written, or
+    // the server has it. Now, or on the thread that finds out. At once for a
+    // request the journal does not have.
+    void WhenSafe(std::uint64_t request, Reply reply);
+    // The `data` of a record not answered yet.
+    [[nodiscard]] Data GetData(std::uint64_t request) const;
+    // One that is not written yet need not be any more.
     void Answered(std::uint64_t request);
-    [[nodiscard]] std::size_t Size() const noexcept { return _records.size(); }
+    [[nodiscard]] std::size_t Size() const;
+    // Waits until all is written that can be. WhenSafe runs nothing on the
+    // journal's thread after it, unless something is added.
+    void Drain();
 
     [[nodiscard]] const std::vector<Unfinished>& GetUnfinished() const noexcept { return _unfinished; }
     // Its changes are on the server.
@@ -109,28 +133,74 @@ public:
     // For a test: the files stay as they are, as after a crash of the process, or
     // of the system.
     void Abandon(bool rebooted);
+    // For a test: while paused nothing is written, as if the disk was slow.
+    void Pause(bool paused);
 
 private:
     using BootId = std::array<char, 40>;
     struct Segment;
     struct SegmentHeader;
     struct RecordHeader;
-    struct Live {
+    enum class State : std::uint8_t {
+        Queued,
+        Writing,
+        Written,
+        // There was no room.
+        Failed,
+        // Answered before it was written.
+        Dropped,
+    };
+    struct Entry {
+        std::uint64_t request;
+        std::vector<std::byte> context;
+        // Until it is written.
+        Bytes head;
+        Bytes data;
+        State state;
+        std::vector<Reply> replies;
+        // Once it is written.
+        std::span<const std::byte> written;
         Segment* segment;
         RecordHeader* header;
-    } __attribute__((aligned(16)));
+    } __attribute__((aligned(128)));
+    struct Task {
+        enum class Kind : std::uint8_t {
+            Write,
+            // The entry was answered.
+            Release,
+            SetOwner,
+            // Look whether there is room again.
+            Retry,
+        };
+        Kind kind;
+        std::shared_ptr<Entry> entry;
+        std::uint64_t client;
+        std::uint64_t share;
+    } __attribute__((aligned(64)));
     static constexpr std::size_t MaxSpare = 6;
 
     static BootId ReadBootId();
     void ReadUnfinished();
     void ReadFile(const std::filesystem::path& file);
+
+    void Push(Task&& task);
+    void Run(const std::stop_token& stop);
+    // On the journal's thread.
+    void Execute(const Task& task);
+    void WriteEntry(Entry& entry);
+    // Makes room for a record; false if there is none.
+    [[nodiscard]] bool Prepare(std::size_t size);
     std::unique_ptr<Segment> NewSegment();
     void Reset(Segment& segment);
+    void Release(const Entry& entry);
     void Retire(Segment& segment);
 
     std::filesystem::path _directory;
     int _lock = -1;
     BootId _boot;
+    std::vector<Unfinished> _unfinished;
+
+    // Of the journal's thread, once it runs.
     std::uint64_t _client = 0;
     std::uint64_t _share = 0;
     std::uint64_t _lastSequence = 0;
@@ -138,10 +208,23 @@ private:
     std::vector<std::unique_ptr<Segment>> _spare;
     std::vector<std::unique_ptr<Segment>> _abandoned;
     Segment* _current = nullptr;
-    RecordHeader* _uncommitted = nullptr;
-    std::unordered_map<std::uint64_t, Live> _records;
-    std::vector<Unfinished> _unfinished;
+
+    mutable std::mutex _mutex;
+    // Under _mutex, as is what the entries hold; the thread reads the bytes of
+    // the one it writes without it.
+    std::condition_variable_any _wake;
+    std::condition_variable _idle;
+    std::deque<Task> _tasks;
+    std::unordered_map<std::uint64_t, std::shared_ptr<Entry>> _entries;
+    std::uint64_t _owner = 0;
+    std::uint64_t _ownerShare = 0;
+    bool _busy = false;
+    bool _paused = false;
     bool _failed = false;
+    bool _retrying = false;
+    bool _isAbandoned = false;
+
+    std::jthread _thread;
 };
 
 } // namespace FastTransport::TaskQueue

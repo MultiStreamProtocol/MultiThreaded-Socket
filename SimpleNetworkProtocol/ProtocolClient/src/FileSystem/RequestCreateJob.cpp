@@ -71,7 +71,9 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
     if (entry) {
         _fileInfo.fh = reinterpret_cast<std::uint64_t>(new FileHandle { .localFile = {}, .remoteFile = remoteFile, .failedWritesSeen = 0 }); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-owning-memory)
         TRACER() << "created on the client" << " request: " << _request;
-        FUSE_ASSERT_REPLY(fuse_reply_create(FUSE_UNTRACK(std::exchange(_request, nullptr)), &*entry, &_fileInfo));
+        WhenSafe([waiting = std::exchange(_request, nullptr), reply = *entry, fileInfo = _fileInfo] {
+            FUSE_ASSERT_REPLY(fuse_reply_create(FUSE_UNTRACK(waiting), &reply, &fileInfo));
+        });
     }
 
     return {};
