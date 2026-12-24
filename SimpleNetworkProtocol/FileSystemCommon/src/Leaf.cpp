@@ -41,6 +41,10 @@ Leaf::Leaf(std::filesystem::path&& name, std::filesystem::file_type type, uintma
 
 Leaf::~Leaf()
 {
+    // Whoever still holds a child goes on asking for its parent.
+    for (const auto& [name, child] : children) {
+        child->_parent = _tree != nullptr ? _tree->GetGoneDirectory() : nullptr;
+    }
     // Cached packets belong to the receive pool: give them to the FileTree,
     // which hands them back (GetFreeData). Deleting them would shrink the pool
     // for good, and a client that keeps deleting cached files runs dry. A

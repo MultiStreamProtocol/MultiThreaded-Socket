@@ -545,4 +545,19 @@ TEST(JournalReplayTest, ManyChangesAreSentInParts)
     EXPECT_TRUE(replay.Continue(JournalReplay::MaxRecords + 1, JournalReplay::MaxRecords + 1, server.GetSend()));
 }
 
+// Its directory is gone, so nothing says where the file is. A place in the root
+// would replace what has that name there.
+TEST(JournalContextTest, FileOfAGoneDirectoryHasNoPlace)
+{
+    FileTree tree("/tmp/test_journal_gone", "/tmp/test_journal_gone/cache");
+    const auto file = tree.GetRoot().AddChild("directory", std::filesystem::file_type::directory, 0).AddChild("file", std::filesystem::file_type::regular, 1).shared_from_this();
+    tree.GetRoot().RemoveChild("directory");
+
+    JournalContext context;
+    context.Need(*file);
+
+    EXPECT_TRUE(context.needed);
+    EXPECT_TRUE(context.places.empty());
+}
+
 #endif

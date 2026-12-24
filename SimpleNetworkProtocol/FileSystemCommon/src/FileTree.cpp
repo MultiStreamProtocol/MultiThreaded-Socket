@@ -30,8 +30,11 @@ namespace FastTransport::FileSystem {
 FileTree::FileTree(std::filesystem::path&& name, std::filesystem::path&& cacheFolder)
     : _cacheFolder(std::move(cacheFolder))
     , _fileCache(std::make_unique<FileCache::FileCache>())
+    // In a file, so there is nothing in it and nothing can be created there.
+    , _goneDirectory(std::make_shared<Leaf>(std::filesystem::path("/proc/self/stat/gone"), std::filesystem::file_type::directory, 0, nullptr))
     , _root(std::make_shared<Leaf>(std::move(name), std::filesystem::file_type::directory, 0, nullptr))
 {
+    _goneDirectory->SetTree(this);
     _root->SetTree(this);
 }
 
@@ -69,6 +72,7 @@ FileTree::FileTree(FileTree&& that) noexcept
     , _cacheFolder(std::move(that._cacheFolder))
     , _fileCache(std::move(that._fileCache))
     , _serverInodeIndex(std::move(that._serverInodeIndex))
+    , _goneDirectory(std::move(that._goneDirectory))
     , _root(std::move(that._root))
     , _detachedLeaves(std::move(that._detachedLeaves))
     , _fileHandles(std::move(that._fileHandles))
@@ -76,6 +80,9 @@ FileTree::FileTree(FileTree&& that) noexcept
     , _grandTotalCachedPackets(that._grandTotalCachedPackets.load())
     , _remoteFileHandleRegistry(std::move(that._remoteFileHandleRegistry))
 {
+    if (_goneDirectory != nullptr) {
+        _goneDirectory->SetTree(this);
+    }
     if (_root != nullptr) {
         RebindSubtreeTree(*_root, this);
     }
@@ -117,6 +124,14 @@ FileTree& FileTree::operator=(FileTree&& that) noexcept
     _ownChanges = std::move(that._ownChanges);
     _detachedLeaves = std::move(that._detachedLeaves);
     _fileHandles = std::move(that._fileHandles);
+    // Swapped: Leaves this tree had until now may still have it for a parent.
+    std::swap(_goneDirectory, that._goneDirectory);
+    if (_goneDirectory != nullptr) {
+        _goneDirectory->SetTree(this);
+    }
+    if (that._goneDirectory != nullptr) {
+        that._goneDirectory->SetTree(&that);
+    }
     if (_root != nullptr) {
         RebindSubtreeTree(*_root, this);
     }

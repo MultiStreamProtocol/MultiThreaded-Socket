@@ -771,3 +771,34 @@ TEST(LeafTest, TreeReleasesRemovedLeavesStillReferenced)
     EXPECT_TRUE(removed.expired());
     EXPECT_TRUE(inRemovedDirectory.expired());
 }
+
+// Regression: a Leaf that outlived its removed directory still pointed to it,
+// and GetFullPath read freed memory.
+TEST(LeafTest, LeafOutlivesItsRemovedDirectory)
+{
+    FastTransport::FileSystem::FileTree tree("/tmp/test_lost_parent", "/tmp/test_lost_parent/cache");
+    auto& root = tree.GetRoot();
+    auto& directory = root.AddChild("directory", std::filesystem::file_type::directory, 0);
+    const std::weak_ptr<const Leaf> directoryAlive = directory.weak_from_this();
+    // One is held by the kernel, the other by a job.
+    const Leaf& looked = directory.AddChild("looked", std::filesystem::file_type::regular, 1);
+    looked.AddRef();
+    const std::shared_ptr<const Leaf> held = directory.AddChild("held", std::filesystem::file_type::regular, 1).shared_from_this();
+
+    root.RemoveChild("directory");
+    ASSERT_TRUE(directoryAlive.expired());
+
+    for (const Leaf* leaf : { &looked, held.get() }) {
+        // Only the root has no parent.
+        ASSERT_NE(leaf->GetParent(), nullptr);
+        EXPECT_TRUE(leaf->IsDetached());
+        // Whatever takes the place of the directory, the path is not in it.
+        std::error_code error;
+        EXPECT_FALSE(std::filesystem::exists(leaf->GetFullPath(), error));
+        EXPECT_FALSE(leaf->GetFullPath().native().starts_with("/tmp/test_lost_parent"));
+    }
+
+    FastTransport::FileSystem::FileTree moved(std::move(tree));
+    EXPECT_NE(looked.GetFullPath(), held->GetFullPath());
+    moved.ReleaseReferences(const_cast<Leaf&>(looked), 1); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+}

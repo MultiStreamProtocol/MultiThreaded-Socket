@@ -359,6 +359,9 @@ public:
     // Server, main queue: stands for a file whose ID nobody knows, such as one
     // unlinked before the server was started anew. Its path does not exist.
     Leaf& GetStaleLeaf();
+    // The parent of the Leaves that outlived theirs. Not nullptr, which only the
+    // root has. Nothing can be opened or created by its path.
+    [[nodiscard]] Leaf* GetGoneDirectory() const noexcept { return _goneDirectory.get(); }
     // Server, main queue: another client begins. Closes the files and forgets
     // the Leaves of the last one.
     void ForgetClient();
@@ -414,6 +417,7 @@ private:
     // Holds weak_ptrs so a stale entry surfaces as expired-weak_ptr (clean
     // nullptr from FindLeafByServerInode) rather than a dangling raw pointer.
     std::unordered_map<std::uint64_t, std::weak_ptr<Leaf>> _serverInodeIndex;
+    LeafPtr _goneDirectory; // before the Leaves: they get it as they go
     LeafPtr _root;
     LeafPtr _staleLeaf;
     std::unordered_map<const Leaf*, LeafPtr> _detachedLeaves;
