@@ -63,6 +63,8 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     if (IsDone()) {
         error = GetDoneResult();
     } else {
+        // The main queue may see the events of the write before Add.
+        fileTree.GetOwnChanges().Begin(file->GetPath());
         error = SetResult(file->Write(std::span<const std::byte>(data), offset));
         // The client shows the time of its write at once. A server that does not
         // own the file cannot set it: then the answer brings its own.

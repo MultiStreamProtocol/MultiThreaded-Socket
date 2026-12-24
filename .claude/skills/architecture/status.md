@@ -7,11 +7,10 @@ the failures described were not reproduced. Remove an entry when it is done.
 
 1. **Sessions for several clients.** The server listens, clients connect.
    Keepalive, a restart of either side and repeated requests work for one client.
-2. **`pwrite` off the server's main queue**, in order per file. On a disk slower than the
-   network a lookup waited up to 4.8 s behind the writes of another file; on a
-   fast one about 2 ms. Until then small requests overtake those writes only in the
-   client's queue, not on the server. The recovery relies on the requests being done in order
-   (`RequestProgress`), so names and attributes must still wait for earlier writes.
+2. **The client's journal off its main queue.** It is written through mapped memory
+   (`ChangeJournal`), and on a slow disk of the client a page fault there holds up
+   every request: lookups waited up to 2-5 s while a file was written at the limit of
+   a 60 MB/s disk. A change may be confirmed only once it is in the journal.
 3. **Remaining file semantics and scaling.**
 
 Encryption, authentication and server-side locks depend on the intended use,
@@ -28,11 +27,13 @@ done in the client's tree, answered at once and sent without waiting
 
 - A write is confirmed once it is in the connection's ordered stream
   (`RequestWriteJob`, `UnsyncedChanges`), so whatever the client asks later reaches
-  the server after it. This relies on the server running requests in order on its
-  main queue.
+  the server after it. The server runs these requests in order (`RequestLane`): writes
+  on a thread of their own, the others on the main queue once the writes before them
+  are done.
 - A request that changes nothing goes ahead of what waits to be sent, if the server
   has done every earlier request about the same file (`RequestOrder`,
-  `FuseNetworkJob::OvertakeOthers`, `IConnection::SendUrgent`). It still waits for the
+  `FuseNetworkJob::OvertakeOthers`, `IConnection::SendUrgent`), nor does it wait for
+  the server's disk (`MessageReader::Overtakes`). It still waits for the
   message being sent, up to 1 MB: 80 ms at 100 Mbit/s for each round trip. Writes
   split into smaller messages would shorten that. Changes and `fsync` keep the common
   order, so an `fsync` of a small file waits for the unsent data of all others.
@@ -241,8 +242,9 @@ Not decided by the user:
 
 ## Scaling
 
-- Metadata and `pwrite` share the server's one main queue; only reads and `fsync` go to the
-  disk queues.
+- Metadata of all files shares the server's one main queue, and all writes one thread;
+  reads and `fsync` go to the disk queues. A change of a name waits for the writes
+  before it, whatever files they are for.
 - 80,000 packets for one connection on each side, about 130 MB of RSS (it was
   520,000 and 870 MB). 70,000 of them are the application's (`PacketPools`): each
   further connection needs its own, created at start, so the number of clients must

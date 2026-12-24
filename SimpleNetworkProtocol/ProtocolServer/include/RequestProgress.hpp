@@ -7,7 +7,7 @@
 
 namespace FastTransport::TaskQueue {
 
-// Server, main queue: which of the client's requests that change files were
+// Server, used by the requests in the RequestLane, one at a time: which of the client's requests that change files were
 // done. Kept in a file mapped into memory, so it survives the process, and the
 // next one can tell the client what need not be done again.
 class RequestProgress {

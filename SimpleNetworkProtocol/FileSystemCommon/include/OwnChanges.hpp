@@ -3,6 +3,8 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 
@@ -20,8 +22,11 @@ namespace FastTransport::FileSystem {
 // echoes are processed by then, and later events on the path come from
 // somewhere else again.
 //
-// Add, IsOwnChange and ForgetUpTo run on the main queue; StartPass and DrainFd
-// on the watcher thread.
+// A change made on another thread than the main queue is announced by Begin: its
+// events may be processed before Add is called.
+//
+// IsOwnChange and ForgetUpTo run on the main queue; StartPass and DrainFd on the
+// watcher thread; Begin and Add on any.
 class OwnChanges {
 public:
     OwnChanges();
@@ -31,6 +36,8 @@ public:
     OwnChanges& operator=(const OwnChanges&) = delete;
     OwnChanges& operator=(OwnChanges&&) = delete;
 
+    // Until the Add that follows, changes of the path are own ones.
+    void Begin(const std::filesystem::path& path);
     void Add(const std::filesystem::path& path);
     [[nodiscard]] bool IsOwnChange(const std::filesystem::path& path) const;
     void ForgetUpTo(std::uint64_t sequence);
@@ -45,7 +52,9 @@ private:
     std::atomic<std::uint64_t> _sequence { 0 };
     std::atomic<bool> _drainRequested { false };
     int _drainFd;
-    std::unordered_map<std::string, std::uint64_t> _paths;
+    static constexpr std::uint64_t Unfinished = std::numeric_limits<std::uint64_t>::max();
+    mutable std::mutex _mutex;
+    std::unordered_map<std::string, std::uint64_t> _paths; // under _mutex
 };
 
 } // namespace FastTransport::FileSystem

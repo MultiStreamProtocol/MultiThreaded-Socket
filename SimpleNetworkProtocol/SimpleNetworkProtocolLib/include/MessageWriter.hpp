@@ -39,6 +39,9 @@ public:
     // Set in the ID of a request that is sent again because the other side was
     // started anew. It may have been done before.
     static constexpr std::uint64_t RepeatedBit = 1ULL << 63U;
+    // Set in the ID of a request that need not wait for any request before it
+    // that is not answered yet (IConnection::SendUrgent).
+    static constexpr std::uint64_t OvertakesBit = 1ULL << 62U;
     void SetId(std::uint64_t messageId) noexcept { _id = messageId; }
     [[nodiscard]] std::uint64_t GetId() const noexcept { return _id; }
     // What was written, without the header. Not for messages that took over

@@ -2980,7 +2980,7 @@ TEST(DelayedWriteTest, SmallRequestsOvertakeTheDataOfOtherFiles)
 {
     RunWithSlowServer("overtake", 43600, [](SlowServer& setup) {
         // From the start: the client finds out how much the link holds.
-        setup.link.SetRate(8UL * 1024 * 1024);
+        setup.link.SetRate(2UL * 1024 * 1024);
         std::filesystem::create_directory(setup.server / "dir");
         bool result = Check(CreateWith(setup.server / "dir" / "file", "content") && CreateWith(setup.server / "dir" / "other", "other"), "create on the server");
         const std::string text = Pattern(12UL * 1024 * 1024, 8);

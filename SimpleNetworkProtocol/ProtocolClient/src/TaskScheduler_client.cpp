@@ -129,6 +129,9 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         freePackets.splice(job->GetFreeReadPackets());
 
         job->LogRequest(writer);
+        if (job->Overtakes()) {
+            writer.SetId(requestId | Protocol::MessageWriter::OvertakesBit);
+        }
         auto writedPackets = writer.GetWritedPackets();
         TRACER() << "writedPackets.size() 2: " << writedPackets.size();
         if (_recovering) {

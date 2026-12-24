@@ -31,7 +31,8 @@ public:
     MessageReader& operator>>(std::vector<T>& data); // NOLINT(fuchsia-overloaded-operator)
 
     // See MessageWriter::HeaderSize. 0 without a message.
-    [[nodiscard]] std::uint64_t GetId() const noexcept { return _id & ~MessageWriter::RepeatedBit; }
+    [[nodiscard]] std::uint64_t GetId() const noexcept { return _id & ~(MessageWriter::RepeatedBit | MessageWriter::OvertakesBit); }
+    [[nodiscard]] bool Overtakes() const noexcept { return (_id & MessageWriter::OvertakesBit) != 0; }
     [[nodiscard]] bool IsRepeated() const noexcept { return (_id & MessageWriter::RepeatedBit) != 0; }
 
     [[nodiscard]] IPacket::List GetPackets();
