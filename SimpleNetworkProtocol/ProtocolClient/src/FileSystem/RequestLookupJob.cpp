@@ -49,8 +49,10 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
     // A name the client has, with its attributes: the entry the server would
     // give (ResponseInFuseNetworkJob::ReadEntry). The kernel asks again for
     // names it already holds, e.g. on open with O_CREAT | O_EXCL.
+    std::shared_ptr<FileSystem::Leaf> known;
     if (parent != nullptr) {
-        if (auto child = parent->FindChild(_name); child != nullptr && child->HasServerInode() && child->HasServerLookups()) {
+        known = parent->FindChild(_name);
+        if (const auto& child = known; child != nullptr && child->HasServerInode() && child->HasServerLookups()) {
             const auto inode = static_cast<fuse_ino_t>(reinterpret_cast<std::uintptr_t>(child.get())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
             if (const auto attr = child->GetCachedStat(inode); attr) {
                 TRACER() << "found, answered by the client"
@@ -68,6 +70,9 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
         }
     }
 
+    if (parent != nullptr && MayOvertakeSince(parent->GetLastNamesRequest()) && !GetTree()->IsNameChanging(*parent, _name) && (known == nullptr || MayOvertakeSince(known->GetLastRequest()))) {
+        Overtake();
+    }
     NoteRequestSent(_request);
     writer << MessageType::RequestLookup;
     writer << _request;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -9,6 +10,7 @@
 #include <deque>
 #include <netinet/in.h>
 #include <poll.h>
+#include <ratio>
 #include <span>
 #include <stdexcept>
 #include <stop_token>
@@ -57,6 +59,8 @@ public:
 
     // One way.
     void SetDelay(std::chrono::milliseconds delay) { _delay = delay; }
+    // From the client to the server, in bytes per second. What is over it waits.
+    void SetRate(std::uint64_t rate) { _rate = rate; }
     // Nothing passes in either direction until Release.
     void Hold() { _held = true; }
     void Release() { _held = false; }
@@ -101,7 +105,8 @@ private:
     void Run(std::stop_token stop)
     {
         std::vector<std::byte> buffer(65536);
-        std::deque<Datagram> waiting;
+        std::array<std::deque<Datagram>, 2> waiting; // from the server, from the client
+        Clock::time_point busyUntil;
         while (!stop.stop_requested()) {
             std::array<pollfd, Ports> polled {};
             for (std::size_t i = 0; i < Ports; ++i) {
@@ -121,18 +126,31 @@ private:
                     if (!fromClient && _dropSyns && IsSyn(data)) {
                         continue;
                     }
-                    waiting.push_back({ .due = Clock::now() + _delay.load(), .index = i, .port = static_cast<std::uint16_t>((fromClient ? _serverPort : _clientPort) + i), .data = { data.begin(), data.end() } });
+                    auto sent = Clock::now();
+                    if (const auto rate = _rate.load(); fromClient && rate != 0) {
+                        sent = std::max(sent, busyUntil) + std::chrono::nanoseconds(data.size() * std::nano::den / rate);
+                        busyUntil = sent;
+                    }
+                    waiting.at(fromClient ? 1 : 0).push_back({ .due = sent + _delay.load(), .index = i, .port = static_cast<std::uint16_t>((fromClient ? _serverPort : _clientPort) + i), .data = { data.begin(), data.end() } });
                 }
             }
-            if (_dropHeld.exchange(false)) {
-                waiting.clear();
+            const bool drop = _dropHeld.exchange(false);
+            for (auto& direction : waiting) {
+                if (drop) {
+                    direction.clear();
+                }
+                Deliver(direction);
             }
-            while (!_held && !waiting.empty() && waiting.front().due <= Clock::now()) {
-                const auto& datagram = waiting.front();
-                const sockaddr_in address = Loopback(datagram.port);
-                sendto(_sockets.at(datagram.index), datagram.data.data(), datagram.data.size(), 0, reinterpret_cast<const sockaddr*>(&address), sizeof(address)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-                waiting.pop_front();
-            }
+        }
+    }
+
+    void Deliver(std::deque<Datagram>& waiting)
+    {
+        while (!_held && !waiting.empty() && waiting.front().due <= Clock::now()) {
+            const auto& datagram = waiting.front();
+            const sockaddr_in address = Loopback(datagram.port);
+            sendto(_sockets.at(datagram.index), datagram.data.data(), datagram.data.size(), 0, reinterpret_cast<const sockaddr*>(&address), sizeof(address)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            waiting.pop_front();
         }
     }
 
@@ -142,6 +160,7 @@ private:
     std::uint16_t _serverPort;
     std::array<int, Ports> _sockets {};
     std::atomic<std::chrono::milliseconds> _delay { std::chrono::milliseconds(0) };
+    std::atomic<std::uint64_t> _rate { 0 };
     std::atomic<bool> _held { false };
     std::atomic<bool> _dropAnswers { false };
     std::atomic<bool> _dropSyns { false };

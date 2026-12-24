@@ -48,6 +48,7 @@ FuseNetworkJob::Message RequestMknodJob::ExecuteMain(std::stop_token /*stop*/, W
         newInode = GetTree() != nullptr ? GetTree()->NewClientInode() : 0;
     }
 
+    NoteCreates(LocalChanges::ToLeaf(GetTree(), _parent), GetChange().leaf.get());
     writer << MessageType::RequestMknod;
     writer << request;
     writer << ToServerInode(_parent);

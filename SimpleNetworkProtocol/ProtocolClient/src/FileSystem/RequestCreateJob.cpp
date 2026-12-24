@@ -54,6 +54,7 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
         newInode = GetTree() != nullptr ? GetTree()->NewClientInode() : 0;
     }
 
+    NoteCreates(LocalChanges::ToLeaf(GetTree(), _parent), GetChange().leaf.get());
     writer << MessageType::RequestCreate;
     writer << request;
     writer << ToServerInode(_parent);

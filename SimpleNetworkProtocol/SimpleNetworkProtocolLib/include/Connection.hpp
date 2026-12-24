@@ -78,6 +78,7 @@ public:
     [[nodiscard]] bool Restart(std::stop_token stop) override;
     [[nodiscard]] std::uint32_t GetSession() const override { return _session; }
     void SendInSession(std::uint32_t session, IPacket::List&& data) override;
+    void SendUrgent(std::uint32_t session, IPacket::List&& data) override;
 
     // Receive thread. A SYN came from the address of the other side: `peer`
     // is its connection, `instance` the FastTransportContext it belongs to.
@@ -108,6 +109,7 @@ public:
     void Run();
 
     void SendDataPackets(IPacket::List&& packets) override;
+    void SendUrgentDataPackets(IPacket::List&& packets) override;
     void SendServicePackets(IPacket::List&& packets) override;
     void ReSendPackets(OutgoingPacket::List&& packets) override;
 
@@ -120,7 +122,7 @@ public:
     void SetSendWindowEnd(SeqNumberType end) override;
 
     IRecvQueue& GetRecvQueue() override;
-    IPacket::List GetSendUserData() override;
+    UserData GetSendUserData() override;
 
     void SetDestinationID(ConnectionID destinationId) override;
     [[nodiscard]] ConnectionID GetDestinationID() const override;
@@ -163,7 +165,9 @@ private:
     std::unordered_map<ConnectionState, std::unique_ptr<IConnectionState>> _states;
     Statistics _statistics;
 
-    LockedList<IPacket::Ptr> _sendUserData;
+    UserData _sendUserData; // under _sessionMutex
+
+    void AddUserData(std::uint32_t session, IPacket::List&& data, bool urgent);
 
     std::atomic<ConnectionID> _destinationId { 0 };
 

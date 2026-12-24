@@ -208,7 +208,7 @@ void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, File
         leaf.AddPendingJob(blockIndex, makePendingJob());
         const auto blockOffset = static_cast<off_t>(blockIndex * static_cast<size_t>(Leaf::BlockSize));
         scheduler.Schedule(std::make_unique<TaskQueue::RequestReadFileJob>(
-            nullptr, _inode, static_cast<size_t>(Leaf::BlockSize), blockOffset, 0, _remoteFile));
+            nullptr, leaf.shared_from_this(), _inode, static_cast<size_t>(Leaf::BlockSize), blockOffset, 0, _remoteFile));
 
         TriggerPrefetch(leaf, blockIndex, tree, scheduler);
     } else {
@@ -292,7 +292,7 @@ void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex,
         }
         if (leaf.SetInFlight(prefetchBlockIndex)) {
             scheduler.Schedule(std::make_unique<TaskQueue::RequestReadFileJob>(
-                nullptr, _inode, static_cast<size_t>(Leaf::BlockSize), prefetchOffset, 0, _remoteFile));
+                nullptr, leaf.shared_from_this(), _inode, static_cast<size_t>(Leaf::BlockSize), prefetchOffset, 0, _remoteFile));
         }
     }
 }
@@ -385,7 +385,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
                         leaf.AddPendingJob(nextBlockIndex, std::make_unique<FuseReadFilePendingJob>(std::exchange(_request, nullptr), _inode, _size, _offset, _remoteFile, nextBlockIndex, &leaf, &scheduler));
                         const auto nextBlockOffset = static_cast<off_t>(nextBlockIndex * static_cast<size_t>(Leaf::BlockSize));
                         scheduler.Schedule(std::make_unique<TaskQueue::RequestReadFileJob>(
-                            nullptr, _inode, static_cast<size_t>(Leaf::BlockSize), nextBlockOffset, 0, _remoteFile));
+                            nullptr, leaf.shared_from_this(), _inode, static_cast<size_t>(Leaf::BlockSize), nextBlockOffset, 0, _remoteFile));
                     } else if (leaf.GetPiecesStatus()->GetStatus(nextBlockIndex) == FileSystem::PieceStatus::InCache) {
                         TRACER() << "[loop-B] B=" << blockIndex << " OnDisk, B+1=" << nextBlockIndex
                                  << " became InCache between SetInFlight check, _offset=" << _offset;

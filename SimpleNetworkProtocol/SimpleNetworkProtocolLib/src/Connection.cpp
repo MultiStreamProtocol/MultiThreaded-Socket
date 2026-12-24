@@ -136,10 +136,20 @@ IPacket::List Connection::TryGetFreeSendPackets()
 void Connection::Send(IPacket::List&& data)
 {
     ZoneScopedN("Connection::Send");
-    SendInSession(_session, std::move(data));
+    AddUserData(_session, std::move(data), false);
 }
 
 void Connection::SendInSession(std::uint32_t session, IPacket::List&& data)
+{
+    AddUserData(session, std::move(data), false);
+}
+
+void Connection::SendUrgent(std::uint32_t session, IPacket::List&& data)
+{
+    AddUserData(session, std::move(data), true);
+}
+
+void Connection::AddUserData(std::uint32_t session, IPacket::List&& data, bool urgent)
 {
     if (data.empty()) {
         return;
@@ -150,7 +160,7 @@ void Connection::SendInSession(std::uint32_t session, IPacket::List&& data)
             AddFreeSendPackets(std::move(data));
             return;
         }
-        _sendUserData.LockedSplice(std::move(data));
+        (urgent ? _sendUserData.urgent : _sendUserData.messages).push_back(std::move(data));
     }
     NotifySendPacketsEvent();
 }
@@ -245,7 +255,12 @@ bool Connection::Restart(std::stop_token stop)
 void Connection::DrainSend()
 {
     IPacket::List packets;
-    _sendUserData.LockedSwap(packets);
+    auto [messages, urgent] = GetSendUserData();
+    for (auto* const given : { &messages, &urgent }) {
+        for (auto& message : *given) {
+            packets.splice(std::move(message));
+        }
+    }
     IPacket::List service;
     packets.splice(_sendQueue->Reset(service));
     _servicePackets->splice(std::move(service));
@@ -455,6 +470,12 @@ void Connection::SendDataPackets(IPacket::List&& packets)
     NotifySendPacketsEvent();
 }
 
+void Connection::SendUrgentDataPackets(IPacket::List&& packets)
+{
+    _sendQueue->SendUrgentPackets(std::move(packets));
+    NotifySendPacketsEvent();
+}
+
 IPacket::Ptr Connection::RecvPacket(IPacket::Ptr&& packet)
 {
     ZoneScopedN("Connection::RecvPacket");
@@ -517,11 +538,10 @@ IRecvQueue& Connection::GetRecvQueue()
     return *_recvQueue;
 }
 
-IPacket::List Connection::GetSendUserData()
+Connection::UserData Connection::GetSendUserData()
 {
-    IPacket::List result;
-    _sendUserData.LockedSwap(result);
-    return result;
+    const std::scoped_lock lock(_sessionMutex);
+    return std::exchange(_sendUserData, {});
 }
 
 void Connection::SetDestinationID(ConnectionID destinationId)

@@ -12,22 +12,26 @@
 
 namespace FastTransport::Protocol {
 
-SendQueue::SendQueue()
-    : _nextPacketNumber(0)
-{
-}
+SendQueue::SendQueue() = default;
 
 void SendQueue::SendPackets(IPacket::List&& packets, bool needAck) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
 {
+    if (needAck) {
+        if (!packets.empty()) {
+            _messages.push_back(std::move(packets));
+        }
+        return;
+    }
     for (auto&& packet : packets) {
         packet->SetMagic();
+        _serviceNeedToSend.push_back(OutgoingPacket(std::move(packet), needAck));
+    }
+}
 
-        if (needAck) {
-            packet->SetSeqNumber(++_nextPacketNumber);
-            _needToSend.push_back(OutgoingPacket(std::move(packet), needAck));
-        } else {
-            _serviceNeedToSend.push_back(OutgoingPacket(std::move(packet), needAck));
-        }
+void SendQueue::SendUrgentPackets(IPacket::List&& packets)
+{
+    if (!packets.empty()) {
+        _urgentMessages.push_back(std::move(packets));
     }
 }
 
@@ -51,8 +55,23 @@ OutgoingPacket::List SendQueue::GetPacketsToSend(size_t size)
     }
 
     size = std::min(size, GetAllowedPackets());
-    if (size != 0U) {
-        result.splice(_needToSend.TryGenerate(size));
+    while (size > 0 && !(_messages.empty() && _urgentMessages.empty())) {
+        const bool urgent = !_messageBegun && !_urgentMessages.empty();
+        auto& messages = urgent ? _urgentMessages : _messages;
+        IPacket::List packets = messages.front().TryGenerate(size);
+        const bool finished = messages.front().empty();
+        if (finished) {
+            messages.pop_front();
+        }
+        if (!urgent) {
+            _messageBegun = !finished;
+        }
+        size -= packets.size();
+        for (auto& packet : packets) {
+            packet->SetMagic();
+            packet->SetSeqNumber(++_lastPacketNumber);
+            result.push_back(OutgoingPacket(std::move(packet), true));
+        }
     }
 
     return result;
@@ -60,11 +79,11 @@ OutgoingPacket::List SendQueue::GetPacketsToSend(size_t size)
 
 std::size_t SendQueue::GetAllowedPackets()
 {
-    if (_needToSend.empty()) {
+    if (_messages.empty() && _urgentMessages.empty()) {
         _blockedSince.reset();
         return 0;
     }
-    const SeqNumberType next = _needToSend.front().GetPacket()->GetSeqNumber();
+    const SeqNumberType next = _lastPacketNumber + 1;
     const SeqNumberType end = _windowEnd;
     if (next < end) {
         _blockedSince.reset();
@@ -95,17 +114,19 @@ IPacket::List SendQueue::Reset(IPacket::List& service)
         data.push_back(std::move(packet.GetPacket()));
     }
     _resendPackets.clear();
-    OutgoingPacket::List waiting;
-    waiting.swap(_needToSend);
-    for (auto& packet : waiting) {
-        data.push_back(std::move(packet.GetPacket()));
+    for (auto* const messages : { &_messages, &_urgentMessages }) {
+        for (auto& message : *messages) {
+            data.splice(std::move(message));
+        }
+        messages->clear();
     }
+    _messageBegun = false;
     OutgoingPacket::List servicePackets;
     servicePackets.swap(_serviceNeedToSend);
     for (auto& packet : servicePackets) {
         service.push_back(std::move(packet.GetPacket()));
     }
-    _nextPacketNumber = 0;
+    _lastPacketNumber = 0;
     _windowEnd = 1 + InitialWindow;
     _blockedSince.reset();
     return data;

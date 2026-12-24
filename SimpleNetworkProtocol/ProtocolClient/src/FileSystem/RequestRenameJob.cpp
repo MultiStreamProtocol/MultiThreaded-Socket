@@ -38,7 +38,15 @@ FuseNetworkJob::Message RequestRenameJob::ExecuteMain(std::stop_token /*stop*/, 
              << " flags: " << _flags;
 
     NoteContext();
-    if (RenameLocally()) {
+    auto* const parent = LocalChanges::ToLeaf(GetTree(), _names.parent);
+    auto* const newParent = LocalChanges::ToLeaf(GetTree(), _names.newParent);
+    for (const auto& leaf : { parent != nullptr ? parent->FindChild(_names.name) : nullptr, newParent != nullptr ? newParent->FindChild(_names.newName) : nullptr }) {
+        KeepOrder(leaf.get());
+    }
+    const bool renamed = RenameLocally();
+    KeepNamesOrder(parent, renamed);
+    KeepNamesOrder(newParent, renamed);
+    if (renamed) {
         WriteRequest(writer, nullptr);
         LogRequest(writer);
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), 0));

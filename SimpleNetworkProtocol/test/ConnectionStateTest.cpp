@@ -195,7 +195,7 @@ TEST(ConnectionStateTest, SynAckArrivesWhileTheConnectionRuns)
         connection.Send(UDPQueue::CreateBuffers(1));
         connection.Run();
         // Only DataState takes the user's data to send it.
-        stuck += connection.GetSendUserData().empty() ? 0 : 1;
+        stuck += connection.GetSendUserData().Empty() ? 0 : 1;
     }
     EXPECT_EQ(stuck, 0) << "of " << Attempts;
 }

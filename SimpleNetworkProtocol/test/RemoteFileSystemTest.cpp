@@ -20,6 +20,7 @@
 #include <functional>
 #include <future>
 #include <random>
+#include <set>
 #include <spawn.h>
 #include <stop_token>
 #include <string>
@@ -2973,6 +2974,78 @@ TEST(DelayedWriteTest, CachedFileIsOpenedWithoutTheServer)
     });
 }
 
+// Whatever does not concern a file being written used to wait until all its
+// unsent data was sent.
+TEST(DelayedWriteTest, SmallRequestsOvertakeTheDataOfOtherFiles)
+{
+    RunWithSlowServer("overtake", 43600, [](SlowServer& setup) {
+        // From the start: the client finds out how much the link holds.
+        setup.link.SetRate(8UL * 1024 * 1024);
+        std::filesystem::create_directory(setup.server / "dir");
+        bool result = Check(CreateWith(setup.server / "dir" / "file", "content") && CreateWith(setup.server / "dir" / "other", "other"), "create on the server");
+        const std::string text = Pattern(12UL * 1024 * 1024, 8);
+        const int big = OpenNew(setup.mount / "big");
+        result = Check(big >= 0 && fsync(big) == 0, "the server has the file") && result;
+        // A request waits for the message being sent, so they are small here.
+        constexpr std::size_t Part = 65536;
+        for (std::size_t offset = 0; offset < text.size() && result; offset += Part) {
+            result = Check(WriteAll(big, text.substr(offset, Part), static_cast<off_t>(offset)), "write");
+        }
+
+        // A lookup, an opendir, a listing, an open, a read and two closes.
+        std::set<std::string> names;
+        for (const auto& entry : std::filesystem::directory_iterator(setup.mount / "dir")) {
+            names.insert(entry.path().filename());
+        }
+        result = Check(names == std::set<std::string> { "file", "other" }, "listing") && result;
+        result = SameContent(ReadWhole(setup.mount / "dir" / "file"), "content", "read") && result;
+        // The file being written has its size, whatever the server knows of it.
+        bool found = false;
+        for (const auto& entry : std::filesystem::directory_iterator(setup.mount)) {
+            found = found || entry.path().filename() == "big";
+        }
+        struct stat attributes {};
+        result = Check(found && stat((setup.mount / "big").c_str(), &attributes) == 0 && std::cmp_equal(attributes.st_size, text.size()), "size of the file being written") && result;
+        result = Check(std::filesystem::file_size(setup.server / "big") < text.size() / 2, "nothing waited for the data") && result;
+
+        setup.link.SetRate(0);
+        result = Check(fsync(big) == 0, "fsync") && result;
+        close(big);
+        return SameContent(ReadWhole(setup.server / "big"), text, "server") && SameContent(ReadWhole(setup.mount / "big"), text, "mount") && result;
+    });
+}
+
+// What concerns a file does not overtake its changes.
+TEST(DelayedWriteTest, RequestsAboutAChangedFileKeepTheirOrder)
+{
+    RunWithSlowServer("keep_order", 43900, [](SlowServer& setup) {
+        // From the start: the client finds out how much the link holds.
+        setup.link.SetRate(4UL * 1024 * 1024);
+        std::filesystem::create_directory(setup.server / "dir");
+        std::string text = Pattern(3000000, 9);
+        bool result = Check(CreateWith(setup.server / "dir" / "file", text), "create on the server");
+        const int big = OpenNew(setup.mount / "big");
+        result = Check(big >= 0 && fsync(big) == 0, "the server has the file") && result;
+        result = Check(WriteAll(big, Pattern(6UL * 1024 * 1024, 10), 0), "write") && result;
+
+        const int file = open((setup.mount / "dir" / "file").c_str(), O_RDWR | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+        text.replace(1500000, 4, "over");
+        text += "end";
+        result = Check(file >= 0 && WriteAll(file, "over", 1500000) && WriteAll(file, "end", 3000000), "write to a file nothing of which is cached") && result;
+        result = Check(rename((setup.mount / "dir" / "file").c_str(), (setup.mount / "dir" / "new").c_str()) == 0, "rename") && result;
+        result = Check(mkdir((setup.mount / "made").c_str(), 0755) == 0 && !std::filesystem::exists(setup.mount / "made" / "none"), "a name in a directory the server does not have") && result;
+        std::set<std::string> names;
+        for (const auto& entry : std::filesystem::directory_iterator(setup.mount / "dir")) {
+            names.insert(entry.path().filename());
+        }
+        result = Check(names == std::set<std::string> { "new" }, "listing after a rename") && result;
+        result = SameContent(ReadWhole(setup.mount / "dir" / "new"), text, "mount") && result;
+        close(file);
+        close(big);
+        return Check(SyncFile(setup.mount / "dir" / "new"), "fsync") && SameContent(ReadWhole(setup.server / "dir" / "new"), text, "server") && result;
+    });
+}
+
 // The kernel keeps its pages over an open now, so a change made on the server
 // has to reach them in another way.
 TEST(DelayedWriteTest, ReopenedFileShowsChangesOfTheServer)
@@ -3315,6 +3388,26 @@ TEST(ServerRestartTest, WhatWasDoneIsNotDoneTwice)
         close(file);
         close(fresh);
         return result;
+    } });
+}
+
+// Nothing answers an open the client did not wait for. Once a later request
+// was answered the client no longer sent it again, but told the new server of
+// the file only if a change had come after it.
+TEST(ServerRestartTest, FileOpenedAfterTheLastChangeStaysOpen)
+{
+    RunWithRestartableServer("server_restart_open", 43300, { [](RestartSetup& setup) {
+        std::ofstream(setup.server / "file") << "0123456789";
+        bool result = SameContent(ReadWhole(setup.mount / "file"), "0123456789", "before");
+        std::this_thread::sleep_for(500ms);
+        result = SameContent(ReadWhole(setup.mount / "file"), "0123456789", "the attributes are known") && result;
+        const int file = open((setup.mount / "file").c_str(), O_RDWR | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+        result = Check(file >= 0 && !std::filesystem::exists(setup.mount / "none"), "open, and an answer after it") && result;
+        setup.remote.Stop();
+        setup.remote.Start();
+        result = Check(WriteAll(file, "AB", 2) && fsync(file) == 0, "write through the open file") && result;
+        close(file);
+        return SameContent(ReadWhole(setup.server / "file"), "01AB456789", "server") && result;
     } });
 }
 

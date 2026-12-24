@@ -76,6 +76,13 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
         NoteSetAttrSent(_request, truncates ? std::optional(static_cast<std::uintmax_t>(_attr.st_size)) : std::nullopt,
             truncates || (_toSet & (FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_MTIME_NOW)) != 0); // NOLINT(hicpp-signed-bitwise)
     }
+    auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode);
+    KeepOrder(leaf);
+    // Whether the server may reach what is in a directory depends on these.
+    constexpr int Access = FUSE_SET_ATTR_MODE | FUSE_SET_ATTR_UID | FUSE_SET_ATTR_GID; // NOLINT(hicpp-signed-bitwise)
+    if (GetTree() != nullptr && (_toSet & Access) != 0 && leaf->GetType() == std::filesystem::file_type::directory) { // NOLINT(hicpp-signed-bitwise)
+        GetTree()->GetRequestOrder().NoteBarrier(GetRequestId());
+    }
     writer << MessageType::RequestSetAttr;
     writer << (_localReply ? nullptr : _request);
     writer << _inode;

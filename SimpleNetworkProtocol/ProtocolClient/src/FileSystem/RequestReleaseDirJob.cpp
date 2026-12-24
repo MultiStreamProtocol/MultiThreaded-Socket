@@ -7,6 +7,7 @@
 #include "ClientLeaf.hpp"
 #include "FuseNetworkJob.hpp"
 #include "FuseRequestTracker.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
@@ -30,6 +31,7 @@ FuseNetworkJob::Message RequestReleaseDirJob::ExecuteMain(std::stop_token /*stop
              << " request: " << _request;
     NoteUsed(_inode);
 
+    OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
     writer << MessageType::RequestReleaseDir;
     writer << static_cast<fuse_req_t>(nullptr);
     writer << ToServerInode(_inode);

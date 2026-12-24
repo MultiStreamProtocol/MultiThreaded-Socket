@@ -1,9 +1,11 @@
 #include "RequestLog.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <fuse3/fuse_lowlevel.h>
+#include <iterator>
 #include <random>
 #include <span>
 #include <utility>
@@ -42,10 +44,10 @@ MessageType RequestLog::TypeOf(std::span<const std::byte> content)
     return type;
 }
 
-void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context)
+void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, bool overtakes)
 {
     const std::size_t size = message.GetWrittenSize();
-    Request request { .content = {}, .copy = {}, .change = std::move(change) };
+    Request request { .content = {}, .copy = {}, .change = std::move(change), .overtakes = overtakes };
     std::span<std::byte> content;
     if (_journal != nullptr && !context.Empty()) {
         content = _journal->Add(_lastId, context, size);
@@ -65,11 +67,11 @@ void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, con
         // A new server is told what the client still holds.
         return;
     case MessageType::RequestSetTimes:
-        _silent.push_back(_lastId);
+        (overtakes ? _silentOvertaking : _silent).push_back(_lastId);
         break;
     default:
         if (IsSilentOpen(content)) {
-            _silent.push_back(_lastId);
+            (overtakes ? _silentOvertaking : _silent).push_back(_lastId);
         }
         break;
     }
@@ -79,14 +81,18 @@ void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, con
 LocalChange RequestLog::Answered(std::uint64_t requestId)
 {
     LocalChange change;
+    bool overtook = true;
     if (auto request = _requests.extract(requestId); !request.empty()) {
         change = std::move(request.mapped().change);
+        overtook = request.mapped().overtakes;
         if (_journal != nullptr) {
             _journal->Answered(requestId);
         }
     }
-    while (!_silent.empty() && _silent.front() < requestId) {
-        DropSilent();
+    DropSilent(_silentOvertaking, requestId);
+    if (!overtook) {
+        DropSilent(_silent, requestId);
+        _done = std::max(_done, requestId);
     }
     return change;
 }
@@ -94,18 +100,26 @@ LocalChange RequestLog::Answered(std::uint64_t requestId)
 void RequestLog::DropDone(std::uint64_t done)
 {
     // The files opened by them are among the open files (FileTree::OpenFile).
-    while (!_silent.empty() && _silent.front() <= done) {
-        DropSilent();
+    DropSilent(_silentOvertaking, done + 1);
+    DropSilent(_silent, done + 1);
+    for (auto& [requestId, request] : _requests) {
+        request.overtakes = false;
     }
+    std::deque<std::uint64_t> silent;
+    std::ranges::merge(_silent, _silentOvertaking, std::back_inserter(silent));
+    _silent = std::move(silent);
+    _silentOvertaking.clear();
 }
 
-void RequestLog::DropSilent()
+void RequestLog::DropSilent(std::deque<std::uint64_t>& silent, std::uint64_t end)
 {
-    _requests.erase(_silent.front());
-    if (_journal != nullptr) {
-        _journal->Answered(_silent.front());
+    while (!silent.empty() && silent.front() < end) {
+        _requests.erase(silent.front());
+        if (_journal != nullptr) {
+            _journal->Answered(silent.front());
+        }
+        silent.pop_front();
     }
-    _silent.pop_front();
 }
 
 } // namespace FastTransport::TaskQueue

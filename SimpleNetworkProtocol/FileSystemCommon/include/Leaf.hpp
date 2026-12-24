@@ -392,6 +392,16 @@ public:
     // GetFailedWrites.
     void NoteWriteFailed(int error) noexcept;
     [[nodiscard]] std::uint64_t GetFailedWrites() const noexcept { return _failedWrites; }
+    // Client, main queue: the last request about the file that kept the common
+    // order (RequestOrder). What is asked of it later must not overtake it.
+    void NoteRequest(std::uint64_t request) noexcept { _lastRequest = request; }
+    [[nodiscard]] std::uint64_t GetLastRequest() const noexcept { return _lastRequest; }
+    // Lookups in the directory must not overtake this one: it makes the
+    // directory, or changes names in it that FileTree::IsNameChanging does not
+    // know of.
+    void NoteNamesRequest(std::uint64_t request) noexcept { _lastNamesRequest = request; }
+    [[nodiscard]] std::uint64_t GetLastNamesRequest() const noexcept { return _lastNamesRequest; }
+
     // An fsync was sent: it covers the writes sent before it.
     void NoteSyncSent(std::uint64_t syncId) { _syncs.emplace_back(syncId, _writesDone + _writesInFlight); }
     // It succeeded.
@@ -488,6 +498,8 @@ private:
     std::chrono::steady_clock::time_point _attributesReceived;
     // FileTree::NextChange of the last known change of the file.
     std::uint64_t _changedAt = 0;
+    std::uint64_t _lastRequest = 0;
+    std::uint64_t _lastNamesRequest = 0;
     std::uint64_t _writesInFlight = 0;
     // Writes and truncates on their way, and the size after them.
     std::uint64_t _sizeChanges = 0;

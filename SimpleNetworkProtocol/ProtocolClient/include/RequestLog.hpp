@@ -28,6 +28,8 @@ public:
         std::vector<std::byte> copy;
         // What the client did without waiting for the answer.
         LocalChange change;
+        // Sent ahead of earlier requests that waited (FileSystem::RequestOrder).
+        bool overtakes = false;
     } __attribute__((aligned(128)));
 
     // With a journal, the changes outlive the process.
@@ -47,14 +49,19 @@ public:
 
     // The message with the last ID was sent.
     // `context` is for the journal: empty for what need not go there.
-    void Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context);
+    void Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, bool overtakes);
     // The server answers its requests in order, save for those it hands to a
     // disk thread, and those come to its main queue in order too. So with this
-    // answer it has also done all earlier requests that get none.
+    // answer it has also done all earlier requests that get none. If this one
+    // overtook others, that holds only for those that did so too.
     LocalChange Answered(std::uint64_t requestId);
     // A server started anew: the one before had done everything up to `done`.
-    // Drops what need not be sent again.
+    // Drops what need not be sent again; the rest will be, in the order of the IDs.
     void DropDone(std::uint64_t done);
+
+    [[nodiscard]] std::uint64_t GetLastId() const noexcept { return _lastId; }
+    // The last answered request that did not overtake others: all before it are done.
+    [[nodiscard]] std::uint64_t GetDone() const noexcept { return _done; }
 
     [[nodiscard]] std::size_t Size() const noexcept { return _requests.size(); }
     [[nodiscard]] const std::map<std::uint64_t, Request>& GetRequests() const noexcept { return _requests; }
@@ -62,15 +69,18 @@ public:
 
 private:
     static std::uint64_t MakeClientId();
-    void DropSilent();
+    // Those before `end`.
+    void DropSilent(std::deque<std::uint64_t>& silent, std::uint64_t end);
 
     ChangeJournal* _journal;
 
     std::uint64_t _clientId = MakeClientId();
     std::uint64_t _lastId = 0;
+    std::uint64_t _done = 0;
     std::map<std::uint64_t, Request> _requests;
     // Those of _requests that get no answer.
     std::deque<std::uint64_t> _silent;
+    std::deque<std::uint64_t> _silentOvertaking;
 };
 
 } // namespace FastTransport::TaskQueue

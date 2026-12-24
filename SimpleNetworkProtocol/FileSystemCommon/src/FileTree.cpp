@@ -556,12 +556,12 @@ void FileTree::NoteRequestSent(fuse_req_t request)
 
 void FileTree::NoteOpenSent(fuse_req_t request, std::uint64_t failedWrites, std::uint64_t serverInode)
 {
-    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = std::nullopt, .setsMtime = false, .failedWrites = failedWrites, .offset = -1, .serverInode = serverInode });
+    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = std::nullopt, .setsMtime = false, .failedWrites = failedWrites, .offset = -1, .serverInode = serverInode, .done = NotOvertaking });
 }
 
 void FileTree::NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime)
 {
-    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = truncate, .setsMtime = setsMtime, .failedWrites = 0, .offset = -1, .serverInode = 0 });
+    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = truncate, .setsMtime = setsMtime, .failedWrites = 0, .offset = -1, .serverInode = 0, .done = NotOvertaking });
 }
 
 void FileTree::InvalidateMetadata() noexcept

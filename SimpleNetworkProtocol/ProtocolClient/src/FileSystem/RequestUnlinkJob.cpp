@@ -44,6 +44,7 @@ FuseNetworkJob::Message RequestUnlinkJob::ExecuteMain(std::stop_token /*stop*/, 
     fuse_req_t request = _request;
     fuse_ino_t replyParent = _parent;
     auto* const parent = LocalChanges::ToLeaf(GetTree(), _parent);
+    const auto known = parent != nullptr ? parent->FindChild(_name) : nullptr;
     const auto leaf = LocalChanges::CanChange(GetTree(), parent) ? LocalChanges::FindChangeable(*parent, _name) : nullptr;
     if (leaf != nullptr && (!_directory || (leaf->ChildrenKnown() && leaf->GetChildren().empty()))) {
         // Another name of it may be left.
@@ -68,6 +69,8 @@ FuseNetworkJob::Message RequestUnlinkJob::ExecuteMain(std::stop_token /*stop*/, 
         InvalidateAttributes(_parent);
     }
 
+    KeepNamesOrder(parent, request == nullptr);
+    KeepOrder(known.get());
     writer << MessageType::RequestUnlink;
     writer << request;
     writer << replyParent;

@@ -27,6 +27,7 @@
 #include "IPacket.hpp"
 #include "OwnChanges.hpp"
 #include "RemoteFileHandleRegistry.hpp"
+#include "RequestOrder.hpp"
 #include "UnsyncedChanges.hpp"
 
 namespace FastTransport::FileSystem {
@@ -239,6 +240,9 @@ public:
     [[nodiscard]] UnsyncedChanges& GetUnsyncedChanges() noexcept { return *_unsyncedChanges; }
     [[nodiscard]] const UnsyncedChanges& GetUnsyncedChanges() const noexcept { return *_unsyncedChanges; }
 
+    // Client, main queue.
+    [[nodiscard]] RequestOrder& GetRequestOrder() noexcept { return _requestOrder; }
+
     // Client, main queue: the ID of a file it opens without waiting for the
     // server (RequestOpenJob).
     [[nodiscard]] RemoteFileId NewClientFileId() noexcept { return static_cast<RemoteFileId>(ClientFileIdBit | ++_lastClientFile); } // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
@@ -256,6 +260,7 @@ public:
     // Client, main queue: what was true when a request was sent, for its
     // reply. Changes of files are numbered (NextChange); a reply to a request
     // sent before a file's last change must not be kept (Leaf::ChangedSince).
+    static constexpr std::uint64_t NotOvertaking = std::numeric_limits<std::uint64_t>::max();
     struct SentRequest {
         // A request nobody noted is as good as sent just now.
         std::uint64_t changes = std::numeric_limits<std::uint64_t>::max();
@@ -269,6 +274,9 @@ public:
         off_t offset = -1;
         // open, opendir.
         std::uint64_t serverInode = 0;
+        // Set if it went ahead of other requests: only those up to this one
+        // were done by then (RequestOrder).
+        std::uint64_t done = NotOvertaking;
     } __attribute__((aligned(64)));
     std::uint64_t NextChange() noexcept { return ++_changes; }
     // Any file may have changed: no attributes, names or replies from before
@@ -277,6 +285,8 @@ public:
     [[nodiscard]] std::uint64_t GetAllChangedAt() const noexcept { return _allChangedAt; }
     [[nodiscard]] std::chrono::steady_clock::time_point GetMetadataInvalidatedAt() const noexcept { return _metadataInvalidatedAt; }
     void NoteRequestSent(fuse_req_t request);
+    // After NoteRequestSent.
+    void NoteOvertakes(fuse_req_t request) { _sentRequests[request].done = _requestOrder.GetDone(); }
     void NoteListingSent(fuse_req_t request, off_t offset) { _sentRequests[request].offset = offset; }
 
     // Client, main queue: the files and directories it holds open, by the ID the
@@ -432,6 +442,7 @@ private:
     std::atomic<bool> _hasPendingTimes { false };
     std::atomic<bool> _moreToDrop { false };
     bool _moreUnusedLeaves = false;
+    RequestOrder _requestOrder;
     std::unique_ptr<UnsyncedChanges> _unsyncedChanges { std::make_unique<UnsyncedChanges>() };
     std::shared_ptr<IDirectoryWatcher> _directoryWatcher;
     std::unique_ptr<RemoteFileHandleRegistry> _remoteFileHandleRegistry { std::make_unique<RemoteFileHandleRegistry>() };

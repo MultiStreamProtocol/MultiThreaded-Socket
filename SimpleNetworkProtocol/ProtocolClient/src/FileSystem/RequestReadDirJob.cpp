@@ -4,6 +4,7 @@
 #include <fuse3/fuse_lowlevel.h>
 
 #include "FuseNetworkJob.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "RemoteFileHandle.hpp"
@@ -29,6 +30,7 @@ FuseNetworkJob::Message RequestReadDirJob::ExecuteMain(std::stop_token /*stop*/,
     TRACER() << "Execute"
              << " request: " << _request;
 
+    OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
     writer << MessageType::RequestReadDir;
     writer << _request;
     writer << ToServerInode(_inode);

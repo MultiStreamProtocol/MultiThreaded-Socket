@@ -6,6 +6,7 @@
 #include "ClientLeaf.hpp"
 #include "FileTree.hpp"
 #include "FuseNetworkJob.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
@@ -34,6 +35,12 @@ FuseNetworkJob::Message RequestReadDirPlusJob::ExecuteMain(std::stop_token /*sto
     NoteRequestSent(_request);
     if (GetTree() != nullptr) {
         GetTree()->NoteListingSent(_request, _off);
+    }
+    // The files in it may still be changed by what it overtakes
+    // (ResponseReadDirPlusInJob).
+    OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
+    if (Overtakes()) {
+        GetTree()->NoteOvertakes(_request);
     }
     writer << MessageType::RequestReadDirPlus;
     writer << _request;

@@ -4,6 +4,7 @@
 #include <fuse3/fuse_lowlevel.h>
 
 #include "ClientLeaf.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
@@ -32,6 +33,7 @@ FuseNetworkJob::Message RequestOpenDirJob::ExecuteMain(std::stop_token /*stop*/,
     if (GetTree() != nullptr) {
         GetTree()->NoteOpenSent(_request, 0, ToServerInode(_inode));
     }
+    OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
     writer << MessageType::RequestOpenDir;
     writer << _request;
     writer << ToServerInode(_inode);

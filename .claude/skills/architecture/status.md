@@ -9,7 +9,8 @@ the failures described were not reproduced. Remove an entry when it is done.
    Keepalive, a restart of either side and repeated requests work for one client.
 2. **`pwrite` off the server's main queue**, in order per file. On a disk slower than the
    network a lookup waited up to 4.8 s behind the writes of another file; on a
-   fast one about 2 ms. The recovery relies on the requests being done in order
+   fast one about 2 ms. Until then small requests overtake those writes only in the
+   client's queue, not on the server. The recovery relies on the requests being done in order
    (`RequestProgress`), so names and attributes must still wait for earlier writes.
 3. **Remaining file semantics and scaling.**
 
@@ -28,7 +29,14 @@ done in the client's tree, answered at once and sent without waiting
 - A write is confirmed once it is in the connection's ordered stream
   (`RequestWriteJob`, `UnsyncedChanges`), so whatever the client asks later reaches
   the server after it. This relies on the server running requests in order on its
-  main queue. Past `--max-unsynced` (32 MB) of confirmed bytes the writer waits.
+  main queue.
+- A request that changes nothing goes ahead of what waits to be sent, if the server
+  has done every earlier request about the same file (`RequestOrder`,
+  `FuseNetworkJob::OvertakeOthers`, `IConnection::SendUrgent`). It still waits for the
+  message being sent, up to 1 MB: 80 ms at 100 Mbit/s for each round trip. Writes
+  split into smaller messages would shorten that. Changes and `fsync` keep the common
+  order, so an `fsync` of a small file waits for the unsent data of all others.
+- Past `--max-unsynced` (32 MB) of confirmed bytes the writer waits.
 - `fsync` waits until the file is on the server's disk. A confirmed write that
   fails later is reported once by `fsync` or `close` of every handle open at the
   time (`Leaf::TakeWriteError`); `close` does not wait, so an error that comes after

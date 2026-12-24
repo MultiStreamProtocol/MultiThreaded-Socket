@@ -21,13 +21,18 @@ using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::RequestLog;
 
 // Adds a request that begins as `type` does; returns its ID.
-std::uint64_t Add(RequestLog& log, MessageType type, std::uint64_t first)
+std::uint64_t Add(RequestLog& log, MessageType type, std::uint64_t first, bool overtakes)
 {
     const auto requestId = log.NextId();
     MessageWriter writer(UDPQueue::CreateBuffers(2));
     writer << type << first;
-    log.Add(writer, {}, {});
+    log.Add(writer, {}, {}, overtakes);
     return requestId;
+}
+
+std::uint64_t Add(RequestLog& log, MessageType type, std::uint64_t first)
+{
+    return Add(log, type, first, false);
 }
 
 } // namespace
@@ -79,6 +84,41 @@ TEST(RequestLogTest, SilentOpenIsKeptUntilALaterAnswer)
     const auto later = Add(log, MessageType::RequestLookup, 1);
     log.Answered(later);
     EXPECT_EQ(log.Size(), 0U);
+}
+
+// The answer to a request that went ahead of others says nothing of them.
+TEST(RequestLogTest, OvertakenRequestsAreKept)
+{
+    RequestLog log;
+    const auto write = Add(log, MessageType::RequestWrite, 1);
+    Add(log, MessageType::RequestSetTimes, 1);
+    Add(log, MessageType::RequestOpen, 0, true);
+    const auto read = Add(log, MessageType::RequestRead, 1, true);
+    const auto last = Add(log, MessageType::RequestLookup, 1);
+    log.Answered(read);
+    EXPECT_EQ(log.Size(), 3U) << "only the open before it was done too";
+    EXPECT_EQ(log.GetDone(), 0U);
+    log.Answered(write);
+    EXPECT_EQ(log.Size(), 2U);
+    EXPECT_EQ(log.GetDone(), write);
+    log.Answered(last);
+    EXPECT_EQ(log.Size(), 0U);
+    EXPECT_EQ(log.GetDone(), last);
+}
+
+// Requests sent again go in the order of their IDs.
+TEST(RequestLogTest, RepeatedRequestsOvertakeNothing)
+{
+    RequestLog log;
+    Add(log, MessageType::RequestSetTimes, 1);
+    Add(log, MessageType::RequestOpen, 0, true);
+    Add(log, MessageType::RequestSetTimes, 1);
+    const auto read = Add(log, MessageType::RequestRead, 1, true);
+    log.DropDone(1);
+    EXPECT_EQ(log.Size(), 3U);
+    log.Answered(read);
+    EXPECT_EQ(log.Size(), 0U);
+    EXPECT_EQ(log.GetDone(), read);
 }
 
 TEST(RequestLogTest, MessageIsRepeatedAsItWas)

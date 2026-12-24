@@ -17,7 +17,10 @@ public:
     ISendQueue& operator=(ISendQueue&&) = default;
     virtual ~ISendQueue() = default;
 
+    // With needAck the packets are one message.
     virtual void SendPackets(IPacket::List&& packets, bool needAck) = 0;
+    // A message that goes ahead of those nothing of which was sent yet.
+    virtual void SendUrgentPackets(IPacket::List&& packets) = 0;
     virtual void ReSendPackets(OutgoingPacket::List&& packets) = 0;
     [[nodiscard]] virtual OutgoingPacket::List GetPacketsToSend(size_t size) = 0;
     [[nodiscard]] virtual OutgoingPacket::List GetServicePacketsToSend() = 0;

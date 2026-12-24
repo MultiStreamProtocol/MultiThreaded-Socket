@@ -36,6 +36,7 @@ FuseNetworkJob::Message RequestOpenJob::ExecuteMain(std::stop_token /*stop*/, Wr
              << " fileInfo: " << &_fileInfo;
     NoteUsed(_inode);
     auto* const leaf = GetTree() != nullptr ? ToClientLeaf(_inode) : nullptr;
+    OvertakeOthers(leaf);
     if (leaf != nullptr && leaf->CanOpenLocally()) {
         const auto remoteFile = GetTree()->NewClientFileId();
         WriteRequest(writer, nullptr, remoteFile);

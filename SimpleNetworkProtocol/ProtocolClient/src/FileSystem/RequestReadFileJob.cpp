@@ -12,8 +12,9 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestReadFileJob::RequestReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, off_t skipped, FileSystem::RemoteFileId remoteFile)
+RequestReadFileJob::RequestReadFileJob(fuse_req_t request, std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t inode, size_t size, off_t offset, off_t skipped, FileSystem::RemoteFileId remoteFile)
     : _request(request)
+    , _leaf(std::move(leaf))
     , _inode(inode)
     , _size(size)
     , _offset(offset)
@@ -33,6 +34,7 @@ FuseNetworkJob::Message RequestReadFileJob::ExecuteMain(std::stop_token /*stop*/
              << " skipped: " << _skipped
              << " remoteFile: " << _remoteFile;
 
+    OvertakeOthers(_leaf.get());
     writer << MessageType::RequestRead;
     writer << _request;
     writer << _inode;

@@ -19,6 +19,7 @@
 
 namespace FastTransport::FileSystem {
 class FileTree;
+class Leaf;
 } // namespace FastTransport::FileSystem
 
 namespace FastTransport::TaskQueue {
@@ -54,6 +55,9 @@ public:
     void LogRequest(Writer& writer);
     [[nodiscard]] const JournalContext& GetLoggedContext() const noexcept { return _context; }
 
+    // After ExecuteMain: the message may be sent ahead of those that wait.
+    [[nodiscard]] bool Overtakes() const noexcept { return _overtakes; }
+
     void InitReader(Reader&& reader);
     Reader& GetReader();
     Message GetFreeReadPackets();
@@ -64,6 +68,23 @@ protected:
     // (FileTree::SentRequest).
     void NoteRequestSent(fuse_req_t request);
     void NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime);
+
+    // Requests keep the order they were made in, unless they say otherwise.
+    // One that changes files, or that needs what waits to be sent, says which
+    // files it is about: nothing asked of them later overtakes it. Null is allowed.
+    void KeepOrder(FileSystem::Leaf* leaf) const noexcept;
+    // The same for one that changes names in `directory` with the application
+    // waiting for the answer (`known`: they are in the LocalChange).
+    void KeepNamesOrder(FileSystem::Leaf* directory, bool known) const noexcept;
+    // And for one that makes `leaf` there; null if the application waits.
+    void NoteCreates(FileSystem::Leaf* directory, FileSystem::Leaf* leaf) const noexcept;
+    // One that only asks about a file overtakes what is not about it.
+    void OvertakeOthers(FileSystem::Leaf* leaf) noexcept;
+    // Whether the server has done everything up to `request`, so that this one
+    // need not wait for it.
+    [[nodiscard]] bool MayOvertakeSince(std::uint64_t request) const noexcept;
+    void Overtake() noexcept { _overtakes = true; }
+
     [[nodiscard]] FileSystem::FileTree* GetTree() const noexcept { return _tree; }
 
     [[nodiscard]] std::uint64_t GetRequestId() const noexcept { return _requestId; }
@@ -74,6 +95,7 @@ protected:
 private:
     FileSystem::FileTree* _tree = nullptr;
     std::uint64_t _requestId = 0;
+    bool _overtakes = false;
     LocalChange _change;
     JournalContext _context;
     Log _log;

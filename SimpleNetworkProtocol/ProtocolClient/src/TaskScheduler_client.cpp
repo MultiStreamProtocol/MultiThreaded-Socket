@@ -122,7 +122,7 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         }
         job->SetLog([this, &job = *job](Protocol::MessageWriter& message) {
             if (message.GetWrittenSize() > 0) {
-                _requestLog.Add(message, job.TakeChange(), job.GetLoggedContext());
+                _requestLog.Add(message, job.TakeChange(), job.GetLoggedContext(), job.Overtakes());
             }
         });
         Message freePackets = job->ExecuteMain(stop, writer);
@@ -135,7 +135,9 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
             // Recover sends it.
             FreeSendPackets().splice(std::move(writedPackets));
         } else if (!writedPackets.empty()) {
-            ScheduleWriteNetworkJob(std::make_unique<SendMessageJob>(std::move(writedPackets), GetSession()));
+            ScheduleWriteNetworkJob(job->Overtakes()
+                    ? SendMessageJob::CreateUrgent(std::move(writedPackets), GetSession())
+                    : std::make_unique<SendMessageJob>(std::move(writedPackets), GetSession()));
         }
 
         if (!freePackets.empty()) {
@@ -184,6 +186,7 @@ void ClientTaskScheduler::BeginSession(std::stop_token stop)
 {
     LOGGER() << "[ClientTaskScheduler] " << "the server was started anew, unanswered requests: " << _requestLog.Size();
     _recovering = true;
+    Tree().GetRequestOrder().BeginSession();
     if (_replay) {
         _replay->NoteServerRestarted();
     }
@@ -202,6 +205,7 @@ void ClientTaskScheduler::OnServerReady(std::stop_token stop, std::uint64_t done
     if (_recovering) {
         Recover(stop, done, begun);
         _recovering = false;
+        Tree().GetRequestOrder().ResumeAfter(_requestLog.GetLastId());
     }
 }
 
@@ -364,8 +368,9 @@ void ClientTaskScheduler::SendReclaimedFiles(const std::stop_token& stop, std::u
     constexpr std::size_t Packets = (FilesPerMessage * MostBytesPerFile / Protocol::MaxPayloadSize) + 2;
     std::vector<std::pair<FileSystem::RemoteFileId, FileTree::OpenFile>> files;
     for (const auto& [remoteFile, file] : Tree().GetOpenFiles()) {
-        // The others are opened by the requests sent again.
-        if (file.request <= done) {
+        // The others are opened by the requests sent again. An open is not among
+        // the changes `done` counts: it may be later and yet answered for.
+        if (file.request <= done || !_requestLog.GetRequests().contains(file.request)) {
             files.emplace_back(remoteFile, file);
         }
     }
@@ -414,6 +419,7 @@ void ClientTaskScheduler::ScheduleResponseInFuseNetworkJob(std::unique_ptr<Respo
         }
         if (const auto answered = job->GetReader().GetId(); answered != 0) {
             job->SetChange(_requestLog.Answered(answered));
+            Tree().GetRequestOrder().NoteDone(_requestLog.GetDone());
         }
         Message freePackets = job->ExecuteResponse(*this, stop, Tree());
         freePackets.splice(job->GetFreeReadPackets());

@@ -10,6 +10,7 @@
 #include <fuse3/fuse_lowlevel.h>
 #include <linux/fuse.h>
 #include <stop_token>
+#include <string>
 #include <sys/stat.h>
 
 #include "FileCache/PinnedFuseBufVec.hpp"
@@ -24,6 +25,9 @@
 namespace {
 
 using CheckEntry = std::function<void(FastTransport::FileSystem::Leaf&, fuse_ino_t, const struct stat&)>;
+// Whether the entry may say less than the client knows of its file. Then the
+// kernel gets the name only; the second argument is the server's inode.
+using SkipEntry = std::function<bool(const FastTransport::FileSystem::Leaf&, std::uint64_t)>;
 
 fuse_ino_t ResolveClientInode(std::string_view name, fuse_ino_t parentInode, FastTransport::FileSystem::Leaf& parentLeaf, const ::fuse_direntplus& entry, const CheckEntry& checkData)
 {
@@ -66,7 +70,7 @@ fuse_ino_t ResolveClientInode(std::string_view name, fuse_ino_t parentInode, Fas
 // If libfuse ever switches to a non-public encoding, this code will silently
 // produce garbage. Keep this parser the only place that touches the raw layout.
 // Returns the offset after the last entry, or `next` without any.
-off_t PopulateTreeAndPatchInodes(off_t next, fuse_ino_t parentInode, FastTransport::FileSystem::Leaf& parentLeaf, std::span<std::byte> payload, const CheckEntry& checkData)
+off_t PopulateTreeAndPatchInodes(off_t next, fuse_ino_t parentInode, FastTransport::FileSystem::Leaf& parentLeaf, std::span<std::byte> payload, const SkipEntry& skip, const CheckEntry& checkData)
 {
     constexpr size_t kNameOff = offsetof(::fuse_direntplus, dirent.name);
     size_t pos = 0;
@@ -87,8 +91,13 @@ off_t PopulateTreeAndPatchInodes(off_t next, fuse_ino_t parentInode, FastTranspo
         const auto nameSpan = entrySpan.subspan(kNameOff, namelen);
         const std::string_view name(reinterpret_cast<const char*>(nameSpan.data()), nameSpan.size()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 
-        const fuse_ino_t localIno = ResolveClientInode(name, parentInode, parentLeaf, entry, checkData);
-        entry.entry_out.nodeid = localIno;
+        const auto known = parentLeaf.FindChild(std::string(name));
+        const bool nameOnly = known != nullptr && skip(*known, entry.entry_out.nodeid);
+        const fuse_ino_t localIno = nameOnly
+            ? reinterpret_cast<fuse_ino_t>(known.get()) // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            : ResolveClientInode(name, parentInode, parentLeaf, entry, checkData);
+        // Without a node the kernel ignores the attributes, and holds no reference.
+        entry.entry_out.nodeid = nameOnly ? 0 : localIno;
         entry.entry_out.attr.ino = localIno;
         entry.dirent.ino = localIno;
         std::memcpy(entrySpan.data(), &entry, sizeof(entry));
@@ -139,6 +148,16 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
         UpdateData(scheduler, leaf, inode, static_cast<std::uintmax_t>(attr.st_size), change, nullptr, [](fuse_req_t) { return 0; });
     };
 
+    // The listing overtook a change of the file.
+    const auto skip = [&fileTree, &sent](const Leaf& leaf, std::uint64_t serverInode) {
+        if (leaf.GetLastRequest() <= sent.done) {
+            return false;
+        }
+        // The server counted a lookup.
+        fileTree.QueueServerForget(serverInode, 1);
+        return true;
+    };
+
     off_t next = sent.offset;
     int index = 0;
     for (auto& packet : data) {
@@ -150,7 +169,7 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
         buffer.flags = std::bit_cast<fuse_buf_flags>(0);
         buffer.pos = 0;
 
-        next = PopulateTreeAndPatchInodes(next, clientInode, parentLeaf, payload, checkData);
+        next = PopulateTreeAndPatchInodes(next, clientInode, parentLeaf, payload, skip, checkData);
     }
 
     if (sent.offset >= 0) {

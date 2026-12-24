@@ -7,6 +7,7 @@
 #include "FuseNetworkJob.hpp"
 #include "FuseRequestTracker.hpp"
 #include "Leaf.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
@@ -42,6 +43,7 @@ FuseNetworkJob::Message RequestGetAttrJob::ExecuteMain(std::stop_token /*stop*/,
         }
     }
 
+    OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
     NoteRequestSent(_request);
     writer << MessageType::RequestGetAttr;
     writer << _request;

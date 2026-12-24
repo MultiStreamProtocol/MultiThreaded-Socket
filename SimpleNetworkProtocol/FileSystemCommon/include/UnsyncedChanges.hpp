@@ -16,9 +16,9 @@ namespace FastTransport::FileSystem {
 class Leaf;
 
 // Client: changes on their way to the server that the application was told are
-// done. They travel in the connection's one ordered stream, so the server
-// applies them before anything the client asks later, and answers them in the
-// order they were sent. Main queue only, unless said otherwise.
+// done. They keep the common order of requests, so the server applies them
+// before anything the client asks of the same files later (RequestOrder), and
+// answers them in the order they were sent. Main queue only, unless said otherwise.
 class UnsyncedChanges {
 public:
     // Ends the application's write: 0 or an errno.

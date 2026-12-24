@@ -14,7 +14,9 @@ class IConnectionInternal : public IConnection {
 public:
     virtual void SetConnected(bool connected) = 0;
 
+    // One message.
     virtual void SendDataPackets(IPacket::List&& packets) = 0;
+    virtual void SendUrgentDataPackets(IPacket::List&& packets) = 0;
     virtual void SendServicePackets(IPacket::List&& packets) = 0;
     virtual void ReSendPackets(OutgoingPacket::List&& packets) = 0;
 
@@ -27,7 +29,16 @@ public:
     virtual void SetSendWindowEnd(SeqNumberType end) = 0;
 
     virtual IRecvQueue& GetRecvQueue() = 0;
-    virtual IPacket::List GetSendUserData() = 0;
+    // The messages given by the user since the last call.
+    struct UserData {
+        // NOLINTBEGIN(misc-non-private-member-variables-in-classes): plain data
+        std::vector<IPacket::List> messages;
+        std::vector<IPacket::List> urgent;
+        // NOLINTEND(misc-non-private-member-variables-in-classes)
+
+        [[nodiscard]] bool Empty() const noexcept { return messages.empty() && urgent.empty(); }
+    } __attribute__((aligned(64)));
+    virtual UserData GetSendUserData() = 0;
 
     virtual void SetDestinationID(ConnectionID destinationId) = 0;
     [[nodiscard]] virtual ConnectionID GetDestinationID() const = 0;

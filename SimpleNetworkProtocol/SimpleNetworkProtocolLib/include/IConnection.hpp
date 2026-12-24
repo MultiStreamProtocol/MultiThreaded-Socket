@@ -57,6 +57,11 @@ public:
     // Grows with each Restart. A message made for an earlier session is not sent.
     [[nodiscard]] virtual std::uint32_t GetSession() const { return 0; }
     virtual void SendInSession(std::uint32_t /*session*/, IPacket::List&& data) { Send(std::move(data)); }
+    // The same for a message that may arrive before those given earlier: it goes
+    // ahead of what still waits to be sent, but not into the middle of what was
+    // given to one call. Urgent messages keep their order. A transport may have
+    // only the common order.
+    virtual void SendUrgent(std::uint32_t session, IPacket::List&& data) { SendInSession(session, std::move(data)); }
 
     virtual void Close() = 0;
     [[nodiscard]] virtual bool IsClosed() const = 0;

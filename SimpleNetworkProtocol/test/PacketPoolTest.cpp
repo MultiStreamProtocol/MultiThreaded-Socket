@@ -1,3 +1,4 @@
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstring>
@@ -5,6 +6,7 @@
 #include <gtest/gtest.h>
 #include <span>
 #include <stop_token>
+#include <string>
 #include <thread>
 #include <utility>
 
@@ -13,6 +15,7 @@
 #include "HeaderTypes.hpp"
 #include "IConnection.hpp"
 #include "IPacket.hpp"
+#include "OutgoingPacket.hpp"
 #include "Packet.hpp"
 #include "PacketPools.hpp"
 #include "RecvQueue.hpp"
@@ -148,6 +151,62 @@ TEST(PacketPoolTest, SenderKeepsToTheWindow)
     EXPECT_EQ(queue.GetPacketsToSend(10000).size(), 1U);
     std::this_thread::sleep_for(150ms);
     EXPECT_EQ(queue.GetPacketsToSend(10000).size(), 0U);
+}
+
+namespace {
+
+    // A message whose packets carry its number.
+    IPacket::List MakeMessage(std::size_t packets, unsigned char number)
+    {
+        auto message = UDPQueue::CreateBuffers(packets);
+        for (auto& packet : message) {
+            packet->SetPayload(std::array { std::byte { number } });
+        }
+        return message;
+    }
+
+    // The messages the packets belong to, as the receiver will put them in order.
+    std::string Order(OutgoingPacket::List packets, SeqNumberType& last)
+    {
+        std::string order;
+        for (auto& packet : packets) {
+            EXPECT_EQ(packet.GetPacket()->GetSeqNumber(), ++last);
+            order += static_cast<char>(packet.GetPacket()->GetPayload().front());
+        }
+        return order;
+    }
+
+} // namespace
+
+TEST(PacketPoolTest, UrgentMessagesGoAheadOfWhatWaits)
+{
+    SendQueue queue;
+    SeqNumberType last = 0;
+    queue.SendPackets(MakeMessage(3, 'a'), true);
+    queue.SendPackets(MakeMessage(2, 'b'), true);
+    EXPECT_EQ(Order(queue.GetPacketsToSend(1), last), "a");
+    queue.SendUrgentPackets(MakeMessage(2, 'x'));
+    queue.SendUrgentPackets(MakeMessage(1, 'y'));
+    EXPECT_EQ(Order(queue.GetPacketsToSend(3), last), "aax") << "not into the middle of a message";
+    EXPECT_EQ(Order(queue.GetPacketsToSend(3), last), "xyb") << "in the order they were given";
+    queue.SendUrgentPackets(MakeMessage(1, 'z'));
+    EXPECT_EQ(Order(queue.GetPacketsToSend(10), last), "bz");
+    EXPECT_TRUE(queue.GetPacketsToSend(10).empty());
+}
+
+TEST(PacketPoolTest, NewSessionTakesAllWaitingPackets)
+{
+    SendQueue queue;
+    SeqNumberType last = 0;
+    queue.SendPackets(MakeMessage(3, 'a'), true);
+    queue.SendUrgentPackets(MakeMessage(2, 'x'));
+    EXPECT_EQ(Order(queue.GetPacketsToSend(3), last), "xxa");
+    IPacket::List service;
+    EXPECT_EQ(queue.Reset(service).size(), 2U);
+    last = 0;
+    queue.SendPackets(MakeMessage(1, 'b'), true);
+    queue.SendUrgentPackets(MakeMessage(1, 'y'));
+    EXPECT_EQ(Order(queue.GetPacketsToSend(3), last), "yb") << "no message is begun";
 }
 
 TEST(PacketPoolTest, ReceiverOpensTheWindowAsPacketsComeBack)

@@ -16,8 +16,8 @@ using Writer = Protocol::MessageWriter;
 
 // Sends data to write at `offset` through an open server handle, and tells the
 // application at once that it is written, unless too much is on its way
-// (UnsyncedChanges). Whatever the client asks later reaches the server after
-// it. The server replies with ResponseWrite.
+// (UnsyncedChanges). What the client asks of the file later reaches the server
+// after it. The server replies with ResponseWrite.
 class RequestWriteJob : public FuseNetworkJob {
 public:
     RequestWriteJob(ITaskScheduler& scheduler, fuse_req_t request, fuse_ino_t inode, FileSystem::RemoteFileId remoteFile, off_t offset, std::shared_ptr<const std::vector<std::byte>> data);

@@ -64,6 +64,7 @@ FuseNetworkJob::Message FlushTimesJob::ExecuteMain(std::stop_token /*stop*/, Wri
             leaf->NoteMtimeSent(times.mtime);
         }
         GetContext().Need(*leaf);
+        KeepOrder(leaf.get());
         entries.push_back({ .serverInode = leaf->GetServerInode(), .times = times });
     }
     TRACER() << "files: " << entries.size();

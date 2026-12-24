@@ -6,6 +6,7 @@
 
 #include "ClientLeaf.hpp"
 #include "FuseNetworkJob.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 
@@ -38,6 +39,7 @@ FuseNetworkJob::Message RequestFsyncJob::ExecuteMain(std::stop_token /*stop*/, W
         leaf->NoteSyncSent(_syncId);
     }
 
+    KeepOrder(LocalChanges::ToLeaf(GetTree(), _inode));
     writer << MessageType::RequestFsync;
     writer << _syncId;
     writer << _inode;

@@ -250,17 +250,22 @@ ConnectionState DataState::SendPackets(IConnectionInternal& connection)
         }
     }
 
-    IPacket::List userData = connection.GetSendUserData();
-
-    if (!userData.empty()) {
-        for (auto& packet : userData) {
+    const auto prepare = [&connection](IPacket::List& message) {
+        for (auto& packet : message) {
             packet->SetPacketType(PacketType::Data);
             packet->SetSrcConnectionID(connection.GetConnectionKey().GetID());
             packet->SetDstConnectionID(connection.GetDestinationID());
             packet->SetAddr(connection.GetConnectionKey().GetDestinaionAddr());
         }
-
-        connection.SendDataPackets(std::move(userData));
+    };
+    auto [messages, urgent] = connection.GetSendUserData();
+    for (auto& message : messages) {
+        prepare(message);
+        connection.SendDataPackets(std::move(message));
+    }
+    for (auto& message : urgent) {
+        prepare(message);
+        connection.SendUrgentDataPackets(std::move(message));
     }
 
     return ConnectionState::DataState;
