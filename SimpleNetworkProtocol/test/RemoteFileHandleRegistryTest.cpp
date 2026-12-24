@@ -20,6 +20,7 @@
 #include "FileSystem/ResponseReleaseDirJob.hpp"
 #include "FileSystem/ResponseReleaseJob.hpp"
 #include "FileTree.hpp"
+#include "HeaderTypes.hpp"
 #include "Leaf.hpp"
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
@@ -236,6 +237,7 @@ TEST(RemoteFileHandleRegistryTest, StaleReadAfterReleaseGetsEbadf)
 
     FastTransport::TaskQueue::ResponseReadFileJob job;
     job.InitReader(MessageReader(request.GetWritedPackets()));
+    job.ReadRequest();
 
     MessageWriter writer(MakeFreePackets(1100));
     const std::stop_source stopSource;
@@ -332,6 +334,7 @@ ReadReply RunBlockRead(const std::filesystem::path& root, const std::filesystem:
 
     FastTransport::TaskQueue::ResponseReadFileJob job;
     job.InitReader(MessageReader(request.GetWritedPackets()));
+    job.ReadRequest();
 
     MessageWriter writer(MakeFreePackets(static_cast<int>(writerPackets)));
     const std::stop_source stopSource;
@@ -418,6 +421,32 @@ TEST(RemoteFileHandleRegistryTest, ReadWithoutDataPacketsRepliesError)
     const auto path = dir.WriteFile("data.bin", std::string(4096, 'x'));
 
     constexpr std::size_t WriterPackets = 1; // header only, nothing left for data
+    const auto reply = RunBlockRead(dir.Path(), path, WriterPackets);
+    EXPECT_NE(reply.error, 0);
+    EXPECT_EQ(reply.packetCount, WriterPackets);
+}
+
+// Regression: the server took 1100 send packets for every read, whatever its
+// size. With 128 KiB blocks most went back through the main queue, behind a
+// read waiting there for free packets: the server deadlocked
+// (RemoteFileSystemTest.ParallelListAndReadFiles hung).
+TEST(RemoteFileHandleRegistryTest, ReadNeedsOnlyThePacketsOfItsBlock)
+{
+    const TempDir dir;
+    const auto path = dir.WriteFile("data.bin", std::string(static_cast<std::size_t>(Leaf::BlockSize), 'x'));
+
+    constexpr std::size_t DataPackets = (static_cast<std::size_t>(Leaf::BlockSize) + FastTransport::Protocol::MaxPayloadSize - 1) / FastTransport::Protocol::MaxPayloadSize;
+    const auto reply = RunBlockRead(dir.Path(), path, 1 + DataPackets);
+    EXPECT_EQ(reply.error, 0);
+    EXPECT_EQ(reply.dataPackets, DataPackets);
+}
+
+TEST(RemoteFileHandleRegistryTest, ReadWithTooFewDataPacketsRepliesError)
+{
+    const TempDir dir;
+    const auto path = dir.WriteFile("data.bin", std::string(static_cast<std::size_t>(Leaf::BlockSize), 'x'));
+
+    constexpr std::size_t WriterPackets = 3; // header and two packets of data
     const auto reply = RunBlockRead(dir.Path(), path, WriterPackets);
     EXPECT_NE(reply.error, 0);
     EXPECT_EQ(reply.packetCount, WriterPackets);

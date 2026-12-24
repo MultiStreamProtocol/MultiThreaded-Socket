@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <fuse3/fuse_lowlevel.h>
@@ -21,8 +22,15 @@ namespace FastTransport::TaskQueue {
 class ResizeLeafCacheJob : public CacheTreeJob {
 public:
     using Reply = std::function<int(fuse_req_t)>;
+    // The write this reply ends (Leaf::FinishWrite); length 0 for a plain
+    // size change (getattr, setattr).
+    struct Written {
+        off_t offset = 0;
+        std::size_t length = 0;
+        bool failed = false;
+    } __attribute__((aligned(32)));
 
-    ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, fuse_req_t request, Reply reply);
+    ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, Written written, fuse_req_t request, Reply reply);
     ResizeLeafCacheJob(const ResizeLeafCacheJob&) = delete;
     ResizeLeafCacheJob(ResizeLeafCacheJob&&) = delete;
     ResizeLeafCacheJob& operator=(const ResizeLeafCacheJob&) = delete;
@@ -36,6 +44,7 @@ private:
     std::shared_ptr<FileSystem::Leaf> _leaf;
     fuse_ino_t _clientInode;
     std::uintmax_t _size;
+    Written _written;
     fuse_req_t _request;
     Reply _reply;
 };

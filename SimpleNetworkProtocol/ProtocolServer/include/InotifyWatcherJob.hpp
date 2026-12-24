@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -26,6 +27,8 @@ private:
     FileSystem::InotifyWatcher _watcher;
     std::reference_wrapper<FileTree> _fileTree;
     std::reference_wrapper<ITaskScheduler> _scheduler;
+    // The OwnChanges sequence of the current read pass (watcher thread only).
+    std::uint64_t _passSequence = 0;
 };
 
 } // namespace FastTransport::TaskQueue

@@ -11,8 +11,10 @@
 #include <unistd.h>
 #include <vector>
 
+#include "ApplyWriteToCacheJob.hpp"
 #include "FuseReadFileJob.hpp"
 #include "FuseRequestTracker.hpp"
+#include "Leaf.hpp"
 #include "Logger.hpp"
 #include "ReleaseLeafRefJob.hpp"
 #include "RequestCreateJob.hpp"
@@ -324,8 +326,14 @@ void RemoteFileSystem::FuseWriteBuf(fuse_req_t request, fuse_ino_t inode, fuse_b
         return;
     }
     data.resize(static_cast<size_t>(copied));
+    auto shared = std::make_shared<const std::vector<std::byte>>(std::move(data));
 
-    scheduler->Schedule(std::make_unique<RequestWriteJob>(request, inode, GetFileHandle(fileInfo).remoteFile, offset, std::move(data)));
+    // The cache takes the new bytes first; the cacheTreeQueue shard runs this
+    // before the reply ends the write (see ApplyWriteToCacheJob). The kernel
+    // holds the inode for the whole request, so its Leaf is alive.
+    auto* const leaf = reinterpret_cast<FastTransport::FileSystem::Leaf*>(inode); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+    scheduler->Schedule(std::make_unique<ApplyWriteToCacheJob>(leaf->shared_from_this(), inode, offset, shared));
+    scheduler->Schedule(std::make_unique<RequestWriteJob>(request, inode, GetFileHandle(fileInfo).remoteFile, offset, std::move(shared)));
 }
 
 void RemoteFileSystem::FuseCopyFileRange(fuse_req_t request, fuse_ino_t /*inodeIn*/, off_t /*offsetIn*/, fuse_file_info* /*fileInfoIn*/,

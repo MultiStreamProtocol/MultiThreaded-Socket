@@ -21,4 +21,11 @@ const PieceStatus& PiecesStatus::GetStatus(size_t index) const
     return _piecesStatus.size();
 }
 
+void PiecesStatus::Grow(size_t size)
+{
+    if (size > _piecesStatus.size()) {
+        _piecesStatus.resize(size, PieceStatus::NotFound);
+    }
+}
+
 } // namespace FastTransport::FileSystem

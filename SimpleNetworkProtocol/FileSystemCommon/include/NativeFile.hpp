@@ -24,6 +24,7 @@ public:
     NativeFile& operator=(NativeFile&&) = default;
 
     [[nodiscard]] int GetHandle() const;
+    [[nodiscard]] const std::filesystem::path& GetPath() const noexcept { return _name; }
     void Open() override;
     // Opens with these open(2) flags (O_ACCMODE, O_TRUNC, ...); O_CLOEXEC is added.
     void Open(int flags);

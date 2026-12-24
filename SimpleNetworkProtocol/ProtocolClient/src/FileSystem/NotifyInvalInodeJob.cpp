@@ -8,6 +8,7 @@
 #include "FileTree.hpp"
 #include "IClientTaskScheduler.hpp"
 #include "ITaskScheduler.hpp"
+#include "Inode.hpp"
 #include "Leaf.hpp"
 #include "RemoteFileSystem.hpp"
 
@@ -19,7 +20,8 @@ ResponseInFuseNetworkJob::Message NotifyInvalInodeJob::ExecuteResponse(ITaskSche
     std::uint64_t serverInode = 0;
     reader >> serverInode;
 
-    auto leaf = fileTree.FindLeafByServerInode(serverInode);
+    // The server sends the root as RootInode (see ProcessInotifyEventJob).
+    auto leaf = serverInode == FileSystem::RootInode ? fileTree.GetRoot().shared_from_this() : fileTree.FindLeafByServerInode(serverInode);
     if (leaf != nullptr) {
         // The job holds the leaf shared_ptr itself — that keeps the Leaf
         // alive across the dispatch hop to the cacheTreeQueue shard without

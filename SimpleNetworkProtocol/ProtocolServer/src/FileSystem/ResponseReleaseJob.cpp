@@ -3,6 +3,7 @@
 
 #include <cassert>
 #include <cerrno>
+#include <filesystem>
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 
@@ -36,6 +37,8 @@ ResponseFuseNetworkJob::Message ResponseReleaseJob::ExecuteResponse(std::stop_to
     int error = 0;
 
     auto& leaf = GetLeaf(inode, fileTree);
+    // Before ReleaseRef, which may free an unlinked Leaf.
+    const std::filesystem::path path = leaf.GetFullPath();
     leaf.ReleaseRef();
 
     if (inode == FUSE_ROOT_ID) {
@@ -58,6 +61,12 @@ ResponseFuseNetworkJob::Message ResponseReleaseJob::ExecuteResponse(std::stop_to
         writer << handle;
         return {};
     }
+
+    // Closing a handle open for writing raises IN_CLOSE_WRITE: mark the path
+    // after the close (see OwnChanges). A read on the disk thread may still
+    // hold the handle and close it later; that close is not an own change.
+    owner.reset();
+    fileTree.GetOwnChanges().Add(path);
 
     writer << error;
     writer << handle;

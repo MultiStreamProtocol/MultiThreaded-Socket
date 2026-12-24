@@ -8,6 +8,7 @@
 
 #include "FileTree.hpp"
 #include "ITaskScheduler.hpp"
+#include "Inode.hpp"
 #include "Leaf.hpp"
 #include "RemoteFileSystem.hpp"
 #include "WatchEventType.hpp"
@@ -33,7 +34,8 @@ ResponseInFuseNetworkJob::Message NotifyInvalEntryJob::ExecuteResponse(ITaskSche
     const auto eventType = static_cast<FileSystem::WatchEventType>(eventTypeRaw);
     const bool isDir = isDirRaw != 0;
 
-    const auto parentLeaf = fileTree.FindLeafByServerInode(parentServerInode);
+    // The server sends the root as RootInode (see ProcessInotifyEventJob).
+    const auto parentLeaf = parentServerInode == FileSystem::RootInode ? fileTree.GetRoot().shared_from_this() : fileTree.FindLeafByServerInode(parentServerInode);
     if (parentLeaf != nullptr) {
         if (eventType == FileSystem::WatchEventType::Created || eventType == FileSystem::WatchEventType::MovedTo) {
             const auto fileType = isDir ? std::filesystem::file_type::directory : std::filesystem::file_type::regular;

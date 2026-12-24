@@ -25,7 +25,10 @@ public:
         , _buffer(_memory.data(), _memory.size(), std::pmr::new_delete_resource())
         , _osyncstream(std::cout, std::pmr::polymorphic_allocator<char>(&_buffer))
     {
-        auto now = std::chrono::current_zone()->to_local(std::chrono::system_clock::now());
+        // current_zone() costs microseconds per call (more than the rest of a
+        // log line), and the zone does not change while the process runs.
+        static const std::chrono::time_zone* const zone = std::chrono::current_zone();
+        auto now = zone->to_local(std::chrono::system_clock::now());
         _osyncstream << "[" << std::format("{:%Y-%m-%d %H:%M:%S}", now) << "] ";
     }
 

@@ -86,6 +86,8 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
 
     auto file = std::make_unique<FileSystem::NativeFile>(path);
     file->Open(fileInfo.flags & O_ACCMODE); // NOLINT(hicpp-signed-bitwise)
+    // After the last change to the file: see OwnChanges.
+    fileTree.GetOwnChanges().Add(path);
     if (!file->IsOpened()) {
         writer << errno;
         return {};

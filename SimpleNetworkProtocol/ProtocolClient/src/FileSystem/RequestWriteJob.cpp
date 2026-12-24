@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <fuse3/fuse_lowlevel.h>
+#include <memory>
 #include <span>
 #include <utility>
 
@@ -14,7 +15,7 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestWriteJob::RequestWriteJob(fuse_req_t request, fuse_ino_t inode, FileSystem::RemoteFileId remoteFile, off_t offset, std::vector<std::byte>&& data)
+RequestWriteJob::RequestWriteJob(fuse_req_t request, fuse_ino_t inode, FileSystem::RemoteFileId remoteFile, off_t offset, std::shared_ptr<const std::vector<std::byte>> data)
     : _request(request)
     , _inode(inode)
     , _remoteFile(remoteFile)
@@ -28,7 +29,7 @@ std::size_t RequestWriteJob::GetWriterPacketsNeeded() const
 {
     // The data plus a few packets for the header fields.
     static constexpr std::size_t HeaderPackets = 2;
-    return (_data.size() / Protocol::MaxPayloadSize) + HeaderPackets;
+    return (_data->size() / Protocol::MaxPayloadSize) + HeaderPackets;
 }
 
 FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, Writer& writer)
@@ -37,14 +38,14 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
     TRACER() << "Execute"
              << " request: " << _request
              << " offset: " << _offset
-             << " size: " << _data.size();
+             << " size: " << _data->size();
 
     writer << MessageType::RequestWrite;
     writer << _request;
     writer << _inode;
     writer << _remoteFile;
     writer << _offset;
-    writer << std::span<const std::byte>(_data);
+    writer << std::span<const std::byte>(*_data);
 
     return {};
 }

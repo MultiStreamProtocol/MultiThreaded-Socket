@@ -58,6 +58,9 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
     for (auto& pendingJob : leaf.TakePendingJobs(blockIndex)) {
         pendingJob->Execute();
     }
+    // A write to this block may not have reached the server when it read the
+    // block: it is dropped when the write ends (see Leaf::ApplyWriteToCache).
+    leaf.NoteBlockArrived(blockIndex);
 
     const size_t shardIdx = FileSystem::FileTree::ShardForInode(_inode);
     while (tree.NeedsEviction()) {
