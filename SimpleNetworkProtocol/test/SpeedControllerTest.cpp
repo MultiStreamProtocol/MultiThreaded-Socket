@@ -1,0 +1,250 @@
+#include "SpeedController.hpp"
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <deque>
+#include <memory>
+#include <random>
+#include <vector>
+
+#include "ConnectionContext.hpp"
+
+namespace {
+
+using namespace std::chrono_literals;
+using FastTransport::Protocol::ConnectionContext;
+using FastTransport::Protocol::Settings;
+using FastTransport::Protocol::SpeedController;
+using Clock = SpeedController::clock;
+
+// A link with a speed, a delay and a queue, in simulated time. The sender always
+// has something to send.
+class Link { // NOLINT(clang-analyzer-optin.performance.Padding)
+public:
+    struct Properties {
+        double speed; // packets per second
+        Clock::duration roundTrip;
+        std::size_t queue; // packets
+        double loss = 0;
+    } __attribute__((aligned(32)));
+
+    explicit Link(const Properties& properties)
+        : _link(properties)
+    {
+    }
+
+    void Set(const Properties& properties) { _link = properties; }
+
+    // Returns how many packets arrived per second.
+    double Run(Clock::duration time)
+    {
+        const auto end = _now + time;
+        const std::size_t before = _arrived;
+        _maxQueue = 0;
+        _sent = 0;
+        _repeated = 0;
+        while (_now < end) {
+            _now += Step;
+            Arrive();
+            Repeat();
+            Send();
+        }
+        return static_cast<double>(_arrived - before) / std::chrono::duration<double>(time).count();
+    }
+
+    [[nodiscard]] std::size_t GetMaxQueue() const { return _maxQueue; }
+    // Of the packets sent in the last Run.
+    [[nodiscard]] double GetRepeated() const { return static_cast<double>(_repeated) / static_cast<double>(_sent); }
+    SpeedController& GetController() { return _controller; }
+    [[nodiscard]] Clock::time_point Now() const { return _now; }
+    [[nodiscard]] const std::shared_ptr<ConnectionContext>& GetContext() const { return _context; }
+
+private:
+    static constexpr auto Step = 500us;
+
+    struct Sent {
+        SpeedController::Stamp stamp;
+        Clock::time_point sent;
+        Clock::time_point acked; // max(): lost
+        bool done = false;
+    } __attribute__((aligned(64)));
+
+    // The packets are in the order they were sent, and arrive in it.
+    void Arrive()
+    {
+        for (auto& packet : _onWay) {
+            if (packet.done || packet.acked == Clock::time_point::max()) {
+                continue;
+            }
+            if (packet.acked > _now) {
+                break;
+            }
+            _controller.OnAck(packet.stamp, packet.sent, _now);
+            ++_arrived;
+            packet.done = true;
+        }
+        _controller.OnAcksEnd(_now);
+    }
+
+    void Repeat()
+    {
+        while (!_onWay.empty() && (_onWay.front().done || _controller.CheckLost(_onWay.front().sent, _now))) {
+            _toRepeat += _onWay.front().done ? 0 : 1;
+            _onWay.pop_front();
+        }
+        _controller.OnLostEnd();
+    }
+
+    void Send()
+    {
+        const std::size_t count = _controller.GetAllowance(_now);
+        const auto stamp = _controller.OnSend(count, _now);
+        _sent += count;
+        for (std::size_t i = 0; i < count; ++i) {
+            Sent packet { .stamp = stamp, .sent = _now, .acked = Clock::time_point::max() };
+            if (_toRepeat != 0) {
+                --_toRepeat;
+                ++_repeated;
+                packet.stamp.repeated = true;
+            }
+            _free = std::max(_free, _now);
+            const auto waiting = static_cast<std::size_t>(std::chrono::duration<double>(_free - _now).count() * _link.speed);
+            if (waiting < _link.queue && std::uniform_real_distribution<double>(0, 1)(_random) >= _link.loss) {
+                _maxQueue = std::max(_maxQueue, waiting);
+                _free += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1 / _link.speed));
+                packet.acked = _free + _link.roundTrip;
+            }
+            _onWay.push_back(packet);
+        }
+    }
+
+    Properties _link;
+    std::shared_ptr<ConnectionContext> _context = std::make_shared<ConnectionContext>();
+    SpeedController _controller { _context };
+    Clock::time_point _now { 1h };
+    // When the link has sent all that waits for it.
+    Clock::time_point _free;
+    std::deque<Sent> _onWay;
+    std::mt19937 _random { 3 }; // NOLINT(cert-msc32-c,cert-msc51-cpp,bugprone-random-generator-seed)
+    std::size_t _toRepeat = 0;
+    std::size_t _arrived = 0;
+    std::size_t _maxQueue = 0;
+    std::size_t _sent = 0;
+    std::size_t _repeated = 0;
+};
+
+constexpr double Speed = 10000;
+constexpr auto RoundTrip = 40ms;
+constexpr std::size_t LinkPackets = 400; // Speed * RoundTrip
+
+} // namespace
+
+// It does not pour everything into the queue of the link, where most of it is lost.
+TEST(SpeedControllerTest, FillsTheLinkButNotItsQueue)
+{
+    Link link({ .speed = Speed, .roundTrip = RoundTrip, .queue = 100000 });
+    link.Run(1s);
+    EXPECT_GT(link.Run(5s), 0.9 * Speed);
+    EXPECT_LT(link.GetMaxQueue(), LinkPackets);
+    EXPECT_EQ(link.GetRepeated(), 0);
+}
+
+TEST(SpeedControllerTest, FindsTheSpeedFast)
+{
+    Link link({ .speed = Speed, .roundTrip = RoundTrip, .queue = 1000 });
+    EXPECT_GT(link.Run(1s), 0.7 * Speed);
+}
+
+TEST(SpeedControllerTest, ShortQueue)
+{
+    Link link({ .speed = Speed, .roundTrip = RoundTrip, .queue = LinkPackets / 5 });
+    link.Run(2s);
+    EXPECT_GT(link.Run(5s), 0.85 * Speed);
+    EXPECT_LT(link.GetRepeated(), 0.05);
+}
+
+// Losses that do not come from the queue are no reason to slow down.
+TEST(SpeedControllerTest, RandomLossDoesNotSlowItDown)
+{
+    Link link({ .speed = Speed, .roundTrip = RoundTrip, .queue = 1000, .loss = 0.01 });
+    link.Run(2s);
+    EXPECT_GT(link.Run(5s), 0.85 * Speed);
+    EXPECT_LT(link.GetRepeated(), 0.02);
+}
+
+// A bad radio link: too many for the queue to be the reason, and still not less.
+TEST(SpeedControllerTest, ManyRandomLossesDoNotStopIt)
+{
+    Link link({ .speed = Speed, .roundTrip = RoundTrip, .queue = 1000, .loss = 0.05 });
+    link.Run(2s);
+    EXPECT_GT(link.Run(20s), 0.8 * Speed);
+}
+
+TEST(SpeedControllerTest, FollowsTheLink)
+{
+    Link link({ .speed = Speed, .roundTrip = RoundTrip, .queue = 2000 });
+    link.Run(3s);
+    link.Set({ .speed = Speed / 5, .roundTrip = RoundTrip, .queue = 2000 });
+    link.Run(8s);
+    EXPECT_GT(link.Run(5s), 0.85 * Speed / 5);
+    EXPECT_LT(link.GetMaxQueue(), LinkPackets) << "the queue of the faster time is gone";
+    link.Set({ .speed = Speed, .roundTrip = RoundTrip, .queue = 2000 });
+    link.Run(5s);
+    EXPECT_GT(link.Run(5s), 0.85 * Speed);
+}
+
+// Every packet is late by the old timeout then, and no ack of a repeated one tells
+// the new round trip. The old window is much too small, too.
+TEST(SpeedControllerTest, LongerRoundTripIsNotTakenForLoss)
+{
+    Link link({ .speed = Speed, .roundTrip = 2ms, .queue = 1000 });
+    link.Run(2s);
+    link.Set({ .speed = Speed, .roundTrip = 300ms, .queue = 10000 });
+    link.Run(15s);
+    EXPECT_GT(link.Run(10s), 0.8 * Speed);
+    EXPECT_LT(link.GetRepeated(), 0.01);
+}
+
+// A request after a pause goes at once, and so does the next one: see
+// FastTransportProtocolTest.PingPongLatency.
+TEST(SpeedControllerTest, SinglePacketsDoNotWait)
+{
+    SpeedController controller(std::make_shared<ConnectionContext>());
+    Clock::time_point now { 1h };
+    for (int i = 0; i < 1000; ++i) {
+        ASSERT_GT(controller.GetAllowance(now), 0U) << i;
+        const auto stamp = controller.OnSend(1, now);
+        ASSERT_GT(controller.GetAllowance(now), 0U) << i;
+        const auto sent = now;
+        now += 200us;
+        controller.OnAck(stamp, sent, now);
+        controller.OnAcksEnd(now);
+    }
+    EXPECT_EQ(controller.GetInFlight(), 0U);
+}
+
+TEST(SpeedControllerTest, PacketThatWasOvertakenIsLost)
+{
+    SpeedController controller(std::make_shared<ConnectionContext>());
+    const Clock::time_point start { 1h };
+    (void)controller.GetAllowance(start);
+    (void)controller.OnSend(1, start);
+    const auto second = controller.OnSend(1, start + 1ms);
+    EXPECT_FALSE(controller.CheckLost(start, start + 21ms)) << "it may be a bit late";
+    controller.OnAck(second, start + 1ms, start + 21ms);
+    controller.OnAcksEnd(start + 21ms);
+    EXPECT_FALSE(controller.CheckLost(start, start + 22ms)) << "it may have been overtaken";
+    EXPECT_TRUE(controller.CheckLost(start, start + 30ms)) << "long before the timeout";
+    EXPECT_GT(controller.GetTimeout(), 50ms);
+    EXPECT_EQ(controller.GetInFlight(), 0U);
+}
+
+TEST(SpeedControllerTest, MaxSpeedIsKept)
+{
+    Link link({ .speed = Speed, .roundTrip = RoundTrip, .queue = 1000 });
+    link.GetContext()->SetInt(Settings::MaxSpeed, 100); // per 50 ms
+    link.Run(1s);
+    EXPECT_NEAR(link.Run(5s), 2000, 200);
+}

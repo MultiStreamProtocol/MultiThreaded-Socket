@@ -7,8 +7,10 @@ the failures described were not reproduced. Remove an entry when it is done.
 
 1. **Sessions for several clients.** The server listens, clients connect.
    Keepalive, a restart of either side and repeated requests work for one client.
-2. **`pwrite` off the server's main queue**, in order per file. `fsync` of one file
-   then need not wait for the changes of others before it.
+2. **`pwrite` off the server's main queue**, in order per file. On a disk slower than the
+   network a lookup waited up to 4.8 s behind the writes of another file; on a
+   fast one about 2 ms. The recovery relies on the requests being done in order
+   (`RequestProgress`), so names and attributes must still wait for earlier writes.
 3. **Remaining file semantics and scaling.**
 
 Encryption, authentication and server-side locks depend on the intended use,
@@ -199,9 +201,14 @@ Not decided by the user:
 
 ## Transport
 
-- Congestion control is off in effect: `SpeedController` always uses
-  `StableState`, a constant rate of about 2 million packets/s. The other states
-  exist but nothing selects them.
+- Congestion control (`SpeedController`) follows BBR, tested on simulated links
+  (`SpeedControllerTest`) and with `netem`. Not done: how it shares a link with TCP or
+  with a second connection was not measured, and after the round trip of the route
+  grows a lot it needs up to 10 s to notice.
+- `TimeRangedStats` and `SampleStats` are left from the control before that; only
+  their tests use them.
+- An acknowledgement takes a whole packet of 1400 bytes (`Socket::GsoSize`): 7-20 % of
+  the data goes the other way.
 - One ordered stream per connection: a lost data packet delays metadata too.
 - `ConnectionAddr` comparison throws for IPv6.
 

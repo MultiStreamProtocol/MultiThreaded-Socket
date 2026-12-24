@@ -1,4 +1,5 @@
 #include "FastTransportProtocol.hpp"
+#include "SpeedController.hpp"
 
 #include <Tracy.hpp>
 #include <algorithm>
@@ -222,17 +223,19 @@ void FastTransportContext::SendQueueStep(std::stop_token stop)
     ZoneScopedN("SendQueueStep");
     {
         std::unique_lock<Mutex> lock(_mutex);
-        _condition.wait_for(lock, stop, 10ms, [this]() { return static_cast<bool>(_readySend); });
+        _condition.wait_for(lock, stop, _waitsForTime ? SpeedController::PaceInterval : 10ms, [this]() { return static_cast<bool>(_readySend); });
         _readySend = false;
     }
 
     OutgoingPacket::List packets = MakeResets();
 
+    _waitsForTime = false;
     {
         const std::shared_lock lock(_connectionsMutex);
 
         for (auto& [key, connection] : _connections) {
             packets.splice(connection->GetPacketsToSend());
+            _waitsForTime = _waitsForTime || connection->WaitsForTime();
         }
     }
 

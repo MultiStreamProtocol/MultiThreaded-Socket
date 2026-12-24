@@ -374,7 +374,7 @@ OutgoingPacket::List Connection::GetPacketsToSend()
     }
     OutgoingPacket::List servicePackets = _sendQueue->GetServicePacketsToSend();
 
-    std::size_t size = _inFlightQueue->GetNumberPacketToSend();
+    const std::size_t size = _inFlightQueue->GetNumberPacketToSend();
     if (size == 0) {
         if (!servicePackets.empty()) {
             _lastPacketSend = clock::now();
@@ -384,10 +384,9 @@ OutgoingPacket::List Connection::GetPacketsToSend()
     }
     OutgoingPacket::List dataPackets = _sendQueue->GetPacketsToSend(size);
     assert(size >= dataPackets.size());
-    size -= dataPackets.size();
-    // Keep the rest of this interval's quota: dropping it made every packet
-    // after the first wait for the next interval (up to 25 ms per request).
-    _inFlightQueue->RevertNumberPacketToSend(size);
+    // What is left of the allowance stays for the next packets: dropping it made
+    // each of them wait for the next interval (up to 25 ms per request).
+    _inFlightQueue->OnSend(dataPackets);
     _statistics.AddSendPackets(dataPackets.size());
     servicePackets.splice(std::move(dataPackets));
     if (!servicePackets.empty()) {
@@ -395,6 +394,11 @@ OutgoingPacket::List Connection::GetPacketsToSend()
         _packetsInUdp += servicePackets.size();
     }
     return servicePackets;
+}
+
+bool Connection::WaitsForTime() const
+{
+    return !_lost && _inFlightQueue->WaitsForTime();
 }
 
 void Connection::SetServicePackets(std::shared_ptr<IPacket::List> servicePackets)

@@ -61,6 +61,8 @@ private:
     OutgoingPacket::List Send(std::stop_token stop, OutgoingPacket::List& packets);
 
     std::atomic_bool _readySend { true };
+    // Send thread: a connection may send more without a new event.
+    bool _waitsForTime = false;
     using Mutex = FastTransport::Thread::SpinLock;
     mutable Mutex _mutex;
     std::condition_variable_any _condition;
