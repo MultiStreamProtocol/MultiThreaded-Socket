@@ -7,9 +7,11 @@ the failures described were not reproduced. Remove an entry when it is done.
 
 1. **Sessions for several clients.** The server listens, clients connect.
    Keepalive, a restart of either side and repeated requests work for one client.
-2. **`fsync` of one file only.** It waits for all changes made before it, so during a
-   big write it takes as long as what waits: 2-11 s on a 60 MB/s disk. Recovery and
-   the journal rely on one ordered stream of requests, which this has to keep.
+2. **File data only in packets.** The user's rule: data travels in `IPacket`, and no
+   packets are created while running. The bytes of a write are still copied beside
+   them: the client keeps them in a vector for the message, the cache and the journal
+   (`RemoteFileSystem`, `RequestWriteJob`), and the server copies them out of the
+   packets before `pwrite` (`ResponseWriteJob`), where `pwritev` would do.
 3. **Remaining file semantics and scaling.**
 
 Encryption, authentication and server-side locks depend on the intended use,
@@ -34,8 +36,8 @@ done in the client's tree, answered at once and sent without waiting
   `FuseNetworkJob::OvertakeOthers`, `IConnection::SendUrgent`), nor does it wait for
   the server's disk (`MessageReader::Overtakes`). It still waits for the
   message being sent, up to 1 MB: 80 ms at 100 Mbit/s for each round trip. Writes
-  split into smaller messages would shorten that. Changes and `fsync` keep the common
-  order, so an `fsync` of a small file waits for the unsent data of all others.
+  split into smaller messages would shorten that. Changes keep the common order,
+  save for those an `fsync` needs.
 - Past `--max-unsynced` (32 MB) of confirmed bytes the writer waits.
 - `fsync` waits until the file is on the server's disk. A confirmed write that
   fails later is reported once by `fsync` or `close` of every handle open at the
@@ -74,8 +76,21 @@ done in the client's tree, answered at once and sent without waiting
   are good there (`Leaf::IsOnDisk`). A block fetched later only fills the gaps
   (`Leaf::MergeBlock`). Past `Leaf::MaxWrittenRanges` (64) pieces a block is
   dropped and fetched again. Each such write costs a `pwrite` on the client.
-- `fsync` of a file waits for all changes sent before it, those of other files too:
-  recovery and the journal rely on one ordered stream of requests.
+- `fsync` of a file takes along only the changes of that file that wait
+  (`FuseNetworkJob::HurryChanges`, `IConnection::SendHurrying`), and the server does
+  them ahead of its order (`RequestLane::Take`). They are writes, setattr, opens and
+  the create. What comes after them still waits for them, and the server notes each of
+  them for the recovery (`RequestProgress::BeginEarly`). An answer to one tells the
+  client nothing of the requests before it.
+- `fsync` still waits for all changes before it if one of these holds:
+  - a rename, an unlink or `FlushTimesJob` concerns the file, or a directory got
+    another mode or owner, and the server has not done that;
+  - the file is new, and its directory is too, or its name was just used by another;
+  - the file has several names, or the client does not know how many;
+  - more than `MaxHurriedRequests` (1024) changes or `RequestLog::MaxHurriedBytes`
+    (16 MB) wait for it: the server holds them until the `fsync` comes.
+- `fsync` of a directory waits for all changes up to the last one in it. Neither is a
+  barrier for other files.
 - Confirmed changes the server has not answered are in the journal, mapped files in
   `<cache>/journal` (`ChangeJournal`): they survive a crash of the client, but not of its
   operating system (nothing is synced to the disk per change; `fsync` is for that).
@@ -83,8 +98,9 @@ done in the client's tree, answered at once and sent without waiting
   (`JournalReplay`). A thread of the journal writes it, so a slow disk does not hold up
   the main queue; the application is told of a change when it is written or when the
   server has answered, whichever is first (`ChangeJournal::WhenSafe`). A job must call
-  `LogRequest` before it answers the application, answer with `WhenSafe`, and set `GetContext()` to what a server that knows nothing of the client must be told
-  first. If the journal cannot be written (disk full), changes wait for the server.
+  `LogRequest` before it answers the application, answer with `WhenSafe`, and set
+  `GetContext()` to what a server that knows nothing of the client must be told first.
+  If the journal cannot be written (disk full), changes wait for the server.
 - What the journal does not cover:
   - Writes to an open file whose name is gone, also if it has another hard link.
   - File times set locally in the last second (`FlushTimesJob`).
@@ -189,7 +205,8 @@ Not decided by the user:
 - The server notes in a file in its cache directory which request it began and which
   it finished (`RequestProgress`), and tells the client when that says hello
   (`RequestHello`, `NotifySession`). What was done is only answered. A new request that
-  changes files must override `ChangesFiles`, and handle `IsDone` and `MayBeDone`.
+  changes files must override `ChangesFiles`, and handle `IsDone` and `MayBeDone`. One
+  that an `fsync` may hurry also meets `IsDoneEarly`: earlier requests are not done.
 - After a restart of the client the server closes its files and forgets its Leaves
   (`FileTree::ForgetClient`).
 - Limits of the recovery:

@@ -3015,6 +3015,42 @@ TEST(DelayedWriteTest, SmallRequestsOvertakeTheDataOfOtherFiles)
     });
 }
 
+// It waited for everything written before, the data of other files too.
+TEST(DelayedWriteTest, FsyncWaitsOnlyForItsOwnFile)
+{
+    RunWithSlowServer("fsync_own", 45000, [](SlowServer& setup) {
+        // From the start: the client finds out how much the link holds.
+        setup.link.SetRate(2UL * 1024 * 1024);
+        bool result = Check(CreateWith(setup.server / "known", "old content"), "create on the server");
+        const std::string text = Pattern(12UL * 1024 * 1024, 11);
+        const int big = OpenNew(setup.mount / "big");
+        const int known = open((setup.mount / "known").c_str(), O_RDWR | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+        result = Check(big >= 0 && known >= 0 && fsync(big) == 0, "the server has the file") && result;
+        constexpr std::size_t Part = 65536;
+        for (std::size_t offset = 0; offset < text.size() && result; offset += Part) {
+            result = Check(WriteAll(big, text.substr(offset, Part), static_cast<off_t>(offset)), "write");
+        }
+
+        result = Check(WriteAll(known, "new", 0) && ftruncate(known, 5) == 0 && WriteAll(known, "end", 5) && fsync(known) == 0, "fsync of a changed file") && result;
+        result = SameContent(ReadWhole(setup.server / "known"), "new cend", "changed") && result;
+        const int fresh = OpenNew(setup.mount / "fresh");
+        result = Check(fresh >= 0 && WriteAll(fresh, "fresh", 0) && fsync(fresh) == 0, "fsync of a new file") && result;
+        result = SameContent(ReadWhole(setup.server / "fresh"), "fresh", "new") && result;
+        result = Check(std::filesystem::file_size(setup.server / "big") < text.size() / 2, "nothing waited for the data") && result;
+
+        // What follows it on the server too.
+        result = Check(WriteAll(fresh, "FR", 0), "write again") && result;
+        result = Check(rename((setup.mount / "fresh").c_str(), (setup.mount / "known").c_str()) == 0, "rename") && result;
+        setup.link.SetRate(0);
+        result = Check(fsync(fresh) == 0 && fsync(big) == 0, "fsync") && result;
+        close(fresh);
+        close(known);
+        close(big);
+        result = Check(!std::filesystem::exists(setup.server / "fresh"), "the old name") && result;
+        return SameContent(ReadWhole(setup.server / "known"), "FResh", "renamed") && SameContent(ReadWhole(setup.server / "big"), text, "server") && result;
+    });
+}
+
 // What concerns a file does not overtake its changes.
 TEST(DelayedWriteTest, RequestsAboutAChangedFileKeepTheirOrder)
 {
@@ -3396,6 +3432,38 @@ TEST(ServerRestartTest, WhatWasDoneIsNotDoneTwice)
     } });
 }
 
+// An fsync had some changes done before earlier ones: only those earlier ones
+// are left for the new server.
+TEST(ServerRestartTest, WhatAnFsyncHurriedIsNotDoneTwice)
+{
+    RunWithRestartableServer("restart_hurried", 45300, { [](RestartSetup& setup) {
+        const auto& mount = setup.mount;
+        const auto& server = setup.server;
+        setup.link.SetRate(2UL * 1024 * 1024);
+        const std::string text = Pattern(8UL * 1024 * 1024, 12);
+        const int big = OpenNew(mount / "big");
+        bool result = Check(big >= 0 && fsync(big) == 0, "before");
+        constexpr std::size_t Part = 65536;
+        for (std::size_t offset = 0; offset < text.size() && result; offset += Part) {
+            result = Check(WriteAll(big, text.substr(offset, Part), static_cast<off_t>(offset)), "write");
+        }
+        const int file = OpenNew(mount / "file");
+        result = Check(file >= 0 && WriteAll(file, "first content", 0) && fsync(file) == 0, "fsync") && result;
+        // The server has not done these.
+        result = Check(WriteAll(file, "FIRST", 0) && ftruncate(file, 7) == 0, "change it again") && result;
+        result = Check(std::filesystem::file_size(server / "big") < text.size() / 2, "nothing waited for the data") && result;
+        setup.remote.Stop();
+        result = SameContent(ReadWhole(server / "file"), "first content", "as of the fsync") && result;
+        setup.link.SetRate(0);
+        setup.remote.Start();
+
+        result = Check(fsync(file) == 0 && fsync(big) == 0, "fsync after the start") && result;
+        close(file);
+        close(big);
+        return SameContent(ReadWhole(server / "file"), "FIRST c", "server") && SameContent(ReadWhole(server / "big"), text, "big") && result;
+    } });
+}
+
 // Nothing answers an open the client did not wait for. Once a later request
 // was answered the client no longer sent it again, but told the new server of
 // the file only if a change had come after it.
@@ -3540,6 +3608,13 @@ bool NamesAreChanged(const std::filesystem::path& root)
     return result;
 }
 
+// The last of them is there: the truncate.
+bool MadeAllChanges(const std::filesystem::path& root)
+{
+    std::error_code error;
+    return std::filesystem::file_size(root / "a" / "g", error) == 3 && !error;
+}
+
 // The client knows the names in the root, so that it needs no answer for them.
 bool PrepareNames(RestartSetup& setup)
 {
@@ -3600,7 +3675,7 @@ TEST(ServerRestartTest, ChangedNamesAreNotChangedTwice)
         setup.link.DropAnswers(true);
         auto changes = std::async(std::launch::async, [&] { return ChangeNames(setup.mount); });
         result = Check(Finishes(changes, 10s), "no change waits for the server") && result;
-        result = Check(WaitFor([&] { return std::filesystem::exists(setup.server / "a" / "old"); }), "the server made them") && result;
+        result = Check(WaitFor([&] { return MadeAllChanges(setup.server); }), "the server made them") && result;
         setup.remote.Stop();
         setup.link.DropAnswers(false);
         // Someone uses a name the client used in between.
@@ -3667,7 +3742,7 @@ TEST(ClientCrashTest, DoneChangesAreNotRepeated)
                                                               bool result = PrepareNames(setup);
                                                               setup.link.DropAnswers(true);
                                                               result = ChangeNames(setup.mount) && result;
-                                                              result = Check(WaitFor([&] { return std::filesystem::exists(setup.server / "a" / "old"); }), "the server made them") && result;
+                                                              result = Check(WaitFor([&] { return MadeAllChanges(setup.server); }), "the server made them") && result;
                                                               setup.crash();
                                                               // Someone uses a name the client used in between.
                                                               std::ofstream(setup.server / "b") << "not the client's";
@@ -3688,7 +3763,7 @@ TEST(ClientCrashTest, AnotherClientComesFirst)
                                                                bool result = PrepareNames(setup);
                                                                setup.link.DropAnswers(true);
                                                                result = ChangeNames(setup.mount) && result;
-                                                               result = Check(WaitFor([&] { return std::filesystem::exists(setup.server / "a" / "old"); }), "the server made them") && result;
+                                                               result = Check(WaitFor([&] { return MadeAllChanges(setup.server); }), "the server made them") && result;
                                                                setup.crash();
                                                                return result;
                                                            },
@@ -3708,7 +3783,7 @@ TEST(ClientCrashTest, TheServerDoesNotKnowTheClient)
                                                                    bool result = PrepareNames(setup);
                                                                    setup.link.DropAnswers(true);
                                                                    result = ChangeNames(setup.mount) && result;
-                                                                   result = Check(WaitFor([&] { return std::filesystem::exists(setup.server / "a" / "old"); }), "the server made them") && result;
+                                                                   result = Check(WaitFor([&] { return MadeAllChanges(setup.server); }), "the server made them") && result;
                                                                    setup.crash();
                                                                    setup.remote.Stop();
                                                                    return Check(std::filesystem::remove(progress), "the server forgets") && result;

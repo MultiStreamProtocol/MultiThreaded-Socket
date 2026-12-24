@@ -38,6 +38,10 @@ FuseNetworkJob::Message RequestOpenJob::ExecuteMain(std::stop_token /*stop*/, Wr
     auto* const leaf = GetTree() != nullptr ? ToClientLeaf(_inode) : nullptr;
     OvertakeOthers(leaf);
     if (leaf != nullptr && leaf->CanOpenLocally()) {
+        if (!Overtakes()) {
+            // An fsync may need the handle.
+            KeepFileOrder(*leaf);
+        }
         const auto remoteFile = GetTree()->NewClientFileId();
         WriteRequest(writer, nullptr, remoteFile);
         GetTree()->NoteFileOpened(remoteFile, { .serverInode = leaf->GetServerInode(), .flags = _fileInfo.flags, .directory = false, .request = GetRequestId() });

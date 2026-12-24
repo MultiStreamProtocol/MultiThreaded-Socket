@@ -263,9 +263,9 @@ ConnectionState DataState::SendPackets(IConnectionInternal& connection)
         prepare(message);
         connection.SendDataPackets(std::move(message));
     }
-    for (auto& message : urgent) {
+    for (auto& [message, needed] : urgent) {
         prepare(message);
-        connection.SendUrgentDataPackets(std::move(message));
+        connection.SendUrgentDataPackets(std::move(message), needed);
     }
 
     return ConnectionState::DataState;

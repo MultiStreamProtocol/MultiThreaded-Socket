@@ -8,6 +8,7 @@
 #include <optional>
 #include <stop_token>
 #include <utility>
+#include <vector>
 
 #include "ChangeJournal.hpp"
 #include "FileHandle.hpp"
@@ -23,6 +24,8 @@ class Leaf;
 } // namespace FastTransport::FileSystem
 
 namespace FastTransport::TaskQueue {
+
+class RequestLog;
 
 class FuseNetworkJob : public Job {
 protected:
@@ -45,6 +48,13 @@ public:
     void SetRequestId(std::uint64_t requestId) noexcept { _requestId = requestId; }
     // What ExecuteMain did in the client's tree without waiting for the answer.
     [[nodiscard]] LocalChange TakeChange() { return std::exchange(_change, {}); }
+
+    // The requests the server has not answered; null in tests that run a job on
+    // its own.
+    void AttachRequests(RequestLog& requests) noexcept { _requests = &requests; }
+    // After ExecuteMain: what must arrive before this message, if it overtakes
+    // the others (IConnection::SendHurrying).
+    [[nodiscard]] std::vector<std::uint64_t> TakeNeededRequests() noexcept { return std::exchange(_needed, {}); }
 
     // Keeps the message ExecuteMain wrote until the server has answered it.
     using Log = std::function<void(Writer& writer)>;
@@ -79,6 +89,12 @@ protected:
     // One that changes files, or that needs what waits to be sent, says which
     // files it is about: nothing asked of them later overtakes it. Null is allowed.
     void KeepOrder(FileSystem::Leaf* leaf) const noexcept;
+    // The same for a change of nothing but the file, or an open of it: an fsync
+    // may have it done before what is about others.
+    void KeepFileOrder(FileSystem::Leaf& leaf) const;
+    // An fsync of the file: only its own changes need to be done before. False if
+    // it has to wait for the others too.
+    bool HurryChanges(FileSystem::Leaf& leaf);
     // The same for one that changes names in `directory` with the application
     // waiting for the answer (`known`: they are in the LocalChange).
     void KeepNamesOrder(FileSystem::Leaf* directory, bool known) const noexcept;
@@ -91,6 +107,7 @@ protected:
     [[nodiscard]] bool MayOvertakeSince(std::uint64_t request) const noexcept;
     void Overtake() noexcept { _overtakes = true; }
 
+    [[nodiscard]] const std::vector<std::uint64_t>& GetNeededRequests() const noexcept { return _needed; }
     [[nodiscard]] FileSystem::FileTree* GetTree() const noexcept { return _tree; }
 
     [[nodiscard]] std::uint64_t GetRequestId() const noexcept { return _requestId; }
@@ -111,6 +128,8 @@ protected:
 
 private:
     FileSystem::FileTree* _tree = nullptr;
+    RequestLog* _requests = nullptr;
+    std::vector<std::uint64_t> _needed;
     std::uint64_t _requestId = 0;
     bool _overtakes = false;
     LocalChange _change;

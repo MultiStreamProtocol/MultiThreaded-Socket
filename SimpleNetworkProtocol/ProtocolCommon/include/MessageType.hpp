@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+
 enum class MessageType {
     None = 0,
     RequestTree = 1,
@@ -63,3 +65,7 @@ enum class MessageType {
     // The client begins a session: the ID its requests are counted under.
     RequestHello = 50,
 };
+
+// So many requests may be done ahead of their order at a time: those an fsync
+// needs (MessageWriter::HurriedBit). The server notes each of them.
+inline constexpr std::size_t MaxHurriedRequests = 1024;

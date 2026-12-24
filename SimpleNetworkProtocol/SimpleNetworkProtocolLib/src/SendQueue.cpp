@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <span>
 #include <utility>
 
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
+#include "MessageWriter.hpp"
 #include "OutgoingPacket.hpp"
 
 namespace FastTransport::Protocol {
@@ -33,6 +36,23 @@ void SendQueue::SendUrgentPackets(IPacket::List&& packets)
     if (!packets.empty()) {
         _urgentMessages.push_back(std::move(packets));
     }
+}
+
+void SendQueue::Hurry(std::span<const std::uint64_t> messages)
+{
+    if (messages.empty()) {
+        return;
+    }
+    const auto begin = _messages.begin() + (_messageBegun ? 1 : 0);
+    const auto rest = std::stable_partition(begin, _messages.end(), [&](IPacket::List& message) { // NOLINT(boost-use-ranges, modernize-use-ranges): returns the middle
+        return !std::ranges::contains(messages, MessageWriter::ReadId(*message.front()) & ~MessageWriter::FlagBits);
+    });
+    for (auto message = rest; message != _messages.end(); ++message) {
+        auto& first = *message->front();
+        MessageWriter::WriteId(first, MessageWriter::ReadId(first) | MessageWriter::HurriedBit);
+        _urgentMessages.push_back(std::move(*message));
+    }
+    _messages.erase(rest, _messages.end());
 }
 
 void SendQueue::ReSendPackets(OutgoingPacket::List&& packets) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)

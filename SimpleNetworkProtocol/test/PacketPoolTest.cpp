@@ -15,6 +15,7 @@
 #include "HeaderTypes.hpp"
 #include "IConnection.hpp"
 #include "IPacket.hpp"
+#include "MessageWriter.hpp"
 #include "OutgoingPacket.hpp"
 #include "Packet.hpp"
 #include "PacketPools.hpp"
@@ -22,6 +23,8 @@
 #include "RecvQueueStatus.hpp"
 #include "SendQueue.hpp"
 #include "UDPQueue.hpp"
+#include <cstdint>
+#include <vector>
 
 using namespace std::chrono_literals;
 
@@ -192,6 +195,36 @@ TEST(PacketPoolTest, UrgentMessagesGoAheadOfWhatWaits)
     queue.SendUrgentPackets(MakeMessage(1, 'z'));
     EXPECT_EQ(Order(queue.GetPacketsToSend(10), last), "bz");
     EXPECT_TRUE(queue.GetPacketsToSend(10).empty());
+}
+
+TEST(PacketPoolTest, NeededMessagesGoAheadToo)
+{
+    const auto request = [](std::uint64_t messageId) {
+        MessageWriter writer(UDPQueue::CreateBuffers(3));
+        writer.SetId(messageId);
+        const std::vector<std::byte> content(1500);
+        writer.write(content.data(), content.size());
+        return writer.GetWritedPackets();
+    };
+    SendQueue queue;
+    for (std::uint64_t messageId = 1; messageId <= 5; ++messageId) {
+        queue.SendPackets(request(messageId), true);
+    }
+    EXPECT_EQ(queue.GetPacketsToSend(1).size(), 1U);
+    // The first one is on its way, 9 was sent long ago.
+    queue.Hurry(std::array<std::uint64_t, 4> { 1, 3, 5, 9 });
+    queue.SendUrgentPackets(request(6U | MessageWriter::OvertakesBit));
+
+    auto packets = queue.GetPacketsToSend(100);
+    ASSERT_EQ(packets.size(), 11U);
+    std::vector<std::uint64_t> order;
+    std::size_t index = 0;
+    for (auto& packet : packets) {
+        if (index++ % 2 == 1) {
+            order.push_back(MessageWriter::ReadId(*packet.GetPacket()));
+        }
+    }
+    EXPECT_EQ(order, (std::vector<std::uint64_t> { 3U | MessageWriter::HurriedBit, 5U | MessageWriter::HurriedBit, 6U | MessageWriter::OvertakesBit, 2, 4 }));
 }
 
 TEST(PacketPoolTest, NewSessionTakesAllWaitingPackets)

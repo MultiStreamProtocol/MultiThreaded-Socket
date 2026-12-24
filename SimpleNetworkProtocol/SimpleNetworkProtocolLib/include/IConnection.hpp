@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <stop_token>
+#include <vector>
 
 #include "IPacket.hpp"
 
@@ -62,6 +63,10 @@ public:
     // given to one call. Urgent messages keep their order. A transport may have
     // only the common order.
     virtual void SendUrgent(std::uint32_t session, IPacket::List&& data) { SendInSession(session, std::move(data)); }
+    // The same for a message that needs those with the IDs `needed` (MessageWriter)
+    // to arrive first: what of them still waits goes just before it, in the order
+    // it was given, marked with MessageWriter::HurriedBit.
+    virtual void SendHurrying(std::uint32_t session, IPacket::List&& data, std::vector<std::uint64_t>&& /*needed*/) { SendUrgent(session, std::move(data)); } // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
 
     virtual void Close() = 0;
     [[nodiscard]] virtual bool IsClosed() const = 0;

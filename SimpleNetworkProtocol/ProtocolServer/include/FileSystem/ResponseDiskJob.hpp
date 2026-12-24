@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <span>
 
 #include "ResponseFuseNetworkJob.hpp"
 
@@ -20,6 +22,8 @@ public:
     // Main queue. Reads the request from the message; before
     // GetWriterPacketsNeeded and ExecuteResponse.
     virtual void ReadRequest() = 0;
+    // Requests that must be done before this one, if it overtakes the others.
+    [[nodiscard]] virtual std::span<const std::uint64_t> GetNeededRequests() const { return {}; }
     // Send packets the reply needs.
     [[nodiscard]] virtual std::size_t GetWriterPacketsNeeded() const = 0;
 };

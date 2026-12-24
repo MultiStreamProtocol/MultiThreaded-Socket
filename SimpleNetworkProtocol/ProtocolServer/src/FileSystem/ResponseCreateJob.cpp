@@ -86,7 +86,7 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
 
     if (IsDone()) {
         const auto known = clientWaits ? nullptr : fileTree.FindIssuedLeaf(newInode);
-        if (const int error = GetDoneResult(); error != 0 || (!clientWaits && known == nullptr)) {
+        if (const int error = GetDoneResult(); error != 0 || (!clientWaits && known == nullptr && !(IsDoneEarly() && std::filesystem::exists(path)))) {
             // ENOENT: removed again since.
             writer << (error != 0 ? error : ENOENT);
             return {};
@@ -110,7 +110,7 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
     }
     bool created = false;
     int error = CreateFile(path, flags, mode, created);
-    if (!created && error == 0 && !clientWaits && !MayBeDone()) {
+    if (!created && error == 0 && !clientWaits && !MayBeDone() && !IsDone()) {
         LOGGER() << "[ResponseCreateJob] " << "conflict: created by the client and by someone else: " << path;
     }
     auto file = std::make_unique<FileSystem::NativeFile>(path);

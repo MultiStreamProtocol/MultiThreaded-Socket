@@ -79,6 +79,7 @@ public:
     [[nodiscard]] std::uint32_t GetSession() const override { return _session; }
     void SendInSession(std::uint32_t session, IPacket::List&& data) override;
     void SendUrgent(std::uint32_t session, IPacket::List&& data) override;
+    void SendHurrying(std::uint32_t session, IPacket::List&& data, std::vector<std::uint64_t>&& needed) override;
 
     // Receive thread. A SYN came from the address of the other side: `peer`
     // is its connection, `instance` the FastTransportContext it belongs to.
@@ -109,7 +110,7 @@ public:
     void Run();
 
     void SendDataPackets(IPacket::List&& packets) override;
-    void SendUrgentDataPackets(IPacket::List&& packets) override;
+    void SendUrgentDataPackets(IPacket::List&& packets, const std::vector<std::uint64_t>& needed) override;
     void SendServicePackets(IPacket::List&& packets) override;
     void ReSendPackets(OutgoingPacket::List&& packets) override;
 
@@ -167,7 +168,7 @@ private:
 
     UserData _sendUserData; // under _sessionMutex
 
-    void AddUserData(std::uint32_t session, IPacket::List&& data, bool urgent);
+    void AddUserData(std::uint32_t session, IPacket::List&& data, bool urgent, std::vector<std::uint64_t>&& needed);
 
     std::atomic<ConnectionID> _destinationId { 0 };
 

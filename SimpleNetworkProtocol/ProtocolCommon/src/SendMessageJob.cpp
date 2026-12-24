@@ -15,10 +15,11 @@ std::unique_ptr<WriteNetworkJob> SendMessageJob::Create(Message&& message)
     return std::make_unique<SendMessageJob>(std::move(message));
 }
 
-std::unique_ptr<WriteNetworkJob> SendMessageJob::CreateUrgent(Message&& message, std::uint32_t session)
+std::unique_ptr<WriteNetworkJob> SendMessageJob::CreateUrgent(Message&& message, std::uint32_t session, std::vector<std::uint64_t>&& needed)
 {
     auto job = std::make_unique<SendMessageJob>(std::move(message), session);
     job->_urgent = true;
+    job->_needed = std::move(needed);
     return job;
 }
 
@@ -43,7 +44,7 @@ void SendMessageJob::ExecuteWriteNetwork(std::stop_token /*stop*/, ITaskSchedule
              << " Duplicate: " << connection.GetStatistics().GetDuplicatePackets();
     const std::uint32_t session = _session.value_or(connection.GetSession());
     if (_urgent) {
-        connection.SendUrgent(session, std::move(_message));
+        connection.SendHurrying(session, std::move(_message), std::move(_needed));
     } else {
         connection.SendInSession(session, std::move(_message));
     }

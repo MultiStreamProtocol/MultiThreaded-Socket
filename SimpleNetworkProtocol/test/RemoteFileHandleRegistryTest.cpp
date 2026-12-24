@@ -883,6 +883,28 @@ TEST(LocalCreateTest, WhatWasDoneIsOnlyAnswered)
     EXPECT_FALSE(std::filesystem::exists(dir.Path() / "gone"));
 }
 
+// An fsync had it done before earlier requests. The next run of the server was
+// not told of the file: the client expects this create to make it known.
+TEST(LocalCreateTest, WhatWasDoneEarlyIsTakenAsItIs)
+{
+    const TempDir dir;
+    const auto path = dir.WriteFile("file", "0123456789abc");
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    FastTransport::TaskQueue::RequestProgress progress(dir.Path() / "progress");
+    EXPECT_EQ(RunCreate(tree, progress, Repeat::DoneEarly, "file"), std::make_pair(0, ClientInode));
+    EXPECT_EQ(ContentOf(path), "0123456789abc");
+    EXPECT_EQ(RunWrite(tree, ClientFile), 0);
+}
+
+TEST(LocalCreateTest, WhatWasDoneEarlyMayBeGone)
+{
+    const TempDir dir;
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    FastTransport::TaskQueue::RequestProgress progress(dir.Path() / "progress");
+    EXPECT_EQ(RunCreate(tree, progress, Repeat::DoneEarly, "gone").first, ENOENT);
+    EXPECT_FALSE(std::filesystem::exists(dir.Path() / "gone"));
+}
+
 TEST(LocalCreateTest, RefusedCreateFailsWhatFollows)
 {
     const TempDir dir;

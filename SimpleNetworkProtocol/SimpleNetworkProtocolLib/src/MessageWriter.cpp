@@ -131,6 +131,18 @@ IPacket::List MessageWriter::GetWritedPackets()
     return writedPackets;
 }
 
+std::uint64_t MessageWriter::ReadId(IPacket& first)
+{
+    std::uint64_t messageId = 0;
+    std::memcpy(&messageId, first.GetPayload().subspan(sizeof(_writedPacketNumber)).data(), sizeof(messageId));
+    return messageId;
+}
+
+void MessageWriter::WriteId(IPacket& first, std::uint64_t messageId)
+{
+    std::memcpy(first.GetPayload().subspan(sizeof(_writedPacketNumber)).data(), &messageId, sizeof(messageId));
+}
+
 std::vector<std::byte> MessageWriter::CopyWritten()
 {
     std::vector<std::byte> content(GetWrittenSize());

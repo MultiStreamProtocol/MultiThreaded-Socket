@@ -18,7 +18,8 @@ class Leaf;
 // Client: changes on their way to the server that the application was told are
 // done. They keep the common order of requests, so the server applies them
 // before anything the client asks of the same files later (RequestOrder), and
-// answers them in the order they were sent. Main queue only, unless said otherwise.
+// answers them in the order they were sent, save for those an fsync hurries: they
+// keep the order of their file. Main queue only, unless said otherwise.
 class UnsyncedChanges {
 public:
     // Ends the application's write: 0 or an errno. A write that succeeded may
@@ -49,7 +50,7 @@ public:
     // A write is being sent. Returns its ID. `reply` is taken if the
     // application has to wait; otherwise the caller confirms the write.
     std::uint64_t AddWrite(std::shared_ptr<Leaf> leaf, off_t offset, std::size_t length, Reply& reply);
-    // The server answered the write; nullopt if it is not the next one.
+    // The server answered the write; nullopt if it is not known.
     [[nodiscard]] std::optional<Write> TakeWrite(std::uint64_t writeId);
     // After TakeWrite: the next write that need not wait any more. Its reply is set.
     [[nodiscard]] std::optional<Write> TakeConfirmed();

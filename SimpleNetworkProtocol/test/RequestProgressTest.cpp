@@ -57,6 +57,61 @@ TEST_F(RequestProgressTest, NextRunKnowsWhatWasDone)
     EXPECT_EQ(second.GetError(4), ENOSPC);
 }
 
+// What an fsync had done ahead of its order does not count for those before it.
+TEST_F(RequestProgressTest, RequestsDoneEarlyAreRememberedOneByOne)
+{
+    using Early = RequestProgress::Early;
+    {
+        RequestProgress first(directory / "progress");
+        first.SetClient(Client);
+        first.Begin(3);
+        first.Finish(3, 0);
+        first.BeginEarly(7);
+        first.FinishEarly(7, 0);
+        first.BeginEarly(8);
+        first.FinishEarly(8, ENOSPC);
+        first.BeginEarly(9);
+        EXPECT_EQ(first.GetEarly(6), Early::No);
+    }
+    RequestProgress second(directory / "progress");
+    second.SetClient(Client);
+    EXPECT_EQ(second.GetDone(), 3U);
+    EXPECT_EQ(second.GetEarly(6), Early::No);
+    EXPECT_EQ(second.GetEarly(7), Early::Done);
+    EXPECT_EQ(second.GetEarly(8), Early::Done);
+    EXPECT_EQ(second.GetError(8), ENOSPC);
+    EXPECT_EQ(second.GetEarly(9), Early::Begun);
+
+    // The system went down: what was written may be lost.
+    second.ForgetBoot();
+    second.SetClient(Client);
+    EXPECT_EQ(second.GetEarly(7), Early::Begun);
+}
+
+TEST_F(RequestProgressTest, PlacesOfEarlyRequestsAreUsedAgain)
+{
+    using Early = RequestProgress::Early;
+    RequestProgress progress(directory / "progress");
+    progress.SetClient(Client);
+    std::uint64_t request = 1;
+    const auto fill = [&] {
+        for (std::size_t i = 0; i < RequestProgress::MaxEarly; ++i) {
+            ++request;
+            progress.BeginEarly(request);
+            progress.FinishEarly(request, 0);
+        }
+    };
+    fill();
+    EXPECT_EQ(progress.GetEarly(2), Early::Done);
+    // Those before are done: by a change, or by a request that changes nothing.
+    progress.Finish(++request, 0);
+    fill();
+    EXPECT_EQ(progress.GetEarly(request), Early::Done);
+    progress.NotePassed(++request);
+    fill();
+    EXPECT_EQ(progress.GetEarly(request), Early::Done);
+}
+
 TEST_F(RequestProgressTest, AnotherClientBeginsAnew)
 {
     RequestProgress progress(directory / "progress");

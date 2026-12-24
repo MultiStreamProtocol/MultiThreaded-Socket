@@ -35,17 +35,23 @@ FuseNetworkJob::Message RequestFsyncJob::ExecuteMain(std::stop_token /*stop*/, W
     }
     NoteUsed(_inode);
 
-    if (auto* const leaf = GetTree() != nullptr ? ToClientLeaf(_inode) : nullptr; leaf != nullptr) {
+    if (auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode); leaf != nullptr) {
         leaf->NoteSyncSent(_syncId);
+        const bool file = leaf->GetType() == std::filesystem::file_type::regular;
+        if (file ? !HurryChanges(*leaf) : !MayOvertakeSince(leaf->GetLastRequest())) {
+            // After everything sent before.
+            leaf->NoteRequest(GetRequestId());
+        } else {
+            Overtake();
+        }
     }
-
-    KeepOrder(LocalChanges::ToLeaf(GetTree(), _inode));
     writer << MessageType::RequestFsync;
     writer << _syncId;
     writer << _inode;
     writer << _handle;
     writer << _handle->remoteFile;
     writer << _dataOnly;
+    writer << std::span<const std::uint64_t>(GetNeededRequests());
 
     return {};
 }

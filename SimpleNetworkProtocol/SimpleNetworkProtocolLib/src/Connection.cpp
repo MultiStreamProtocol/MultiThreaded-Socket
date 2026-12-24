@@ -136,20 +136,25 @@ IPacket::List Connection::TryGetFreeSendPackets()
 void Connection::Send(IPacket::List&& data)
 {
     ZoneScopedN("Connection::Send");
-    AddUserData(_session, std::move(data), false);
+    AddUserData(_session, std::move(data), false, {});
 }
 
 void Connection::SendInSession(std::uint32_t session, IPacket::List&& data)
 {
-    AddUserData(session, std::move(data), false);
+    AddUserData(session, std::move(data), false, {});
 }
 
 void Connection::SendUrgent(std::uint32_t session, IPacket::List&& data)
 {
-    AddUserData(session, std::move(data), true);
+    AddUserData(session, std::move(data), true, {});
 }
 
-void Connection::AddUserData(std::uint32_t session, IPacket::List&& data, bool urgent)
+void Connection::SendHurrying(std::uint32_t session, IPacket::List&& data, std::vector<std::uint64_t>&& needed)
+{
+    AddUserData(session, std::move(data), true, std::move(needed));
+}
+
+void Connection::AddUserData(std::uint32_t session, IPacket::List&& data, bool urgent, std::vector<std::uint64_t>&& needed)
 {
     if (data.empty()) {
         return;
@@ -160,7 +165,11 @@ void Connection::AddUserData(std::uint32_t session, IPacket::List&& data, bool u
             AddFreeSendPackets(std::move(data));
             return;
         }
-        (urgent ? _sendUserData.urgent : _sendUserData.messages).push_back(std::move(data));
+        if (urgent) {
+            _sendUserData.urgent.push_back({ .message = std::move(data), .needed = std::move(needed) });
+        } else {
+            _sendUserData.messages.push_back(std::move(data));
+        }
     }
     NotifySendPacketsEvent();
 }
@@ -256,10 +265,11 @@ void Connection::DrainSend()
 {
     IPacket::List packets;
     auto [messages, urgent] = GetSendUserData();
-    for (auto* const given : { &messages, &urgent }) {
-        for (auto& message : *given) {
-            packets.splice(std::move(message));
-        }
+    for (auto& message : messages) {
+        packets.splice(std::move(message));
+    }
+    for (auto& given : urgent) {
+        packets.splice(std::move(given.message));
     }
     IPacket::List service;
     packets.splice(_sendQueue->Reset(service));
@@ -470,8 +480,9 @@ void Connection::SendDataPackets(IPacket::List&& packets)
     NotifySendPacketsEvent();
 }
 
-void Connection::SendUrgentDataPackets(IPacket::List&& packets)
+void Connection::SendUrgentDataPackets(IPacket::List&& packets, const std::vector<std::uint64_t>& needed)
 {
+    _sendQueue->Hurry(needed);
     _sendQueue->SendUrgentPackets(std::move(packets));
     NotifySendPacketsEvent();
 }

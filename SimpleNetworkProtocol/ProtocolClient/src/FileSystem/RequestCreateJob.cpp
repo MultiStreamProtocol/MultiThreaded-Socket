@@ -39,6 +39,9 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
     std::uint64_t newInode = 0;
     fuse_req_t request = _request;
     constexpr mode_t PermissionBits = 07777;
+    auto* const parent = LocalChanges::ToLeaf(GetTree(), _parent);
+    // What had the name before may still have it on the server.
+    const bool nameIsFree = parent != nullptr && !GetTree()->IsNameChanging(*parent, _name);
     const auto entry = LocalChanges::Create(GetTree(), _parent, { .name = _name, .mode = S_IFREG | (_params.mode & PermissionBits), .uid = _params.uid, .gid = _params.gid }, now, GetChange()); // NOLINT(hicpp-signed-bitwise)
     if (entry) {
         auto& leaf = *GetChange().leaf;
@@ -54,7 +57,13 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
         newInode = GetTree() != nullptr ? GetTree()->NewClientInode() : 0;
     }
 
-    NoteCreates(LocalChanges::ToLeaf(GetTree(), _parent), GetChange().leaf.get());
+    if (entry && nameIsFree) {
+        KeepNamesOrder(parent, true);
+        KeepFileOrder(*GetChange().leaf);
+        GetChange().leaf->NoteCreateRequest(GetRequestId());
+    } else {
+        NoteCreates(parent, GetChange().leaf.get());
+    }
     writer << MessageType::RequestCreate;
     writer << request;
     writer << ToServerInode(_parent);

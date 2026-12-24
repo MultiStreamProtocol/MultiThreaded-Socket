@@ -3,6 +3,7 @@
 
 #ifdef __linux__
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -110,6 +111,63 @@ TEST(RequestLogTest, OvertakenRequestsAreKept)
     log.Answered(last);
     EXPECT_EQ(log.Size(), 0U);
     EXPECT_EQ(log.GetDone(), last);
+}
+
+// The answer to a request done ahead of its order tells nothing of the others.
+TEST(RequestLogTest, HurriedRequestsDoNotCountForThoseBefore)
+{
+    RequestLog log;
+    const auto other = Add(log, MessageType::RequestWrite, 1);
+    const auto opened = Add(log, MessageType::RequestOpen, 0);
+    const auto write = Add(log, MessageType::RequestWrite, 2);
+    EXPECT_TRUE(log.OthersWait(std::array { opened, write }));
+    EXPECT_FALSE(log.OthersWait(std::array { other, opened, write }));
+    EXPECT_TRUE(log.Hurry(std::array { opened, write }));
+    log.Answered(write);
+    EXPECT_EQ(log.GetDone(), 0U);
+    EXPECT_TRUE(log.IsPending(other) && log.IsPending(opened));
+    EXPECT_FALSE(log.IsPending(write));
+
+    const auto last = Add(log, MessageType::RequestLookup, 1);
+    log.Answered(other);
+    log.Answered(last);
+    EXPECT_EQ(log.GetDone(), last);
+    EXPECT_EQ(log.Size(), 0U);
+}
+
+TEST(RequestLogTest, OnlySoManyRequestsAreHurried)
+{
+    RequestLog log;
+    const auto other = Add(log, MessageType::RequestWrite, 1);
+    std::vector<std::uint64_t> requests;
+    for (std::size_t i = 0; i <= MaxHurriedRequests; ++i) {
+        requests.push_back(Add(log, MessageType::RequestWrite, 1));
+    }
+    EXPECT_FALSE(log.Hurry(requests));
+    const std::span<const std::uint64_t> most = std::span(requests).subspan(1);
+    EXPECT_TRUE(log.Hurry(most));
+    EXPECT_TRUE(log.Hurry(most)) << "the same ones";
+    EXPECT_FALSE(log.Hurry(std::span(requests).first(1)));
+    for (const auto request : most) {
+        log.Answered(request);
+    }
+    log.Answered(other);
+    EXPECT_FALSE(log.Hurry(std::span(requests).first(1))) << "the server still notes the others";
+    log.Answered(Add(log, MessageType::RequestLookup, 1));
+    EXPECT_TRUE(log.Hurry(std::array { Add(log, MessageType::RequestWrite, 1) }));
+
+    // The server holds them all until the fsync comes.
+    std::vector<std::uint64_t> large;
+    const auto data = std::make_shared<const std::vector<std::byte>>(1024 * 1024);
+    for (std::size_t bytes = 0; bytes < RequestLog::MaxHurriedBytes; bytes += data->size()) {
+        large.push_back(log.NextId());
+        MessageWriter writer(UDPQueue::CreateBuffers(900));
+        writer << MessageType::RequestWrite << large.size();
+        writer.write(data->data(), data->size());
+        log.Add(writer, {}, {}, data, false);
+    }
+    EXPECT_FALSE(log.Hurry(large));
+    EXPECT_TRUE(log.Hurry(std::span(large).subspan(1)));
 }
 
 // Requests sent again go in the order of their IDs.

@@ -77,7 +77,11 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
             truncates || (_toSet & (FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_MTIME_NOW)) != 0); // NOLINT(hicpp-signed-bitwise)
     }
     auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode);
-    KeepOrder(leaf);
+    if (leaf != nullptr && leaf->GetType() == std::filesystem::file_type::regular) {
+        KeepFileOrder(*leaf);
+    } else {
+        KeepOrder(leaf);
+    }
     // Whether the server may reach what is in a directory depends on these.
     constexpr int Access = FUSE_SET_ATTR_MODE | FUSE_SET_ATTR_UID | FUSE_SET_ATTR_GID; // NOLINT(hicpp-signed-bitwise)
     if (GetTree() != nullptr && (_toSet & Access) != 0 && leaf->GetType() == std::filesystem::file_type::directory) { // NOLINT(hicpp-signed-bitwise)

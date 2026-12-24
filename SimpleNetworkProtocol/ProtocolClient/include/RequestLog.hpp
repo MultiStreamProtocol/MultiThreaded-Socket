@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <set>
 #include <span>
 #include <utility>
 #include <vector>
@@ -31,6 +32,8 @@ public:
         LocalChange change;
         // Sent ahead of earlier requests that waited (FileSystem::RequestOrder).
         bool overtakes = false;
+        // An fsync asked for it to be done ahead of its order (Hurry).
+        bool hurried = false;
     } __attribute__((aligned(128)));
 
     // With a journal, the changes outlive the process.
@@ -57,13 +60,24 @@ public:
     // The server answers its requests in order, save for those it hands to a
     // disk thread, and those come to its main queue in order too. So with this
     // answer it has also done all earlier requests that get none. If this one
-    // overtook others, that holds only for those that did so too.
+    // overtook others or was hurried, that holds only for those that overtook.
     LocalChange Answered(std::uint64_t requestId);
     // A server started anew: the one before had done everything up to `done`.
     // Drops what need not be sent again; the rest will be, in the order of the IDs.
     void DropDone(std::uint64_t done);
 
     [[nodiscard]] std::uint64_t GetLastId() const noexcept { return _lastId; }
+    [[nodiscard]] bool IsPending(std::uint64_t requestId) const { return _requests.contains(requestId); }
+    // Whether requests that keep the order wait before the last of `needed`
+    // (in order) that are not among them.
+    [[nodiscard]] bool OthersWait(std::span<const std::uint64_t> needed) const;
+    // The server holds them until the fsync comes: far less than its packets
+    // (PacketPools), or the fsync would never arrive.
+    static constexpr std::size_t MaxHurriedBytes = 16UL * 1024 * 1024;
+    // An fsync needs these done before the others; false if they are too many.
+    // Their answers do not tell of the requests before them.
+    bool Hurry(std::span<const std::uint64_t> needed);
+
     // The last answered request that did not overtake others: all before it are done.
     [[nodiscard]] std::uint64_t GetDone() const noexcept { return _done; }
 
@@ -85,6 +99,8 @@ private:
     // Those of _requests that get no answer.
     std::deque<std::uint64_t> _silent;
     std::deque<std::uint64_t> _silentOvertaking;
+    // Later than _done.
+    std::set<std::uint64_t> _hurried;
 };
 
 } // namespace FastTransport::TaskQueue

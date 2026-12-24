@@ -40,6 +40,9 @@ public:
         Maybe,
         // It was done: only the answer is missing.
         Done,
+        // So was this one, but not those before it: the client does not know that
+        // from GetDone, so the server was not told of what the request made.
+        DoneEarly,
     };
     void SetProgress(RequestProgress& progress, Repeat repeat) noexcept
     {
@@ -78,7 +81,8 @@ protected:
 
     [[nodiscard]] RequestProgress* GetProgress() const noexcept { return _progress; }
     [[nodiscard]] bool MayBeDone() const noexcept { return _repeat == Repeat::Maybe; }
-    [[nodiscard]] bool IsDone() const noexcept { return _repeat == Repeat::Done; }
+    [[nodiscard]] bool IsDone() const noexcept { return _repeat == Repeat::Done || _repeat == Repeat::DoneEarly; }
+    [[nodiscard]] bool IsDoneEarly() const noexcept { return _repeat == Repeat::DoneEarly; }
     // How it ended the first time, if IsDone.
     [[nodiscard]] int GetDoneResult() const noexcept;
     int SetResult(int error) noexcept { return _result = error; }

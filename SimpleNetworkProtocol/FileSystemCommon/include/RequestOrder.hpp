@@ -29,7 +29,9 @@ public:
     // It was told, and requests up to `last` were sent again.
     void ResumeAfter(std::uint64_t last) noexcept { _barrier = last + 1; }
 
-    [[nodiscard]] bool IsDone(std::uint64_t request) const noexcept { return _done >= _barrier && _done >= request; }
+    // Whether nothing sent before that every later request depends on is left.
+    [[nodiscard]] bool IsBarrierDone() const noexcept { return _done >= _barrier; }
+    [[nodiscard]] bool IsDone(std::uint64_t request) const noexcept { return IsBarrierDone() && _done >= request; }
 
 private:
     std::uint64_t _done = 0;

@@ -17,6 +17,7 @@
 #include <linux/fuse.h>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <stop_token>
@@ -72,6 +73,7 @@
 #include "MessageWriter.hpp"
 #include "PieceStatus.hpp"
 #include "RemoteFileHandle.hpp"
+#include "RequestLog.hpp"
 #include "UDPQueue.hpp"
 #include "WatchEventType.hpp"
 
@@ -101,6 +103,7 @@ using FastTransport::TaskQueue::RequestFlushJob;
 using FastTransport::TaskQueue::RequestForgetMultiJob;
 using FastTransport::TaskQueue::RequestFsyncJob;
 using FastTransport::TaskQueue::RequestGetAttrJob;
+using FastTransport::TaskQueue::RequestLog;
 using FastTransport::TaskQueue::RequestLookupJob;
 using FastTransport::TaskQueue::RequestMknodJob;
 using FastTransport::TaskQueue::RequestReadDirPlusJob;
@@ -305,6 +308,33 @@ struct stat Attributes(mode_t mode, off_t size, time_t mtime)
 
 class MetadataCacheTest : public testing::Test {
 protected:
+    // Whether an fsync of the file goes ahead of the other requests, and with which.
+    std::optional<std::vector<std::uint64_t>> Sync(RequestLog& log, const Leaf& leaf)
+    {
+        FileHandle handle;
+        auto& pending = scheduler.GetPendingSyncs();
+        RequestFsyncJob job(pending, pending.Add(session.NewRequest()), InodeOf(leaf), &handle, false);
+        const auto requestId = SendLogged(log, job);
+        // It would wait like any other request.
+        log.Answered(requestId);
+        for (auto* const request : pending.TakeAll()) {
+            fuse_reply_err(request, EIO);
+        }
+        return job.Overtakes() ? std::optional(job.TakeNeededRequests()) : std::nullopt;
+    }
+    std::uint64_t SendLogged(RequestLog& log, FuseNetworkJob& job)
+    {
+        job.AttachTree(tree);
+        job.AttachRequests(log);
+        const auto requestId = log.NextId();
+        job.SetRequestId(requestId);
+        job.SetLog([&](MessageWriter& message) { log.Add(message, job.TakeChange(), {}, nullptr, job.Overtakes()); });
+        MessageWriter writer(UDPQueue::CreateBuffers(job.GetWriterPacketsNeeded() + 1));
+        job.ExecuteMain({}, writer);
+        job.LogRequest(writer);
+        return requestId;
+    }
+
     // Runs a request job as the main queue does. Returns whether it sent a
     // message to the server.
     bool Send(FuseNetworkJob&& job) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
@@ -685,6 +715,52 @@ TEST_F(MetadataCacheTest, EveryHandleReportsAFailedWriteOnce)
     FileHandle later;
     later.failedWritesSeen = file.GetFailedWrites();
     EXPECT_EQ(fsync(later), 0);
+}
+
+// Only changes of the file itself are done ahead of other requests.
+TEST_F(MetadataCacheTest, FsyncTakesItsOwnChangesAlong)
+{
+    RequestLog log;
+    const auto attributes = Attributes(FileMode, 100, 1);
+    auto& other = AddKnown("other", std::filesystem::file_type::regular, attributes);
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, attributes);
+    const auto write = [&](Leaf& leaf) {
+        RequestWriteJob job(scheduler, session.NewRequest(), InodeOf(leaf), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(10));
+        const auto request = SendLogged(log, job);
+        scheduler.RunCacheTreeJobs(tree);
+        return request;
+    };
+    using Needed = std::vector<std::uint64_t>;
+    EXPECT_EQ(Sync(log, file), std::nullopt) << "the server knows nothing of the client yet";
+    tree.GetRequestOrder().NoteDone(log.GetLastId());
+
+    const auto own = write(file);
+    EXPECT_EQ(Sync(log, file), std::nullopt) << "there is nothing to overtake";
+    const auto first = write(other);
+    EXPECT_EQ(Sync(log, file), std::nullopt) << "nothing before the write";
+    const auto second = write(file);
+    EXPECT_EQ(Sync(log, file), (Needed { own, second }));
+    log.Answered(own);
+    EXPECT_EQ(Sync(log, file), Needed { second });
+    log.Answered(second);
+    EXPECT_EQ(Sync(log, file), Needed {});
+    EXPECT_EQ(Sync(log, other), std::nullopt);
+    log.Answered(first);
+
+    // Another name of the file may have changes too.
+    auto twoNames = attributes;
+    twoNames.st_nlink = 2;
+    auto& linked = AddKnown("linked", std::filesystem::file_type::regular, twoNames);
+    write(other);
+    write(linked);
+    EXPECT_EQ(Sync(log, linked), std::nullopt);
+
+    // After a change of its name everything keeps its order.
+    write(file);
+    EXPECT_NE(Sync(log, file), std::nullopt);
+    RequestRenameJob rename(session.NewRequest(), { .parent = FUSE_ROOT_ID, .name = "file", .newParent = FUSE_ROOT_ID, .newName = "new" }, 0);
+    SendLogged(log, rename);
+    EXPECT_EQ(Sync(log, file), std::nullopt);
 }
 
 // The client gave up waiting for the server (ClientTaskScheduler). An answer

@@ -28,6 +28,14 @@ namespace FastTransport::TaskQueue {
 
 ServerTaskScheduler::ServerTaskScheduler(IConnection& connection, FileTree& fileTree)
     : TaskSchedulerBase(connection, fileTree)
+    , _lane([this] {
+        _writeQueue.Async([this](const std::stop_token& stop) {
+            if (const auto written = _lane.RunNextWrite(stop); written) {
+                // After its answer was scheduled: those of later requests follow it.
+                PostToMainQueue([this, request = *written](const std::stop_token& mainStop) { _lane.OnWritten(mainStop, request); });
+            }
+        });
+    })
     , _progress(fileTree.GetCacheFolder() / "progress")
 {
 }
@@ -49,24 +57,37 @@ void ServerTaskScheduler::BeginSession(std::stop_token stop)
 {
     LOGGER() << "[ServerTaskScheduler] " << "the client was started anew";
     // The writes that wait need the files of the last session.
-    _lane.Run(std::move(stop), [this](const std::stop_token& /*stop*/) { Tree().ForgetClient(); });
+    _lane.DropHeld(stop);
+    _lane.Run(stop, { .id = 0, .task = [this](const std::stop_token& /*stop*/, Mode /*mode*/) { Tree().ForgetClient(); }, .write = {} });
+}
+
+void ServerTaskScheduler::AddToLane(const std::stop_token& stop, const Protocol::MessageReader& reader, RequestLane::Request&& request)
+{
+    if (reader.IsHurried()) {
+        _lane.Hold(std::move(request));
+    } else {
+        _lane.Run(stop, std::move(request));
+    }
 }
 
 void ServerTaskScheduler::ScheduleResponseFuseNetworkJob(std::unique_ptr<ResponseFuseNetworkJob>&& job)
 {
-    PostToMainQueue([job = std::move(job), this](std::stop_token stop) mutable {
-        if (job->GetReader().Overtakes()) {
-            RunRequest(stop, *job, GetSession());
+    PostToMainQueue([job = std::move(job), this](const std::stop_token& stop) mutable {
+        auto& reader = job->GetReader();
+        if (reader.Overtakes()) {
+            RunRequest(stop, *job, GetSession(), Mode::Ordered);
             return;
         }
-        _lane.Run(std::move(stop), [job = std::move(job), session = GetSession(), this](const std::stop_token& laneStop) {
-            RunRequest(laneStop, *job, session);
-        });
+        AddToLane(stop, reader, { .id = reader.GetId(), .task = [job = std::move(job), session = GetSession(), this](const std::stop_token& laneStop, Mode mode) { RunRequest(laneStop, *job, session, mode); }, .write = {} });
     });
 }
 
-void ServerTaskScheduler::RunRequest(const std::stop_token& stop, ResponseFuseNetworkJob& job, std::uint32_t session)
+void ServerTaskScheduler::RunRequest(const std::stop_token& stop, ResponseFuseNetworkJob& job, std::uint32_t session, Mode mode)
 {
+    if (mode == Mode::Drop) {
+        ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(job.GetFreeReadPackets()));
+        return;
+    }
     ZoneScopedN("TaskScheduler::RunRequest");
     static constexpr size_t MaxWriterPackets = 1100;
     // A reply may need all of them, and one wait may bring only a few.
@@ -77,7 +98,7 @@ void ServerTaskScheduler::RunRequest(const std::stop_token& stop, ResponseFuseNe
     }
     assert(!FreeSendPackets().empty());
     Protocol::MessageWriter writer(FreeSendPackets().TryGenerate(MaxWriterPackets));
-    Message freePackets = Execute(stop, job, writer);
+    Message freePackets = Execute(stop, job, writer, mode);
     freePackets.splice(job.GetFreeReadPackets());
 
     auto writedPackets = writer.GetWritedPackets();
@@ -93,94 +114,159 @@ void ServerTaskScheduler::RunRequest(const std::stop_token& stop, ResponseFuseNe
     TRACER() << "1freePackets.size(): " << FreeSendPackets().size();
 }
 
-ServerTaskScheduler::Message ServerTaskScheduler::Execute(const std::stop_token& stop, ResponseFuseNetworkJob& job, Protocol::MessageWriter& writer)
+ServerTaskScheduler::Message ServerTaskScheduler::Execute(const std::stop_token& stop, ResponseFuseNetworkJob& job, Protocol::MessageWriter& writer, Mode mode)
 {
     ZoneScopedN("TaskScheduler::Execute");
     const std::uint64_t request = job.GetReader().GetId();
     writer.SetId(request);
     if (job.GetReader().Overtakes()) {
-        // Others may be using _progress.
         return job.ExecuteResponse(stop, writer, Tree());
     }
     using Repeat = ResponseFuseNetworkJob::Repeat;
+    using Early = RequestProgress::Early;
     auto repeat = Repeat::No;
-    if (job.GetReader().IsRepeated() && request <= _progress.GetBegun()) {
-        repeat = request <= _progress.GetDone() ? Repeat::Done : Repeat::Maybe;
+    if (job.GetReader().IsRepeated()) {
+        const auto early = _progress.GetEarly(request);
+        if (request <= _progress.GetDone()) {
+            repeat = Repeat::Done;
+        } else if (early == Early::Done) {
+            repeat = Repeat::DoneEarly;
+        } else if (request <= _progress.GetBegun() || early == Early::Begun) {
+            repeat = Repeat::Maybe;
+        }
     }
     job.SetProgress(_progress, repeat);
     const bool counted = job.ChangesFiles() && request != 0 && repeat != Repeat::Done;
     if (counted) {
-        _progress.Begin(request);
+        if (mode == Mode::Early) {
+            _progress.BeginEarly(request);
+        } else {
+            _progress.Begin(request);
+        }
+    } else if (mode == Mode::Ordered && request != 0) {
+        _progress.NotePassed(request);
     }
     Message freePackets = job.ExecuteResponse(stop, writer, Tree());
     if (counted) {
-        _progress.Finish(request, job.GetResult());
+        // The error of one that was done early is noted already.
+        const int error = repeat == Repeat::DoneEarly ? 0 : job.GetResult();
+        if (mode == Mode::Early) {
+            _progress.FinishEarly(request, error);
+        } else {
+            _progress.Finish(request, error);
+        }
     }
     return freePackets;
 }
 
 void ServerTaskScheduler::ScheduleResponseDiskJob(std::unique_ptr<ResponseDiskJob>&& job)
 {
-    PostToMainQueue([job = std::move(job), this](std::stop_token stop) mutable {
+    PostToMainQueue([job = std::move(job), this](const std::stop_token& stop) mutable {
         const std::uint32_t session = GetSession();
-        if (job->GetReader().Overtakes()) {
+        auto& reader = job->GetReader();
+        job->ReadRequest();
+        if (reader.Overtakes()) {
             assert(!job->ChangesFiles());
-            StartDiskJob(stop, std::move(job), session);
+            BeginHurry(stop, std::move(job), session);
             return;
         }
-        const bool write = job->ChangesFiles();
-        auto start = [job = std::move(job), session, this](const std::stop_token& laneStop) mutable {
-            StartDiskJob(laneStop, std::move(job), session);
-        };
-        if (write) {
-            _lane.RunWrite(std::move(stop), std::move(start));
+        RequestLane::Request request { .id = reader.GetId(), .task = {}, .write = {} };
+        if (job->ChangesFiles()) {
+            request.write = [job = std::move(job), session, this](const std::stop_token& laneStop) mutable -> RequestLane::Task {
+                auto packets = TakeReplyPackets(laneStop, *job);
+                return [job = std::move(job), packets = std::move(packets), session, this](const std::stop_token& diskStop, Mode mode) mutable {
+                    RunDiskJob(diskStop, *job, std::move(packets), session, mode);
+                };
+            };
         } else {
-            _lane.Run(std::move(stop), std::move(start));
+            request.task = [job = std::move(job), session, this](const std::stop_token& laneStop, Mode /*mode*/) mutable {
+                _progress.NotePassed(job->GetReader().GetId());
+                StartDiskJob(laneStop, std::move(job), session);
+            };
         }
+        AddToLane(stop, reader, std::move(request));
     });
 }
 
-void ServerTaskScheduler::StartDiskJob(const std::stop_token& stop, std::unique_ptr<ResponseDiskJob>&& job, std::uint32_t session)
+void ServerTaskScheduler::BeginHurry(const std::stop_token& stop, std::unique_ptr<ResponseDiskJob>&& job, std::uint32_t session)
 {
-    // Phase 1 (mainQueue): allocate send packets — _freeSendPackets is mainQueue-only.
-    ZoneScopedN("TaskScheduler::StartDiskJob");
+    auto hurry = std::make_shared<Hurry>();
+    hurry->session = session;
+    // All of them have arrived: they were sent before this one.
+    for (const std::uint64_t request : job->GetNeededRequests()) {
+        hurry->steps.push_back({ .request = request, .taken = _lane.Take(stop, request) });
+    }
+    hurry->job = std::move(job);
+    GoOn(stop, hurry);
+}
+
+void ServerTaskScheduler::GoOn(const std::stop_token& stop, const std::shared_ptr<Hurry>& hurry)
+{
+    while (!hurry->steps.empty()) {
+        auto step = std::move(hurry->steps.front());
+        hurry->steps.pop_front();
+        if (!step.taken) {
+            const auto goOn = [this, hurry, stop] {
+                // Not from inside the lane.
+                PostToMainQueue([this, hurry](const std::stop_token& mainStop) { GoOn(mainStop, hurry); });
+            };
+            if (_lane.Watch(step.request, goOn)) {
+                return;
+            }
+            // It is done.
+            continue;
+        }
+        if (step.taken->isWrite) {
+            PostToDiskQueue([this, hurry, request = step.request, task = std::move(step.taken->task)](const std::stop_token& diskStop) mutable {
+                task(diskStop, Mode::Early);
+                PostToMainQueue([this, hurry, request](const std::stop_token& mainStop) {
+                    _lane.OnEarly(mainStop, request);
+                    GoOn(mainStop, hurry);
+                });
+            });
+            return;
+        }
+        step.taken->task(stop, Mode::Early);
+        _lane.OnEarly(stop, step.request);
+    }
+    StartDiskJob(stop, std::move(hurry->job), hurry->session);
+}
+
+ServerTaskScheduler::Message ServerTaskScheduler::TakeReplyPackets(const std::stop_token& stop, const ResponseDiskJob& job)
+{
+    // _freeSendPackets is mainQueue-only.
     FreeSendPackets().splice(Connection().TryGetFreeSendPackets());
     // Only the packets the reply needs: a read takes a share of the pool,
     // not 1100 packets of it.
     static constexpr size_t MaxWriterPackets = 1100;
-    job->ReadRequest();
-    const size_t neededPackets = std::min(job->GetWriterPacketsNeeded(), MaxWriterPackets);
+    const size_t neededPackets = std::min(job.GetWriterPacketsNeeded(), MaxWriterPackets);
     while (FreeSendPackets().size() < neededPackets && !stop.stop_requested()) {
-        ZoneScopedN("StartDiskJob::Send2Wait");
+        ZoneScopedN("TakeReplyPackets::Send2Wait");
         auto freePackets = Connection().Send2(stop, IPacket::List());
         FreeSendPackets().splice(std::move(freePackets));
     }
     assert(!FreeSendPackets().empty());
-    auto writerPackets = FreeSendPackets().TryGenerate(neededPackets);
-
-    // Phase 2: the blocking work.
-    const bool write = job->ChangesFiles();
-    auto run = [job = std::move(job), writerPackets = std::move(writerPackets), session, write, this](std::stop_token diskStop) mutable {
-        RunDiskJob(diskStop, *job, std::move(writerPackets), session);
-        if (write) {
-            // After its answer was scheduled: those of later requests follow it.
-            PostToMainQueue([this](const std::stop_token& mainStop) { _lane.OnWritten(mainStop); });
-        }
-    };
-    if (write) {
-        _writeQueue.Async(std::move(run));
-    } else {
-        PostToDiskQueue(std::move(run));
-    }
+    return FreeSendPackets().TryGenerate(neededPackets);
 }
 
-void ServerTaskScheduler::RunDiskJob(const std::stop_token& stop, ResponseDiskJob& job, Message&& writerPackets, std::uint32_t session)
+void ServerTaskScheduler::StartDiskJob(const std::stop_token& stop, std::unique_ptr<ResponseDiskJob>&& job, std::uint32_t session)
+{
+    ZoneScopedN("TaskScheduler::StartDiskJob");
+    auto writerPackets = TakeReplyPackets(stop, *job);
+    PostToDiskQueue([job = std::move(job), writerPackets = std::move(writerPackets), session, this](const std::stop_token& diskStop) mutable {
+        RunDiskJob(diskStop, *job, std::move(writerPackets), session, Mode::Ordered);
+    });
+}
+
+void ServerTaskScheduler::RunDiskJob(const std::stop_token& stop, ResponseDiskJob& job, Message&& writerPackets, std::uint32_t session, Mode mode)
 {
     ZoneScopedN("TaskScheduler::RunDiskJob");
     Protocol::MessageWriter writer(std::move(writerPackets));
     Message unusedDataPackets;
-    if (job.ChangesFiles()) {
-        unusedDataPackets = Execute(stop, job, writer);
+    if (mode == Mode::Drop) {
+        // Nothing is written.
+    } else if (job.ChangesFiles()) {
+        unusedDataPackets = Execute(stop, job, writer, mode);
     } else {
         // Not in the lane any more.
         writer.SetId(job.GetReader().GetId());

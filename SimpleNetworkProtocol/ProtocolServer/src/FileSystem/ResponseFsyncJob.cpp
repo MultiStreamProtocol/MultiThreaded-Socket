@@ -23,6 +23,7 @@ void ResponseFsyncJob::ReadRequest()
     reader >> _clientHandle;
     reader >> _remoteFile;
     reader >> _dataOnly;
+    reader >> _needed;
 }
 
 ResponseFuseNetworkJob::Message ResponseFsyncJob::ExecuteResponse(std::stop_token /*stop*/, Writer& writer, FileTree& fileTree)

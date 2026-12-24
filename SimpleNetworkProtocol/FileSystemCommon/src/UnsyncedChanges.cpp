@@ -1,5 +1,6 @@
 #include "UnsyncedChanges.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -25,15 +26,17 @@ std::uint64_t UnsyncedChanges::AddWrite(std::shared_ptr<Leaf> leaf, off_t offset
 
 std::optional<UnsyncedChanges::Write> UnsyncedChanges::TakeWrite(std::uint64_t writeId)
 {
-    if (_writes.empty() || _writes.front().id != writeId) {
+    // Usually the first.
+    const auto found = std::ranges::find(_writes, writeId, &Write::id);
+    if (found == _writes.end()) {
         return std::nullopt;
     }
-    std::optional<Write> write = std::move(_writes.front());
-    _writes.pop_front();
+    std::optional<Write> write = std::move(*found);
+    _writes.erase(found);
     _bytes -= write->length;
-    if (!_waiting.empty() && _waiting.front().id == writeId) {
-        write->reply = std::move(_waiting.front().reply);
-        _waiting.pop_front();
+    if (const auto waiting = std::ranges::find(_waiting, writeId, &Write::id); waiting != _waiting.end()) {
+        write->reply = std::move(waiting->reply);
+        _waiting.erase(waiting);
     }
     NoteAnswer();
     return write;

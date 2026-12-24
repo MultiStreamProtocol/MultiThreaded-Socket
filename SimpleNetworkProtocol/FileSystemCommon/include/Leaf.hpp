@@ -396,6 +396,16 @@ public:
     // order (RequestOrder). What is asked of it later must not overtake it.
     void NoteRequest(std::uint64_t request) noexcept { _lastRequest = request; }
     [[nodiscard]] std::uint64_t GetLastRequest() const noexcept { return _lastRequest; }
+    // Of those requests, the changes of the file itself: an fsync may have them
+    // done ahead of what is about other files.
+    void NoteChange(std::uint64_t request) { _changes.push_back(request); }
+    [[nodiscard]] std::deque<std::uint64_t>& GetChanges() noexcept { return _changes; }
+    // One that must keep its place, as it is about names or other files too.
+    void NoteFixedRequest(std::uint64_t request) noexcept { _lastFixedRequest = request; }
+    [[nodiscard]] std::uint64_t GetLastFixedRequest() const noexcept { return _lastFixedRequest; }
+    // The one that makes the file, if the client did not wait for it.
+    void NoteCreateRequest(std::uint64_t request) noexcept { _createRequest = request; }
+    [[nodiscard]] std::uint64_t GetCreateRequest() const noexcept { return _createRequest; }
     // Lookups in the directory must not overtake this one: it makes the
     // directory, or changes names in it that FileTree::IsNameChanging does not
     // know of.
@@ -500,6 +510,9 @@ private:
     std::uint64_t _changedAt = 0;
     std::uint64_t _lastRequest = 0;
     std::uint64_t _lastNamesRequest = 0;
+    std::deque<std::uint64_t> _changes;
+    std::uint64_t _lastFixedRequest = 0;
+    std::uint64_t _createRequest = 0;
     std::uint64_t _writesInFlight = 0;
     // Writes and truncates on their way, and the size after them.
     std::uint64_t _sizeChanges = 0;

@@ -8,6 +8,7 @@
 #include "ITaskScheduler.hpp"
 #include "Job.hpp"
 #include "Leaf.hpp"
+#include "RequestLog.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -40,7 +41,49 @@ void FuseNetworkJob::KeepOrder(FileSystem::Leaf* leaf) const noexcept
 {
     if (leaf != nullptr) {
         leaf->NoteRequest(_requestId);
+        leaf->NoteFixedRequest(_requestId);
     }
+}
+
+void FuseNetworkJob::KeepFileOrder(FileSystem::Leaf& leaf) const
+{
+    leaf.NoteRequest(_requestId);
+    if (_requests == nullptr) {
+        leaf.NoteFixedRequest(_requestId);
+        return;
+    }
+    auto& changes = leaf.GetChanges();
+    while (!changes.empty() && !_requests->IsPending(changes.front())) {
+        changes.pop_front();
+    }
+    leaf.NoteChange(_requestId);
+}
+
+bool FuseNetworkJob::HurryChanges(FileSystem::Leaf& leaf)
+{
+    if (_requests == nullptr || _tree == nullptr || !MayOvertakeSince(leaf.GetLastFixedRequest())) {
+        return false;
+    }
+    auto& changes = leaf.GetChanges();
+    std::erase_if(changes, [this](std::uint64_t request) { return !_requests->IsPending(request); });
+    if (!changes.empty()) {
+        // Changes made by another name of the file would lose their order.
+        const auto& attributes = leaf.GetAttributes();
+        if (!attributes || attributes->nlink != 1) {
+            return false;
+        }
+        if (changes.front() == leaf.GetCreateRequest() && (leaf.GetParent() == nullptr || !MayOvertakeSince(leaf.GetParent()->GetLastNamesRequest()))) {
+            // The server may not have the directory yet.
+            return false;
+        }
+    }
+    std::vector<std::uint64_t> needed(changes.begin(), changes.end());
+    if ((!needed.empty() && !_requests->OthersWait(needed)) || !_requests->Hurry(needed)) {
+        return false;
+    }
+    _needed = std::move(needed);
+    Overtake();
+    return true;
 }
 
 void FuseNetworkJob::KeepNamesOrder(FileSystem::Leaf* directory, bool known) const noexcept
@@ -69,8 +112,8 @@ void FuseNetworkJob::OvertakeOthers(FileSystem::Leaf* leaf) noexcept
 {
     if (leaf != nullptr && MayOvertakeSince(leaf->GetLastRequest())) {
         Overtake();
-    } else {
-        KeepOrder(leaf);
+    } else if (leaf != nullptr) {
+        leaf->NoteRequest(_requestId);
     }
 }
 

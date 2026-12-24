@@ -62,7 +62,7 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
     };
     const auto writeId = GetTree()->GetUnsyncedChanges().AddWrite(leaf.shared_from_this(), _offset, _data->size(), reply);
 
-    KeepOrder(&leaf);
+    KeepFileOrder(leaf);
     writer << MessageType::RequestWrite;
     writer << writeId;
     writer << _remoteFile;

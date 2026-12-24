@@ -7,6 +7,7 @@
 #include <fuse3/fuse_lowlevel.h>
 #include <iterator>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <span>
 #include <utility>
@@ -89,7 +90,7 @@ LocalChange RequestLog::Answered(std::uint64_t requestId)
     bool overtook = true;
     if (auto request = _requests.extract(requestId); !request.empty()) {
         change = std::move(request.mapped().change);
-        overtook = request.mapped().overtakes;
+        overtook = request.mapped().overtakes || request.mapped().hurried;
         if (_journal != nullptr) {
             _journal->Answered(requestId);
         }
@@ -98,8 +99,38 @@ LocalChange RequestLog::Answered(std::uint64_t requestId)
     if (!overtook) {
         DropSilent(_silent, requestId);
         _done = std::max(_done, requestId);
+        _hurried.erase(_hurried.begin(), _hurried.upper_bound(_done));
     }
     return change;
+}
+
+bool RequestLog::OthersWait(std::span<const std::uint64_t> needed) const
+{
+    for (const auto& [requestId, request] : _requests) {
+        if (needed.empty() || requestId > needed.back()) {
+            return false;
+        }
+        if (requestId == needed.front()) {
+            needed = needed.subspan(1);
+        } else if (!request.overtakes) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool RequestLog::Hurry(std::span<const std::uint64_t> needed)
+{
+    const auto added = static_cast<std::size_t>(std::ranges::count_if(needed, [this](std::uint64_t request) { return !_hurried.contains(request); }));
+    const auto bytes = std::accumulate(needed.begin(), needed.end(), std::size_t { 0 }, [this](std::size_t sum, std::uint64_t request) { return sum + _requests.at(request).size; });
+    if (_hurried.size() + added > MaxHurriedRequests || bytes > MaxHurriedBytes) {
+        return false;
+    }
+    for (const std::uint64_t request : needed) {
+        _requests.at(request).hurried = true;
+        _hurried.insert(request);
+    }
+    return true;
 }
 
 void RequestLog::DropDone(std::uint64_t done)
@@ -109,7 +140,9 @@ void RequestLog::DropDone(std::uint64_t done)
     DropSilent(_silent, done + 1);
     for (auto& [requestId, request] : _requests) {
         request.overtakes = false;
+        request.hurried = false;
     }
+    _hurried.clear();
     std::deque<std::uint64_t> silent;
     std::ranges::merge(_silent, _silentOvertaking, std::back_inserter(silent));
     _silent = std::move(silent);

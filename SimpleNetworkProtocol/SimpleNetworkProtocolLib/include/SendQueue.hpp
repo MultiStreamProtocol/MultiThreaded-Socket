@@ -3,8 +3,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "HeaderTypes.hpp"
@@ -22,6 +24,7 @@ public:
 
     void SendPackets(IPacket::List&& packets, bool needAck) override;
     void SendUrgentPackets(IPacket::List&& packets) override;
+    void Hurry(std::span<const std::uint64_t> messages) override;
     void ReSendPackets(OutgoingPacket::List&& packets) override;
 
     // make list of list to get fast 1k packets

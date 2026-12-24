@@ -121,6 +121,7 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         writer.SetId(requestId);
         job->SetRequestId(requestId);
         job->AttachTree(Tree());
+        job->AttachRequests(_requestLog);
         if (_journal != nullptr) {
             Tree().GetUnsyncedChanges().SetDurable(_journal->IsReady());
             job->SetGate([journal = _journal, requestId](FuseNetworkJob::Reply reply) { journal->WhenSafe(requestId, std::move(reply)); });
@@ -144,7 +145,7 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
             FreeSendPackets().splice(std::move(writedPackets));
         } else if (!writedPackets.empty()) {
             ScheduleWriteNetworkJob(job->Overtakes()
-                    ? SendMessageJob::CreateUrgent(std::move(writedPackets), GetSession())
+                    ? SendMessageJob::CreateUrgent(std::move(writedPackets), GetSession(), job->TakeNeededRequests())
                     : std::make_unique<SendMessageJob>(std::move(writedPackets), GetSession()));
         }
 

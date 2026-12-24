@@ -16,7 +16,7 @@ public:
 
     // One message.
     virtual void SendDataPackets(IPacket::List&& packets) = 0;
-    virtual void SendUrgentDataPackets(IPacket::List&& packets) = 0;
+    virtual void SendUrgentDataPackets(IPacket::List&& packets, const std::vector<std::uint64_t>& needed) = 0;
     virtual void SendServicePackets(IPacket::List&& packets) = 0;
     virtual void ReSendPackets(OutgoingPacket::List&& packets) = 0;
 
@@ -33,7 +33,12 @@ public:
     struct UserData {
         // NOLINTBEGIN(misc-non-private-member-variables-in-classes): plain data
         std::vector<IPacket::List> messages;
-        std::vector<IPacket::List> urgent;
+        struct Urgent {
+            IPacket::List message;
+            // IConnection::SendHurrying
+            std::vector<std::uint64_t> needed;
+        } __attribute__((aligned(64)));
+        std::vector<Urgent> urgent;
         // NOLINTEND(misc-non-private-member-variables-in-classes)
 
         [[nodiscard]] bool Empty() const noexcept { return messages.empty() && urgent.empty(); }

@@ -42,6 +42,13 @@ public:
     // Set in the ID of a request that need not wait for any request before it
     // that is not answered yet (IConnection::SendUrgent).
     static constexpr std::uint64_t OvertakesBit = 1ULL << 62U;
+    // Set in the ID of a request that was sent ahead of its order, because a later
+    // one needs it soon (IConnection::SendHurrying). That one follows and names it.
+    static constexpr std::uint64_t HurriedBit = 1ULL << 61U;
+    static constexpr std::uint64_t FlagBits = RepeatedBit | OvertakesBit | HurriedBit;
+    // Of a message that is ready to be sent: its ID with the flags.
+    [[nodiscard]] static std::uint64_t ReadId(IPacket& first);
+    static void WriteId(IPacket& first, std::uint64_t messageId);
     void SetId(std::uint64_t messageId) noexcept { _id = messageId; }
     [[nodiscard]] std::uint64_t GetId() const noexcept { return _id; }
     // What was written, without the header. Not for messages that took over

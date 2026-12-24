@@ -10,10 +10,12 @@
 #include <memory>
 #include <mutex>
 #include <semaphore>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "ConnectionAddr.hpp"
 #include "FastTransportProtocol.hpp"
@@ -76,6 +78,9 @@ public:
         return {};
     }
     [[nodiscard]] bool ChangesFiles() const override { return _write; }
+    [[nodiscard]] std::span<const std::uint64_t> GetNeededRequests() const override { return needed; }
+
+    std::vector<std::uint64_t> needed; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
 
 private:
     Body _body;
@@ -116,6 +121,12 @@ protected:
     }
     void SendMain(char name, std::uint64_t flags = 0) { Send(std::make_unique<MainRequest>(Note(name), true), flags); } // NOLINT(fuchsia-default-arguments-declarations)
     void SendRead(char name, std::uint64_t flags = 0) { Send(std::make_unique<DiskRequest>(Note(name), false), flags); } // NOLINT(fuchsia-default-arguments-declarations)
+    void SendSync(char name, std::vector<std::uint64_t> needed)
+    {
+        auto sync = std::make_unique<DiskRequest>(Note(name), false);
+        sync->needed = std::move(needed);
+        Send(std::move(sync), MessageWriter::OvertakesBit);
+    }
     void SendWrite(char name) { Send(std::make_unique<DiskRequest>(Note(name), true), 0); }
     // A write the disk does not finish until `disk` is released.
     void SendSlowWrite(char name)
@@ -169,6 +180,58 @@ TEST_F(ServerOrderTest, OnlyWhatOvertakesDoesNotWaitForTheDisk)
     EXPECT_EQ(WaitFor(0).size(), 2U) << "the others wait";
     disk.release();
     EXPECT_EQ(WaitFor(4).substr(2), "waxb");
+}
+
+// What the fsync needs, a write and a main request that wait and one that came
+// ahead of its order, is done at once and in order; the rest keeps its order.
+TEST_F(ServerOrderTest, FsyncWaitsOnlyForWhatItNeeds)
+{
+    SendSlowWrite('w'); // 1
+    SendMain('a'); // 2
+    SendMain('M'); // 3
+    SendWrite('x'); // 4
+    SendWrite('N'); // 5
+    last = 6;
+    Send(std::make_unique<DiskRequest>(Note('O'), true), MessageWriter::HurriedBit); // 7
+    SendSync('S', { 3, 5, 7 });
+    EXPECT_EQ(WaitFor(4), "MNOS");
+    last = 5;
+    SendMain('b'); // 6
+    last = 8;
+    SendWrite('y'); // 9
+    std::this_thread::sleep_for(50ms);
+    EXPECT_EQ(WaitFor(0), "MNOS") << "the others wait for the disk";
+    disk.release();
+    EXPECT_EQ(WaitFor(5), "MNOSwaxby");
+}
+
+// The write is with the disk already, or done.
+TEST_F(ServerOrderTest, FsyncWaitsForAWriteThatHasBegun)
+{
+    SendSlowWrite('w'); // 1
+    std::this_thread::sleep_for(50ms);
+    SendSync('S', { 1 });
+    SendMain('U', MessageWriter::OvertakesBit);
+    EXPECT_EQ(WaitFor(1), "U");
+    disk.release();
+    EXPECT_EQ(WaitFor(2), "UwS");
+    SendSync('T', { 1 });
+    EXPECT_EQ(WaitFor(1), "UwST");
+}
+
+// The connection was lost before the fsync arrived: it is sent again, in order.
+TEST_F(ServerOrderTest, WhatCameAheadIsDroppedWithTheSession)
+{
+    last = 1;
+    Send(std::make_unique<DiskRequest>(Note('N'), true), MessageWriter::HurriedBit); // 2
+    SendMain('U', MessageWriter::OvertakesBit);
+    EXPECT_EQ(WaitFor(1), "U");
+    scheduler->OnConnectionRestarted();
+    last = 0;
+    SendMain('a'); // 1
+    SendWrite('n'); // 2
+    SendMain('b'); // 3
+    EXPECT_EQ(WaitFor(3), "Uanb");
 }
 
 // Changes before the first one that is not done must all be done.
