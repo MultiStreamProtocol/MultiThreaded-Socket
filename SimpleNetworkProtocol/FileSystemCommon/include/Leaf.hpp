@@ -13,7 +13,6 @@
 #include <memory>
 #include <optional>
 #include <set>
-#include <span>
 #include <string>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -28,6 +27,7 @@
 #include "FileCache/Range.hpp"
 #include "IDirectoryWatcher.hpp"
 #include "IPendingJob.hpp"
+#include "PayloadParts.hpp"
 #include "PiecesStatus.hpp"
 #include "RemoteFileHandle.hpp"
 
@@ -83,13 +83,12 @@ public:
     // as their data may still arrive.
     [[nodiscard]] Data Truncate(std::uintmax_t size);
     // A write of `data` at `offset` is on its way to the server: the file grows
-    // at once if it ends past the end. Cached blocks
-    // that hold the whole written range in memory, unpinned, take the new
-    // bytes. Otherwise they go to the cache file, and the block's ranges that
-    // are good there are noted (IsOnDisk): the client reads what it wrote
-    // without the server. Until FinishWrite, the touched blocks count as being
-    // written.
-    [[nodiscard]] Data ApplyWriteToCache(off_t offset, std::span<const std::byte> data);
+    // at once if it ends past the end. The bytes go from the packets of the
+    // message to the cache file, after the rest of the block if that is in
+    // memory, and the block's ranges that are good there are noted (IsOnDisk):
+    // the client reads what it wrote without the server. Until FinishWrite, the
+    // touched blocks count as being written.
+    [[nodiscard]] Data ApplyWriteToCache(off_t offset, const Protocol::PayloadParts& data);
     // The server answered that write: it failed (the touched blocks are
     // dropped, they may hold bytes the server does not have), or the file is
     // now `size` long (Resize).
@@ -227,7 +226,6 @@ public:
 private:
     // Copies `data` into the cached ranges of block `index` if they hold all
     // of [offset, offset + data.size()) and none is pinned.
-    bool OverwriteCachedBlock(std::size_t index, off_t offset, std::span<const std::byte> data);
     // The block is InFlight and was dropped: see TakeStaleFetch.
     void MarkFetchStale(std::size_t index);
     [[nodiscard]] std::shared_ptr<NativeFile> OpenCacheFile();
@@ -240,7 +238,7 @@ private:
     [[nodiscard]] Data MoveToDisk(std::size_t index);
     // The client's own bytes. False if they are not in the cache file: the
     // block has to be dropped.
-    [[nodiscard]] bool WriteToDisk(std::size_t index, off_t offset, std::span<const std::byte> data);
+    [[nodiscard]] bool WriteToDisk(std::size_t index, off_t offset, const Protocol::PayloadParts& data);
     // These bytes of the block are good in the cache file. False if there are too many
     // pieces to remember.
     [[nodiscard]] bool AddWritten(std::size_t index, off_t begin, off_t end);

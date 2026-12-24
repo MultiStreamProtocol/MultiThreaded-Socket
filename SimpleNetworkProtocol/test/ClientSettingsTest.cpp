@@ -64,9 +64,9 @@ TEST(ClientSettingsTest, Units)
 // Every packet is created at start, so the limit decides how many.
 TEST(ClientSettingsTest, PacketsForUnsyncedWrites)
 {
-    EXPECT_EQ(Parse({}).GetSendPackets(), 30000U);
+    EXPECT_EQ(Parse({}).GetSendPackets(), 10000U + ((32U << 20U) / 1300U));
     EXPECT_EQ(Parse({ "--max-unsynced=0K" }).GetSendPackets(), 30000U);
-    EXPECT_EQ(Parse({ "--max-unsynced=130M" }).GetSendPackets(), 4000U + ((130U << 20U) / 1300U));
+    EXPECT_EQ(Parse({ "--max-unsynced=130M" }).GetSendPackets(), 10000U + ((130U << 20U) / 1300U));
     EXPECT_EQ(Parse({ "--max-unsynced=1T" }).GetSendPackets(), 200000U);
 }
 

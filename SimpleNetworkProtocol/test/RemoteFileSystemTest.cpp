@@ -42,6 +42,8 @@
 #include "FileSystem/RemoteFileSystem.hpp"
 #include "FileTree.hpp"
 #include "FuseNetworkJob.hpp"
+#include "HeaderTypes.hpp"
+#include "IClientTaskScheduler.hpp"
 #include "IPacket.hpp"
 #include "InotifyWatcherJob.hpp"
 #include "Logger.hpp"
@@ -57,6 +59,8 @@ using FastTransport::Protocol::ConnectionAddr;
 using FastTransport::Protocol::FastTransportContext;
 using FastTransport::Protocol::IConnection;
 using FastTransport::Protocol::IPacket;
+using FastTransport::Protocol::MaxPayloadSize;
+using FastTransport::Protocol::Packet;
 using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::ClientMessageTypeReadJob;
 using FastTransport::TaskQueue::ClientTaskScheduler;
@@ -3048,6 +3052,88 @@ TEST(DelayedWriteTest, FsyncWaitsOnlyForItsOwnFile)
         close(big);
         result = Check(!std::filesystem::exists(setup.server / "fresh"), "the old name") && result;
         return SameContent(ReadWhole(setup.server / "known"), "FResh", "renamed") && SameContent(ReadWhole(setup.server / "big"), text, "server") && result;
+    });
+}
+
+// The data of a write stays in the packets it was read into, for the network, the
+// cache and the log. They are used again and again, and no others are created.
+TEST(DelayedWriteTest, PacketsOfWritesComeBack)
+{
+    RunWithSlowServer("write_packets", 45700, [](SlowServer& setup) {
+        const auto pool = dynamic_cast<FastTransport::TaskQueue::IClientTaskScheduler&>(*RemoteFileSystem::scheduler).GetSendPool();
+        const int file = OpenNew(setup.mount / "file");
+        // The server creates its packets when the client has connected.
+        bool result = Check(file >= 0 && fsync(file) == 0, "create");
+        const std::size_t created = Packet::GetCreatedCount();
+        // More than the packets that are left hold.
+        auto others = pool->Take({}, 1, 22000, 0, 0ms);
+        const std::size_t free = pool->CountFree();
+        std::string text = Pattern(12UL * 1024 * 1024, 12);
+        result = Check(free * MaxPayloadSize < text.size(), "the packets are used again") && result;
+        constexpr std::array<std::size_t, 6> Sizes { 1, 1200, 4096, 65536, 100001, 1024UL * 1024 };
+        for (std::size_t offset = 0, index = 0; offset < text.size() && result; offset += Sizes.at(index++ % Sizes.size())) {
+            result = Check(WriteAll(file, text.substr(offset, Sizes.at(index % Sizes.size())), static_cast<off_t>(offset)), "write");
+        }
+        // Over what is cached and maybe being sent.
+        for (std::size_t offset = 777; offset < text.size() && result; offset += 1'500'000) {
+            text.replace(offset, 5, "again");
+            result = Check(WriteAll(file, "again", static_cast<off_t>(offset)), "write over it");
+        }
+        result = Check(fsync(file) == 0, "fsync") && result;
+        close(file);
+        result = SameContent(ReadWhole(setup.server / "file"), text, "server") && result;
+        result = SameContent(ReadWhole(setup.mount / "file"), text, "mount") && result;
+        const std::string more = "no packet was created: " + std::to_string(Packet::GetCreatedCount() - created);
+        result = Check(Packet::GetCreatedCount() == created, more.c_str()) && result;
+        // Those the main queue keeps for the next requests.
+        constexpr std::size_t Kept = 1300;
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (pool->CountFree() + Kept < free && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(10ms);
+        }
+        const std::string counts = "the packets came back: " + std::to_string(pool->CountFree()) + " of " + std::to_string(free);
+        result = Check(pool->CountFree() + Kept >= free, counts.c_str()) && result;
+        pool->GiveBack(std::move(others));
+        return result;
+    });
+}
+
+// A write that waits for free packets holds a thread of libfuse, which had 10.
+TEST(DelayedWriteTest, ReadsGoOnWhileWritesWaitForPackets)
+{
+    RunWithSlowServer("no_packets", 46000, [](SlowServer& setup) {
+        const std::string text = Pattern(300000, 13);
+        const int known = OpenNew(setup.mount / "known");
+        bool result = Check(known >= 0 && WriteAll(known, text, 0) && fsync(known) == 0, "write");
+        constexpr std::size_t Writers = 20;
+        std::vector<int> files;
+        files.reserve(Writers);
+        for (std::size_t i = 0; i < Writers; ++i) {
+            files.push_back(OpenNew(setup.mount / ("file" + std::to_string(i))));
+        }
+        result = Check(fsync(files.back()) == 0, "create") && result;
+
+        const auto pool = dynamic_cast<FastTransport::TaskQueue::IClientTaskScheduler&>(*RemoteFileSystem::scheduler).GetSendPool();
+        auto packets = pool->TakeAll();
+        std::vector<std::future<bool>> writes;
+        writes.reserve(files.size());
+        for (const int file : files) {
+            writes.push_back(std::async(std::launch::async, [file, &text] { return WriteAll(file, text, 0); }));
+        }
+        result = Check(!Finishes(writes.back(), 300ms), "the writes wait") && result;
+        auto read = std::async(std::launch::async, [known, &text] {
+            std::string bytes(text.size(), ' ');
+            return posix_fadvise(known, 0, 0, POSIX_FADV_DONTNEED) == 0 && pread(known, bytes.data(), bytes.size(), 0) == static_cast<ssize_t>(bytes.size()) && bytes == text;
+        });
+        result = Check(Finishes(read, 5s), "a read does not") && result;
+        pool->GiveBack(std::move(packets));
+        result = Check(read.get(), "read") && result;
+        for (std::size_t i = 0; i < Writers; ++i) {
+            result = Check(writes[i].get() && fsync(files[i]) == 0, "write in the end") && result;
+            close(files[i]);
+        }
+        close(known);
+        return SameContent(ReadWhole(setup.server / "file7"), text, "server") && result;
     });
 }
 

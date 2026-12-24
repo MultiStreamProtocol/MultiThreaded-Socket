@@ -21,6 +21,7 @@
 #include "Leaf.hpp"
 #include "Logger.hpp"
 #include "NativeFile.hpp"
+#include "PayloadParts.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[FileTree] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -377,7 +378,7 @@ FileTree::Data FileTree::TruncateData(std::uint64_t inode, std::uintmax_t size)
     return freePackets;
 }
 
-FileTree::Data FileTree::ApplyWriteToCache(std::uint64_t inode, off_t offset, std::span<const std::byte> data)
+FileTree::Data FileTree::ApplyWriteToCache(std::uint64_t inode, off_t offset, const Protocol::PayloadParts& data)
 {
     NoteDataUsed(inode, std::chrono::steady_clock::now());
     auto freePackets = GetLeaf(inode).ApplyWriteToCache(offset, data);

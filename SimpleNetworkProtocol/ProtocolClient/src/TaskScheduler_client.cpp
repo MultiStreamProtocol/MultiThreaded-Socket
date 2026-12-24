@@ -41,6 +41,7 @@
 #include "MessageWriter.hpp"
 #include "ResponseInFuseNetworkJob.hpp"
 #include "SendMessageJob.hpp"
+#include "SharedPackets.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[TaskScheduler] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -53,6 +54,7 @@ namespace FastTransport::TaskQueue {
 
 ClientTaskScheduler::ClientTaskScheduler(IConnection& connection, FileTree& fileTree, ChangeJournal* journal)
     : TaskSchedulerBase(connection, fileTree)
+    , _sendPool(connection.GetSendPool())
     , _requestLog(journal)
     , _journal(journal)
     , _housekeeper([this](std::stop_token stop) {
@@ -108,14 +110,18 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
     PostToMainQueue([job = std::move(job), this](std::stop_token stop) mutable {
         ZoneScopedN("TaskScheduler::ScheduleFuseNetworkJob");
         static constexpr size_t MaxWriterPackets = 1100;
-        const size_t neededPackets = std::max<size_t>(job->GetWriterPacketsNeeded(), 1);
-        assert(neededPackets <= MaxWriterPackets);
-        while (FreeSendPackets().size() < neededPackets && !stop.stop_requested()) {
-            auto freePackets = Connection().Send2(stop, IPacket::List());
-            FreeSendPackets().splice(std::move(freePackets));
+        // The longest paths need a few.
+        static constexpr size_t MinWriterPackets = 8;
+        auto writerPackets = job->TakePackets();
+        if (writerPackets.empty()) {
+            const size_t neededPackets = std::max(job->GetWriterPacketsNeeded(), MinWriterPackets);
+            assert(neededPackets <= MaxWriterPackets);
+            while (!FillFreeSendPackets(stop, neededPackets) && !stop.stop_requested()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            assert(!FreeSendPackets().empty());
+            writerPackets = FreeSendPackets().TryGenerate(MaxWriterPackets);
         }
-        assert(!FreeSendPackets().empty());
-        auto writerPackets = FreeSendPackets().TryGenerate(MaxWriterPackets);
         Protocol::MessageWriter writer(std::move(writerPackets));
         const auto requestId = _requestLog.NextId();
         writer.SetId(requestId);
@@ -142,7 +148,7 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         TRACER() << "writedPackets.size() 2: " << writedPackets.size();
         if (_recovering) {
             // Recover sends it.
-            FreeSendPackets().splice(std::move(writedPackets));
+            Connection().AddFreeSendPackets(std::move(writedPackets));
         } else if (!writedPackets.empty()) {
             ScheduleWriteNetworkJob(job->Overtakes()
                     ? SendMessageJob::CreateUrgent(std::move(writedPackets), GetSession(), job->TakeNeededRequests())
@@ -164,16 +170,24 @@ namespace {
     }
 } // namespace
 
-void ClientTaskScheduler::SendMessage(const std::stop_token& stop, std::uint64_t messageId, std::size_t packets, const std::function<void(Protocol::MessageWriter&)>& write)
+bool ClientTaskScheduler::FillFreeSendPackets(const std::stop_token& stop, std::size_t packets)
 {
+    constexpr std::size_t Spare = 100;
+    constexpr auto Patience = std::chrono::milliseconds(50);
     while (FreeSendPackets().size() < packets) {
         if (stop.stop_requested() || Connection().IsClosed()) {
-            return;
+            return false;
         }
-        FreeSendPackets().splice(Connection().TryGetFreeSendPackets());
-        if (FreeSendPackets().size() < packets) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+        const std::size_t missing = packets - FreeSendPackets().size();
+        FreeSendPackets().splice(_sendPool->Take(stop, 1, missing + Spare, 0, Patience));
+    }
+    return true;
+}
+
+void ClientTaskScheduler::SendMessage(const std::stop_token& stop, std::uint64_t messageId, std::size_t packets, const std::function<void(Protocol::MessageWriter&)>& write)
+{
+    if (!FillFreeSendPackets(stop, packets)) {
+        return;
     }
     Protocol::MessageWriter writer(FreeSendPackets().TryGenerate(packets));
     writer.SetId(messageId);
@@ -277,6 +291,16 @@ void ClientTaskScheduler::Recover(const std::stop_token& stop, std::uint64_t don
     }
     SendReclaimedFiles(stop, done);
     for (const auto& [requestId, request] : _requestLog.GetRequests()) {
+        if (const auto shared = _requestLog.GetPackets(requestId, request); shared != nullptr) {
+            // The connection gives back what it had of the last session.
+            auto packets = Protocol::SharedPackets::TakeAgain(shared, stop);
+            if (packets.empty()) {
+                return;
+            }
+            Protocol::MessageWriter::WriteId(*packets.front(), requestId | Protocol::MessageWriter::RepeatedBit);
+            ScheduleWriteNetworkJob(std::make_unique<SendMessageJob>(std::move(packets), GetSession()));
+            continue;
+        }
         SendMessage(stop, requestId | Protocol::MessageWriter::RepeatedBit, PacketsFor(request.size), [this, repeated = requestId, &message = request](Protocol::MessageWriter& writer) {
             _requestLog.Write(repeated, message, writer);
         });

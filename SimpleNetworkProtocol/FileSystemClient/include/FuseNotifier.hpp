@@ -47,6 +47,9 @@ public:
     // kernel needs the memory.
     void Prune(std::vector<fuse_ino_t> inodes);
 
+    // It was unmounted, or has to end. Any thread.
+    [[nodiscard]] bool IsSessionOver() const { return fuse_session_exited(_session) != 0; }
+
     // Stops the worker thread. Notifications still queued are dropped.
     // Idempotent; also called by the destructor.
     void Stop();

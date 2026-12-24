@@ -1,6 +1,7 @@
 #include "RequestLog.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -48,10 +49,10 @@ MessageType RequestLog::TypeOf(std::span<const std::byte> content)
     return type;
 }
 
-void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, ChangeJournal::Bytes data, bool overtakes)
+void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, ChangeJournal::Data data, bool overtakes)
 {
     const std::size_t size = message.GetWrittenSize();
-    std::vector<std::byte> begin(size - (data != nullptr ? data->size() : 0));
+    std::vector<std::byte> begin(size - (data != nullptr ? data->GetData().Size() : 0));
     message.CopyWritten(begin);
     const auto head = std::make_shared<const std::vector<std::byte>>(std::move(begin));
     const bool journaled = _journal != nullptr && !context.Empty() && _journal->Add(_lastId, context, head, data);
@@ -75,13 +76,18 @@ void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, con
 
 void RequestLog::Write(std::uint64_t requestId, const Request& request, Protocol::MessageWriter& writer) const
 {
+    assert(GetPackets(requestId, request) == nullptr);
     writer.write(request.head->data(), request.head->size());
-    if (request.data != nullptr) {
-        writer.write(request.data->data(), request.data->size());
-    } else if (request.size > request.head->size()) {
-        const auto data = _journal->GetData(requestId);
-        writer.write(data.bytes.data(), data.bytes.size());
+    if (request.size > request.head->size()) {
+        const auto data = _journal->GetWritten(requestId);
+        writer.write(data.data(), data.size());
     }
+}
+
+ChangeJournal::Data RequestLog::GetPackets(std::uint64_t requestId, const Request& request) const
+{
+    const bool inJournal = request.data == nullptr && request.size > request.head->size();
+    return inJournal ? _journal->GetData(requestId) : request.data;
 }
 
 LocalChange RequestLog::Answered(std::uint64_t requestId)

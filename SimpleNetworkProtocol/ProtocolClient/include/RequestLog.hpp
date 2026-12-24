@@ -26,7 +26,7 @@ public:
         // What follows the header of the message: this and then the data.
         ChangeJournal::Bytes head;
         // Null if there is none, or if the journal has it.
-        ChangeJournal::Bytes data;
+        ChangeJournal::Data data;
         std::size_t size = 0;
         // What the client did without waiting for the answer.
         LocalChange change;
@@ -54,8 +54,11 @@ public:
     // The message with the last ID was sent.
     // `context` is for the journal: empty for what need not go there. `data`, if
     // not null, is what the message ends with; it is not copied.
-    void Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, ChangeJournal::Bytes data, bool overtakes);
-    // Writes the message once more, without the header.
+    void Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, ChangeJournal::Data data, bool overtakes);
+    // The packets it was sent in, if they were kept: they are sent once more
+    // (Protocol::SharedPackets::TakeAgain).
+    [[nodiscard]] ChangeJournal::Data GetPackets(std::uint64_t requestId, const Request& request) const;
+    // Otherwise: writes the message once more, without the header.
     void Write(std::uint64_t requestId, const Request& request, Protocol::MessageWriter& writer) const;
     // The server answers its requests in order, save for those it hands to a
     // disk thread, and those come to its main queue in order too. So with this

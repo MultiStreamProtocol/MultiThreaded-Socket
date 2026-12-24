@@ -28,6 +28,7 @@
 #include "MessageType.hpp"
 #include "MessageWriter.hpp"
 #include "RemoteFileHandle.hpp"
+#include "SharedData.hpp"
 #include "UDPQueue.hpp"
 #include "UnsyncedChanges.hpp"
 
@@ -88,7 +89,7 @@ bool Add(ChangeJournal& journal, std::uint64_t request, std::size_t size, const 
     // A write has both parts.
     const auto content = Content(request, size);
     const auto middle = content.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(size, 50));
-    return journal.Add(request, context, std::make_shared<const std::vector<std::byte>>(content.begin(), middle), std::make_shared<const std::vector<std::byte>>(middle, content.end()));
+    return journal.Add(request, context, std::make_shared<const std::vector<std::byte>>(content.begin(), middle), FastTransport::Test::MakeSharedData(std::span(middle, content.end())));
 }
 
 bool Write(ChangeJournal& journal, std::uint64_t request, std::size_t size, const JournalContext& context)
@@ -151,10 +152,12 @@ public:
 
 ChangeJournal::Record MakeRecord(std::uint64_t request, MessageType type)
 {
-    ChangeJournal::Record record { .context = {}, .request = request, .content = {} };
+    ChangeJournal::Record record { .context = {}, .request = request, .content = {}, .file = nullptr };
     MessageWriter writer(UDPQueue::CreateBuffers(2));
     writer << type << std::uint64_t { 0 };
-    record.content = writer.CopyWritten();
+    const auto content = std::make_shared<const std::vector<std::byte>>(writer.CopyWritten());
+    record.content = *content;
+    record.file = content;
     return record;
 }
 
@@ -197,7 +200,7 @@ TEST_F(ChangeJournalTest, UnansweredChangesOutliveTheProcess)
     ASSERT_EQ(unfinished.records.size(), 2U);
     const auto& record = unfinished.records.front();
     EXPECT_EQ(record.request, 2U);
-    EXPECT_EQ(record.content, Content(2, 1'000'003));
+    EXPECT_TRUE(std::ranges::equal(record.content, Content(2, 1'000'003)));
     ASSERT_EQ(record.context.places.size(), 2U);
     EXPECT_EQ(record.context.places[0].inode, 10U);
     EXPECT_EQ(record.context.places[0].parent, RootInode);
@@ -264,7 +267,7 @@ TEST_F(ChangeJournalTest, FilesAreUsedAgain)
     journal = Open();
     ASSERT_EQ(journal->GetUnfinished().size(), 1U);
     ASSERT_EQ(journal->GetUnfinished().front().records.size(), 1U);
-    EXPECT_EQ(journal->GetUnfinished().front().records.front().content, Content(301, 50));
+    EXPECT_TRUE(std::ranges::equal(journal->GetUnfinished().front().records.front().content, Content(301, 50)));
 }
 
 TEST_F(ChangeJournalTest, RecordsKeepTheirOrderAcrossFiles)
@@ -281,7 +284,7 @@ TEST_F(ChangeJournalTest, RecordsKeepTheirOrderAcrossFiles)
     ASSERT_EQ(records.size(), 100U);
     for (std::uint64_t i = 0; i < 100; ++i) {
         EXPECT_EQ(records[i].request, i + 1);
-        EXPECT_EQ(records[i].content, Content(i + 1, 300'000));
+        EXPECT_TRUE(std::ranges::equal(records[i].content, Content(i + 1, 300'000)));
     }
 }
 
@@ -349,7 +352,7 @@ TEST_F(ChangeJournalTest, DiskCannotBeWritten)
     EXPECT_FALSE(journal->IsReady());
     journal->Drain();
     EXPECT_EQ(replies, 0) << "the change would be lost with the client";
-    EXPECT_EQ(journal->GetData(1).bytes.size(), 50U) << "it may have to be sent again";
+    EXPECT_EQ(journal->GetData(1)->GetData().Size(), 50U) << "it may have to be sent again";
     journal->Answered(1);
     EXPECT_EQ(replies, 1);
 
@@ -381,14 +384,14 @@ TEST_F(ChangeJournalTest, RepliesWaitForTheDiskOrTheServer)
     EXPECT_EQ(answered, 1);
     EXPECT_EQ(written, 0);
     const auto data = journal->GetData(1);
-    EXPECT_NE(data.holder, nullptr);
-    EXPECT_EQ(data.bytes.size(), 50U);
+    ASSERT_NE(data, nullptr);
+    EXPECT_EQ(data->GetData().Size(), 50U);
 
     journal->Pause(false);
     journal->Drain();
     EXPECT_EQ(written, 2);
-    EXPECT_EQ(journal->GetData(1).holder, nullptr) << "only the journal has it now";
-    EXPECT_TRUE(std::ranges::equal(journal->GetData(1).bytes, std::span(*data.holder)));
+    EXPECT_EQ(journal->GetData(1), nullptr) << "only the journal has it now";
+    EXPECT_TRUE(std::ranges::equal(journal->GetWritten(1), FastTransport::Test::ToVector(data->GetData())));
     journal->WhenSafe(1, [&] { ++written; });
     EXPECT_EQ(written, 3) << "at once";
 

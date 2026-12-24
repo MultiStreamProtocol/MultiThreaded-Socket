@@ -6,11 +6,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
-#include <span>
 #include <stop_token>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <vector>
 
 #include "Logger.hpp"
 #include "MessageType.hpp"
@@ -30,18 +28,18 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     off_t offset = 0;
     timespec mtime {};
-    std::vector<std::byte> data;
     reader >> writeId;
     reader >> remoteFile;
     reader >> offset;
     reader >> mtime;
-    reader >> data;
+    // It goes to the file from the packets.
+    const auto data = reader.ReadParts();
 
     TRACER() << "Execute"
              << " write: " << writeId
              << " remoteFile: " << remoteFile
              << " offset: " << offset
-             << " size: " << data.size();
+             << " size: " << data.Size();
 
     writer << MessageType::ResponseWrite;
     writer << writeId;
@@ -65,7 +63,7 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     } else {
         // The main queue may see the events of the write before Add.
         fileTree.GetOwnChanges().Begin(file->GetPath());
-        error = SetResult(file->Write(std::span<const std::byte>(data), offset));
+        error = SetResult(file->Write(data, offset));
         // The client shows the time of its write at once. A server that does not
         // own the file cannot set it: then the answer brings its own.
         const std::array<timespec, 2> times { timespec { .tv_sec = 0, .tv_nsec = UTIME_OMIT }, mtime };

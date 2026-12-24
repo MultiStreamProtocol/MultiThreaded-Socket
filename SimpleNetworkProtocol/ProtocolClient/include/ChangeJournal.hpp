@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "RemoteFileHandle.hpp"
+#include "SharedPackets.hpp"
 
 namespace FastTransport::FileSystem {
 class Leaf;
@@ -70,13 +71,15 @@ struct JournalContext {
 // copy may take seconds, so a thread of the journal makes it, in the order of
 // Add; until then the application is not told that the change is done (WhenSafe).
 //
-// WhenSafe and GetData may be called on any thread, the others on the main queue.
+// WhenSafe, GetData and GetWritten may be called on any thread, the others on the main queue.
 class ChangeJournal {
 public:
     struct Record {
         JournalContext context;
         std::uint64_t request;
-        std::vector<std::byte> content;
+        // Of the file, which is mapped as long as there is a record of it.
+        std::span<const std::byte> content;
+        std::shared_ptr<const void> file;
     } __attribute__((aligned(128)));
     // Of an earlier client.
     struct Unfinished {
@@ -89,11 +92,8 @@ public:
     static constexpr std::size_t SegmentSize = 8UL * 1024 * 1024;
     using Bytes = std::shared_ptr<const std::vector<std::byte>>;
     using Reply = std::function<void()>;
-    struct Data {
-        std::span<const std::byte> bytes;
-        // Holds them, unless the journal does: until Answered.
-        Bytes holder;
-    } __attribute__((aligned(32)));
+    // In the packets it is sent with.
+    using Data = Protocol::SharedPackets::Ptr;
 
     // Throws if another process uses the directory.
     explicit ChangeJournal(std::filesystem::path directory);
@@ -112,13 +112,15 @@ public:
     [[nodiscard]] bool IsReady();
     // The record is `head` and then `data`, which may be null. Returns at once.
     // False if it was not taken: there is no owner.
-    bool Add(std::uint64_t request, const JournalContext& context, Bytes head, Bytes data);
+    bool Add(std::uint64_t request, const JournalContext& context, Bytes head, Data data);
     // Runs `reply` when the change would survive the client: it is written, or
     // the server has it. Now, or on the thread that finds out. At once for a
     // request the journal does not have.
     void WhenSafe(std::uint64_t request, Reply reply);
-    // The `data` of a record not answered yet.
+    // The `data` of a record not answered yet, as long as it is not written.
     [[nodiscard]] Data GetData(std::uint64_t request) const;
+    // And then: good until Answered.
+    [[nodiscard]] std::span<const std::byte> GetWritten(std::uint64_t request) const;
     // One that is not written yet need not be any more.
     void Answered(std::uint64_t request);
     [[nodiscard]] std::size_t Size() const;
@@ -155,7 +157,7 @@ private:
         std::vector<std::byte> context;
         // Until it is written.
         Bytes head;
-        Bytes data;
+        Data data;
         State state;
         std::vector<Reply> replies;
         // Once it is written.

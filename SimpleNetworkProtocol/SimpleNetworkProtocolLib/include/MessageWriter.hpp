@@ -60,6 +60,9 @@ public:
 
     MessageWriter& write(const void* data, std::size_t size);
     MessageWriter& flush();
+    // The next `size` bytes are in the packets already, starting at `offset` of
+    // the first payload: that has to be where the writer is.
+    void Accept(std::size_t offset, std::size_t size);
     [[nodiscard]] IPacket::List GetPackets();
     [[nodiscard]] IPacket::List GetWritedPackets();
     [[nodiscard]] IPacket::List GetDataPackets(std::size_t size);

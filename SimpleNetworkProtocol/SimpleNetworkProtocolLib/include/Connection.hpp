@@ -19,6 +19,7 @@
 #include "IStatistics.hpp"
 #include "LockedList.hpp"
 #include "OutgoingPacket.hpp"
+#include "SendPool.hpp"
 #include "Statistics.hpp"
 
 namespace FastTransport::Protocol {
@@ -60,6 +61,7 @@ public:
 
     [[nodiscard]] IPacket::List GetFreeSendPackets(std::stop_token stop) override;
     [[nodiscard]] IPacket::List TryGetFreeSendPackets() override;
+    [[nodiscard]] std::shared_ptr<SendPool> GetSendPool() override { return _sendPool; }
     void Send(IPacket::List&& data) override;
     [[nodiscard]] IPacket::List Send2(std::stop_token stop, IPacket::List&& data) override;
     [[nodiscard]] IPacket::List Recv(std::stop_token stop, IPacket::List&& freePackets) override;
@@ -155,7 +157,8 @@ private:
     std::unique_ptr<IRecvQueue> _recvQueue;
     std::unique_ptr<ISendQueue> _sendQueue;
 
-    LockedList<IPacket::Ptr> _freeUserSendPackets;
+    // Shared packets may come back after the connection is gone.
+    std::shared_ptr<SendPool> _sendPool = std::make_shared<SendPool>();
 
     std::atomic<bool> _connected { false };
     std::atomic<bool> _closed;

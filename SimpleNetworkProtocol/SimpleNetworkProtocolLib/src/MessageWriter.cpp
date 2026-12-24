@@ -101,6 +101,19 @@ MessageWriter& MessageWriter::write(const void* data, std::size_t size)
     return *this;
 }
 
+void MessageWriter::Accept(std::size_t offset, std::size_t size)
+{
+    assert(_packet == _packets.begin() && _offset == offset);
+    while (size != 0) {
+        if (_offset == GetPacket().GetPayload().size()) {
+            (void)GetNextPacket();
+        }
+        const auto accepted = std::min(size, GetPacket().GetPayload().size() - _offset);
+        _offset += accepted;
+        size -= accepted;
+    }
+}
+
 MessageWriter& MessageWriter::flush()
 {
     return *this;

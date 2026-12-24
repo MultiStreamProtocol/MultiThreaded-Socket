@@ -20,8 +20,42 @@
 #include <vector>
 
 #include "IPacket.hpp"
+#include "PayloadParts.hpp"
 
 namespace FastTransport::FileSystem {
+
+#ifdef __linux__
+namespace {
+    int WriteVectors(int file, std::span<iovec> pending, off_t offset)
+    {
+        // pwritev may write less than asked; continue from where it stopped.
+        while (!pending.empty()) {
+            const auto count = static_cast<int>(std::min<size_t>(pending.size(), IOV_MAX));
+            const ssize_t written = pwritev(file, pending.data(), count, offset);
+            if (written < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                return errno;
+            }
+            if (written == 0) {
+                return EIO;
+            }
+            offset += written;
+            auto left = static_cast<size_t>(written);
+            while (!pending.empty() && left >= pending.front().iov_len) {
+                left -= pending.front().iov_len;
+                pending = pending.subspan(1);
+            }
+            if (left != 0) {
+                pending.front().iov_base = static_cast<std::byte*>(pending.front().iov_base) + left; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+                pending.front().iov_len -= left;
+            }
+        }
+        return 0;
+    }
+} // namespace
+#endif // __linux__
 
 NativeFile::NativeFile(std::filesystem::path name)
     : _name(std::move(name))
@@ -57,20 +91,26 @@ int NativeFile::Sync(bool dataOnly) const
     return (dataOnly ? fdatasync(_file) : fsync(_file)) == 0 ? 0 : errno;
 }
 
-int NativeFile::Write(std::span<const std::byte> data, off_t offset) const
+int NativeFile::Write(const PayloadParts& data, off_t offset) const
 {
-    while (!data.empty()) {
-        const ssize_t written = pwrite(_file, data.data(), data.size(), offset);
-        if (written < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            return errno;
-        }
-        data = data.subspan(static_cast<size_t>(written));
-        offset += written;
+    return Write(_file, data, offset);
+}
+
+int NativeFile::Write(int file, const PayloadParts& data, off_t offset)
+{
+#ifdef __linux__
+    std::vector<iovec> iovecs;
+    iovecs.reserve(data.Get().size());
+    for (const auto part : data.Get()) {
+        iovecs.push_back({ .iov_base = const_cast<std::byte*>(part.data()), .iov_len = part.size() }); // NOLINT(cppcoreguidelines-pro-type-const-cast): it only reads them
     }
-    return 0;
+    return WriteVectors(file, iovecs, offset);
+#else
+    (void)file;
+    (void)data;
+    (void)offset;
+    return ENOSYS;
+#endif // __linux__
 }
 
 int NativeFile::SyncDirectoryEntry() const
@@ -196,30 +236,9 @@ bool NativeFile::Write(IPacket::List& packets, size_t size, off_t offset)
         return false;
     }
 
-    // pwritev may write less than asked; continue from where it stopped.
-    auto pending = std::span(iovecs);
-    while (!pending.empty()) {
-        const auto count = static_cast<int>(std::min<size_t>(pending.size(), IOV_MAX));
-        const ssize_t written = pwritev(_file, pending.data(), count, offset);
-        if (written < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            return false;
-        }
-        if (written == 0) {
-            return false;
-        }
-        offset += written;
-        auto left = static_cast<size_t>(written);
-        while (!pending.empty() && left >= pending.front().iov_len) {
-            left -= pending.front().iov_len;
-            pending = pending.subspan(1);
-        }
-        if (left != 0) {
-            pending.front().iov_base = static_cast<std::byte*>(pending.front().iov_base) + left; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-            pending.front().iov_len -= left;
-        }
+    if (const int error = WriteVectors(_file, iovecs, offset); error != 0) {
+        errno = error;
+        return false;
     }
     return true;
 #else

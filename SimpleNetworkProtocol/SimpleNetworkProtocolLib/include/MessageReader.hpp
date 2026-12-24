@@ -9,6 +9,7 @@
 #include "Concepts.hpp"
 #include "IPacket.hpp"
 #include "MessageWriter.hpp"
+#include "PayloadParts.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -29,6 +30,10 @@ public:
                                                             //
     template <class T>
     MessageReader& operator>>(std::vector<T>& data); // NOLINT(fuchsia-overloaded-operator)
+
+    // What `operator>>` of a vector would copy, where it lies: good as long as the
+    // packets are here. Less than was written if packets are missing.
+    [[nodiscard]] PayloadParts ReadParts();
 
     // See MessageWriter::HeaderSize. 0 without a message.
     [[nodiscard]] std::uint64_t GetId() const noexcept { return _id & ~MessageWriter::FlagBits; }

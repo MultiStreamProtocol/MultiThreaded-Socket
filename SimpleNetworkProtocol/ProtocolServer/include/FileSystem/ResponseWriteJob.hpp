@@ -15,7 +15,7 @@ class ResponseWriteJob : public ResponseDiskJob {
     using FileTree = FileSystem::FileTree;
 
 public:
-    // On its own thread: that copies the data.
+    // On its own thread, which writes the data too.
     void ReadRequest() override { }
     [[nodiscard]] std::size_t GetWriterPacketsNeeded() const override { return 1; }
     Message ExecuteResponse(std::stop_token stop, Writer& writer, FileTree& fileTree) override;

@@ -7,12 +7,7 @@ the failures described were not reproduced. Remove an entry when it is done.
 
 1. **Sessions for several clients.** The server listens, clients connect.
    Keepalive, a restart of either side and repeated requests work for one client.
-2. **File data only in packets.** The user's rule: data travels in `IPacket`, and no
-   packets are created while running. The bytes of a write are still copied beside
-   them: the client keeps them in a vector for the message, the cache and the journal
-   (`RemoteFileSystem`, `RequestWriteJob`), and the server copies them out of the
-   packets before `pwrite` (`ResponseWriteJob`), where `pwritev` would do.
-3. **Remaining file semantics and scaling.**
+2. **Remaining file semantics and scaling.**
 
 Encryption, authentication and server-side locks depend on the intended use,
 which the user has not decided: one machine on a trusted LAN can wait for them,
@@ -71,8 +66,8 @@ done in the client's tree, answered at once and sent without waiting
   application that calls neither does not hear of it: only the log tells.
 - The client's clock gives the times of new and written files, on the server too if
   the server owns them. `ctime` cannot be set: it changes to the server's later.
-- Data just written is read without the server. It goes to the block in memory if that
-  is whole, else to the cache file, and `Leaf::_written` tells which bytes of the block
+- Data just written is read without the server. It goes to the cache file, after the
+  rest of its block if that is in memory, and `Leaf::_written` tells which bytes of the block
   are good there (`Leaf::IsOnDisk`). A block fetched later only fills the gaps
   (`Leaf::MergeBlock`). Past `Leaf::MaxWrittenRanges` (64) pieces a block is
   dropped and fetched again. Each such write costs a `pwrite` on the client.
@@ -174,6 +169,29 @@ server, and the conflict is logged. Implemented for creates and writes.
 Not decided by the user:
 - Whether the mount must work while the server is unreachable.
 
+## File data and packets
+
+The user's rule: file data travels only in `IPacket`, is not copied in the process,
+and no packets are created while running.
+
+- A write is read from the FUSE pipe into free send packets (`ReadFuseBuffer`), behind
+  a gap for the fields of the message (`RequestWriteJob::DataOffset`). The packets are
+  the message; the cache file and the journal are written from them with `pwritev`
+  (`SharedPackets`). They are free again (`SendPool::GiveBack`) when the server has
+  acknowledged them and nobody reads them; without a journal the `RequestLog` holds
+  them until the answer, and sends the same packets again after a restart of the server.
+- The server writes a file from the received packets (`MessageReader::ReadParts`). Reads
+  go from the file into packets and from packets to FUSE on both sides.
+- A write waits for free packets on its FUSE thread. It leaves 4000 for the other
+  requests: those of the writes come back only after the main queue has sent them. So
+  that others find a thread meanwhile, libfuse may start 100 of them.
+- Still copied:
+  - A write of less than a page: libfuse has read it into its own memory before the
+    client sees it.
+  - What the journal has already is copied from its mapped file into packets when it is
+    sent again (`RequestLog::Write`, `JournalReplay`).
+  - Names, attributes and listings are not file data: they are copied into messages.
+
 ## Protocol and security
 
 - The inode on the wire is an ID the server issues and looks up
@@ -263,12 +281,13 @@ Not decided by the user:
 - Metadata of all files shares the server's one main queue, and all writes one thread;
   reads and `fsync` go to the disk queues. A change of a name waits for the writes
   before it, whatever files they are for.
-- 80,000 packets for one connection on each side, about 130 MB of RSS (it was
-  520,000 and 870 MB). 70,000 of them are the application's (`PacketPools`): each
+- 80,000 packets for one connection on the server and 86,000 on the client, about 130 MB
+  of RSS (it was 520,000 and 870 MB). 70,000 of them are the application's
+  (`PacketPools`; 76,000 on the client): each
   further connection needs its own, created at start, so the number of clients must
   be known then, or they have to share. Nothing decides that yet.
 - The receiver announces its window in the sequence number of a `Sack`, and the
   sender keeps to it (`SendQueue::GetAllowedPackets`). A slow application on one side
   so stops the sender instead of using up the packets for acknowledgements.
-- `--max-unsynced` above 32 MB adds to the client's packets, up to 200,000.
+- `--max-unsynced` above 25 MB adds to the client's packets, up to 200,000.
 - No benchmark against NFS.

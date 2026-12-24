@@ -1,6 +1,7 @@
 #include "RemoteFileSystem.hpp"
 
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <fcntl.h>
@@ -9,13 +10,15 @@
 #include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <vector>
+#include <utility>
 
 #include "FuseReadFileJob.hpp"
 #include "FuseRequestTracker.hpp"
 #include "IClientTaskScheduler.hpp"
+#include "IPacket.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
+#include "ReadFuseBuffer.hpp"
 #include "ReleaseLeafRefJob.hpp"
 #include "RequestCreateJob.hpp"
 #include "RequestFlushJob.hpp"
@@ -34,6 +37,7 @@
 #include "RequestSetAttrJob.hpp"
 #include "RequestUnlinkJob.hpp"
 #include "RequestWriteJob.hpp"
+#include "SendPool.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[RemoteFileSystem] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -339,20 +343,30 @@ void RemoteFileSystem::FuseWriteBuf(fuse_req_t request, fuse_ino_t inode, fuse_b
              << " size: " << size
              << " off: " << offset;
 
-    // The buffers may be a pipe (splice): copy the data out before replying
-    // asynchronously.
-    std::vector<std::byte> data(size);
-    fuse_bufvec destination = FUSE_BUFVEC_INIT(size);
-    destination.buf[0].mem = data.data(); // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
-    const ssize_t copied = fuse_buf_copy(&destination, bufv, static_cast<fuse_buf_copy_flags>(0));
-    if (copied < 0) {
-        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), static_cast<int>(-copied)));
+    const auto pool = dynamic_cast<IClientTaskScheduler&>(*scheduler).GetSendPool();
+    Protocol::IPacket::List packets;
+    while (packets.empty()) {
+        // The other requests must find some: those of the writes come back only
+        // after the main queue has sent them.
+        constexpr std::size_t ForOtherRequests = 4000;
+        constexpr auto Patience = std::chrono::milliseconds(50);
+        const std::size_t count = RequestWriteJob::PacketsFor(size);
+        packets = pool->Take({}, count, count, ForOtherRequests, Patience);
+        const auto* const kernel = notifier.load();
+        if (packets.empty() && (fuse_req_interrupted(request) != 0 || (kernel != nullptr && kernel->IsSessionOver()))) {
+            FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EINTR));
+            return;
+        }
+    }
+    const ssize_t count = ReadFuseBuffer(*bufv, packets, RequestWriteJob::DataOffset);
+    if (count < 0) {
+        pool->GiveBack(std::move(packets));
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), static_cast<int>(-count)));
         return;
     }
-    data.resize(static_cast<size_t>(copied));
-    auto shared = std::make_shared<const std::vector<std::byte>>(std::move(data));
 
-    scheduler->Schedule(std::make_unique<RequestWriteJob>(*scheduler, request, inode, GetFileHandle(fileInfo).remoteFile, offset, std::move(shared)));
+    scheduler->Schedule(std::make_unique<RequestWriteJob>(*scheduler, request, inode, GetFileHandle(fileInfo).remoteFile, offset,
+        RequestWriteJob::Prepare(*pool, std::move(packets), static_cast<std::size_t>(count))));
 }
 
 void RemoteFileSystem::FuseFlush(fuse_req_t request, fuse_ino_t inode, fuse_file_info* fileInfo)

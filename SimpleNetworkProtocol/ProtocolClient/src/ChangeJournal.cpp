@@ -16,6 +16,8 @@
 #include <string>
 #include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include <system_error>
 #include <thread>
 #include <unistd.h>
@@ -25,6 +27,7 @@
 #include "Inode.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
+#include "NativeFile.hpp"
 #include "RemoteFileHandle.hpp"
 
 namespace FastTransport::TaskQueue {
@@ -139,6 +142,30 @@ namespace {
     }
 } // namespace
 
+namespace {
+    // Null if it is empty or cannot be read.
+    std::shared_ptr<const std::span<const std::byte>> MapFile(const std::filesystem::path& file)
+    {
+        const int descriptor = open(file.c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(hicpp-signed-bitwise, hicpp-vararg, cppcoreguidelines-pro-type-vararg)
+        struct stat status {};
+        void* memory = MAP_FAILED; // NOLINT(cppcoreguidelines-pro-type-cstyle-cast, performance-no-int-to-ptr)
+        if (descriptor >= 0 && fstat(descriptor, &status) == 0 && status.st_size > 0) {
+            memory = mmap(nullptr, static_cast<std::size_t>(status.st_size), PROT_READ, MAP_SHARED, descriptor, 0);
+        }
+        if (descriptor >= 0) {
+            close(descriptor);
+        }
+        if (memory == MAP_FAILED) { // NOLINT(cppcoreguidelines-pro-type-cstyle-cast, performance-no-int-to-ptr)
+            return nullptr;
+        }
+        auto* const bytes = new std::span<const std::byte>(static_cast<const std::byte*>(memory), static_cast<std::size_t>(status.st_size)); // NOLINT(cppcoreguidelines-owning-memory)
+        return { bytes, [memory](const auto* mapped) {
+                    munmap(memory, mapped->size());
+                    delete mapped; // NOLINT(cppcoreguidelines-owning-memory)
+                } };
+    }
+} // namespace
+
 struct ChangeJournal::SegmentHeader { // NOLINT(altera-struct-pack-align): the layout of the file
     std::uint64_t magic;
     std::uint64_t sequence;
@@ -160,13 +187,15 @@ struct ChangeJournal::RecordHeader { // NOLINT(altera-struct-pack-align): the la
 struct ChangeJournal::Segment {
     // NOLINTBEGIN(misc-non-private-member-variables-in-classes)
     std::filesystem::path file;
+    int descriptor;
     std::span<std::byte> memory;
     std::size_t end = FirstRecord;
     std::size_t live = 0;
     // NOLINTEND(misc-non-private-member-variables-in-classes)
 
-    Segment(std::filesystem::path path, std::span<std::byte> mapped)
+    Segment(std::filesystem::path path, int opened, std::span<std::byte> mapped)
         : file(std::move(path))
+        , descriptor(opened)
         , memory(mapped)
     {
     }
@@ -174,7 +203,11 @@ struct ChangeJournal::Segment {
     Segment(Segment&&) = delete;
     Segment& operator=(const Segment&) = delete;
     Segment& operator=(Segment&&) = delete;
-    ~Segment() { munmap(memory.data(), memory.size()); }
+    ~Segment()
+    {
+        munmap(memory.data(), memory.size());
+        close(descriptor);
+    }
 
     template <class Type>
     Type* At(std::size_t offset) { return reinterpret_cast<Type*>(memory.subspan(offset, sizeof(Type)).data()); } // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
@@ -262,7 +295,7 @@ bool ChangeJournal::IsReady()
     return !_failed;
 }
 
-bool ChangeJournal::Add(std::uint64_t request, const JournalContext& context, Bytes head, Bytes data)
+bool ChangeJournal::Add(std::uint64_t request, const JournalContext& context, Bytes head, Data data)
 {
     auto entry = std::make_shared<Entry>(Entry { .request = request, .context = Encode(context), .head = std::move(head), .data = std::move(data), .state = State::Queued, .replies = {}, .written = {}, .segment = nullptr, .header = nullptr });
     const std::scoped_lock lock(_mutex);
@@ -291,19 +324,24 @@ ChangeJournal::Data ChangeJournal::GetData(std::uint64_t request) const
     const std::scoped_lock lock(_mutex);
     const auto found = _entries.find(request);
     if (found == _entries.end()) {
-        return {};
+        return nullptr;
     }
-    const Entry& entry = *found->second;
-    if (entry.state == State::Written) {
-        return { .bytes = entry.written, .holder = nullptr };
-    }
-    return { .bytes = entry.data != nullptr ? std::span(*entry.data) : std::span<const std::byte>(), .holder = entry.data };
+    return found->second->data;
+}
+
+std::span<const std::byte> ChangeJournal::GetWritten(std::uint64_t request) const
+{
+    const std::scoped_lock lock(_mutex);
+    const auto found = _entries.find(request);
+    return found == _entries.end() ? std::span<const std::byte>() : found->second->written;
 }
 
 void ChangeJournal::Answered(std::uint64_t request)
 {
     std::vector<Reply> replies;
     std::shared_ptr<Entry> entry;
+    // Its packets are free now, though the entry may wait in the queue.
+    Data unwritten;
     {
         const std::scoped_lock lock(_mutex);
         const auto found = _entries.find(request);
@@ -315,6 +353,7 @@ void ChangeJournal::Answered(std::uint64_t request)
         replies.swap(entry->replies);
         if (entry->state == State::Queued) {
             entry->state = State::Dropped;
+            unwritten.swap(entry->data);
         } else if (entry->state != State::Failed && !_isAbandoned) {
             Push({ .kind = Task::Kind::Release, .entry = entry, .client = 0, .share = 0 });
         }
@@ -419,12 +458,8 @@ void ChangeJournal::ReadUnfinished()
 
 void ChangeJournal::ReadFile(const std::filesystem::path& file)
 {
-    std::vector<std::byte> bytes(SegmentSize);
-    std::ifstream stream(file, std::ios::binary);
-    stream.read(reinterpret_cast<char*>(bytes.data()), SegmentSize); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    bytes.resize(static_cast<std::size_t>(stream.gcount()));
-
-    const std::span<const std::byte> all(bytes);
+    const auto mapped = MapFile(file);
+    const std::span<const std::byte> all = mapped == nullptr ? std::span<const std::byte>() : *mapped;
     const auto header = Decoder(all).Get<SegmentHeader>();
     std::vector<Record> records;
     if (header.magic == Magic) {
@@ -437,8 +472,7 @@ void ChangeJournal::ReadFile(const std::filesystem::path& file)
             }
             const auto context = all.subspan(offset + sizeof(RecordHeader), record.contextSize);
             const auto content = all.subspan(offset + sizeof(RecordHeader) + record.contextSize, record.contentSize);
-            if (Record read { .context = {}, .request = record.request, .content = {} }; record.state == Waiting && Decode(context, read.context)) {
-                read.content.assign(content.begin(), content.end());
+            if (Record read { .context = {}, .request = record.request, .content = content, .file = mapped }; record.state == Waiting && Decode(context, read.context)) {
                 records.push_back(std::move(read));
             }
             offset += Align(sizeof(RecordHeader) + record.contextSize + record.contentSize);
@@ -495,7 +529,9 @@ std::unique_ptr<ChangeJournal::Segment> ChangeJournal::NewSegment()
             memory = mmap(nullptr, SegmentSize, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0); // NOLINT(hicpp-signed-bitwise)
             error = memory == MAP_FAILED ? errno : 0; // NOLINT(cppcoreguidelines-pro-type-cstyle-cast, performance-no-int-to-ptr)
         }
-        close(descriptor);
+        if (error != 0) {
+            close(descriptor);
+        }
     }
     bool failed = error != 0;
     {
@@ -513,7 +549,7 @@ std::unique_ptr<ChangeJournal::Segment> ChangeJournal::NewSegment()
     if (failed) {
         LOGGER() << "[ChangeJournal] " << "can write to " << _directory << " again";
     }
-    return std::make_unique<Segment>(file, std::span(static_cast<std::byte*>(memory), SegmentSize));
+    return std::make_unique<Segment>(file, descriptor, std::span(static_cast<std::byte*>(memory), SegmentSize));
 }
 
 // The records in it are all answered.
@@ -560,23 +596,39 @@ void ChangeJournal::WriteEntry(Entry& entry)
     }
     // Nobody changes these while it is being written.
     const std::span<const std::byte> head(*entry.head);
-    const std::span<const std::byte> data = entry.data != nullptr ? std::span(*entry.data) : std::span<const std::byte>();
-    const std::size_t size = Align(sizeof(RecordHeader) + entry.context.size() + head.size() + data.size());
+    const std::size_t dataSize = entry.data != nullptr ? entry.data->GetData().Size() : 0;
+    const std::size_t size = Align(sizeof(RecordHeader) + entry.context.size() + head.size() + dataSize);
     if (!Prepare(size)) {
         const std::scoped_lock lock(_mutex);
         entry.state = State::Failed;
         return;
     }
+    const std::size_t dataBegin = _current->end + sizeof(RecordHeader) + entry.context.size() + head.size();
+    if (dataSize != 0) {
+        // Straight from the packets, to the pages the mapping shows.
+        if (const int error = FileSystem::NativeFile::Write(_current->descriptor, entry.data->GetData(), static_cast<off_t>(dataBegin)); error != 0) {
+            LOGGER() << "[ChangeJournal] " << "cannot write to " << _current->file << ", the change waits for the server. Error: " << error;
+            // The next ones go to another file, once there is one.
+            auto& segment = *std::exchange(_current, nullptr);
+            if (segment.live == 0) {
+                Retire(segment);
+            }
+            const std::scoped_lock lock(_mutex);
+            entry.state = State::Failed;
+            _failed = true;
+            return;
+        }
+    }
     auto* const header = _current->At<RecordHeader>(_current->end);
     header->contextSize = static_cast<std::uint32_t>(entry.context.size());
-    header->contentSize = head.size() + data.size();
+    header->contentSize = head.size() + dataSize;
     header->request = entry.request;
     auto place = _current->memory.subspan(_current->end + sizeof(RecordHeader));
-    for (const auto part : { std::span<const std::byte>(entry.context), head, data }) {
+    for (const auto part : { std::span<const std::byte>(entry.context), head }) {
         std::ranges::copy(part, place.begin());
         place = place.subspan(part.size());
     }
-    const auto written = _current->memory.subspan(_current->end + sizeof(RecordHeader) + entry.context.size() + head.size(), data.size());
+    const auto written = _current->memory.subspan(dataBegin, dataSize);
     _current->end += size;
     _current->At<RecordHeader>(_current->end)->state = Free;
     std::atomic_ref(header->state).store(Waiting, std::memory_order_release);
@@ -584,7 +636,7 @@ void ChangeJournal::WriteEntry(Entry& entry)
 
     std::vector<Reply> replies;
     Bytes writtenHead;
-    Bytes writtenData;
+    Data writtenData;
     {
         const std::scoped_lock lock(_mutex);
         entry.state = State::Written;

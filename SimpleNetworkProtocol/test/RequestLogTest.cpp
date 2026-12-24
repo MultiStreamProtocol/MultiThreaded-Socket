@@ -1,4 +1,5 @@
 #include "RequestLog.hpp"
+#include "SharedData.hpp"
 #include <gtest/gtest.h>
 
 #ifdef __linux__
@@ -158,12 +159,13 @@ TEST(RequestLogTest, OnlySoManyRequestsAreHurried)
 
     // The server holds them all until the fsync comes.
     std::vector<std::uint64_t> large;
-    const auto data = std::make_shared<const std::vector<std::byte>>(1024 * 1024);
-    for (std::size_t bytes = 0; bytes < RequestLog::MaxHurriedBytes; bytes += data->size()) {
+    const std::vector<std::byte> content(1024UL * 1024);
+    const auto data = FastTransport::Test::MakeSharedData(content);
+    for (std::size_t bytes = 0; bytes < RequestLog::MaxHurriedBytes; bytes += content.size()) {
         large.push_back(log.NextId());
         MessageWriter writer(UDPQueue::CreateBuffers(900));
         writer << MessageType::RequestWrite << large.size();
-        writer.write(data->data(), data->size());
+        writer.write(content.data(), content.size());
         log.Add(writer, {}, {}, data, false);
     }
     EXPECT_FALSE(log.Hurry(large));
@@ -198,7 +200,8 @@ TEST(RequestLogTest, DataIsNotCopied)
         for (std::size_t i = 0; i < bytes.size(); ++i) {
             bytes[i] = static_cast<std::byte>(i % 251);
         }
-        const auto data = std::make_shared<const std::vector<std::byte>>(bytes);
+        auto data = FastTransport::Test::MakeSharedData(bytes);
+        const std::weak_ptr<FastTransport::Protocol::SharedPackets> packets = data;
         JournalContext context;
         context.needed = true;
         std::vector<std::byte> sent;
@@ -206,24 +209,34 @@ TEST(RequestLogTest, DataIsNotCopied)
             (void)log.NextId();
             MessageWriter writer(UDPQueue::CreateBuffers(10));
             writer << MessageType::RequestWrite;
-            writer << std::span<const std::byte>(*data);
+            writer << std::span<const std::byte>(bytes);
             sent = writer.CopyWritten();
             log.Add(writer, {}, journaled ? context : JournalContext {}, data, false);
         }
+        int written = 0;
         const auto check = [&] {
             for (const auto& [requestId, request] : log.GetRequests()) {
                 EXPECT_LT(request.head->size(), 100U);
                 EXPECT_EQ(request.size, sent.size());
+                if (const auto kept = log.GetPackets(requestId, request); kept != nullptr) {
+                    EXPECT_EQ(kept, packets.lock()) << requestId;
+                    continue;
+                }
+                ++written;
                 MessageWriter writer(UDPQueue::CreateBuffers(10));
                 log.Write(requestId, request, writer);
                 EXPECT_EQ(writer.CopyWritten(), sent) << requestId;
             }
         };
+        data.reset();
         check();
         journal.Drain();
-        EXPECT_EQ(data.use_count(), 2) << "this test and the write that is not in the journal";
+        EXPECT_EQ(packets.use_count(), 1) << "the write that is not in the journal";
+        written = 0;
         check();
+        EXPECT_EQ(written, 1);
         log.Answered(1);
+        EXPECT_TRUE(packets.expired());
         log.Answered(2);
         EXPECT_EQ(journal.Size(), 0U);
     }

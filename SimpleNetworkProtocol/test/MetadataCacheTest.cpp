@@ -74,6 +74,7 @@
 #include "PieceStatus.hpp"
 #include "RemoteFileHandle.hpp"
 #include "RequestLog.hpp"
+#include "SharedData.hpp"
 #include "UDPQueue.hpp"
 #include "WatchEventType.hpp"
 
@@ -306,6 +307,12 @@ struct stat Attributes(mode_t mode, off_t size, time_t mtime)
     return attr;
 }
 
+IPacket::List PacketsOf(FuseNetworkJob& job)
+{
+    auto packets = job.TakePackets();
+    return packets.empty() ? UDPQueue::CreateBuffers(job.GetWriterPacketsNeeded() + 1) : std::move(packets);
+}
+
 class MetadataCacheTest : public testing::Test {
 protected:
     // Whether an fsync of the file goes ahead of the other requests, and with which.
@@ -329,7 +336,7 @@ protected:
         const auto requestId = log.NextId();
         job.SetRequestId(requestId);
         job.SetLog([&](MessageWriter& message) { log.Add(message, job.TakeChange(), {}, nullptr, job.Overtakes()); });
-        MessageWriter writer(UDPQueue::CreateBuffers(job.GetWriterPacketsNeeded() + 1));
+        MessageWriter writer(PacketsOf(job));
         job.ExecuteMain({}, writer);
         job.LogRequest(writer);
         return requestId;
@@ -340,7 +347,7 @@ protected:
     bool Send(FuseNetworkJob&& job) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
     {
         job.AttachTree(tree);
-        MessageWriter writer(UDPQueue::CreateBuffers(job.GetWriterPacketsNeeded() + 1));
+        MessageWriter writer(PacketsOf(job));
         job.ExecuteMain({}, writer);
         sent = writer.GetWritedPackets();
         return !sent.empty();
@@ -647,7 +654,7 @@ TEST_F(MetadataCacheTest, LookupReplyDoesNotUndoAWriteInFlight)
     auto* const lookup = session.NewRequest();
     ASSERT_TRUE(Send(RequestLookupJob(lookup, FUSE_ROOT_ID, "file")));
     auto* const write = session.NewRequest();
-    ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(5000))));
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, 0, FastTransport::Test::MakeWriteData(5000))));
     ReceiveLookup(lookup, "file", ServerInode, Attributes(FileMode, 100, 1));
     EXPECT_EQ(file.GetSize(), 5000U);
 }
@@ -660,7 +667,7 @@ TEST_F(MetadataCacheTest, OlderRepliesShowConfirmedWrites)
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
     file.InvalidateAttributes();
     const auto write = [&](off_t offset) {
-        ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, offset, std::make_shared<const std::vector<std::byte>>(100))));
+        ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, offset, FastTransport::Test::MakeWriteData(100))));
         scheduler.RunCacheTreeJobs(tree);
     };
     write(100);
@@ -704,7 +711,7 @@ TEST_F(MetadataCacheTest, EveryHandleReportsAFailedWriteOnce)
         session.Replies();
         return session.LastError();
     };
-    ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(10))));
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, FastTransport::Test::MakeWriteData(10))));
     EXPECT_EQ(flush(writer), 0) << "close does not wait";
     ReceiveWritten(1, ENOSPC, 0, 0);
 
@@ -725,7 +732,7 @@ TEST_F(MetadataCacheTest, FsyncTakesItsOwnChangesAlong)
     auto& other = AddKnown("other", std::filesystem::file_type::regular, attributes);
     auto& file = AddKnown("file", std::filesystem::file_type::regular, attributes);
     const auto write = [&](Leaf& leaf) {
-        RequestWriteJob job(scheduler, session.NewRequest(), InodeOf(leaf), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(10));
+        RequestWriteJob job(scheduler, session.NewRequest(), InodeOf(leaf), RemoteFileId::Invalid, 0, FastTransport::Test::MakeWriteData(10));
         const auto request = SendLogged(log, job);
         scheduler.RunCacheTreeJobs(tree);
         return request;
@@ -800,7 +807,7 @@ TEST_F(MetadataCacheTest, UnsyncedWritesAreLostWithTheServersSystem)
         Receive(FastTransport::TaskQueue::NotifySessionJob {}, message);
     };
     const auto write = [&](Leaf& leaf, std::uint64_t writeId) {
-        EXPECT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(leaf), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(10))));
+        EXPECT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(leaf), RemoteFileId::Invalid, 0, FastTransport::Test::MakeWriteData(10))));
         ReceiveWritten(writeId, 0, 100, 2);
     };
     const auto answerSync = [&](Leaf& leaf, std::uint64_t syncId) {
@@ -833,7 +840,7 @@ TEST_F(MetadataCacheTest, SynchronousWriteGetsTheError)
 {
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
     tree.GetUnsyncedChanges().SetLimit(0);
-    ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(10))));
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, FastTransport::Test::MakeWriteData(10))));
     scheduler.RunCacheTreeJobs(tree);
     EXPECT_EQ(session.Replies(), 0);
     ReceiveWritten(1, ENOSPC, 0, 0);
@@ -847,7 +854,7 @@ TEST_F(MetadataCacheTest, FileForgottenBeforeItsWriteIsAnswered)
 {
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
     const std::weak_ptr<Leaf> alive = file.shared_from_this();
-    ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(10))));
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, FastTransport::Test::MakeWriteData(10))));
     scheduler.RunCacheTreeJobs(tree);
     file.ReleaseRef(file.GetNlookup());
     tree.GetRoot().RemoveChild("file");
@@ -1117,7 +1124,7 @@ TEST_F(MetadataCacheTest, OwnChangesOfTheMtimeKeepTheData)
     // write
     constexpr std::size_t Length = 100;
     auto* const write = session.NewRequest();
-    ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, 2 * Leaf::BlockSize, std::make_shared<const std::vector<std::byte>>(Length))));
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, 2 * Leaf::BlockSize, FastTransport::Test::MakeWriteData(Length))));
     MessageWriter message(UDPQueue::CreateBuffers(2));
     message << std::uint64_t { 1 } << 0 << DataSize << timespec { .tv_sec = 5, .tv_nsec = 7 };
     Receive(ResponseWriteInJob {}, message);
@@ -1157,7 +1164,7 @@ TEST_F(MetadataCacheTest, OldMtimeAfterAnOwnWriteKeepsTheData)
     ASSERT_TRUE(Send(RequestGetAttrJob(getattr, InodeOf(file), RemoteFileId::Invalid)));
     constexpr std::size_t Length = 100;
     auto* const write = session.NewRequest();
-    ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, DataSize, std::make_shared<const std::vector<std::byte>>(Length))));
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, DataSize, FastTransport::Test::MakeWriteData(Length))));
     MessageWriter message(UDPQueue::CreateBuffers(2));
     message << std::uint64_t { 1 } << 0 << static_cast<off_t>(DataSize + Length) << timespec { .tv_sec = 5, .tv_nsec = 0 };
     Receive(ResponseWriteInJob {}, message);
@@ -1433,11 +1440,11 @@ TEST_F(MetadataCacheTest, OpenAfterAForeignChangeDropsTheKernelsPages)
     Receive(FastTransport::TaskQueue::NotifyInvalInodeJob {}, message);
     EXPECT_FALSE(keeps()) << "a notification";
 
-    ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(10))));
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, FastTransport::Test::MakeWriteData(10))));
     ReceiveWritten(1, 0, 100, 3);
     AskAttributes(file, Attributes(FileMode, 100, 3));
     EXPECT_TRUE(keeps()) << "an own write";
-    ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(10))));
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, FastTransport::Test::MakeWriteData(10))));
     ReceiveWritten(2, ENOSPC, 0, 0);
     EXPECT_FALSE(keeps()) << "the kernel has bytes the server refused";
 }
@@ -1672,7 +1679,7 @@ TEST_F(MetadataCacheTest, SizeFollowsTheLastOwnChange)
     ReceiveSession(0, DirectoryMode);
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
     const auto write = [&](off_t offset) {
-        ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, offset, std::make_shared<const std::vector<std::byte>>(100))));
+        ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, offset, FastTransport::Test::MakeWriteData(100))));
         scheduler.RunCacheTreeJobs(tree);
     };
     const auto size = [&] {
@@ -1836,8 +1843,7 @@ TEST_F(RequestOrderJobsTest, OnlyRequestsAboutOtherFilesOvertakeAWrite)
     AnswerAll();
     EXPECT_TRUE(ReadOvertakes(other));
 
-    const auto data = std::make_shared<const std::vector<std::byte>>(10);
-    EXPECT_FALSE(Overtakes(FastTransport::TaskQueue::RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, data)));
+    EXPECT_FALSE(Overtakes(FastTransport::TaskQueue::RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, FastTransport::Test::MakeWriteData(10))));
     EXPECT_TRUE(ReadOvertakes(other));
     EXPECT_TRUE(GetAttrOvertakes(other));
     EXPECT_TRUE(ReleaseOvertakes(other));
@@ -1898,10 +1904,9 @@ TEST_F(RequestOrderJobsTest, NothingOvertakesAChangeOfAccess)
 TEST_F(RequestOrderJobsTest, ListingDoesNotTellOldAttributes)
 {
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
-    const auto data = std::make_shared<const std::vector<std::byte>>(500);
     EXPECT_FALSE(ReadOvertakes(file));
     AnswerAll();
-    EXPECT_FALSE(Overtakes(FastTransport::TaskQueue::RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, data)));
+    EXPECT_FALSE(Overtakes(FastTransport::TaskQueue::RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, FastTransport::Test::MakeWriteData(500))));
     const auto lookups = file.GetNlookup();
     const auto serverLookups = file.GetServerLookups();
 

@@ -113,24 +113,12 @@ ConnectionContext& Connection::GetContext()
 
 IPacket::List Connection::GetFreeSendPackets(std::stop_token stop)
 {
-    IPacket::List result;
-    {
-        if (_freeUserSendPackets.Wait(stop, [this]() { return IsClosed(); })) {
-            _freeUserSendPackets.LockedSwap(result);
-        }
-    }
-
-    return result;
+    return _sendPool->WaitAndTakeAll(stop, [this]() { return IsClosed(); });
 }
 
 IPacket::List Connection::TryGetFreeSendPackets()
 {
-    IPacket::List result;
-    _freeUserSendPackets.LockedSwap(result);
-    for (auto& packet : result) {
-        packet->SetPayloadSize(MaxPayloadSize);
-    }
-    return result;
+    return _sendPool->TakeAll();
 }
 
 void Connection::Send(IPacket::List&& data)
@@ -286,19 +274,8 @@ IPacket::List Connection::Send2(std::stop_token stop, IPacket::List&& data)
     Send(std::move(data));
     NotifySendPacketsEvent();
 
-    IPacket::List result;
-    {
-        ZoneScopedN("Connection::Send2::WaitFreePackets");
-        if (_freeUserSendPackets.Wait(stop, [this]() { return IsClosed(); })) {
-            _freeUserSendPackets.LockedSwap(result);
-        }
-    }
-
-    for (auto& packet : result) {
-        packet->SetPayloadSize(MaxPayloadSize);
-    }
-
-    return result;
+    ZoneScopedN("Connection::Send2::WaitFreePackets");
+    return GetFreeSendPackets(stop);
 }
 
 IPacket::List Connection::Recv(std::stop_token stop, IPacket::List&& freePackets)
@@ -351,12 +328,7 @@ void Connection::AddFreeRecvPackets(IPacket::List&& freePackets)
 
 void Connection::AddFreeSendPackets(IPacket::List&& freePackets)
 {
-    for (auto& packet : freePackets) {
-        packet->SetPayloadSize(MaxPayloadSize);
-    }
-    _freeUserSendPackets.LockedSplice(std::move(freePackets));
-    // Wakes a Send2 waiting for free packets.
-    _freeUserSendPackets.NotifyAll();
+    _sendPool->GiveBack(std::move(freePackets));
 }
 
 Connection::clock::duration Connection::GetSilence() const
@@ -372,7 +344,7 @@ bool Connection::NeedsKeepAlive() const
 void Connection::Close()
 {
     _closed = true;
-    _freeUserSendPackets.NotifyAll();
+    _sendPool->WakeAll();
     _recvQueue->GetUserData().NotifyAll();
 }
 
@@ -439,14 +411,7 @@ void Connection::ProcessSentPackets(OutgoingPacket::List&& packets)
 
     _servicePackets->splice(std::move(freeInternalPackets));
 
-    if (!freePackets.empty()) {
-        for (auto& packet : freePackets) {
-            packet->SetPayloadSize(MaxPayloadSize);
-        }
-
-        _freeUserSendPackets.LockedSplice(std::move(freePackets));
-        _freeUserSendPackets.NotifyAll();
-    }
+    _sendPool->GiveBack(std::move(freePackets));
 }
 
 void Connection::ProcessRecvPackets()
@@ -601,14 +566,7 @@ IPacket::Ptr Connection::GetFreeSendPacket()
 
 void Connection::AddFreeUserSendPackets(IPacket::List&& freePackets)
 {
-    if (!freePackets.empty()) {
-        for (auto& packet : freePackets) {
-            packet->SetPayloadSize(MaxPayloadSize);
-        }
-
-        _freeUserSendPackets.LockedSplice(std::move(freePackets));
-        _freeUserSendPackets.NotifyAll();
-    }
+    _sendPool->GiveBack(std::move(freePackets));
 }
 
 void Connection::NotifySendPacketsEvent() const

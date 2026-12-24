@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <ios>
 #include <memory>
 #include <span>
 #include <string>
@@ -14,6 +16,7 @@
 #include "Inode.hpp"
 #include "Leaf.hpp"
 #include "Packet.hpp"
+#include "PayloadParts.hpp"
 #include "PieceStatus.hpp"
 
 namespace {
@@ -231,17 +234,30 @@ namespace {
         return bytes.size() == size ? bytes : std::string();
     }
 
-    std::span<const std::byte> AsBytes(const std::string& text)
+    // What the cache file has there.
+    std::string BytesOnDisk(const FileTree& tree, const Leaf& file, off_t offset, std::size_t size)
     {
-        return std::as_bytes(std::span(text));
+        std::string bytes(size, '\0');
+        std::ifstream stream(tree.GetCacheFolder() / file.GetCachePath(), std::ios::binary);
+        stream.seekg(offset);
+        stream.read(bytes.data(), static_cast<std::streamsize>(size));
+        return bytes;
+    }
+
+    Protocol::PayloadParts Parts(const std::string& text)
+    {
+        Protocol::PayloadParts parts;
+        parts.Add(std::as_bytes(std::span(text)));
+        return parts;
     }
 
 } // namespace
 
 // Regression: every write dropped the whole file's cache, so a read after a
 // small write fetched blocks from the server again, even the written one.
-TEST(FileTreeCacheTest, WriteUpdatesTheCachedBlockInPlace)
+TEST(FileTreeCacheTest, WriteKeepsTheRestOfTheBlock)
 {
+    std::filesystem::create_directories("/tmp/test_cache_tree/cache");
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
@@ -251,18 +267,20 @@ TEST(FileTreeCacheTest, WriteUpdatesTheCachedBlockInPlace)
 
     // Across a packet boundary in block 0.
     const std::string written = "written across packets";
-    EXPECT_EQ(tree.ApplyWriteToCache(inode, 1390, AsBytes(written)).size(), 0);
-    EXPECT_EQ(CachedBytes(tree, inode, 1390, written.size()), written);
-    EXPECT_EQ(CachedBytes(tree, inode, 1380, 10), std::string(10, 'a'));
+    EXPECT_EQ(tree.ApplyWriteToCache(inode, 1390, Parts(written)).size(), 10) << "the block is in the cache file now";
+    const std::string expected = std::string(1390, 'a') + written + std::string((10 * 1400) - 1390 - written.size(), 'a');
+    EXPECT_TRUE(file.IsOnDisk(0, expected.size()));
+    EXPECT_EQ(BytesOnDisk(tree, file, 0, expected.size()), expected);
 
     EXPECT_EQ(tree.FinishWrite(inode, 1390, written.size(), false, 3LL * Leaf::BlockSize).size(), 0);
-    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(0), PieceStatus::InCache);
+    EXPECT_TRUE(file.IsOnDisk(0, expected.size()));
     EXPECT_EQ(file.GetPiecesStatus()->GetStatus(2), PieceStatus::InCache);
-    EXPECT_EQ(CachedBytes(tree, inode, 1390, written.size()), written);
+    EXPECT_EQ(CachedBytes(tree, inode, 2 * Leaf::BlockSize, 5), "bbbbb");
 }
 
 TEST(FileTreeCacheTest, WriteDropsABlockItCannotUpdate)
 {
+    std::filesystem::create_directories("/tmp/test_cache_tree/cache");
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
@@ -272,7 +290,7 @@ TEST(FileTreeCacheTest, WriteDropsABlockItCannotUpdate)
 
     // Past the cached bytes of block 2: the block goes, block 0 stays.
     const std::string written(100, 'x');
-    EXPECT_EQ(tree.ApplyWriteToCache(inode, (2 * Leaf::BlockSize) + (4L * 1400) - 50, AsBytes(written)).size(), 4);
+    EXPECT_EQ(tree.ApplyWriteToCache(inode, (2 * Leaf::BlockSize) + (4L * 1400) - 50, Parts(written)).size(), 4);
     EXPECT_EQ(file.GetPiecesStatus()->GetStatus(2), PieceStatus::NotFound);
     EXPECT_EQ(file.GetPiecesStatus()->GetStatus(0), PieceStatus::InCache);
     // Block 0 is still counted for eviction.
@@ -281,15 +299,17 @@ TEST(FileTreeCacheTest, WriteDropsABlockItCannotUpdate)
 
 TEST(FileTreeCacheTest, FailedWriteDropsWhatItCached)
 {
+    std::filesystem::create_directories("/tmp/test_cache_tree/cache");
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
     tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 'a'));
     const std::string written = "lost";
-    EXPECT_EQ(tree.ApplyWriteToCache(inode, 100, AsBytes(written)).size(), 0);
+    EXPECT_EQ(tree.ApplyWriteToCache(inode, 100, Parts(written)).size(), 10);
 
-    EXPECT_EQ(tree.FinishWrite(inode, 100, written.size(), true, 3LL * Leaf::BlockSize).size(), 10);
+    EXPECT_EQ(tree.FinishWrite(inode, 100, written.size(), true, 3LL * Leaf::BlockSize).size(), 0);
+    EXPECT_FALSE(file.IsOnDisk(0, 1));
     EXPECT_EQ(file.GetPiecesStatus()->GetStatus(0), PieceStatus::NotFound);
     EXPECT_EQ(file.GetSize(), 3LL * Leaf::BlockSize);
 }
@@ -369,7 +389,7 @@ TEST(FileTreeCacheTest, TruncateDataDoesNotZeroBlocksInFlightOrBeingWritten)
 
     EXPECT_TRUE(file.SetInFlight(5));
     const std::string written(100, 'x');
-    EXPECT_TRUE(tree.ApplyWriteToCache(inode, 6 * Leaf::BlockSize, AsBytes(written)).empty());
+    EXPECT_TRUE(tree.ApplyWriteToCache(inode, 6 * Leaf::BlockSize, Parts(written)).empty());
 
     EXPECT_TRUE(tree.TruncateData(inode, Leaf::BlockSize).empty());
     EXPECT_EQ(status.GetStatus(4), PieceStatus::Zero);
@@ -381,7 +401,7 @@ TEST(FileTreeCacheTest, TruncateDataDoesNotZeroBlocksInFlightOrBeingWritten)
     EXPECT_EQ(status.GetStatus(7), PieceStatus::Zero);
 
     // A write to a Zero block makes it an ordinary block, fetched when read.
-    EXPECT_TRUE(tree.ApplyWriteToCache(inode, 7 * Leaf::BlockSize, AsBytes(written)).empty());
+    EXPECT_TRUE(tree.ApplyWriteToCache(inode, 7 * Leaf::BlockSize, Parts(written)).empty());
     EXPECT_EQ(status.GetStatus(7), PieceStatus::NotFound);
 }
 

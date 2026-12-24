@@ -112,9 +112,12 @@ void ClientSettings::Apply(FileSystem::FileTree& tree) const
 std::size_t ClientSettings::GetSendPackets() const
 {
     constexpr std::size_t ForOtherRequests = 4000;
+    // More than --max-unsynced: the application waits for the server then, with
+    // the data here. A few of the largest writes, of 1 MB.
+    constexpr std::size_t ForWaitingWrites = 6000;
     constexpr std::size_t Most = 200000; // 260 MB
     const auto forWrites = std::min<std::uint64_t>(maxUnsynced / Protocol::MaxPayloadSize, Most);
-    return std::clamp<std::size_t>(forWrites + ForOtherRequests, Protocol::PacketPools::DefaultSend, Most);
+    return std::clamp<std::size_t>(forWrites + ForOtherRequests + ForWaitingWrites, Protocol::PacketPools::DefaultSend, Most);
 }
 
 } // namespace FastTransport::TaskQueue

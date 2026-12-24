@@ -33,6 +33,7 @@
 #include "Packet.hpp"
 #include "PieceStatus.hpp"
 #include "RemoteFileHandle.hpp"
+#include "SharedData.hpp"
 
 // What the client wrote is in its cache file, and it knows which bytes are good there.
 
@@ -133,7 +134,7 @@ protected:
         expected.resize(std::max(expected.size(), end));
         expected.replace(static_cast<std::size_t>(offset), data.size(), data);
         const auto bytes = std::as_bytes(std::span(data));
-        FastTransport::TaskQueue::ApplyWriteToCacheJob(leaf, inode, offset, std::make_shared<const std::vector<std::byte>>(bytes.begin(), bytes.end()), nullptr).ExecuteCachedTree(scheduler, {}, tree);
+        FastTransport::TaskQueue::ApplyWriteToCacheJob(leaf, inode, offset, FastTransport::Test::MakeSharedData(bytes), nullptr).ExecuteCachedTree(scheduler, {}, tree);
         requests.emplace_back([this, offset, data, end] {
             server.resize(std::max(server.size(), end));
             server.replace(static_cast<std::size_t>(offset), data.size(), data);
@@ -400,10 +401,9 @@ TEST_F(WrittenRangesTest, BlockEvictedTwice)
 {
     Start(std::string(static_cast<std::size_t>(Block), 's'));
     for (const auto* text : { "older", "newer" }) {
+        server.replace(10, 5, text); // by another client
+        expected = server;
         ASSERT_TRUE(Fetch(0));
-        Serve();
-        Answer();
-        Write(10, text); // in memory
         Serve();
         Answer();
         MoveOneBlockToDisk();

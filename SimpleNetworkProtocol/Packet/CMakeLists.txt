@@ -9,6 +9,10 @@ if (NOT TARGET LockedList)
     add_subdirectory(../LockedList LockdList)
 endif()
 
+if (NOT TARGET Tracy)
+    add_subdirectory(../external/tracy Tracy EXCLUDE_FROM_ALL SYSTEM)
+endif()
+
 set(INCLUDE_DIRS include)
 
 
@@ -17,7 +21,7 @@ file(GLOB_RECURSE SRC_FILES src/*.cpp include/*.hpp)
 include_directories(${INCLUDE_DIRS})
 
 add_library(Packet STATIC ${SRC_FILES})
-target_link_libraries(Packet PUBLIC LockedList)
+target_link_libraries(Packet PUBLIC LockedList Tracy)
 
 target_include_directories(Packet
     PUBLIC

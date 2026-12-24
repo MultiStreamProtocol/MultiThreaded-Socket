@@ -40,6 +40,9 @@ public:
     // cannot grow past the packets it was given.
     [[nodiscard]] virtual std::size_t GetWriterPacketsNeeded() const { return 1; }
 
+    // The packets for the message, if the job brings its own. Then it needs no others.
+    [[nodiscard]] virtual Message TakePackets() { return {}; }
+
     // The client's tree, set by the scheduler before ExecuteMain; null in tests
     // that run a job on its own.
     void AttachTree(FileSystem::FileTree& tree) noexcept { _tree = &tree; }
@@ -64,7 +67,7 @@ public:
     // scheduler calls it for the others. Takes the change.
     void LogRequest(Writer& writer);
     [[nodiscard]] const JournalContext& GetLoggedContext() const noexcept { return _context; }
-    [[nodiscard]] const ChangeJournal::Bytes& GetLoggedData() const noexcept { return _data; }
+    [[nodiscard]] const ChangeJournal::Data& GetLoggedData() const noexcept { return _data; }
 
     // Runs a reply once the logged change outlives the process.
     using Reply = ChangeJournal::Reply;
@@ -114,8 +117,8 @@ protected:
     [[nodiscard]] LocalChange& GetChange() noexcept { return _change; }
     // Set for what goes into the journal.
     [[nodiscard]] JournalContext& GetContext() noexcept { return _context; }
-    // The message ends with these bytes: the log need not copy them.
-    void SetLoggedData(ChangeJournal::Bytes data) noexcept { _data = std::move(data); }
+    // The message ends with the data in its packets: the log need not copy it.
+    void SetLoggedData(ChangeJournal::Data data) noexcept { _data = std::move(data); }
 
     // After LogRequest. `reply` runs now or later, on any thread, perhaps after
     // the job is gone.
@@ -134,7 +137,7 @@ private:
     bool _overtakes = false;
     LocalChange _change;
     JournalContext _context;
-    ChangeJournal::Bytes _data;
+    ChangeJournal::Data _data;
     Log _log;
     Gate _gate;
     Reader _reader;

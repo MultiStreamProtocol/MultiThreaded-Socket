@@ -13,6 +13,7 @@ namespace FastTransport::Protocol {
 
 class ConnectionContext;
 class IStatistics;
+class SendPool;
 
 class IConnection {
 public:
@@ -31,6 +32,8 @@ public:
 
     [[nodiscard]] virtual IPacket::List GetFreeSendPackets(std::stop_token stop) = 0;
     [[nodiscard]] virtual IPacket::List TryGetFreeSendPackets() = 0;
+    // Where the free send packets are. It may outlive the connection.
+    [[nodiscard]] virtual std::shared_ptr<SendPool> GetSendPool() = 0;
     virtual void Send(IPacket::List&& data) = 0;
     [[nodiscard]] virtual IPacket::List Send2(std::stop_token stop, IPacket::List&& data) = 0;
     [[nodiscard]] virtual IPacket::List Recv(std::stop_token stop, IPacket::List&& freePackets) = 0;

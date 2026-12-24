@@ -6,6 +6,7 @@
 
 #include "ITaskScheduler.hpp"
 #include "PendingSyncs.hpp"
+#include "SendPool.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -31,6 +32,10 @@ public:
     // its last run had done every request up to `done` and begun `begun`
     // (see MessageType::NotifySession).
     virtual void OnServerReady(std::stop_token /*stop*/, std::uint64_t /*done*/, std::uint64_t /*begun*/) { }
+
+    // The packets for what is sent to the server, for any thread: a write takes
+    // them before it comes to the main queue. Null in tests that send nothing.
+    [[nodiscard]] virtual std::shared_ptr<Protocol::SendPool> GetSendPool() { return nullptr; }
 
     [[nodiscard]] FileSystem::PendingSyncs& GetPendingSyncs() noexcept { return _pendingSyncs; }
 

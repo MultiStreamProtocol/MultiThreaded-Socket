@@ -3,15 +3,16 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
-#include <span>
 
 #include "File.hpp"
 #include "IPacket.hpp"
+#include "PayloadParts.hpp"
 
 namespace FastTransport::FileSystem {
 
 class NativeFile : public File {
     using IPacket = FastTransport::Protocol::IPacket;
+    using PayloadParts = FastTransport::Protocol::PayloadParts;
 
 public:
     using Ptr = std::shared_ptr<NativeFile>;
@@ -37,7 +38,9 @@ public:
     [[nodiscard]] bool Write(IPacket::List& packets, size_t size, off_t offset) override;
     void Write(IPacket::List&& packets, size_t size, off_t offset) override;
     // Writes all of `data` at `offset`. Returns 0 or an errno.
-    [[nodiscard]] int Write(std::span<const std::byte> data, off_t offset) const;
+    [[nodiscard]] int Write(const PayloadParts& data, off_t offset) const;
+    // The same for any open file.
+    [[nodiscard]] static int Write(int file, const PayloadParts& data, off_t offset);
     // fsync, or fdatasync. Returns 0 or an errno.
     [[nodiscard]] int Sync(bool dataOnly) const;
     // Syncs the directory that holds the file's name now: without its entry a

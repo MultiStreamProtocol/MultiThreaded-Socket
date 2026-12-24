@@ -169,6 +169,10 @@ void FileSystem::Start(std::stop_token stop)
 
         struct fuse_loop_config* config = fuse_loop_cfg_create();
         fuse_loop_cfg_set_clone_fd(config, 1);
+        // A write may wait here for free packets: the other requests need threads
+        // meanwhile. They are started when all are busy; libfuse allows 10.
+        constexpr unsigned int MaxThreads = 100;
+        fuse_loop_cfg_set_max_threads(config, MaxThreads);
 
         const int ret = fuse_session_loop_mt(_session, config);
         LOGGER() << "[FileSystem] fuse_session_loop_mt exited with return code: " << ret;
@@ -191,6 +195,8 @@ FileSystem::~FileSystem()
         // it still sends its last changes.
         fuse_remove_signal_handlers(_session);
         fuse_session_unmount(_session);
+        // Its last steps are with the session too.
+        RequestStopAndWait();
         fuse_session_destroy(_session);
     }
 }

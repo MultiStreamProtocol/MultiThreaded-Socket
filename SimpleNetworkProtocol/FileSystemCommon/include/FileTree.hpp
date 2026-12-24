@@ -15,7 +15,6 @@
 #include <mutex>
 #include <optional>
 #include <set>
-#include <span>
 #include <string>
 #include <sys/types.h>
 #include <unordered_map>
@@ -26,6 +25,7 @@
 #include "IDirectoryWatcher.hpp"
 #include "IPacket.hpp"
 #include "OwnChanges.hpp"
+#include "PayloadParts.hpp"
 #include "RemoteFileHandleRegistry.hpp"
 #include "RequestOrder.hpp"
 #include "UnsyncedChanges.hpp"
@@ -90,7 +90,7 @@ public:
     [[nodiscard]] FileTree::Data TruncateData(std::uint64_t inode, std::uintmax_t size);
     // Same, for the Leaf::ApplyWriteToCache, FinishWrite and DropBlocks of the
     // inode's Leaf.
-    [[nodiscard]] FileTree::Data ApplyWriteToCache(std::uint64_t inode, off_t offset, std::span<const std::byte> data);
+    [[nodiscard]] FileTree::Data ApplyWriteToCache(std::uint64_t inode, off_t offset, const Protocol::PayloadParts& data);
     [[nodiscard]] FileTree::Data FinishWrite(std::uint64_t inode, off_t offset, std::size_t length, bool failed, std::uintmax_t size);
     [[nodiscard]] FileTree::Data DropBlock(std::uint64_t inode, std::size_t blockIndex);
     // A Leaf is being destroyed with packets still cached: keeps them until
