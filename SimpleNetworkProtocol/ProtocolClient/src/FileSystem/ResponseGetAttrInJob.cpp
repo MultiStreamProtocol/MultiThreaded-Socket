@@ -12,11 +12,47 @@
 #include "FuseRequestTracker.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseGetAttrInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
+
+void ResponseGetAttrInJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTree& fileTree, int error)
+{
+    const auto& change = GetChange();
+    LocalChanges::End(fileTree, change);
+    if (change.Empty()) {
+        return;
+    }
+    Leaf& leaf = *change.leaf;
+    if (change.truncates) {
+        leaf.NoteTruncateAnswered();
+    }
+    if (error != 0) {
+        // Nobody misses the attributes of a file that is gone.
+        if (!leaf.IsDetached()) {
+            LocalChanges::Refuse(fileTree, change, error);
+            if (change.truncates) {
+                // The next getattr brings the size.
+                leaf.NoteForeignChange();
+                UpdateData(scheduler, leaf, GetINode(leaf), leaf.GetLocalSize().value_or(leaf.GetSize()), DataChange::Foreign, nullptr, [](fuse_req_t) { return 0; });
+            }
+        }
+        return;
+    }
+    struct stat attr {};
+    ReadAttributes(attr);
+    if (!leaf.HasWritesInFlight()) {
+        leaf.SetServerMtime(attr.st_mtim);
+    }
+    if (!leaf.ChangedSince(change.changes)) {
+        // The server's ctime, above all.
+        attr.st_ino = GetINode(leaf);
+        leaf.UpdateAttributes(attr);
+    }
+}
 
 ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& fileTree)
 {
@@ -29,6 +65,11 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
 
     TRACER() << "Execute"
              << " request: " << request;
+
+    if (request == nullptr) {
+        TakeLocalAnswer(scheduler, fileTree, error);
+        return GetFreeReadPackets();
+    }
 
     const auto sent = fileTree.TakeSentRequest(request);
 

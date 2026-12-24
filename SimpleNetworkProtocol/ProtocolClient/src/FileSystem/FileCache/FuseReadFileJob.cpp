@@ -86,12 +86,15 @@ public:
         auto arrivedPin = std::move(_leaf->GetData(arrivedBlockOffset, static_cast<size_t>(FastTransport::FileSystem::Leaf::BlockSize)).pin);
         auto requestPin = std::move(_leaf->GetData(requestBlockOffset, static_cast<size_t>(FastTransport::FileSystem::Leaf::BlockSize)).pin);
         // Null _request before passing it so Cancel() won't double-reply.
-        dynamic_cast<FastTransport::TaskQueue::IClientTaskScheduler&>(*_scheduler).ScheduleCacheTreeJob(std::make_unique<FastTransport::FileCache::FuseReadFileJob>(std::exchange(_request, nullptr), _inode, _size, _offset, _remoteFile, std::move(arrivedPin), std::move(requestPin)));
+        auto job = std::make_unique<FastTransport::FileCache::FuseReadFileJob>(std::exchange(_request, nullptr), _inode, _size, _offset, _remoteFile, std::move(arrivedPin), std::move(requestPin));
+        job->SetRunsAgain();
+        dynamic_cast<FastTransport::TaskQueue::IClientTaskScheduler&>(*_scheduler).ScheduleCacheTreeJob(std::move(job));
     }
 
     void ExecuteNow(FastTransport::FileSystem::FileTree& tree) override
     {
         FastTransport::FileCache::FuseReadFileJob job(std::exchange(_request, nullptr), _inode, _size, _offset, _remoteFile);
+        job.SetRunsAgain();
         job.ExecuteCachedTree(*_scheduler, {}, tree);
     }
 
@@ -125,7 +128,9 @@ public:
         // Part of the read lies before EOF (in blocks before the awaited one):
         // run it again for just that part.
         const size_t sizeBeforeEof = std::min(_size, static_cast<size_t>(eofOffset - _offset));
-        dynamic_cast<FastTransport::TaskQueue::IClientTaskScheduler&>(*_scheduler).ScheduleCacheTreeJob(std::make_unique<FastTransport::FileCache::FuseReadFileJob>(std::exchange(_request, nullptr), _inode, sizeBeforeEof, _offset, _remoteFile));
+        auto job = std::make_unique<FastTransport::FileCache::FuseReadFileJob>(std::exchange(_request, nullptr), _inode, sizeBeforeEof, _offset, _remoteFile);
+        job->SetRunsAgain();
+        dynamic_cast<FastTransport::TaskQueue::IClientTaskScheduler&>(*_scheduler).ScheduleCacheTreeJob(std::move(job));
     }
 
     [[nodiscard]] FastTransport::FileSystem::RemoteFileId GetRemoteFile() const override { return _remoteFile; }
@@ -205,8 +210,13 @@ void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, File
         scheduler.Schedule(std::make_unique<TaskQueue::RequestReadFileJob>(
             nullptr, _inode, static_cast<size_t>(Leaf::BlockSize), blockOffset, 0, _remoteFile));
 
-        TriggerPrefetch(leaf, blockIndex, scheduler);
+        TriggerPrefetch(leaf, blockIndex, tree, scheduler);
     } else {
+        // The reader caught up with the blocks fetched ahead of it.
+        if (_sequential) {
+            leaf.NoteReaderWaits(blockIndex);
+            TriggerPrefetch(leaf, blockIndex, tree, scheduler);
+        }
         leaf.AddPendingJob(blockIndex, makePendingJob());
     }
 }
@@ -264,17 +274,17 @@ bool FuseReadFileJob::ReplyZeros(FileSystem::Leaf& leaf, FileTree& tree, TaskQue
     return false;
 }
 
-void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex, TaskQueue::ITaskScheduler& scheduler)
+void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex, const FileTree& tree, TaskQueue::ITaskScheduler& scheduler)
 {
     ZoneScopedN("FuseReadFileJob::TriggerPrefetch");
-    // About 4 MiB ahead of a reader that goes through the file in order, kept
-    // that far ahead on every read; nothing for random reads, which would only
+    // Leaf::GetReadAhead blocks ahead of a reader that goes through the file in
+    // order, kept that far ahead on every read; nothing for random reads, which would only
     // fetch blocks nobody reads.
     if (!_sequential) {
         return;
     }
-    constexpr size_t PrefetchAhead = 32;
-    for (size_t i = 1; i <= PrefetchAhead; i++) {
+    const size_t ahead = leaf.GetReadAhead();
+    for (size_t i = 1; i <= ahead && tree.GetFetches() < FileTree::MaxFetches; i++) {
         const size_t prefetchBlockIndex = blockIndex + i;
         const auto prefetchOffset = static_cast<off_t>(prefetchBlockIndex * static_cast<size_t>(Leaf::BlockSize));
         if (static_cast<size_t>(prefetchOffset) >= leaf.GetSize()) {
@@ -328,7 +338,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
         TRACER() << "Last block is not full";
         _size = leaf.GetSize() - _offset;
     }
-    _sequential = leaf.NoteRead(_offset, _size);
+    _sequential = !_runsAgain && leaf.NoteRead(_offset, _size);
     tree.NoteDataUsed(_inode, std::chrono::steady_clock::now());
 
     if (ReplyZeros(leaf, tree, scheduler)) {
@@ -344,6 +354,8 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
             ? OpenCacheFile(leaf, blockIndex, tree)
             : nullptr;
         if (file != nullptr) {
+            // The blocks after those on disk may be missing.
+            TriggerPrefetch(leaf, blockIndex, tree, scheduler);
 
             const size_t blockEnd = (blockIndex + 1) * static_cast<size_t>(Leaf::BlockSize);
             if (static_cast<size_t>(_offset) + _size > blockEnd) {
@@ -425,7 +437,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
     }
 
     const size_t blockIndex = static_cast<size_t>(_offset) / static_cast<size_t>(Leaf::BlockSize);
-    TriggerPrefetch(leaf, blockIndex, scheduler);
+    TriggerPrefetch(leaf, blockIndex, tree, scheduler);
 
     auto pinned = buildPinnedBufVec(std::move(buffer));
     FUSE_ASSERT_REPLY(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), pinned.get()));

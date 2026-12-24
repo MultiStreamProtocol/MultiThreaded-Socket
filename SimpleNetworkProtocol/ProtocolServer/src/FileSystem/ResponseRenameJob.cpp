@@ -51,14 +51,34 @@ ResponseFuseNetworkJob::Message ResponseRenameJob::ExecuteResponse(std::stop_tok
     const std::filesystem::path path = parent.GetFullPath() / name;
     const std::filesystem::path newPath = newParent.GetFullPath() / newName;
 
-    const int result = renameat2(AT_FDCWD, path.c_str(), AT_FDCWD, newPath.c_str(), flags);
-    const int error = result == 0 ? 0 : errno;
+    int error = 0;
+    if (IsDone()) {
+        error = GetDoneResult();
+    } else {
+        // The server was started anew and may have done it before. A second
+        // exchange would undo the first: nobody knows, so the application is told.
+        const bool unknown = MayBeDone() && (flags & RENAME_EXCHANGE) != 0;
+        errno = EIO;
+        const int result = unknown ? -1 : renameat2(AT_FDCWD, path.c_str(), AT_FDCWD, newPath.c_str(), flags);
+        error = result == 0 ? 0 : errno;
+        std::error_code ignored;
+        if (MayBeDone() && error == ENOENT && std::filesystem::symlink_status(newPath, ignored).type() != std::filesystem::file_type::not_found) {
+            // Done before.
+            error = 0;
+        }
+        SetResult(error);
+        if (error == 0) {
+            fileTree.GetOwnChanges().Add(path);
+            fileTree.GetOwnChanges().Add(newPath);
+        }
+    }
+    // One that was done before is in the tree under its new name already
+    // (ResponseReclaimLeavesJob, ResponseReclaimRenameJob): what has the old
+    // name now is another file, and the target is not one it replaces.
     if (error == 0) {
-        fileTree.GetOwnChanges().Add(path);
-        fileTree.GetOwnChanges().Add(newPath);
         if ((flags & RENAME_EXCHANGE) != 0) {
             parent.ExchangeChildren(name, newParent, newName);
-        } else {
+        } else if (!IsDone() && (!MayBeDone() || parent.FindChild(name) != nullptr)) {
             parent.MoveChild(name, newParent, newName);
         }
     }

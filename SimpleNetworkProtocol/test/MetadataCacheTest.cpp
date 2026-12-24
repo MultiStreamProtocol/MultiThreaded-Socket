@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <ctime>
+#include <fcntl.h>
 #include <filesystem>
 #include <fuse3/fuse_lowlevel.h>
 #include <initializer_list>
@@ -31,20 +32,32 @@
 #include "FileHandle.hpp"
 #include "FileSystem/FlushTimesJob.hpp"
 #include "FileSystem/NotifyInvalAllJob.hpp"
+#include "FileSystem/NotifyInvalEntryJob.hpp"
+#include "FileSystem/NotifyInvalInodeJob.hpp"
+#include "FileSystem/NotifySessionJob.hpp"
 #include "FileSystem/RequestCreateJob.hpp"
 #include "FileSystem/RequestFlushJob.hpp"
 #include "FileSystem/RequestForgetMultiJob.hpp"
 #include "FileSystem/RequestFsyncJob.hpp"
 #include "FileSystem/RequestGetAttrJob.hpp"
 #include "FileSystem/RequestLookupJob.hpp"
+#include "FileSystem/RequestMknodJob.hpp"
+#include "FileSystem/RequestOpenJob.hpp"
 #include "FileSystem/RequestReadDirPlusJob.hpp"
+#include "FileSystem/RequestReleaseDirJob.hpp"
+#include "FileSystem/RequestReleaseJob.hpp"
+#include "FileSystem/RequestRenameJob.hpp"
 #include "FileSystem/RequestSetAttrJob.hpp"
+#include "FileSystem/RequestUnlinkJob.hpp"
 #include "FileSystem/RequestWriteJob.hpp"
 #include "FileSystem/ResponseFsyncInJob.hpp"
 #include "FileSystem/ResponseGetAttrInJob.hpp"
 #include "FileSystem/ResponseLookupInJob.hpp"
+#include "FileSystem/ResponseOpenInJob.hpp"
 #include "FileSystem/ResponseReadDirPlusInJob.hpp"
 #include "FileSystem/ResponseReadFileInJob.hpp"
+#include "FileSystem/ResponseReleaseInJob.hpp"
+#include "FileSystem/ResponseRenameInJob.hpp"
 #include "FileSystem/ResponseWriteInJob.hpp"
 #include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
@@ -52,12 +65,14 @@
 #include "IClientTaskScheduler.hpp"
 #include "IPendingJob.hpp"
 #include "Leaf.hpp"
+#include "LocalChange.hpp"
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
 #include "MessageWriter.hpp"
 #include "PieceStatus.hpp"
 #include "RemoteFileHandle.hpp"
 #include "UDPQueue.hpp"
+#include "WatchEventType.hpp"
 
 // The client's metadata cache, driven through the real request and response
 // jobs: the test plays the server and decides when each reply arrives.
@@ -78,6 +93,7 @@ using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::CacheTreeJob;
 using FastTransport::TaskQueue::FlushTimesJob;
 using FastTransport::TaskQueue::FuseNetworkJob;
+using FastTransport::TaskQueue::LocalChange;
 using FastTransport::TaskQueue::NotifyInvalAllJob;
 using FastTransport::TaskQueue::RequestCreateJob;
 using FastTransport::TaskQueue::RequestFlushJob;
@@ -85,8 +101,11 @@ using FastTransport::TaskQueue::RequestForgetMultiJob;
 using FastTransport::TaskQueue::RequestFsyncJob;
 using FastTransport::TaskQueue::RequestGetAttrJob;
 using FastTransport::TaskQueue::RequestLookupJob;
+using FastTransport::TaskQueue::RequestMknodJob;
 using FastTransport::TaskQueue::RequestReadDirPlusJob;
+using FastTransport::TaskQueue::RequestRenameJob;
 using FastTransport::TaskQueue::RequestSetAttrJob;
+using FastTransport::TaskQueue::RequestUnlinkJob;
 using FastTransport::TaskQueue::RequestWriteJob;
 using FastTransport::TaskQueue::ResponseFsyncInJob;
 using FastTransport::TaskQueue::ResponseGetAttrInJob;
@@ -94,11 +113,13 @@ using FastTransport::TaskQueue::ResponseInFuseNetworkJob;
 using FastTransport::TaskQueue::ResponseLookupInJob;
 using FastTransport::TaskQueue::ResponseReadDirPlusInJob;
 using FastTransport::TaskQueue::ResponseReadFileInJob;
+using FastTransport::TaskQueue::ResponseRenameInJob;
 using FastTransport::TaskQueue::ResponseWriteInJob;
 
 constexpr mode_t FileMode = S_IFREG | 0644; // NOLINT(hicpp-signed-bitwise)
 constexpr mode_t DirectoryMode = S_IFDIR | 0755; // NOLINT(hicpp-signed-bitwise)
 constexpr std::uint64_t ServerInode = 7;
+constexpr uid_t Caller = 1000;
 
 // A libfuse session without a mount: it hands out real requests, and what
 // they are replied with goes to a socket the test reads instead of the kernel.
@@ -177,6 +198,20 @@ public:
         fuse_attr_out attributes {};
         std::memcpy(&attributes, std::span(_lastReply).subspan(sizeof(fuse_out_header)).data(), sizeof(attributes));
         return attributes;
+    }
+    // The last reply, to an open.
+    [[nodiscard]] fuse_open_out LastOpen() const
+    {
+        fuse_open_out opened {};
+        std::memcpy(&opened, std::span(_lastReply).subspan(sizeof(fuse_out_header)).data(), sizeof(opened));
+        return opened;
+    }
+    // The last reply, to a create.
+    [[nodiscard]] fuse_open_out LastCreated() const
+    {
+        fuse_open_out opened {};
+        std::memcpy(&opened, std::span(_lastReply).subspan(sizeof(fuse_out_header) + sizeof(fuse_entry_out)).data(), sizeof(opened));
+        return opened;
     }
     // The last reply, to a lookup.
     [[nodiscard]] fuse_entry_out LastEntry() const
@@ -384,6 +419,76 @@ protected:
         return tree.GetData(InodeOf(leaf), static_cast<off_t>(index * static_cast<std::size_t>(Leaf::BlockSize)), 1).HasData();
     }
 
+    // The server answers the client's hello: from now on names may be changed
+    // without waiting for it.
+    void ReceiveSession(uid_t uid, mode_t rootMode)
+    {
+        MessageWriter message(UDPQueue::CreateBuffers(2));
+        message << std::string("boot") << std::uint64_t { 0 } << std::uint64_t { 0 } << uid << gid_t { 0 } << rootMode << std::uint64_t { 2 };
+        Receive(FastTransport::TaskQueue::NotifySessionJob {}, message);
+    }
+
+    // Runs a request that changes the tree. Returns what the client did itself.
+    LocalChange Change(FuseNetworkJob&& job) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
+    {
+        EXPECT_TRUE(Send(std::move(job))) << "the server gets every change";
+        return job.TakeChange(); // NOLINT(bugprone-use-after-move,hicpp-invalid-access-moved): Send leaves it
+    }
+    LocalChange MakeDirectory(fuse_ino_t parent, const std::string& name)
+    {
+        return Change(RequestMknodJob(session.NewRequest(), parent, std::string(name), { .mode = DirectoryMode, .rdev = 0, .uid = Caller, .gid = Caller }));
+    }
+    LocalChange CreateFile(fuse_ino_t parent, const std::string& name)
+    {
+        fuse_file_info fileInfo {};
+        fileInfo.flags = O_RDWR | O_CREAT; // NOLINT(hicpp-signed-bitwise)
+        auto change = Change(RequestCreateJob(session.NewRequest(), parent, std::string(name), fileInfo, { .mode = FileMode, .uid = Caller, .gid = Caller }));
+        session.Replies();
+        if (!change.Empty()) {
+            const std::unique_ptr<FileHandle> handle(reinterpret_cast<FileHandle*>(session.LastCreated().fh)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+            EXPECT_TRUE(tree.GetOpenFiles().contains(handle->remoteFile));
+        }
+        return change;
+    }
+    LocalChange Rename(fuse_ino_t parent, const std::string& name, fuse_ino_t newParent, const std::string& newName, std::uint32_t flags)
+    {
+        return Change(RequestRenameJob(session.NewRequest(), { .parent = parent, .name = name, .newParent = newParent, .newName = newName }, flags));
+    }
+    LocalChange Remove(fuse_ino_t parent, const std::string& name, bool directory)
+    {
+        return Change(RequestUnlinkJob(session.NewRequest(), parent, std::string(name), directory));
+    }
+
+    void ReceiveAnswer(ResponseInFuseNetworkJob&& job, LocalChange&& change, MessageWriter& message) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
+    {
+        job.SetChange(std::move(change));
+        Receive(std::move(job), message);
+    }
+    // The answer to a mkdir or a create the client did not wait for.
+    void ReceiveMade(LocalChange&& change, int error, std::uint64_t serverInode, const struct stat& attr)
+    {
+        MessageWriter message(UDPQueue::CreateBuffers(2));
+        message << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << change.name << error;
+        if (error == 0) {
+            message << static_cast<fuse_ino_t>(serverInode);
+            WriteAttributes(message, attr);
+        }
+        ReceiveAnswer(ResponseLookupInJob(ResponseLookupInJob::NotFound::Error), std::move(change), message);
+    }
+    void ReceiveRenamed(LocalChange&& change, int error)
+    {
+        MessageWriter message(UDPQueue::CreateBuffers(2));
+        message << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << change.name << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << change.newName << std::uint32_t { 0 } << error;
+        ReceiveAnswer(ResponseRenameInJob {}, std::move(change), message);
+    }
+    // Whether a lookup is answered without the server, with an error.
+    bool IsMissing(fuse_ino_t parent, const std::string& name)
+    {
+        const int before = session.Replies();
+        const bool asked = Send(RequestLookupJob(session.NewRequest(), parent, std::string(name)));
+        return !asked && session.Replies() == before + 1 && session.LastEntry().nodeid == 0;
+    }
+
     // One lookup of each. Returns whether the server was told.
     bool KernelForgets(std::initializer_list<const Leaf*> leaves)
     {
@@ -392,6 +497,36 @@ protected:
             forgets.push_back({ .ino = InodeOf(*leaf), .nlookup = 1 });
         }
         return Send(RequestForgetMultiJob(session.NewRequest(), forgets));
+    }
+
+    struct Opened {
+        bool answered; // before the server
+        std::uint32_t flags; // FOPEN_*
+        fuse_req_t request; // sent to the server
+        RemoteFileId remoteFile;
+    } __attribute__((aligned(32)));
+
+    Opened Open(const Leaf& leaf, int flags)
+    {
+        const int before = session.Replies();
+        fuse_file_info fileInfo {};
+        fileInfo.flags = flags;
+        EXPECT_TRUE(Send(FastTransport::TaskQueue::RequestOpenJob(session.NewRequest(), InodeOf(leaf), &fileInfo)));
+        Opened opened { .answered = session.Replies() > before, .flags = 0, .request = nullptr, .remoteFile = RemoteFileId::Invalid };
+        MessageReader reader(std::move(sent));
+        MessageType type {};
+        std::uint64_t inode = 0;
+        reader >> type >> opened.request >> inode >> fileInfo >> opened.remoteFile;
+        EXPECT_EQ(type, MessageType::RequestOpen);
+        EXPECT_EQ(inode, leaf.GetServerInode());
+        if (opened.answered) {
+            EXPECT_EQ(session.LastError(), 0);
+            opened.flags = session.LastOpen().open_flags;
+            const std::unique_ptr<FileHandle> handle(reinterpret_cast<FileHandle*>(session.LastOpen().fh)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+            EXPECT_EQ(handle->remoteFile, opened.remoteFile);
+            EXPECT_EQ(handle->failedWritesSeen, leaf.GetFailedWrites());
+        }
+        return opened;
     }
 
     // An entry the client got from the server before the test begins.
@@ -435,9 +570,9 @@ TEST_F(MetadataCacheTest, TimesOfAFileWithExpiredAttributesGoToTheServer)
     const auto times = Attributes(FileMode, 100, 2);
     constexpr int KernelTimes = FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_CTIME; // NOLINT(hicpp-signed-bitwise)
 
-    EXPECT_FALSE(Send(RequestSetAttrJob(session.NewRequest(), InodeOf(file), times, KernelTimes, RemoteFileId::Invalid)));
+    EXPECT_FALSE(Send(RequestSetAttrJob(session.NewRequest(), InodeOf(file), times, KernelTimes, RemoteFileId::Invalid, nullptr)));
     tree.SetMetadataLifetime(0ms);
-    EXPECT_TRUE(Send(RequestSetAttrJob(session.NewRequest(), InodeOf(file), times, KernelTimes, RemoteFileId::Invalid)));
+    EXPECT_TRUE(Send(RequestSetAttrJob(session.NewRequest(), InodeOf(file), times, KernelTimes, RemoteFileId::Invalid, nullptr)));
 }
 
 // The same for a name missing from a directory the client made: a file
@@ -530,9 +665,10 @@ TEST_F(MetadataCacheTest, EveryHandleReportsAFailedWriteOnce)
     };
     const auto fsync = [&](FileHandle& handle) {
         auto* const request = session.NewRequest();
-        EXPECT_TRUE(Send(RequestFsyncJob(request, InodeOf(file), &handle, false)));
+        const auto syncId = scheduler.GetPendingSyncs().Add(request);
+        EXPECT_TRUE(Send(RequestFsyncJob(scheduler.GetPendingSyncs(), syncId, InodeOf(file), &handle, false)));
         MessageWriter message(UDPQueue::CreateBuffers(2));
-        message << request << InodeOf(file) << &handle << 0;
+        message << syncId << InodeOf(file) << &handle << 0;
         Receive(ResponseFsyncInJob {}, message);
         session.Replies();
         return session.LastError();
@@ -548,6 +684,71 @@ TEST_F(MetadataCacheTest, EveryHandleReportsAFailedWriteOnce)
     FileHandle later;
     later.failedWritesSeen = file.GetFailedWrites();
     EXPECT_EQ(fsync(later), 0);
+}
+
+// The client gave up waiting for the server (ClientTaskScheduler). An answer
+// that comes later finds the handle closed and another request in its place.
+TEST_F(MetadataCacheTest, FsyncIsAnsweredOnce)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+    FileHandle handle;
+    auto& pending = scheduler.GetPendingSyncs();
+    const auto sent = pending.Add(session.NewRequest());
+    const auto queued = pending.Add(session.NewRequest());
+    EXPECT_TRUE(Send(RequestFsyncJob(pending, sent, InodeOf(file), &handle, false)));
+
+    for (auto* const request : pending.TakeAll()) {
+        fuse_reply_err(request, EIO);
+    }
+    EXPECT_EQ(session.Replies(), 2);
+
+    EXPECT_FALSE(Send(RequestFsyncJob(pending, queued, InodeOf(file), nullptr, false))) << "nobody waits for it any more";
+    MessageWriter message(UDPQueue::CreateBuffers(2));
+    message << sent << InodeOf(file) << static_cast<FileHandle*>(nullptr) << 0;
+    Receive(ResponseFsyncInJob {}, message);
+    EXPECT_EQ(session.Replies(), 2);
+}
+
+// The server's system went down with writes it had answered but not written to
+// its disk. A server that was only started anew has lost nothing.
+TEST_F(MetadataCacheTest, UnsyncedWritesAreLostWithTheServersSystem)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+    auto& synced = AddKnown("synced", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+    FileHandle handle;
+    auto& pending = scheduler.GetPendingSyncs();
+    const auto boot = [&](const std::string& bootId) {
+        MessageWriter message(UDPQueue::CreateBuffers(2));
+        message << bootId << std::uint64_t { 0 } << std::uint64_t { 0 } << uid_t { 0 } << gid_t { 0 } << DirectoryMode << std::uint64_t { 2 };
+        Receive(FastTransport::TaskQueue::NotifySessionJob {}, message);
+    };
+    const auto write = [&](Leaf& leaf, std::uint64_t writeId) {
+        EXPECT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(leaf), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(10))));
+        ReceiveWritten(writeId, 0, 100, 2);
+    };
+    const auto answerSync = [&](Leaf& leaf, std::uint64_t syncId) {
+        MessageWriter message(UDPQueue::CreateBuffers(2));
+        message << syncId << InodeOf(leaf) << &handle << 0;
+        Receive(ResponseFsyncInJob {}, message);
+    };
+    boot("first");
+    write(file, 1);
+    write(synced, 2);
+    auto syncId = pending.Add(session.NewRequest());
+    EXPECT_TRUE(Send(RequestFsyncJob(pending, syncId, InodeOf(synced), &handle, false)));
+    answerSync(synced, syncId);
+    syncId = pending.Add(session.NewRequest());
+    EXPECT_TRUE(Send(RequestFsyncJob(pending, syncId, InodeOf(file), &handle, false)));
+    write(file, 3); // after the fsync was sent: not covered
+    answerSync(file, syncId);
+
+    boot("first");
+    EXPECT_EQ(file.GetFailedWrites(), 0U);
+    boot("second");
+    EXPECT_EQ(file.GetFailedWrites(), 1U);
+    EXPECT_EQ(synced.GetFailedWrites(), 0U);
+    boot("third");
+    EXPECT_EQ(file.GetFailedWrites(), 1U) << "reported once";
 }
 
 // With no unsynced bytes allowed the write itself gets the server's error.
@@ -666,7 +867,7 @@ TEST_F(MetadataCacheTest, RefusedTruncateDoesNotTurnLaterDataIntoZeros)
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 0, 1));
 
     auto* const truncate = session.NewRequest();
-    ASSERT_TRUE(Send(RequestSetAttrJob(truncate, InodeOf(file), Attributes(FileMode, Size, 1), FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid)));
+    ASSERT_TRUE(Send(RequestSetAttrJob(truncate, InodeOf(file), Attributes(FileMode, Size, 1), FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid, nullptr)));
     ReceiveGetAttrError(truncate, ENOSPC);
 
     file.InvalidateAttributes();
@@ -685,7 +886,7 @@ TEST_F(MetadataCacheTest, OwnTruncateIsReadAsZeros)
     const auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 0, 1));
 
     auto* const truncate = session.NewRequest();
-    ASSERT_TRUE(Send(RequestSetAttrJob(truncate, InodeOf(file), Attributes(FileMode, Size, 1), FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid)));
+    ASSERT_TRUE(Send(RequestSetAttrJob(truncate, InodeOf(file), Attributes(FileMode, Size, 1), FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid, nullptr)));
     ReceiveGetAttr(truncate, file, Attributes(FileMode, Size, 2));
 
     ASSERT_EQ(file.GetSize(), static_cast<std::uintmax_t>(Size));
@@ -850,7 +1051,7 @@ TEST_F(MetadataCacheTest, OwnChangesOfTheMtimeKeepTheData)
 
     // touch
     auto* const touch = session.NewRequest();
-    ASSERT_TRUE(Send(RequestSetAttrJob(touch, InodeOf(file), Attributes(FileMode, DataSize, 3), FUSE_SET_ATTR_MTIME, RemoteFileId::Invalid)));
+    ASSERT_TRUE(Send(RequestSetAttrJob(touch, InodeOf(file), Attributes(FileMode, DataSize, 3), FUSE_SET_ATTR_MTIME, RemoteFileId::Invalid, nullptr)));
     ReceiveGetAttr(touch, file, Attributes(FileMode, DataSize, 3));
     AskAttributes(file, Attributes(FileMode, DataSize, 3));
     EXPECT_TRUE(HasBlock(file, 0)) << "touch";
@@ -1104,6 +1305,399 @@ TEST_F(MetadataCacheTest, LostNotificationsMakeTheClientAskAgain)
     EXPECT_TRUE(HasBlock(file, 0)) << "the file did not change";
     AskAttributes(file, Attributes(FileMode, DataSize, 2));
     EXPECT_FALSE(HasBlock(file, 0)) << "the file changed";
+}
+
+// Every open waited for the server, one round trip even for a cached file.
+TEST_F(MetadataCacheTest, KnownFileIsOpenedWithoutWaiting)
+{
+    const auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+
+    const auto reader = Open(file, O_RDONLY);
+    EXPECT_TRUE(reader.answered);
+    EXPECT_EQ(reader.request, nullptr) << "the server must not answer a request that has its reply";
+    EXPECT_NE(reader.flags & FOPEN_KEEP_CACHE, 0U);
+    EXPECT_NE(reader.flags & FOPEN_NOFLUSH, 0U);
+
+    const auto writer = Open(file, O_RDWR);
+    EXPECT_TRUE(writer.answered);
+    EXPECT_EQ(writer.flags & FOPEN_NOFLUSH, 0U) << "close reports failed writes";
+    EXPECT_NE(writer.remoteFile, reader.remoteFile);
+    EXPECT_NE(static_cast<std::uint64_t>(writer.remoteFile) & FastTransport::FileSystem::ClientFileIdBit, 0U);
+}
+
+// The server may have freed its Leaf, or the name is another file's now.
+TEST_F(MetadataCacheTest, UnknownOrDeletedFileIsOpenedByTheServer)
+{
+    auto& unknown = tree.GetRoot().AddOrReplaceChild("unknown", std::filesystem::file_type::regular, 1, ServerInode + 1);
+    const auto opened = Open(unknown, O_RDONLY);
+    EXPECT_FALSE(opened.answered);
+    EXPECT_NE(opened.request, nullptr);
+    EXPECT_EQ(opened.remoteFile, RemoteFileId::Invalid);
+
+    const auto deleted = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1)).shared_from_this();
+    tree.GetRoot().RemoveChild("file");
+    EXPECT_FALSE(Open(*deleted, O_RDONLY).answered);
+}
+
+// The kernel keeps its pages over an open unless the data is someone else's.
+TEST_F(MetadataCacheTest, OpenAfterAForeignChangeDropsTheKernelsPages)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+    const auto keeps = [&] { return (Open(file, O_RDONLY).flags & FOPEN_KEEP_CACHE) != 0; };
+    AskAttributes(file, Attributes(FileMode, 100, 1));
+    EXPECT_TRUE(keeps());
+
+    AskAttributes(file, Attributes(FileMode, 100, 2));
+    EXPECT_FALSE(keeps()) << "another mtime";
+    EXPECT_TRUE(keeps()) << "that open has dropped them";
+
+    MessageWriter message(UDPQueue::CreateBuffers(2));
+    message << ServerInode;
+    Receive(FastTransport::TaskQueue::NotifyInvalInodeJob {}, message);
+    EXPECT_FALSE(keeps()) << "a notification";
+
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(10))));
+    ReceiveWritten(1, 0, 100, 3);
+    AskAttributes(file, Attributes(FileMode, 100, 3));
+    EXPECT_TRUE(keeps()) << "an own write";
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, std::make_shared<const std::vector<std::byte>>(10))));
+    ReceiveWritten(2, ENOSPC, 0, 0);
+    EXPECT_FALSE(keeps()) << "the kernel has bytes the server refused";
+}
+
+// After one refused open the next ones fail in open itself.
+TEST_F(MetadataCacheTest, RefusedOpenMakesLaterOnesWait)
+{
+    const auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+    ASSERT_TRUE(Open(file, O_RDONLY).answered);
+    const int replies = session.Replies();
+    MessageWriter refused(UDPQueue::CreateBuffers(2));
+    refused << static_cast<fuse_req_t>(nullptr) << EACCES << ServerInode;
+    Receive(FastTransport::TaskQueue::ResponseOpenInJob {}, refused);
+    EXPECT_EQ(session.Replies(), replies) << "nobody waits for this answer";
+
+    const auto opened = Open(file, O_RDONLY);
+    ASSERT_FALSE(opened.answered);
+    MessageWriter answer(UDPQueue::CreateBuffers(2));
+    answer << opened.request << EACCES;
+    Receive(FastTransport::TaskQueue::ResponseOpenInJob {}, answer);
+    EXPECT_EQ(session.Replies(), replies + 1);
+    EXPECT_EQ(session.LastError(), -EACCES);
+}
+
+// The fetches of all readers together must leave packets for other replies.
+TEST_F(MetadataCacheTest, ReadAheadStopsAtTheLimitOfFetches)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 1000 * Leaf::BlockSize, 1));
+    const auto read = [&](std::size_t block) {
+        FuseReadFileJob(session.NewRequest(), InodeOf(file), 4096, static_cast<off_t>(block) * Leaf::BlockSize, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    };
+    read(0);
+    EXPECT_EQ(tree.GetFetches(), 1 + static_cast<int>(Leaf::MinReadAhead));
+    for (std::size_t block = 1; block < 150; ++block) {
+        read(block);
+    }
+    EXPECT_EQ(file.GetReadAhead(), 4 * Leaf::MinReadAhead);
+    EXPECT_EQ(tree.GetFetches(), FileTree::MaxFetches);
+
+    ReceiveBlock(file, 0, false);
+    EXPECT_EQ(tree.GetFetches(), FileTree::MaxFetches - 1) << "an answered fetch makes room";
+    file.CancelAllPendingJobs();
+}
+
+// A new directory and a file in it, before the server knows of either.
+TEST_F(MetadataCacheTest, FilesAreCreatedWithoutTheServer)
+{
+    ReceiveSession(0, DirectoryMode);
+    tree.GetRoot().SetChildrenKnown(true);
+    auto directory = MakeDirectory(FUSE_ROOT_ID, "dir");
+    ASSERT_FALSE(directory.Empty());
+    EXPECT_EQ(session.Replies(), 1);
+    EXPECT_EQ(session.LastEntry().attr.mode, DirectoryMode);
+    EXPECT_EQ(session.LastEntry().attr.uid, Caller);
+    EXPECT_EQ(session.LastEntry().attr.nlink, 2U);
+    auto& dir = *directory.leaf;
+    EXPECT_EQ(session.LastEntry().nodeid, InodeOf(dir));
+
+    auto created = CreateFile(InodeOf(dir), "file");
+    ASSERT_FALSE(created.Empty());
+    auto& file = *created.leaf;
+    EXPECT_NE(file.GetServerInode(), dir.GetServerInode());
+    EXPECT_TRUE(IsMissing(InodeOf(dir), "other")) << "a new directory holds only what the client made";
+    EXPECT_TRUE(file.GetCachedStat(InodeOf(file)));
+    EXPECT_TRUE(CreateFile(InodeOf(dir), "file").Empty()) << "the name is taken";
+    EXPECT_FALSE(tree.GetUnsyncedChanges().CanAddOther() && !tree.IsNameChanging(dir, "file"));
+
+    const auto fileInode = file.GetServerInode();
+    ReceiveMade(std::move(directory), 0, dir.GetServerInode(), Attributes(DirectoryMode, 0, 1));
+    ReceiveMade(std::move(created), 0, fileInode, Attributes(FileMode, 0, 5));
+    EXPECT_FALSE(tree.IsNameChanging(dir, "file"));
+    EXPECT_EQ(file.GetServerInode(), fileInode);
+    const auto known = file.GetCachedStat(InodeOf(file));
+    ASSERT_TRUE(known);
+    EXPECT_EQ(known->st_mtim.tv_sec, 5) << "as the server has it"; // NOLINT(bugprone-unchecked-optional-access)
+}
+
+// Without all the client has to know, the server decides.
+TEST_F(MetadataCacheTest, UnsureCreatesWaitForTheServer)
+{
+    tree.GetRoot().SetChildrenKnown(true);
+    EXPECT_TRUE(MakeDirectory(FUSE_ROOT_ID, "a").Empty()) << "whose files the server makes is not known";
+    ReceiveSession(0, DirectoryMode | S_ISGID); // NOLINT(hicpp-signed-bitwise)
+    EXPECT_TRUE(MakeDirectory(FUSE_ROOT_ID, "a").Empty()) << "the group of the directory";
+    ReceiveSession(0, DirectoryMode);
+    tree.GetRoot().SetChildrenKnown(false);
+    EXPECT_TRUE(MakeDirectory(FUSE_ROOT_ID, "a").Empty()) << "the name may be taken";
+    EXPECT_EQ(session.Replies(), 0);
+    tree.GetRoot().NoteMissing("a");
+    EXPECT_TRUE(MakeDirectory(FUSE_ROOT_ID, std::string(300, 'x')).Empty());
+    tree.GetUnsyncedChanges().SetLimit(0);
+    EXPECT_TRUE(MakeDirectory(FUSE_ROOT_ID, "a").Empty()) << "synchronous";
+    tree.GetUnsyncedChanges().SetLimit(1000);
+    EXPECT_FALSE(MakeDirectory(FUSE_ROOT_ID, "a").Empty());
+}
+
+TEST_F(MetadataCacheTest, NewFilesBelongToTheServersUser)
+{
+    constexpr uid_t ServerUser = 33;
+    ReceiveSession(ServerUser, DirectoryMode);
+    tree.GetRoot().SetChildrenKnown(true);
+    ASSERT_FALSE(MakeDirectory(FUSE_ROOT_ID, "dir").Empty());
+    session.Replies();
+    EXPECT_EQ(session.LastEntry().attr.uid, ServerUser);
+}
+
+// The application was told that the file is there. It hears of the error from
+// fsync or close, of the file or the directory.
+TEST_F(MetadataCacheTest, RefusedCreateIsReportedLater)
+{
+    ReceiveSession(0, DirectoryMode);
+    tree.GetRoot().SetChildrenKnown(true);
+    auto created = CreateFile(FUSE_ROOT_ID, "file");
+    ASSERT_FALSE(created.Empty());
+    const auto file = created.leaf;
+    ReceiveMade(std::move(created), ENOSPC, 0, {});
+    EXPECT_EQ(file->GetFailedWrites(), 1U);
+    EXPECT_EQ(tree.GetRoot().GetFailedWrites(), 1U);
+    EXPECT_EQ(tree.GetRoot().FindChild("file"), nullptr);
+    EXPECT_FALSE(IsMissing(FUSE_ROOT_ID, "file")) << "the server knows";
+}
+
+// Someone else made the file first: both have the one file, and the server's
+// data is read where the client wrote none.
+TEST_F(MetadataCacheTest, FileCreatedTwiceIsOneFile)
+{
+    ReceiveSession(0, DirectoryMode);
+    tree.GetRoot().SetChildrenKnown(true);
+    auto created = CreateFile(FUSE_ROOT_ID, "file");
+    ASSERT_FALSE(created.Empty());
+    const auto file = created.leaf;
+    ReceiveMade(std::move(created), 0, ServerInode, Attributes(FileMode, 100, 5));
+    EXPECT_EQ(file->GetServerInode(), ServerInode);
+    EXPECT_EQ(tree.FindLeafByServerInode(ServerInode), file);
+    ASSERT_EQ(tree.GetOpenFiles().size(), 1U);
+    EXPECT_EQ(tree.GetOpenFiles().begin()->second.serverInode, ServerInode);
+    EXPECT_EQ(file->GetSize(), 100U);
+    EXPECT_FALSE(file->GetCachedStat(InodeOf(*file))) << "asked again";
+    EXPECT_EQ(file->GetFailedWrites(), 0U);
+}
+
+TEST_F(MetadataCacheTest, RenameWithoutTheServer)
+{
+    ReceiveSession(0, DirectoryMode);
+    auto& root = tree.GetRoot();
+    AddKnown("old", std::filesystem::file_type::regular, Attributes(FileMode, 10, 1));
+    EXPECT_TRUE(Rename(FUSE_ROOT_ID, "old", FUSE_ROOT_ID, "new", 0).Empty()) << "what is replaced is not known";
+    EXPECT_EQ(session.Replies(), 0);
+
+    AddKnown("old", std::filesystem::file_type::regular, Attributes(FileMode, 10, 1));
+    root.SetChildrenKnown(true);
+    const auto file = root.FindChild("old");
+    auto change = Rename(FUSE_ROOT_ID, "old", FUSE_ROOT_ID, "new", 0);
+    ASSERT_FALSE(change.Empty());
+    EXPECT_EQ(session.Replies(), 1);
+    EXPECT_EQ(root.FindChild("new"), file);
+    EXPECT_TRUE(IsMissing(FUSE_ROOT_ID, "old"));
+    ReceiveRenamed(std::move(change), 0);
+    EXPECT_EQ(root.FindChild("new"), file);
+    EXPECT_FALSE(tree.IsNameChanging(root, "new"));
+
+    AddKnown("other", std::filesystem::file_type::regular, Attributes(FileMode, 20, 1));
+    EXPECT_TRUE(Rename(FUSE_ROOT_ID, "new", FUSE_ROOT_ID, "other", RENAME_NOREPLACE).Empty()) << "the server refuses it";
+    root.SetChildrenKnown(true);
+    auto over = Rename(FUSE_ROOT_ID, "new", FUSE_ROOT_ID, "other", 0);
+    ASSERT_FALSE(over.Empty());
+    EXPECT_EQ(over.replaced->GetSize(), 20U);
+    ReceiveRenamed(std::move(over), EACCES);
+    EXPECT_EQ(root.FindChild("new"), file) << "back where the server has it";
+    EXPECT_EQ(file->GetFailedWrites(), 1U);
+}
+
+TEST_F(MetadataCacheTest, OnlyADirectoryKnownToBeEmptyIsRemovedAtOnce)
+{
+    ReceiveSession(0, DirectoryMode);
+    auto& root = tree.GetRoot();
+    auto& dir = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
+    EXPECT_TRUE(Remove(FUSE_ROOT_ID, "dir", true).Empty()) << "it may have entries";
+    dir.SetChildrenKnown(true);
+    root.SetChildrenKnown(true);
+    auto change = Remove(FUSE_ROOT_ID, "dir", true);
+    ASSERT_FALSE(change.Empty());
+    EXPECT_TRUE(IsMissing(FUSE_ROOT_ID, "dir"));
+}
+
+// chmod, chown, times and truncate, then a stat: none waits.
+TEST_F(MetadataCacheTest, AttributesAreSetWithoutTheServer)
+{
+    ReceiveSession(0, DirectoryMode);
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+    const auto set = [&](const struct stat& attr, int toSet) {
+        auto change = Change(RequestSetAttrJob(session.NewRequest(), InodeOf(file), attr, toSet, RemoteFileId::Invalid, &scheduler));
+        scheduler.RunCacheTreeJobs(tree);
+        session.Replies();
+        return change;
+    };
+    struct stat attr {};
+    attr.st_mode = 0600;
+    attr.st_uid = Caller;
+    attr.st_size = 10;
+    auto change = set(attr, FUSE_SET_ATTR_MODE | FUSE_SET_ATTR_UID | FUSE_SET_ATTR_SIZE | FUSE_SET_ATTR_MTIME_NOW); // NOLINT(hicpp-signed-bitwise)
+    ASSERT_FALSE(change.Empty());
+    EXPECT_TRUE(change.truncates);
+    EXPECT_EQ(session.Replies(), 1);
+    const auto reply = session.LastAttributes().attr;
+    EXPECT_EQ(reply.mode, S_IFREG | 0600U); // NOLINT(hicpp-signed-bitwise)
+    EXPECT_EQ(reply.uid, Caller);
+    EXPECT_EQ(reply.size, 10U);
+    EXPECT_GT(reply.mtime, 1U);
+    EXPECT_EQ(file.GetSize(), 10U);
+    EXPECT_FALSE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(file), RemoteFileId::Invalid)));
+    session.Replies();
+    EXPECT_EQ(session.LastAttributes().attr.size, 10U);
+
+    MessageWriter refused(UDPQueue::CreateBuffers(2));
+    refused << static_cast<fuse_req_t>(nullptr) << EPERM;
+    ReceiveAnswer(ResponseGetAttrInJob {}, std::move(change), refused);
+    EXPECT_FALSE(file.GetCachedStat(InodeOf(file))) << "asked again";
+    EXPECT_EQ(file.GetFailedWrites(), 1U);
+
+    auto& special = AddKnown("special", std::filesystem::file_type::regular, Attributes(FileMode | S_ISUID, 100, 1)); // NOLINT(hicpp-signed-bitwise)
+    EXPECT_TRUE(Change(RequestSetAttrJob(session.NewRequest(), InodeOf(special), attr, FUSE_SET_ATTR_UID, RemoteFileId::Invalid, &scheduler)).Empty()) << "the kernel of the server clears the bit"; // NOLINT(hicpp-signed-bitwise)
+    ReceiveSession(Caller, DirectoryMode);
+    auto& foreign = AddKnown("foreign", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+    EXPECT_TRUE(Change(RequestSetAttrJob(session.NewRequest(), InodeOf(foreign), attr, FUSE_SET_ATTR_MODE, RemoteFileId::Invalid, &scheduler)).Empty()) << "not the server's file"; // NOLINT(hicpp-signed-bitwise)
+}
+
+// A write, a truncate and a write on their way: answers to the earlier ones
+// must not change the size, up or down.
+TEST_F(MetadataCacheTest, SizeFollowsTheLastOwnChange)
+{
+    ReceiveSession(0, DirectoryMode);
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+    const auto write = [&](off_t offset) {
+        ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, offset, std::make_shared<const std::vector<std::byte>>(100))));
+        scheduler.RunCacheTreeJobs(tree);
+    };
+    const auto size = [&] {
+        EXPECT_FALSE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(file), RemoteFileId::Invalid))) << "a stat after a write does not wait";
+        session.Replies();
+        return session.LastAttributes().attr.size;
+    };
+    write(900);
+    EXPECT_EQ(size(), 1000U);
+    EXPECT_GT(session.LastAttributes().attr.mtime, 1U);
+    const struct stat attr {};
+    auto truncated = Change(RequestSetAttrJob(session.NewRequest(), InodeOf(file), attr, FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid, &scheduler)); // NOLINT(hicpp-signed-bitwise)
+    ASSERT_FALSE(truncated.Empty());
+    scheduler.RunCacheTreeJobs(tree);
+    write(0);
+    EXPECT_EQ(size(), 100U);
+    ReceiveWritten(1, 0, 1000, 2);
+    EXPECT_EQ(size(), 100U) << "answer to the first write";
+    EXPECT_EQ(file.GetSize(), 100U);
+    MessageWriter answer(UDPQueue::CreateBuffers(2));
+    answer << static_cast<fuse_req_t>(nullptr) << 0 << InodeOf(file);
+    WriteAttributes(answer, Attributes(FileMode, 0, 3));
+    ReceiveAnswer(ResponseGetAttrInJob {}, std::move(truncated), answer);
+    EXPECT_EQ(size(), 100U) << "answer to the truncate";
+    ReceiveWritten(2, 0, 100, 4);
+    EXPECT_EQ(size(), 100U);
+    EXPECT_FALSE(file.GetLocalSize());
+}
+
+// The server tells of a name the client has changed since: older news.
+TEST_F(MetadataCacheTest, NotificationsDoNotUndoOwnChanges)
+{
+    ReceiveSession(0, DirectoryMode);
+    auto& root = tree.GetRoot();
+    root.SetChildrenKnown(true);
+    const auto notify = [&](const std::string& name) {
+        MessageWriter message(UDPQueue::CreateBuffers(2));
+        message << static_cast<std::uint32_t>(FastTransport::FileSystem::WatchEventType::Deleted) << static_cast<std::uint64_t>(FUSE_ROOT_ID) << name << std::uint64_t { 0 } << std::uint64_t { 0 } << std::uint8_t { 1 };
+        Receive(FastTransport::TaskQueue::NotifyInvalEntryJob {}, message);
+    };
+    auto made = MakeDirectory(FUSE_ROOT_ID, "dir");
+    ASSERT_FALSE(made.Empty());
+    const auto directory = made.leaf;
+    notify("dir");
+    EXPECT_EQ(root.FindChild("dir"), directory);
+    ReceiveMade(std::move(made), 0, directory->GetServerInode(), Attributes(DirectoryMode, 0, 1));
+    notify("dir");
+    EXPECT_EQ(root.FindChild("dir"), nullptr) << "someone else's change";
+}
+
+TEST_F(MetadataCacheTest, MissingNamesAreRemembered)
+{
+    auto* const lookup = session.NewRequest();
+    ASSERT_TRUE(Send(RequestLookupJob(lookup, FUSE_ROOT_ID, "none")));
+    MessageWriter message(UDPQueue::CreateBuffers(2));
+    message << lookup << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::string("none") << ENOENT;
+    Receive(ResponseLookupInJob(ResponseLookupInJob::NotFound::CacheNegative), message);
+    EXPECT_TRUE(IsMissing(FUSE_ROOT_ID, "none"));
+    EXPECT_FALSE(IsMissing(FUSE_ROOT_ID, "unknown"));
+    AddKnown("none", std::filesystem::file_type::regular, Attributes(FileMode, 1, 1));
+    tree.GetRoot().RemoveChild("none");
+    EXPECT_FALSE(IsMissing(FUSE_ROOT_ID, "none")) << "something had the name since";
+}
+
+// A listing read from beginning to end without a change tells all names.
+TEST_F(MetadataCacheTest, WholeListingMakesTheNamesKnown)
+{
+    auto& root = tree.GetRoot();
+    const auto now = [&] { return tree.NextChange(); };
+    root.NoteListed(0, 5, now());
+    root.NoteListed(5, 9, now());
+    EXPECT_FALSE(root.ChildrenKnown());
+    root.NoteListed(9, 9, now());
+    EXPECT_TRUE(root.ChildrenKnown());
+
+    root.SetChildrenKnown(false);
+    root.NoteListed(5, 9, now());
+    root.NoteListed(9, 9, now());
+    EXPECT_FALSE(root.ChildrenKnown()) << "not from the beginning";
+
+    root.NoteListed(0, 5, now());
+    root.NoteOwnChange({}, true, 0);
+    root.NoteListed(5, 5, now());
+    EXPECT_FALSE(root.ChildrenKnown()) << "changed meanwhile";
+}
+
+// The kernel sends few releases at once. When they waited for the server,
+// creates overtook them, and a server with 1024 descriptors ran out of them
+// (xfstests generic/471).
+TEST_F(MetadataCacheTest, CloseDoesNotWaitForTheServer)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+    FileHandle handle;
+    ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestReleaseJob(session.NewRequest(), InodeOf(file), &handle)));
+    EXPECT_EQ(session.Replies(), 1);
+    ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestReleaseDirJob(session.NewRequest(), FUSE_ROOT_ID, &handle)));
+    EXPECT_EQ(session.Replies(), 2);
+
+    MessageWriter message(UDPQueue::CreateBuffers(2));
+    message << static_cast<fuse_req_t>(nullptr) << 0 << new FileHandle; // NOLINT(cppcoreguidelines-owning-memory): the job frees it
+    Receive(FastTransport::TaskQueue::ResponseReleaseInJob {}, message);
+    EXPECT_EQ(session.Replies(), 2);
 }
 
 #endif // __linux__

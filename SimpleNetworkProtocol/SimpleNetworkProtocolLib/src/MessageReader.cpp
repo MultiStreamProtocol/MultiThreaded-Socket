@@ -16,6 +16,8 @@ MessageReader::MessageReader(IPacket::List&& packets)
     , _packet(_packets.begin())
 {
     assert(_packet != _packets.end());
+    assert((*_packet)->GetPayload().size() >= _offset);
+    std::memcpy(&_id, (*_packet)->GetPayload().subspan(sizeof(std::uint32_t)).data(), sizeof(_id));
 }
 
 MessageReader& MessageReader::read(void* data, std::size_t size)

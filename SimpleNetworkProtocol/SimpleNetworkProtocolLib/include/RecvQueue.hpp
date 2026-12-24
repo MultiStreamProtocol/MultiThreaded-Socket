@@ -22,6 +22,7 @@ public:
     [[nodiscard]] std::pair<RecvQueueStatus, IPacket::Ptr> AddPacket(IPacket::Ptr&& packet) override;
     void ProccessUnorderedPackets() override;
     void AddCredit(std::size_t packets) override;
+    [[nodiscard]] IPacket::List Reset() override;
     [[nodiscard]] bool NeedsWindowUpdate() const override;
     [[nodiscard]] SeqNumberType AnnounceWindow() override;
     LockedList<IPacket::Ptr>& GetUserData() override;

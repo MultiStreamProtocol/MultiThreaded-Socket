@@ -26,6 +26,9 @@ ResponseFuseNetworkJob::Message ResponseSetTimesJob::ExecuteResponse(std::stop_t
     std::size_t count = 0;
     reader >> count;
     TRACER() << "Execute files: " << count;
+    if (IsDone()) {
+        return {};
+    }
 
     for (std::size_t i = 0; i < count; ++i) {
         std::uint64_t inode = 0;

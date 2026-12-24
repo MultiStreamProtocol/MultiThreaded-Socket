@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <iterator>
@@ -57,6 +58,7 @@ Leaf& Leaf::AddChild(std::filesystem::path&& name, std::filesystem::file_type ty
     auto leaf = std::make_shared<Leaf>(std::move(name), type, size, this);
     leaf->_tree = _tree;
     auto [insertedLeaf, result] = children.insert({ leaf->GetName().native(), leaf });
+    _missing.erase(insertedLeaf->first);
     auto& childPtr = insertedLeaf->second;
     Leaf& child = *childPtr;
     if (_tree != nullptr && result) {
@@ -68,6 +70,7 @@ Leaf& Leaf::AddChild(std::filesystem::path&& name, std::filesystem::file_type ty
 Leaf& Leaf::AddChild(std::shared_ptr<Leaf> leaf)
 {
     auto [insertedLeaf, result] = children.insert({ leaf->GetName().native(), std::move(leaf) });
+    _missing.erase(insertedLeaf->first);
     auto& rootPtr = insertedLeaf->second;
     Leaf& child = *rootPtr;
     if (_tree != nullptr && result) {
@@ -135,6 +138,7 @@ std::shared_ptr<Leaf> Leaf::MoveChild(const std::string& name, Leaf& newParent, 
     leaf->_name = newName;
     leaf->_parent = &newParent;
     newParent.children[newName] = leaf;
+    newParent._missing.erase(newName);
     return leaf;
 }
 
@@ -148,11 +152,13 @@ std::pair<std::shared_ptr<Leaf>, std::shared_ptr<Leaf>> Leaf::ExchangeChildren(c
         first->_name = otherName;
         first->_parent = &otherParent;
         otherParent.children[otherName] = first;
+        otherParent._missing.erase(otherName);
     }
     if (second != nullptr) {
         second->_name = name;
         second->_parent = this;
         children[name] = second;
+        _missing.erase(name);
     }
     return { first, second };
 }
@@ -620,6 +626,9 @@ bool Leaf::SetInFlight(size_t blockIndex)
         if (++_fetches == 1) {
             _fetchPin = shared_from_this();
         }
+        if (_tree != nullptr) {
+            _tree->NoteFetches(1);
+        }
         return true;
     }
     return false;
@@ -746,8 +755,23 @@ bool Leaf::HasPendingWrite(std::size_t blockIndex) const
 bool Leaf::NoteRead(off_t offset, std::size_t size)
 {
     const bool sequential = offset == 0 || (offset >= _readEnd && offset - _readEnd <= BlockSize);
+    // The kernel sends the reads of its own read-ahead together, and they may
+    // come in another order: only a jump past those is another place to read.
+    constexpr off_t Jump = static_cast<off_t>(MinReadAhead) * BlockSize;
+    if (!sequential && std::abs(offset - _readEnd) > Jump) {
+        _readAhead = MinReadAhead;
+        _widenFrom = static_cast<std::size_t>(offset / BlockSize) + MinReadAhead;
+    }
     _readEnd = offset + static_cast<off_t>(size);
     return sequential;
+}
+
+void Leaf::NoteReaderWaits(std::size_t blockIndex) noexcept
+{
+    if (blockIndex >= _widenFrom) {
+        _readAhead = std::min(2 * _readAhead, MaxReadAhead);
+        _widenFrom = blockIndex + _readAhead;
+    }
 }
 
 void Leaf::NoteBlockArrived(std::size_t blockIndex)
@@ -907,7 +931,7 @@ void Leaf::ShowOwnChanges(struct stat& attr) const noexcept
 {
     ShowPendingTimes(attr);
     if (S_ISREG(attr.st_mode)) { // NOLINT(hicpp-signed-bitwise)
-        attr.st_size = std::max(attr.st_size, static_cast<off_t>(GetWrittenEnd()));
+        attr.st_size = static_cast<off_t>(_localSize.value_or(attr.st_size));
     }
 }
 
@@ -954,21 +978,115 @@ void Leaf::NoteMtimeSent(const timespec& mtime) noexcept
     }
 }
 
-void Leaf::NoteWriteSent(std::uintmax_t end)
+void Leaf::NoteWriteSent(std::uintmax_t end, const timespec& now)
 {
-    _writesInFlight.push_back(end);
-    InvalidateAttributes();
+    ++_writesInFlight;
+    NoteSizeSent(std::max<std::uintmax_t>(_localSize.value_or(_size), end));
+    constexpr mode_t ClearedByWrite = S_ISUID | S_ISGID; // NOLINT(hicpp-signed-bitwise)
+    if (_attributes && (_attributes->mode & ClearedByWrite) != 0) {
+        InvalidateAttributes();
+    } else {
+        NoteOwnChange(now, true, 0);
+    }
 }
 
-std::uintmax_t Leaf::GetWrittenEnd() const noexcept
+void Leaf::NoteTruncateSent(std::uintmax_t size)
 {
-    return _writesInFlight.empty() ? 0 : std::ranges::max(_writesInFlight);
+    NoteSizeSent(size);
+}
+
+void Leaf::NoteSizeSent(std::uintmax_t size)
+{
+    ++_sizeChanges;
+    _localSize = size;
+}
+
+void Leaf::NoteSizeAnswered() noexcept
+{
+    if (_sizeChanges > 0) {
+        --_sizeChanges;
+    }
+    if (_sizeChanges == 0) {
+        _localSize.reset();
+    }
+}
+
+void Leaf::NoteOwnChange(const timespec& now, bool data, int links)
+{
+    if (_attributes) {
+        _attributes->ctime = now;
+        if (data) {
+            _attributes->mtime = now;
+        }
+        // Some file systems do not count subdirectories: always 1.
+        if (_attributes->nlink > 1) {
+            _attributes->nlink += links;
+        }
+    }
+    if (_tree != nullptr) {
+        _changedAt = _tree->NextChange();
+    }
+}
+
+void Leaf::SetAttributesLocally(struct stat& attr)
+{
+    UpdateAttributes(attr);
+    if (_tree != nullptr) {
+        _changedAt = _tree->NextChange();
+    }
+}
+
+void Leaf::NoteMissing(const std::string& name)
+{
+    if (_missing.size() >= MaxMissing) {
+        _missing.clear();
+    }
+    _missing.insert_or_assign(name, std::chrono::steady_clock::now());
+}
+
+bool Leaf::IsKnownMissing(const std::string& name) const
+{
+    if (children.contains(name)) {
+        return false;
+    }
+    const auto missing = _missing.find(name);
+    return ChildrenKnown() || (missing != _missing.end() && IsFresh(missing->second));
+}
+
+void Leaf::NoteListed(off_t offset, off_t next, std::uint64_t changes)
+{
+    if (offset == 0) {
+        _listedSince = changes;
+    } else if (offset != _listedUpTo) {
+        _listedUpTo = -1;
+        return;
+    }
+    // Something that left the directory meanwhile moves the rest of the listing.
+    if (ChangedSince(_listedSince)) {
+        _listedUpTo = -1;
+        return;
+    }
+    if (offset != 0 && next == offset) {
+        SetChildrenKnown(true);
+    }
+    _listedUpTo = next;
 }
 
 void Leaf::NoteWriteFailed(int error) noexcept
 {
     ++_failedWrites;
     _writeError = error;
+}
+
+void Leaf::NoteSynced(std::uint64_t syncId)
+{
+    for (const auto& [sent, writes] : _syncs) {
+        if (sent == syncId) {
+            _writesSynced = std::max(_writesSynced, writes);
+        }
+    }
+    // Earlier ones may have failed without an answer.
+    std::erase_if(_syncs, [syncId](const auto& sync) { return sync.first <= syncId; });
 }
 
 int Leaf::TakeWriteError(std::uint64_t& seen) const noexcept
@@ -978,8 +1096,10 @@ int Leaf::TakeWriteError(std::uint64_t& seen) const noexcept
 
 void Leaf::NoteWriteAnswered(const timespec* mtime) noexcept
 {
-    if (!_writesInFlight.empty()) {
-        _writesInFlight.pop_front();
+    if (_writesInFlight > 0) {
+        --_writesInFlight;
+        ++_writesDone;
+        NoteSizeAnswered();
     }
     // Writes that ran at the same time may be answered in the other order.
     if (mtime != nullptr && (!_serverMtime || std::pair(mtime->tv_sec, mtime->tv_nsec) > std::pair(_serverMtime->tv_sec, _serverMtime->tv_nsec))) {
@@ -1042,8 +1162,8 @@ std::optional<struct stat> Leaf::GetCachedStat(std::uint64_t inode) const
     reply.st_nlink = _attributes->nlink;
     reply.st_uid = _attributes->uid;
     reply.st_gid = _attributes->gid;
-    // Writes and truncates keep the Leaf's size current.
-    reply.st_size = S_ISREG(_attributes->mode) ? static_cast<off_t>(GetSize()) : _attributes->size; // NOLINT(hicpp-signed-bitwise)
+    // Writes and truncates keep the Leaf's size current, on its shard.
+    reply.st_size = S_ISREG(_attributes->mode) ? static_cast<off_t>(_localSize.value_or(GetSize())) : _attributes->size; // NOLINT(hicpp-signed-bitwise)
     reply.st_atim = _attributes->atime;
     reply.st_mtim = _attributes->mtime;
     reply.st_ctim = _attributes->ctime;
@@ -1123,6 +1243,9 @@ std::shared_ptr<Leaf> Leaf::FinishFetch()
 {
     if (_fetches > 0) {
         --_fetches;
+        if (_tree != nullptr) {
+            _tree->NoteFetches(-1);
+        }
         if (_fetches == 0) {
             return std::move(_fetchPin);
         }

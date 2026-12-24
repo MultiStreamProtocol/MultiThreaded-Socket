@@ -29,10 +29,15 @@ ResponseInFuseNetworkJob::Message ResponseLookupInJob::ExecuteResponse(ITaskSche
     fuse_req_t request = nullptr;
     reader >> request;
 
+    if (_notFound == NotFound::Error && TakeLocalAnswer(scheduler, fileTree, request)) {
+        return {};
+    }
+
     // Also the reply to mkdir and mknod (see MessageType::ResponseMknod).
     fuse_entry_param entry {};
     if (const int error = ReadEntry(fileTree, request, entry); error != 0) {
         if (error == ENOENT && _notFound == NotFound::CacheNegative) {
+            NoteMissing(fileTree);
             // inode 0 with a timeout: the kernel caches that the name is missing.
             fuse_entry_param negative {};
             negative.entry_timeout = fileTree.GetKernelTimeout();

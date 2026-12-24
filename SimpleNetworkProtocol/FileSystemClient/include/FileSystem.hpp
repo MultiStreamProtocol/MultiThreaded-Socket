@@ -75,6 +75,7 @@ protected:
     std::function<void(fuse_req_t, fuse_ino_t, const char*, mode_t, fuse_file_info*)> _create;
     std::function<void(fuse_req_t, fuse_ino_t, fuse_file_info*)> _flush;
     std::function<void(fuse_req_t, fuse_ino_t, int, fuse_file_info*)> _fsync;
+    std::function<void(fuse_req_t, fuse_ino_t, int, fuse_file_info*)> _fsyncDir;
     std::function<void(fuse_req_t, fuse_ino_t, off_t, fuse_file_info*, fuse_ino_t, off_t, fuse_file_info*, size_t, int)> _copyFileRange = &FileSystem::FuseCopyFileRange;
     // NOLINTEND
 

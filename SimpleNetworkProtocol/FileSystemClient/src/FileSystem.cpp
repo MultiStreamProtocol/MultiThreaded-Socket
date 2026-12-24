@@ -112,6 +112,7 @@ void FileSystem::Init()
         .opendir = *_opendir.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
         /* .readdir = *_readDir.target<void (*)(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)>(), */
         .releasedir = *_releaseDir.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
+        .fsyncdir = Target(_fsyncDir),
         .create = Target(_create),
         .write_buf = *_writeBuf.target<void (*)(fuse_req_t, fuse_ino_t, fuse_bufvec*, off_t, fuse_file_info*)>(),
         .forget_multi = *_forgetMulti.target<void (*)(fuse_req_t, size_t, fuse_forget_data*)>(),

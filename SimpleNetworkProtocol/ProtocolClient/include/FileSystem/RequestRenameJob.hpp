@@ -23,6 +23,10 @@ public:
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:
+    // Whether the client could do it without waiting for the server.
+    bool RenameLocally();
+    void WriteRequest(Writer& writer, fuse_req_t request) const;
+
     fuse_req_t _request;
     Names _names;
     std::uint32_t _flags;

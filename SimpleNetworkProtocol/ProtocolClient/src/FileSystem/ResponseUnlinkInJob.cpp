@@ -1,5 +1,8 @@
 #include "ResponseUnlinkInJob.hpp"
+#include "LocalChanges.hpp"
 #include <Tracy.hpp>
+
+#include <cerrno>
 
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
@@ -35,20 +38,11 @@ ResponseInFuseNetworkJob::Message ResponseUnlinkInJob::ExecuteResponse(ITaskSche
              << " error: " << error;
 
     if (request == nullptr) {
-        fileTree.GetUnsyncedChanges().OtherAnswered();
-        // Unlinked on the client already (RequestUnlinkJob); clientParent is
-        // the parent's server inode. If the server failed, the name may still
-        // be there: forget what the client assumed.
-        if (error != 0) {
-            LOGGER() << "[ResponseUnlinkInJob] " << "unlink failed on the server after the client did it"
-                     << " name: " << name
-                     << " error: " << error;
-            if (const auto parent = fileTree.FindLeafByServerInode(clientParent); parent != nullptr) {
-                parent->SetChildrenKnown(false);
-                if (auto* const notifier = RemoteFileSystem::notifier.load(); notifier != nullptr) {
-                    notifier->InvalidateEntry(GetINode(*parent), name);
-                }
-            }
+        // Removed on the client already (RequestUnlinkJob). If the server failed,
+        // the name may still be there: forget what the client assumed.
+        LocalChanges::End(fileTree, GetChange());
+        if (error != 0 && error != ENOENT && !GetChange().Empty()) {
+            LocalChanges::Refuse(fileTree, GetChange(), error);
         }
         return GetFreeReadPackets();
     }

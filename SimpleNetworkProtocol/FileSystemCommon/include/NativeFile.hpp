@@ -30,6 +30,7 @@ public:
     void Open(int flags);
     void Create() override;
     [[nodiscard]] bool IsOpened() const override;
+    [[nodiscard]] bool IsOpenForWriting() const;
     int Close() override;
     int Stat(struct stat& stat) override;
     IPacket::List Read(IPacket::List& packets, std::size_t size, off_t offset) override;
@@ -39,6 +40,10 @@ public:
     [[nodiscard]] int Write(std::span<const std::byte> data, off_t offset) const;
     // fsync, or fdatasync. Returns 0 or an errno.
     [[nodiscard]] int Sync(bool dataOnly) const;
+    // Syncs the directory that holds the file's name now: without its entry a
+    // new or renamed file is lost with the server's power, data and all. Returns
+    // 0 or an errno; 0 also if there is no such directory (an unlinked file).
+    [[nodiscard]] int SyncDirectoryEntry() const;
     // Frees the space of these bytes; they read as zeros, the size stays.
     // False (errno set) if the filesystem cannot.
     [[nodiscard]] bool PunchHole(off_t offset, off_t size) const;

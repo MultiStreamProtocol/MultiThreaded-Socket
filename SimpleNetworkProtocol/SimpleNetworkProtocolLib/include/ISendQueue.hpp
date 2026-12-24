@@ -23,5 +23,8 @@ public:
     [[nodiscard]] virtual OutgoingPacket::List GetServicePacketsToSend() = 0;
     // The other side refuses packets from this sequence number on. Any thread.
     virtual void SetWindowEnd(SeqNumberType end) = 0;
+    // Begins a new stream of packets (send thread). Returns the data packets not
+    // sent yet; the service packets are left in `service`.
+    [[nodiscard]] virtual IPacket::List Reset(IPacket::List& service) = 0;
 };
 } // namespace FastTransport::Protocol

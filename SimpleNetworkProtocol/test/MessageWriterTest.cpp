@@ -46,12 +46,12 @@ TEST(MessageWriter, Payload)
     EXPECT_EQ(packetsSize, 1);
 
     std::array<int, 3> values {};
-    std::memcpy(values.data(), payload.subspan(4).data(), sizeof(values));
+    std::memcpy(values.data(), payload.subspan(MessageWriter::HeaderSize).data(), sizeof(values));
     for (auto& value : values) {
         EXPECT_EQ(value, 957);
     }
 
-    std::memcpy(values.data(), payload.subspan(4 + 12).data(), sizeof(values));
+    std::memcpy(values.data(), payload.subspan(MessageWriter::HeaderSize + 12).data(), sizeof(values));
     for (auto& value : values) {
         EXPECT_EQ(value, 958);
     }
@@ -218,7 +218,7 @@ TEST(MessageWriter, WriteAcrossPacketBoundaryKeepsDataInOrder)
     for (auto& packet : writedPackets) {
         auto payload = packet->GetPayload();
         if (first) {
-            payload = payload.subspan(sizeof(std::uint32_t));
+            payload = payload.subspan(MessageWriter::HeaderSize);
             first = false;
         }
         const auto readSize = std::min(payload.size(), testData.size() - readData.size());

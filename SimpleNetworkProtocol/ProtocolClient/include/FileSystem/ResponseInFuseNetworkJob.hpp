@@ -5,11 +5,14 @@
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <stop_token>
+#include <string>
+#include <utility>
 
 #include "FileHandle.hpp"
 #include "IPacket.hpp"
 #include "Job.hpp"
 #include "Leaf.hpp"
+#include "LocalChange.hpp"
 #include "MessageReader.hpp"
 
 struct fuse_file_info;
@@ -34,6 +37,9 @@ protected:
 public:
     virtual Message ExecuteResponse(ITaskScheduler& scheduler, std::stop_token stop, FileTree& fileTree) = 0;
 
+    // What the client did when it sent the request (FuseNetworkJob::TakeChange).
+    void SetChange(LocalChange&& change) { _change = std::move(change); }
+
     void InitReader(Reader&& reader);
     Reader& GetReader();
     Message GetFreeReadPackets();
@@ -48,8 +54,14 @@ protected:
     // kernel lookup reference the reply hands out. Returns 0 with `entry`
     // filled in, or the error to reply with.
     int ReadEntry(FileTree& fileTree, fuse_req_t request, fuse_entry_param& entry);
+    // ReadEntry returned ENOENT: the client keeps that too.
+    void NoteMissing(FileTree& fileTree);
     // Sends `reply` for an entry ReadEntry filled in. If the client's cache of
     // the file is out of date, the reply goes out after it was put right.
+    // The answer to a create, mkdir or mknod: whether the client did not wait for
+    // it (LocalChanges::Create). Then it is read, and the client's file takes
+    // what the server says.
+    bool TakeLocalAnswer(ITaskScheduler& scheduler, FileTree& fileTree, fuse_req_t request);
     void ReplyEntry(ITaskScheduler& scheduler, fuse_req_t request, const fuse_entry_param& entry, std::function<int(fuse_req_t)> reply);
 
     // What a file's attributes from the server mean for its cached data.
@@ -66,9 +78,16 @@ protected:
     // then calls `reply`.
     static void UpdateData(ITaskScheduler& scheduler, Leaf& leaf, fuse_ino_t inode, std::uintmax_t size, DataChange change, fuse_req_t request, std::function<int(fuse_req_t)> reply);
 
+    // The attributes part of an entry or of a ResponseGetAttr.
+    void ReadAttributes(struct stat& attr);
+    [[nodiscard]] const LocalChange& GetChange() const noexcept { return _change; }
+
 private:
     Reader _reader;
+    LocalChange _change;
     DataChange _entryChange = DataChange::None;
+    std::uint64_t _missingIn = 0;
+    std::string _missingName;
 };
 
 } // namespace FastTransport::TaskQueue

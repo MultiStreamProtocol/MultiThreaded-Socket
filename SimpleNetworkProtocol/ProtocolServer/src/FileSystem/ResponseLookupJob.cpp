@@ -33,7 +33,7 @@ ResponseFuseNetworkJob::Message ResponseLookupJob::ExecuteResponse(std::stop_tok
     writer << request;
     writer << parentId;
     writer << name;
-    WriteEntry(writer, parent, name, false);
+    WriteEntry(writer, parent, name, false, 0);
 
     return {};
 }

@@ -9,6 +9,7 @@
 #include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
 #include "Leaf.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
@@ -32,10 +33,11 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
              << " request: " << _request;
     NoteUsed(_parent);
 
-    // A name missing from a directory whose entries the client all knows:
+    // A name the client knows is missing (Leaf::IsKnownMissing):
     // the same negative entry the server's ENOENT gives (ResponseLookupInJob).
     // Longer names go to the server, which answers ENAMETOOLONG.
-    if (const auto* parent = ToClientLeaf(_parent); parent != nullptr && parent->ChildrenKnown() && _name.size() <= NAME_MAX && !parent->Find(_name).has_value()) {
+    auto* const parent = GetTree() != nullptr ? LocalChanges::ToLeaf(GetTree(), _parent) : ToClientLeaf(_parent);
+    if (parent != nullptr && _name.size() <= NAME_MAX && parent->IsKnownMissing(_name)) {
         TRACER() << "missing, answered by the client"
                  << " request: " << _request;
         fuse_entry_param negative {};
@@ -47,7 +49,7 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
     // A name the client has, with its attributes: the entry the server would
     // give (ResponseInFuseNetworkJob::ReadEntry). The kernel asks again for
     // names it already holds, e.g. on open with O_CREAT | O_EXCL.
-    if (auto* parent = ToClientLeaf(_parent); parent != nullptr) {
+    if (parent != nullptr) {
         if (auto child = parent->FindChild(_name); child != nullptr && child->HasServerInode() && child->HasServerLookups()) {
             const auto inode = static_cast<fuse_ino_t>(reinterpret_cast<std::uintptr_t>(child.get())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
             if (const auto attr = child->GetCachedStat(inode); attr) {

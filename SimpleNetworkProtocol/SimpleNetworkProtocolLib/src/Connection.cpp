@@ -5,10 +5,13 @@
 #include <atomic>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <stop_token>
+#include <thread>
 #include <utility>
 
 #include "ConnectionEvents.hpp"
@@ -22,6 +25,7 @@
 #include "ISendQueue.hpp"
 #include "IStatistics.hpp"
 #include "InFlightQueue.hpp"
+#include "Logger.hpp"
 #include "OutgoingPacket.hpp"
 #include "RecvQueue.hpp"
 #include "RecvQueueStatus.hpp"
@@ -38,6 +42,7 @@ Connection::Connection(ConnectionState state, const ConnectionAddr& addr, Connec
     : _context(std::make_shared<ConnectionContext>())
     , _key(addr, myID)
     , _lastPacketReceive(clock::now())
+    , _lastPacketSend(clock::now())
     , _inFlightQueue(std::make_unique<InFlightQueue>(_context))
     , _recvQueue(std::make_unique<RecvQueue>())
     , _sendQueue(std::make_unique<SendQueue>())
@@ -46,6 +51,7 @@ Connection::Connection(ConnectionState state, const ConnectionAddr& addr, Connec
     , _cleanSendBuffers(false)
     , _connectionState(state)
     , _eventSubscribers({ subscriber })
+    , _connects(state == ConnectionState::SendingSynState)
 {
 
     _states.emplace(ConnectionState::ClosedState, std::make_unique<ClosedState>());
@@ -62,6 +68,11 @@ Connection ::~Connection() = default;
 IPacket::List Connection::OnRecvPackets(IPacket::Ptr&& packet)
 {
     ZoneScopedN("Connection::OnRecvPackets");
+    if (_lost) {
+        IPacket::List refused;
+        refused.push_back(std::move(packet));
+        return refused;
+    }
     _lastPacketReceive = clock::now();
     auto [connectionState, freePackets] = _states[_connectionState]->OnRecvPackets(std::move(packet), *this);
 
@@ -125,18 +136,129 @@ IPacket::List Connection::TryGetFreeSendPackets()
 void Connection::Send(IPacket::List&& data)
 {
     ZoneScopedN("Connection::Send");
-    if (!data.empty()) {
-        _sendUserData.LockedSplice(std::move(data));
-        NotifySendPacketsEvent();
+    SendInSession(_session, std::move(data));
+}
+
+void Connection::SendInSession(std::uint32_t session, IPacket::List&& data)
+{
+    if (data.empty()) {
+        return;
     }
+    {
+        const std::scoped_lock lock(_sessionMutex);
+        if (_lost || session != _session) {
+            AddFreeSendPackets(std::move(data));
+            return;
+        }
+        _sendUserData.LockedSplice(std::move(data));
+    }
+    NotifySendPacketsEvent();
+}
+
+void Connection::OnLost()
+{
+    {
+        const std::scoped_lock lock(_sessionMutex);
+        // Before _lost, and not in Restart: there the threads could still see
+        // the old _lost, drain again, and leave the flags set for the next loss.
+        _sendDrained = false;
+        _recvDrained = false;
+        _lost = true;
+        _connected = false;
+    }
+    // Once the mutex was free, a Recv about to wait has seen _lost or is waiting.
+    (void)_recvQueue->GetUserData().LockedEmpty();
+    _recvQueue->GetUserData().NotifyAll();
+    NotifySendPacketsEvent();
+}
+
+bool Connection::OnSyn(ConnectionID peer, std::uint32_t instance)
+{
+    if (IsClosed()) {
+        return false;
+    }
+    if (!_lost) {
+        if (instance == _peerInstance) {
+            return peer == _destinationId;
+        }
+        if (!_expectsRestart || _connects) {
+            return false;
+        }
+        LOGGER() << "[" << _key << "]: the other side was started anew";
+        {
+            const std::scoped_lock lock(_sessionMutex);
+            _nextPeer = { .connection = peer, .instance = instance };
+        }
+        OnLost();
+        return true;
+    }
+    const std::scoped_lock lock(_sessionMutex);
+    if (_connects) {
+        return false;
+    }
+    if (_nextPeer.connection != 0 && _nextPeer.instance == instance) {
+        return _nextPeer.connection == peer;
+    }
+    _nextPeer = { .connection = peer, .instance = instance };
+    return true;
+}
+
+void Connection::OnReset(ConnectionID peer)
+{
+    // One that is late is about an earlier session.
+    if (_lost || IsClosed() || peer == 0 || peer != _destinationId) {
+        return;
+    }
+    LOGGER() << "[" << _key << "]: the other side does not know the connection";
+    if (_expectsRestart) {
+        OnLost();
+    } else {
+        Close();
+    }
+}
+
+bool Connection::Restart(std::stop_token stop)
+{
+    using namespace std::chrono_literals;
+    while (!stop.stop_requested() && !IsClosed()) {
+        if (_lost && _sendDrained && _recvDrained) {
+            const std::scoped_lock lock(_sessionMutex);
+            if (_connects || _nextPeer.connection != 0) {
+                _destinationId = _connects ? 0 : _nextPeer.connection;
+                _peerInstance = _nextPeer.instance;
+                _nextPeer = {};
+                _connectionState = _connects ? ConnectionState::SendingSynState : ConnectionState::SendingSynAckState;
+                _connected = !_connects;
+                _lastPacketReceive = clock::now();
+                ++_session;
+                _lost = false;
+                return true;
+            }
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    return false;
+}
+
+// Send thread. Packets on their way through the UDPQueue come back to it first
+// (ProcessSentPackets).
+void Connection::DrainSend()
+{
+    IPacket::List packets;
+    _sendUserData.LockedSwap(packets);
+    IPacket::List service;
+    packets.splice(_sendQueue->Reset(service));
+    _servicePackets->splice(std::move(service));
+    packets.splice(_inFlightQueue->GetAllPackets());
+    _inFlightQueue = std::make_unique<InFlightQueue>(_context);
+    AddFreeUserSendPackets(std::move(packets));
+    _sendDrained = true;
 }
 
 IPacket::List Connection::Send2(std::stop_token stop, IPacket::List&& data)
 {
     ZoneScopedN("Connection::Send2");
-    if (!data.empty()) {
-        _sendUserData.LockedSplice(std::move(data));
-    }
+    Send(std::move(data));
     NotifySendPacketsEvent();
 
     IPacket::List result;
@@ -163,7 +285,7 @@ IPacket::List Connection::Recv(std::stop_token stop, IPacket::List&& freePackets
     {
         ZoneScopedN("Connection::Recv::WaitUserData");
         LockedList<IPacket::Ptr>& userData = _recvQueue->GetUserData();
-        if (userData.Wait(stop, [this]() { return IsClosed(); })) {
+        if (userData.Wait(stop, [this]() { return IsClosed() || IsLost(); })) {
             userData.LockedSwap(result);
         }
     }
@@ -212,6 +334,16 @@ void Connection::AddFreeSendPackets(IPacket::List&& freePackets)
     _freeUserSendPackets.NotifyAll();
 }
 
+Connection::clock::duration Connection::GetSilence() const
+{
+    return clock::now() - _lastPacketReceive.load();
+}
+
+bool Connection::NeedsKeepAlive() const
+{
+    return clock::now() - _lastPacketSend >= KeepAliveInterval;
+}
+
 void Connection::Close()
 {
     _closed = true;
@@ -237,10 +369,17 @@ const ConnectionKey& Connection::GetConnectionKey() const
 OutgoingPacket::List Connection::GetPacketsToSend()
 {
     ZoneScopedN("Connection::GetPacketsToSend");
+    if (_lost) {
+        return {};
+    }
     OutgoingPacket::List servicePackets = _sendQueue->GetServicePacketsToSend();
 
     std::size_t size = _inFlightQueue->GetNumberPacketToSend();
     if (size == 0) {
+        if (!servicePackets.empty()) {
+            _lastPacketSend = clock::now();
+            _packetsInUdp += servicePackets.size();
+        }
         return servicePackets;
     }
     OutgoingPacket::List dataPackets = _sendQueue->GetPacketsToSend(size);
@@ -251,6 +390,10 @@ OutgoingPacket::List Connection::GetPacketsToSend()
     _inFlightQueue->RevertNumberPacketToSend(size);
     _statistics.AddSendPackets(dataPackets.size());
     servicePackets.splice(std::move(dataPackets));
+    if (!servicePackets.empty()) {
+        _lastPacketSend = clock::now();
+        _packetsInUdp += servicePackets.size();
+    }
     return servicePackets;
 }
 
@@ -261,6 +404,8 @@ void Connection::SetServicePackets(std::shared_ptr<IPacket::List> servicePackets
 
 void Connection::ProcessSentPackets(OutgoingPacket::List&& packets)
 {
+    assert(_packetsInUdp >= packets.size());
+    _packetsInUdp -= packets.size();
     auto [freeInternalPackets, freePackets] = _inFlightQueue->AddQueue(std::move(packets));
 
     _servicePackets->splice(std::move(freeInternalPackets));
@@ -278,6 +423,15 @@ void Connection::ProcessSentPackets(OutgoingPacket::List&& packets)
 void Connection::ProcessRecvPackets()
 {
     if (IsClosed()) {
+        return;
+    }
+
+    if (_lost) {
+        // After the send thread: it announces the window.
+        if (_sendDrained && !_recvDrained) {
+            _freeRecvPackets.LockedSplice(_recvQueue->Reset());
+            _recvDrained = true;
+        }
         return;
     }
 
@@ -432,6 +586,12 @@ void Connection::NotifySendPacketsEvent() const
 void Connection::Run()
 {
     ZoneScopedN("Connection::Run");
+    if (_lost) {
+        if (!_sendDrained && _packetsInUdp == 0) {
+            DrainSend();
+        }
+        return;
+    }
     ConnectionState current = _connectionState;
     const auto& connectionState = _states[current];
     // The receive thread may change the state meanwhile (OnRecvPackets). Its

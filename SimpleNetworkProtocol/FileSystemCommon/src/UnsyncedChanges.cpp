@@ -13,7 +13,7 @@ namespace FastTransport::FileSystem {
 
 std::uint64_t UnsyncedChanges::AddWrite(std::shared_ptr<Leaf> leaf, off_t offset, std::size_t length, Reply& reply)
 {
-    AddOther();
+    NoteChange();
     const std::uint64_t writeId = ++_lastId;
     _bytes += length;
     if (_bytes > _limit) {
@@ -51,12 +51,21 @@ std::optional<UnsyncedChanges::Write> UnsyncedChanges::TakeConfirmed()
 
 void UnsyncedChanges::AddOther()
 {
+    ++_others;
+    NoteChange();
+}
+
+void UnsyncedChanges::NoteChange()
+{
     const std::scoped_lock lock(_mutex);
     ++_pending;
 }
 
 void UnsyncedChanges::OtherAnswered()
 {
+    if (_others > 0) {
+        --_others;
+    }
     NoteAnswer();
 }
 

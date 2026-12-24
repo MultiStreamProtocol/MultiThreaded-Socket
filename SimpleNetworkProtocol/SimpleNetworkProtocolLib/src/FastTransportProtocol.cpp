@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <shared_mutex>
 #include <stdexcept>
 #include <stop_token>
@@ -40,6 +41,7 @@ namespace FastTransport::Protocol {
 FastTransportContext::FastTransportContext(const ConnectionAddr& address)
     : _freeRecvPackets(UDPQueue::CreateBuffers(static_cast<std::size_t>(ThreadCount) * RecvPacketsPerThread))
     , _servicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(ServicePackets)))
+    , _instance(std::random_device {}())
     , _udpQueue(address, ThreadCount, 10000, RecvPacketsPerThread)
     , _sendContextThread(SendThread, std::ref(*this))
     , _recvContextThread(RecvThread, std::ref(*this))
@@ -73,6 +75,7 @@ IConnection::Ptr FastTransportContext::Connect(const ConnectionAddr& dstAddr)
 {
     const Connection::Ptr& connection = std::make_shared<Connection>(ConnectionState::SendingSynState, dstAddr, GenerateID(), *this);
     connection->SetServicePackets(_servicePackets);
+    connection->SetInstance(_instance);
 
     {
         const std::scoped_lock lock(_connectionsMutex);
@@ -101,7 +104,10 @@ IPacket::List FastTransportContext::OnReceive(IPacket::Ptr&& packet)
     IPacket::List freePackets;
 
     if (!packet->IsValid()) {
-        throw std::runtime_error("Not implemented");
+        // Anyone can send a datagram here.
+        TRACE_LOGGER() << "a packet that is not of this protocol, dropped";
+        freePackets.push_back(std::move(packet));
+        return freePackets;
     }
 
     Connection::Ptr foundConnection;
@@ -112,9 +118,28 @@ IPacket::List FastTransportContext::OnReceive(IPacket::Ptr&& packet)
 
         if (connectionIt != _connections.end()) {
             foundConnection = connectionIt->second;
-        } else {
+        } else if (packet->GetPacketType() == PacketType::Syn) {
+            // A repeated SYN belongs to the connection the first one made, and one
+            // of a program started anew to the connection it had before.
+            const auto same = std::ranges::find_if(_connections, [&](const auto& pair) {
+                return pair.first.GetDestinaionAddr() == packet->GetDstAddr() && pair.second->OnSyn(packet->GetSrcConnectionID(), packet->GetSeqNumber());
+            });
+            if (same != _connections.end()) {
+                foundConnection = same->second;
+            }
+        }
+        if (foundConnection == nullptr) {
+            if (packet->GetPacketType() != PacketType::Syn) {
+                if (packet->GetPacketType() == PacketType::Data || packet->GetPacketType() == PacketType::Sack) {
+                    RequestReset(*packet);
+                }
+                freePackets.push_back(std::move(packet));
+                return freePackets;
+            }
+            const std::uint32_t peerInstance = packet->GetSeqNumber();
             auto [connection, freeRecvPackets] = ListenState::Listen(std::move(packet), GenerateID(), *this);
             if (connection != nullptr) {
+                connection->SetPeerInstance(peerInstance);
                 connection->SetServicePackets(_servicePackets);
 
                 {
@@ -134,9 +159,48 @@ IPacket::List FastTransportContext::OnReceive(IPacket::Ptr&& packet)
         }
     }
 
+    if (packet->GetPacketType() == PacketType::Close) {
+        foundConnection->OnReset(packet->GetSrcConnectionID());
+        freePackets.push_back(std::move(packet));
+        return freePackets;
+    }
+
     freePackets.splice(foundConnection->OnRecvPackets(std::move(packet)));
 
     return freePackets;
+}
+
+void FastTransportContext::RequestReset(const IPacket& packet)
+{
+    const std::scoped_lock lock(_resetsMutex);
+    if (_resets.size() < MaxResets) {
+        _resets.push_back({ .address = packet.GetDstAddr(), .peer = packet.GetSrcConnectionID(), .connection = packet.GetDstConnectionID() });
+    }
+}
+
+OutgoingPacket::List FastTransportContext::MakeResets()
+{
+    std::vector<UnknownConnection> unknown;
+    {
+        const std::scoped_lock lock(_resetsMutex);
+        unknown.swap(_resets);
+    }
+    OutgoingPacket::List packets;
+    for (const auto& connection : unknown) {
+        if (_servicePackets->empty()) {
+            break;
+        }
+        IPacket::Ptr packet = std::move(_servicePackets->back());
+        _servicePackets->pop_back();
+        packet->SetMagic();
+        packet->SetPacketType(PacketType::Close);
+        packet->SetSrcConnectionID(connection.connection);
+        packet->SetDstConnectionID(connection.peer);
+        packet->SetAddr(connection.address);
+        packet->SetPayload(std::span<IPacket::ElementType>());
+        packets.push_back(OutgoingPacket(std::move(packet), false));
+    }
+    return packets;
 }
 
 void FastTransportContext::ConnectionsRun(std::stop_token stop)
@@ -162,7 +226,7 @@ void FastTransportContext::SendQueueStep(std::stop_token stop)
         _readySend = false;
     }
 
-    OutgoingPacket::List packets;
+    OutgoingPacket::List packets = MakeResets();
 
     {
         const std::shared_lock lock(_connectionsMutex);
@@ -336,9 +400,13 @@ void FastTransportContext::OnOutgoingPackets()
 
 ConnectionID FastTransportContext::GenerateID()
 {
-    static std::atomic<ConnectionID> _nextID = 0;
+    // Not from 0: a restarted process must not take the IDs of its last run,
+    // which the other side may still use.
+    static std::atomic<ConnectionID> _nextID = static_cast<ConnectionID>(std::random_device {}());
     // TODO: Check after overflow
-    return ++_nextID;
+    const ConnectionID connectionID = ++_nextID;
+    // 0 is the destination of a SYN.
+    return connectionID != 0 ? connectionID : ++_nextID;
 }
 
 } // namespace FastTransport::Protocol

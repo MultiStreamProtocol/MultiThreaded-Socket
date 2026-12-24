@@ -26,6 +26,7 @@ public:
     [[nodiscard]] OutgoingPacket::List GetPacketsToSend(size_t size) override;
     [[nodiscard]] OutgoingPacket::List GetServicePacketsToSend() override;
     void SetWindowEnd(SeqNumberType end) override;
+    [[nodiscard]] IPacket::List Reset(IPacket::List& service) override;
 
 private:
     struct OutgoingComparator {

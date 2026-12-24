@@ -73,7 +73,11 @@ ConnectionState SendingSynState::SendPackets(IConnectionInternal& connection)
     }
 
     synPacket->SetPacketType(PacketType::Syn);
+    synPacket->SetSeqNumber(connection.GetInstance());
     synPacket->SetSrcConnectionID(connection.GetConnectionKey().GetID());
+    // The packet was used before, e.g. for a reset: with that ID the other side
+    // would take the SYN for a packet of the connection it lost.
+    synPacket->SetDstConnectionID(0);
     synPacket->SetAddr(connection.GetConnectionKey().GetDestinaionAddr());
     synPacket->SetPayload(std::span<IPacket::ElementType>());
 
@@ -106,6 +110,14 @@ std::tuple<ConnectionState, IPacket::List> WaitingSynState::OnRecvPackets(IPacke
         return result;
     }
     throw std::runtime_error("Wrong packet type");
+}
+
+std::tuple<ConnectionState, IPacket::List> SendingSynAckState::OnRecvPackets(IPacket::Ptr&& packet, IConnectionInternal& /*connection*/)
+{
+    // SYN again. The answer to the first one is about to go.
+    IPacket::List freePackets;
+    freePackets.push_back(std::move(packet));
+    return { ConnectionState::SendingSynAckState, std::move(freePackets) };
 }
 
 ConnectionState SendingSynAckState::SendPackets(IConnectionInternal& connection)
@@ -145,6 +157,8 @@ std::tuple<ConnectionState, IPacket::List> WaitingSynAckState::OnRecvPackets(IPa
     }
 
     switch (packet->GetPacketType()) {
+    // The SYN-ACK got lost, but the other side is connected (a keep-alive).
+    case PacketType::Sack:
     case PacketType::SynAck: {
         connection.SetDestinationID(packet->GetSrcConnectionID());
         connection.SetConnected(true);
@@ -161,7 +175,10 @@ std::tuple<ConnectionState, IPacket::List> WaitingSynAckState::OnRecvPackets(IPa
         break;
     }
     default: {
-        throw std::runtime_error("Wrong packet type");
+        LOGGER() << "WaitingSynAckState: unexpected packet type " << static_cast<int>(packet->GetPacketType());
+        freePackets.push_back(std::move(packet));
+        connectionState = ConnectionState::WaitingSynAckState;
+        return result;
     }
     }
 
@@ -181,6 +198,11 @@ ConnectionState WaitingSynAckState::OnTimeOut(IConnectionInternal& connection)
     return ConnectionState::SendingSynState;
 }
 
+std::chrono::milliseconds WaitingSynAckState::GetTimeout() const
+{
+    return 1s;
+}
+
 ConnectionState DataState::SendPackets(IConnectionInternal& connection)
 {
     ZoneScopedN("DataState::SendPackets");
@@ -188,7 +210,8 @@ ConnectionState DataState::SendPackets(IConnectionInternal& connection)
     auto lastAck = connection.GetRecvQueue().GetLastAck();
     // TODO: maybe error after std::move second loop
     size_t acksOffset = 0;
-    bool windowUpdate = connection.GetRecvQueue().NeedsWindowUpdate();
+    // A keep-alive is a window update that says nothing new.
+    bool windowUpdate = connection.GetRecvQueue().NeedsWindowUpdate() || connection.NeedsKeepAlive();
     while (acksOffset < acks.size() || windowUpdate) {
         IPacket::Ptr packet = connection.GetFreeSendPacket();
         if (!packet) {
@@ -249,6 +272,13 @@ std::tuple<ConnectionState, IPacket::List> DataState::OnRecvPackets(IPacket::Ptr
     std::tuple<ConnectionState, IPacket::List> result;
     auto& [connectionState, freePackets] = result;
 
+    if (packet->GetPacketType() != PacketType::Syn && packet->GetSrcConnectionID() != connection.GetDestinationID()) {
+        // Late, of an earlier session.
+        freePackets.push_back(std::move(packet));
+        connectionState = ConnectionState::DataState;
+        return result;
+    }
+
     switch (packet->GetPacketType()) {
     case PacketType::SynAck: {
         freePackets.push_back(std::move(packet));
@@ -272,25 +302,33 @@ std::tuple<ConnectionState, IPacket::List> DataState::OnRecvPackets(IPacket::Ptr
         }
         break;
     }
+    case PacketType::Syn: {
+        // Repeated: the SYN-ACK got lost.
+        freePackets.push_back(std::move(packet));
+        connectionState = ConnectionState::SendingSynAckState;
+        return result;
+    }
     default: {
-        throw std::runtime_error("Wrong packety type");
+        LOGGER() << "DataState: unexpected packet type " << static_cast<int>(packet->GetPacketType());
+        freePackets.push_back(std::move(packet));
+        break;
     }
     }
     connectionState = ConnectionState::DataState;
     return result;
 }
 
-ConnectionState DataState::OnTimeOut(IConnectionInternal& connection)
+ConnectionState DataState::OnTimeOut(IConnectionInternal& /*connection*/)
 {
-    LOGGER() << "[" << connection.GetConnectionKey() << "-" << connection.GetDestinationID() << "]: " << "DataState::OnTimeOut";
-
-    connection.Close();
     return ConnectionState::DataState;
 }
 
 std::chrono::milliseconds DataState::GetTimeout() const
 {
-    return 300s;
+    // Silence does not end the connection: the data waits until the other side
+    // can be reached again, however long that takes. The application may decide
+    // otherwise (IConnection::GetSilence, Close).
+    return std::chrono::hours(24 * 365 * 100);
 }
 
 } // namespace FastTransport::Protocol

@@ -75,6 +75,7 @@ RemoteFileSystem::RemoteFileSystem(std::string_view mountPoint, std::string_view
     _create = &RemoteFileSystem::FuseCreate;
     _flush = &RemoteFileSystem::FuseFlush;
     _fsync = &RemoteFileSystem::FuseFsync;
+    _fsyncDir = &RemoteFileSystem::FuseFsyncDir;
 }
 
 void RemoteFileSystem::FlushTimes()
@@ -242,7 +243,7 @@ void RemoteFileSystem::FuseSetattr(fuse_req_t request, fuse_ino_t inode, struct 
              << " toSet: " << toSet;
 
     const FastTransport::FileSystem::RemoteFileId remoteFile = fileInfo != nullptr ? GetFileHandle(fileInfo).remoteFile : FastTransport::FileSystem::RemoteFileId::Invalid;
-    scheduler->Schedule(std::make_unique<RequestSetAttrJob>(request, inode, *attr, toSet, remoteFile));
+    scheduler->Schedule(std::make_unique<RequestSetAttrJob>(request, inode, *attr, toSet, remoteFile, scheduler));
 }
 
 void RemoteFileSystem::FuseMknod(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode, dev_t rdev)
@@ -372,7 +373,26 @@ void RemoteFileSystem::FuseFsync(fuse_req_t request, fuse_ino_t inode, int dataO
              << " inode: " << inode
              << " dataOnly: " << dataOnly;
 
-    scheduler->Schedule(std::make_unique<RequestFsyncJob>(request, inode, &GetFileHandle(fileInfo), dataOnly != 0));
+    ScheduleFsync(request, inode, dataOnly != 0, fileInfo);
+}
+
+void RemoteFileSystem::FuseFsyncDir(fuse_req_t request, fuse_ino_t inode, int dataOnly, fuse_file_info* fileInfo)
+{
+    FUSE_TRACK(request, "fsyncdir");
+    TRACER() << "[fsyncdir]"
+             << " request: " << request
+             << " inode: " << inode;
+
+    ScheduleFsync(request, inode, dataOnly != 0, fileInfo);
+}
+
+void RemoteFileSystem::ScheduleFsync(fuse_req_t request, fuse_ino_t inode, bool dataOnly, fuse_file_info* fileInfo)
+{
+    // Here, not in the job: the main queue may be blocked when the server is gone,
+    // and the fsync must fail then too.
+    auto& pending = dynamic_cast<IClientTaskScheduler&>(*scheduler).GetPendingSyncs();
+    const auto syncId = pending.Add(request);
+    scheduler->Schedule(std::make_unique<RequestFsyncJob>(pending, syncId, inode, &GetFileHandle(fileInfo), dataOnly));
 }
 
 void RemoteFileSystem::FuseCopyFileRange(fuse_req_t request, fuse_ino_t /*inodeIn*/, off_t /*offsetIn*/, fuse_file_info* /*fileInfoIn*/,

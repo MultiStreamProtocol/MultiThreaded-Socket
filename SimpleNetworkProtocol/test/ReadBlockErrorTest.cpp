@@ -240,4 +240,26 @@ TEST(ReadBlockErrorTest, EofReplyEndsWaitingReadsAtEof)
     EXPECT_TRUE(leaf.TakePendingJobs(BlockIndex).empty());
 }
 
+// An open the server refused gives its error to every read through that handle.
+// A read through another handle, which the server did open, must not get it.
+TEST(ReadBlockErrorTest, RefusedOpenDoesNotFailReadsOfAnotherHandle)
+{
+    FileTree tree("/tmp/test", "/tmp/test/cache");
+    Leaf& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3 * Leaf::BlockSize);
+    constexpr size_t BlockIndex = 1;
+
+    ASSERT_TRUE(leaf.SetInFlight(BlockIndex));
+    PendingJobState refused;
+    PendingJobState opened;
+    leaf.AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(refused, FetchHandle));
+    leaf.AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(opened, OtherHandle));
+
+    RecordingClientScheduler scheduler;
+    RunReadReply(tree, leaf, BlockIndex, EACCES, scheduler);
+
+    EXPECT_EQ(refused.failedError, EACCES);
+    EXPECT_EQ(opened.failedError, 0);
+    EXPECT_EQ(opened.executed, 1);
+}
+
 #endif

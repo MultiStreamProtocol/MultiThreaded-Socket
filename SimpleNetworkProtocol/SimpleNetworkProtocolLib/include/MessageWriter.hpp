@@ -6,6 +6,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "Concepts.hpp"
 #include "IPacket.hpp"
@@ -32,6 +33,18 @@ public:
     template <trivial T>
     MessageWriter& operator<<(std::span<T> span); // NOLINT(fuchsia-overloaded-operator)
                                                   //
+    // The message begins with the number of its packets and an ID: requests are
+    // numbered, an answer carries the ID of its request, others have 0.
+    static constexpr std::size_t HeaderSize = sizeof(std::uint32_t) + sizeof(std::uint64_t);
+    // Set in the ID of a request that is sent again because the other side was
+    // started anew. It may have been done before.
+    static constexpr std::uint64_t RepeatedBit = 1ULL << 63U;
+    void SetId(std::uint64_t messageId) noexcept { _id = messageId; }
+    [[nodiscard]] std::uint64_t GetId() const noexcept { return _id; }
+    // What was written, without the header. Not for messages that took over
+    // packets (operator<<(IPacket::List&&)). Before GetWritedPackets.
+    [[nodiscard]] std::vector<std::byte> CopyWritten();
+
     MessageWriter& write(const void* data, std::size_t size);
     MessageWriter& flush();
     [[nodiscard]] IPacket::List GetPackets();
@@ -52,7 +65,8 @@ private:
     IPacket::List _packets;
     IPacket::List::Iterator _packet;
     std::uint32_t _writedPacketNumber { 1 };
-    std::size_t _offset { sizeof(_writedPacketNumber) };
+    std::uint64_t _id { 0 };
+    std::size_t _offset { HeaderSize };
 };
 
 template <trivial T>

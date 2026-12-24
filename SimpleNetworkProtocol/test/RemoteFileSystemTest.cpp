@@ -1556,6 +1556,18 @@ bool ListsName(const std::string& directory, const std::string& name)
     return std::ranges::any_of(std::filesystem::directory_iterator(directory, error), [&name](const auto& entry) { return entry.path().filename() == name; });
 }
 
+// fsync through any handle waits for the writes of all, and for every change
+// before it: the server does them in order.
+bool SyncFile(const std::filesystem::path& path)
+{
+    const int file = open(path.c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    const bool synced = file >= 0 && fsync(file) == 0;
+    if (file >= 0) {
+        close(file);
+    }
+    return synced;
+}
+
 // Changes the client sends without waiting (unlink) reach the server soon
 // after the call returns.
 bool WaitOnServer(const std::filesystem::path& path, bool expected)
@@ -1582,6 +1594,7 @@ bool MetadataOpsBody(const char* mountPoint) // NOLINT(readability-function-cogn
 
     bool result = Check(mkdir((mount / "dir").c_str(), DirMode) == 0, "mkdir");
     struct stat serverStat {};
+    result = result && Check(SyncFile(mount), "fsync the root");
     result = result && Check(stat((server / "dir").c_str(), &serverStat) == 0 && S_ISDIR(serverStat.st_mode), "server dir exists"); // NOLINT(hicpp-signed-bitwise)
     result = result && Check((serverStat.st_mode & PermissionBits) == DirMode, "server dir mode"); // NOLINT(hicpp-signed-bitwise)
 
@@ -1590,12 +1603,14 @@ bool MetadataOpsBody(const char* mountPoint) // NOLINT(readability-function-cogn
     if (file >= 0) {
         close(file);
     }
+    result = result && Check(SyncFile(mount / "dir"), "fsync dir");
     result = result && Check(stat((server / "dir" / "file").c_str(), &serverStat) == 0 && S_ISREG(serverStat.st_mode), "server file exists"); // NOLINT(hicpp-signed-bitwise)
     result = result && Check((serverStat.st_mode & PermissionBits) == FileMode, "server file mode"); // NOLINT(hicpp-signed-bitwise)
     result = result && Check(ListsName(mount / "dir", "file"), "readdir lists the new file");
 
     const std::array<timespec, 2> times { timespec { .tv_sec = 1000, .tv_nsec = 0 }, timespec { .tv_sec = MTime, .tv_nsec = 0 } };
     result = result && Check(utimensat(AT_FDCWD, (mount / "dir" / "file").c_str(), times.data(), 0) == 0, "utimensat");
+    result = result && Check(SyncFile(mount / "dir"), "fsync dir");
     result = result && Check(stat((server / "dir" / "file").c_str(), &serverStat) == 0 && serverStat.st_mtim.tv_sec == MTime, "server mtime");
 
     result = result && Check(unlink((mount / "dir" / "file").c_str()) == 0, "unlink");
@@ -1605,7 +1620,7 @@ bool MetadataOpsBody(const char* mountPoint) // NOLINT(readability-function-cogn
     result = result && Check(!ListsName(mount / "dir", "file"), "readdir drops the unlinked file");
 
     result = result && Check(rmdir((mount / "dir").c_str()) == 0, "rmdir");
-    result = result && Check(!std::filesystem::exists(server / "dir"), "server dir removed");
+    result = result && Check(WaitOnServer(server / "dir", false), "server dir removed");
 
     std::this_thread::sleep_for(500ms); // let the release/forget replies drain before unmount
     return result;
@@ -1727,6 +1742,7 @@ bool WriteOpsBody(const char* mountPoint) // NOLINT(readability-function-cogniti
     result = result && SameContent(ReadWhole(mountFile), large + "tail", "mount reads the appended data");
 
     result = result && Check(truncate(mountFile.c_str(), 5) == 0, "truncate");
+    result = result && Check(SyncFile(mountFile), "fsync");
     result = result && SameContent(ReadWhole(serverFile), "abcde", "server file truncated");
     result = result && SameContent(ReadWhole(mountFile), "abcde", "mount reads the truncated file");
 
@@ -1735,7 +1751,8 @@ bool WriteOpsBody(const char* mountPoint) // NOLINT(readability-function-cogniti
     result = result && Check(stat(mountFile.c_str(), &mountStat) == 0 && stat(serverFile.c_str(), &serverStat) == 0, "stat");
     result = result && Check(mountStat.st_size == 5, "mount size after truncate");
     result = result && Check(mountStat.st_mtim.tv_sec == serverStat.st_mtim.tv_sec && mountStat.st_mtim.tv_nsec == serverStat.st_mtim.tv_nsec, "mtime is the server's");
-    result = result && Check(mountStat.st_ctim.tv_sec == serverStat.st_ctim.tv_sec && mountStat.st_ctim.tv_nsec == serverStat.st_ctim.tv_nsec, "ctime is the server's");
+    // Nobody can set a ctime: the client shows when it made the change.
+    result = result && Check(std::abs(mountStat.st_ctim.tv_sec - serverStat.st_ctim.tv_sec) <= 1, "ctime is about the server's");
     return result;
 }
 
@@ -1803,17 +1820,6 @@ bool CreateWith(const std::filesystem::path& path, const std::string& data)
     return written;
 }
 
-// fsync through any handle waits for the writes of all.
-bool SyncFile(const std::filesystem::path& path)
-{
-    const int file = open(path.c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
-    const bool synced = file >= 0 && fsync(file) == 0;
-    if (file >= 0) {
-        close(file);
-    }
-    return synced;
-}
-
 bool RenameOpsBody(const char* mountPoint) // NOLINT(readability-function-cognitive-complexity)
 {
     const std::filesystem::path mount = mountPoint;
@@ -1825,6 +1831,7 @@ bool RenameOpsBody(const char* mountPoint) // NOLINT(readability-function-cognit
     result = result && SameContent(ReadWhole(mount / "a" / "f"), "first", "read a/f (now cached)");
 
     result = result && Check(rename((mount / "a" / "f").c_str(), (mount / "b" / "g").c_str()) == 0, "rename a/f -> b/g");
+    result = result && Check(SyncFile(mount), "fsync the root");
     result = result && Check(!std::filesystem::exists(server / "a" / "f"), "server a/f gone");
     result = result && SameContent(ReadWhole(server / "b" / "g"), "first", "server b/g");
     struct stat mountStat {};
@@ -1834,6 +1841,7 @@ bool RenameOpsBody(const char* mountPoint) // NOLINT(readability-function-cognit
 
     result = result && Check(CreateWith(mount / "b" / "h", "second"), "create b/h");
     result = result && Check(rename((mount / "b" / "g").c_str(), (mount / "b" / "h").c_str()) == 0, "rename over b/h");
+    result = result && Check(SyncFile(mount), "fsync the root");
     result = result && SameContent(ReadWhole(server / "b" / "h"), "first", "server b/h replaced");
     result = result && SameContent(ReadWhole(mount / "b" / "h"), "first", "mount reads the replaced b/h");
 
@@ -2023,6 +2031,7 @@ bool CachedAttrsBody(const char* mountPoint) // NOLINT(readability-function-cogn
 
     before = after;
     result = result && Check(mkdir((mount / "d" / "sub").c_str(), DirMode) == 0, "mkdir d/sub");
+    result = result && Check(SyncFile(mount), "fsync the root");
     result = result && Check(StatOf(mount / "d", after) && StatOf(server / "d", onServer) && after.st_nlink == onServer.st_nlink, "mkdir changes the directory links as on the server");
 
     before = after;
@@ -2052,10 +2061,12 @@ bool CachedAttrsBody(const char* mountPoint) // NOLINT(readability-function-cogn
     if (temporary >= 0) {
         close(temporary);
     }
+    result = result && Check(SyncFile(mount), "fsync the root");
     result = result && SameContent(ReadWhole(server / "t"), "another file", "the other t is not touched");
 
     result = result && Check(CreateWith(mount / "h", "data"), "create h");
     result = result && Check(StatOf(mount / "h", before), "stat h");
+    result = result && Check(SyncFile(mount / "h"), "fsync h");
     std::error_code error;
     std::filesystem::permissions(server / "h", static_cast<std::filesystem::perms>(NewMode), error);
     result = result && Check(!error, "chmod on the server");
@@ -2858,6 +2869,495 @@ TEST(DelayedWriteTest, OwnChangesAreSeenAtOnce)
         close(direct);
         return result;
     });
+}
+
+// A file the client has cached is opened and read while the server is out of
+// reach. Each open used to wait for it.
+TEST(DelayedWriteTest, CachedFileIsOpenedWithoutTheServer)
+{
+    RunWithSlowServer("local_open", 37700, [](SlowServer& setup) {
+        const std::string text = Pattern(300UL * 1024, 6);
+        bool result = Check(CreateWith(setup.server / "file", text), "create on the server");
+        result = result && SameContent(ReadWhole(setup.mount / "file"), text, "first read");
+        // The notifications of the create on the server make the kernel forget the name.
+        std::this_thread::sleep_for(500ms);
+        result = result && SameContent(ReadWhole(setup.mount / "file"), text, "second read");
+
+        setup.link.Hold();
+        auto work = std::async(std::launch::async, [&] {
+            const bool same = ReadWhole(setup.mount / "file") == text;
+            const int file = open((setup.mount / "file").c_str(), O_WRONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+            const bool written = file >= 0 && WriteAll(file, "over", 10);
+            close(file);
+            return same && written;
+        });
+        result = Check(Finishes(work, 10s), "open, read, write and close do not wait") && result;
+        setup.link.Release();
+        result = Check(work.get(), "open, read, write, close") && result;
+
+        std::string expected = text;
+        expected.replace(10, 4, "over");
+        result = Check(SyncFile(setup.mount / "file"), "fsync") && result;
+        result = result && SameContent(ReadWhole(setup.server / "file"), expected, "server");
+        return result && SameContent(ReadWhole(setup.mount / "file"), expected, "mount");
+    });
+}
+
+// The kernel keeps its pages over an open now, so a change made on the server
+// has to reach them in another way.
+TEST(DelayedWriteTest, ReopenedFileShowsChangesOfTheServer)
+{
+    RunWithSlowServer("reopen_changes", 38000, [](SlowServer& setup) {
+        bool result = true;
+        for (unsigned round = 0; result && round < 5; ++round) {
+            // The same size: only the content tells.
+            const std::string text = Pattern(200000, round);
+            result = Check(CreateWith(setup.server / "file", text), "write on the server");
+            const auto deadline = std::chrono::steady_clock::now() + 5s;
+            while (ReadWhole(setup.mount / "file") != text && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(10ms);
+            }
+            result = result && SameContent(ReadWhole(setup.mount / "file"), text, "mount");
+        }
+        return result;
+    });
+}
+
+// The server refuses an open the application was told succeeded: the read
+// fails (the kernel makes EIO of every error of a read it caches), and the next
+// open tells the reason.
+TEST(DelayedWriteTest, RefusedOpenIsReported)
+{
+    if (geteuid() == 0) {
+        GTEST_SKIP() << "root may open every file";
+    }
+    RunWithSlowServer("refused_open", 38300, [](SlowServer& setup) {
+        bool result = Check(CreateWith(setup.server / "file", "secret") && chmod((setup.server / "file").c_str(), 0) == 0, "create on the server");
+        const int file = open((setup.mount / "file").c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+        result = Check(file >= 0, "the first open does not wait") && result;
+        std::array<char, 16> buffer {};
+        result = Check(read(file, buffer.data(), buffer.size()) == -1 && errno == EIO, "read") && result;
+        result = Check(open((setup.mount / "file").c_str(), O_RDONLY | O_CLOEXEC) == -1 && errno == EACCES, "the next open") && result; // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+        close(file);
+        return result;
+    });
+}
+
+// The server is out of reach for longer than the client is ready to wait. The
+// fsync used to wait forever. What was written still gets to the server later.
+TEST(DelayedWriteTest, FsyncFailsWhenTheServerIsSilent)
+{
+    RunWithSlowServer("silent_server", 38600, [](SlowServer& setup) {
+        const std::string text = Pattern(100000, 1);
+        const int file = OpenNew(setup.mount / "file");
+        bool result = Check(file >= 0, "create");
+        // Above KeepAliveInterval: an idle server is not a silent one.
+        setup.tree.SetServerTimeout(5s);
+        std::this_thread::sleep_for(6s);
+        result = Check(fsync(file) == 0, "fsync after a pause") && result;
+
+        setup.link.Hold();
+        result = Check(WriteAll(file, text, 0), "write") && result;
+        auto sync = std::async(std::launch::async, [&] { return fsync(file) == -1 ? errno : 0; });
+        const bool failed = Finishes(sync, 15s);
+        setup.link.Release();
+        result = Check(failed, "fsync gives up") && result;
+        result = Check(sync.get() == EIO, "fsync fails with EIO") && result;
+
+        result = Check(fsync(file) == 0, "fsync when the server is back") && result;
+        result = result && SameContent(ReadWhole(setup.server / "file"), text, "server");
+        close(file);
+        return result;
+    });
+}
+
+// It was not offered to the kernel, which then reports success for nothing.
+TEST(DelayedWriteTest, FsyncOfADirectoryWaitsForItsEntries)
+{
+    RunWithSlowServer("fsync_dir", 38900, [](SlowServer& setup) {
+        std::filesystem::create_directory(setup.mount / "d");
+        const int file = OpenNew(setup.mount / "d" / "file");
+        close(file);
+        const int directory = open((setup.mount / "d").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+        bool result = Check(file >= 0 && directory >= 0, "create and open");
+
+        setup.link.Hold();
+        // The client answers this one at once.
+        result = Check(unlink((setup.mount / "d" / "file").c_str()) == 0, "unlink") && result;
+        auto sync = std::async(std::launch::async, [&] { return fsync(directory); });
+        result = Check(!Finishes(sync, 300ms), "fsync waits for the server") && result;
+        setup.link.Release();
+        result = Check(sync.get() == 0, "fsync of a directory") && result;
+        result = Check(!std::filesystem::exists(setup.server / "d" / "file"), "the server has the change") && result;
+        close(directory);
+        return result;
+    });
+}
+
+namespace {
+
+// A server that connects to the client, as the real one does, and can be
+// stopped and started again. What it knows is gone then, its directory is not.
+class RestartableServer {
+public:
+    RestartableServer(uint16_t port, uint16_t clientPort, std::string root, std::string cacheDir)
+        : _port(port)
+        , _clientPort(clientPort)
+        , _root(std::move(root))
+        , _cacheDir(std::move(cacheDir))
+    {
+        Start();
+    }
+
+    void Start()
+    {
+        _thread = std::jthread([this](std::stop_token stop) {
+            FastTransportContext context(ConnectionAddr("127.0.0.1", _port));
+            const IConnection::Ptr connection = context.Connect(ConnectionAddr("127.0.0.1", _clientPort));
+            connection->AddFreeRecvPackets(UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount));
+            connection->AddFreeSendPackets(UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount));
+            FileTree fileTree(std::filesystem::path { _root }, std::filesystem::path { _cacheDir });
+            ServerTaskScheduler scheduler(*connection, fileTree);
+            scheduler.Schedule(std::make_unique<FastTransport::TaskQueue::InotifyWatcherJob>(_root, fileTree, scheduler));
+            scheduler.Schedule(ServerMessageTypeReadJob::Create(fileTree, IPacket::List()));
+            scheduler.Wait(stop);
+        });
+    }
+
+    void Stop()
+    {
+        _thread.request_stop();
+        _thread.join();
+    }
+
+private:
+    uint16_t _port;
+    uint16_t _clientPort;
+    std::string _root;
+    std::string _cacheDir;
+    std::jthread _thread;
+};
+
+struct RestartSetup {
+    UdpProxy& link; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
+    RestartableServer& remote; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
+    std::filesystem::path mount;
+    std::filesystem::path server;
+} __attribute__((aligned(128)));
+
+// One client after another, each with its own mount, for one server.
+void RunWithRestartableServer(const std::string& name, uint16_t clientPort, const std::vector<std::function<bool(RestartSetup&)>>& clients)
+{
+    const std::string mountPoint = "/tmp/mnt_" + name;
+    const std::string cacheDir = "/tmp/" + name + "_cache";
+    const std::string serverRoot = "/tmp/" + name + "_server";
+    std::filesystem::remove_all(serverRoot);
+    std::filesystem::create_directories(serverRoot);
+    const auto proxyPort = static_cast<uint16_t>(clientPort - 100);
+    const auto serverPort = static_cast<uint16_t>(clientPort - 200);
+    UdpProxy link(proxyPort, clientPort, serverPort);
+    RestartableServer remote(serverPort, proxyPort, serverRoot, cacheDir + "_server");
+
+    for (const auto& body : clients) {
+        PrepareTestDirectories(mountPoint.c_str(), cacheDir.c_str());
+        std::atomic<bool> result { false };
+        std::atomic<bool> done { false };
+        std::jthread client([&](std::stop_token stop) {
+            FastTransportContext context(ConnectionAddr("127.0.0.1", clientPort));
+            const IConnection::Ptr connection = context.Accept(stop);
+            if (connection == nullptr) {
+                return;
+            }
+            connection->AddFreeRecvPackets(UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount));
+            connection->AddFreeSendPackets(UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount));
+            FileTree fileTree(std::filesystem::path { serverRoot }, std::filesystem::path { cacheDir });
+            auto filesystem = std::make_unique<RemoteFileSystem>(mountPoint.c_str());
+            auto scheduler = std::make_unique<ClientTaskScheduler>(*connection, fileTree);
+            scheduler->Schedule(ClientMessageTypeReadJob::Create(fileTree, IPacket::List()));
+            RemoteFileSystem::scheduler = scheduler.get();
+            filesystem->Init();
+            RemoteFileSystem::notifier = filesystem->GetNotifier();
+            filesystem->Start(stop);
+            RestartSetup setup { .link = link, .remote = remote, .mount = mountPoint, .server = serverRoot };
+            result = body(setup);
+            RemoteFileSystem::notifier = nullptr;
+            done = true;
+            UnmountAt(mountPoint.c_str());
+            scheduler->Wait(stop);
+            scheduler.reset();
+            filesystem.reset();
+            EXPECT_TRUE(fileTree.GetOpenFiles().empty()) << "handles that were closed would be opened again";
+        });
+        const auto deadline = std::chrono::steady_clock::now() + 45s;
+        while (!done && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(20ms);
+        }
+        if (!done) {
+            ADD_FAILURE() << name << ": deadline exceeded";
+            link.DropAnswers(false);
+            link.Release();
+            AbortAllFuseConnections();
+            LazyUnmountAt(mountPoint.c_str());
+        }
+        std::this_thread::sleep_for(1s); // the answers to releases: nothing waits for them
+        client.request_stop();
+        client.join();
+        EXPECT_TRUE(result);
+    }
+    remote.Stop();
+}
+
+template <class Condition>
+bool WaitFor(const Condition& condition)
+{
+    for (int i = 0; i < 500 && !condition(); ++i) {
+        std::this_thread::sleep_for(20ms);
+    }
+    return condition();
+}
+
+} // namespace
+
+// The server is stopped and started again under a mounted filesystem. Open
+// files and directories, unsynced data and waiting calls all go on.
+TEST(ServerRestartTest, WorkGoesOn)
+{
+    RunWithRestartableServer("server_restart", 39200, { [](RestartSetup& setup) {
+        const auto& mount = setup.mount;
+        std::filesystem::create_directories(setup.server / "deep" / "er");
+        std::ofstream(setup.server / "deep" / "er" / "old") << "old content";
+        std::string text = Pattern(300000, 1);
+        const int file = OpenNew(mount / "file");
+        const int reader = open((mount / "deep" / "er" / "old").c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+        const int directory = open((mount / "deep").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+        bool result = Check(file >= 0 && reader >= 0 && directory >= 0 && WriteAll(file, text, 0) && fsync(file) == 0, "before");
+
+        for (int round = 0; round < 2 && result; ++round) {
+            const std::string number = std::to_string(round);
+            setup.remote.Stop();
+            const std::string more = Pattern(200000, 2 + static_cast<unsigned>(round));
+            result = Check(WriteAll(file, more, static_cast<off_t>(text.size())), "write without the server") && result;
+            text += more;
+            auto create = std::async(std::launch::async, [&] { return mkdir((mount / "deep" / ("new" + number)).c_str(), 0755) == 0; });
+            auto read = std::async(std::launch::async, [&] {
+                std::string content(11, '\0');
+                return pread(reader, content.data(), content.size(), 0) == 11 && content == "old content";
+            });
+            auto sync = std::async(std::launch::async, [&] { return fsync(file); });
+            std::this_thread::sleep_for(300ms);
+            result = Check(!Finishes(create, 0ms) && !Finishes(sync, 0ms), "calls wait for the server") && result;
+            setup.remote.Start();
+            result = Check(Finishes(create, 20s) && create.get(), "mkdir") && result;
+            result = Check(Finishes(read, 20s) && read.get(), "read by the old handle") && result;
+            result = Check(Finishes(sync, 20s) && sync.get() == 0, "fsync") && result;
+            result = result && SameContent(ReadWhole(setup.server / "file"), text, "server");
+            result = Check(std::filesystem::is_directory(setup.server / "deep" / ("new" + number)), "the directory is on the server") && result;
+            result = Check(fsync(directory) == 0, "the old handle of a directory") && result;
+            result = Check(rename((mount / "deep" / ("new" + number)).c_str(), (mount / ("moved" + number)).c_str()) == 0, "rename") && result;
+            result = Check(unlink((mount / "deep" / "er" / "none").c_str()) == -1 && errno == ENOENT, "a name that is not there") && result;
+            // Someone else's change is still noticed.
+            std::ofstream(setup.server / "deep" / ("other" + number)) << "x";
+            result = Check(WaitFor([&] { return std::filesystem::exists(mount / "deep" / ("other" + number)); }), "a file made on the server") && result;
+        }
+        close(file);
+        close(reader);
+        close(directory);
+        return result;
+    } });
+}
+
+// The server did everything, but its answers were lost, and then it was
+// started anew: doing it again must not make an error of it.
+TEST(ServerRestartTest, WhatWasDoneIsNotDoneTwice)
+{
+    RunWithRestartableServer("server_restart_done", 39500, { [](RestartSetup& setup) {
+        const auto& mount = setup.mount;
+        const auto& server = setup.server;
+        // One each: a waiting call locks its directory. Made here, so that the
+        // client knows what is in them: the kernel looks names up before it
+        // changes them, and the server's answer to that would be lost.
+        for (const char* name : { "0", "1", "2", "3" }) {
+            std::filesystem::create_directory(mount / name);
+        }
+        std::ofstream(mount / "3" / "gone") << "x";
+        const int file = OpenNew(mount / "0" / "a");
+        const std::string text = Pattern(100000, 3);
+        bool result = Check(file >= 0 && std::filesystem::exists(mount / "3" / "gone") && fsync(file) == 0, "before");
+        std::this_thread::sleep_for(300ms); // notifications about our own changes
+        setup.link.DropAnswers(true);
+        result = Check(WriteAll(file, text, 0), "write") && result;
+        auto renamed = std::async(std::launch::async, [&] { return rename((mount / "0" / "a").c_str(), (mount / "0" / "b").c_str()); });
+        result = Check(WaitFor([&] { return std::filesystem::exists(server / "0" / "b"); }), "the server renamed it") && result;
+        auto made = std::async(std::launch::async, [&] { return mkdir((mount / "1" / "dir").c_str(), 0755); });
+        auto created = std::async(std::launch::async, [&] { return open((mount / "2" / "new").c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600); }); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+        auto removed = std::async(std::launch::async, [&] { return unlink((mount / "3" / "gone").c_str()); });
+        result = Check(WaitFor([&] { return std::filesystem::exists(server / "1" / "dir") && std::filesystem::exists(server / "2" / "new") && !std::filesystem::exists(server / "3" / "gone"); }), "the server did it all") && result;
+        setup.remote.Stop();
+        setup.link.DropAnswers(false);
+        setup.remote.Start();
+
+        result = Check(Finishes(renamed, 20s) && renamed.get() == 0, "rename") && result;
+        result = Check(Finishes(made, 20s) && made.get() == 0, "mkdir") && result;
+        result = Check(Finishes(removed, 20s) && removed.get() == 0, "unlink") && result;
+        const int fresh = Finishes(created, 20s) ? created.get() : -1;
+        result = Check(fresh >= 0 && WriteAll(fresh, "fresh", 0) && fsync(fresh) == 0, "create") && result;
+        result = Check(fsync(file) == 0, "fsync of the renamed file") && result;
+        result = result && SameContent(ReadWhole(server / "0" / "b"), text, "server") && SameContent(ReadWhole(mount / "0" / "b"), text, "mount");
+        result = result && SameContent(ReadWhole(server / "2" / "new"), "fresh", "created");
+        result = Check(!std::filesystem::exists(mount / "0" / "a") && !std::filesystem::exists(server / "0" / "a"), "the old name is gone") && result;
+        close(file);
+        close(fresh);
+        return result;
+    } });
+}
+
+// The file was unlinked, and only the application's handle was left: that is
+// lost with the server. It must not hold up the rest.
+TEST(ServerRestartTest, UnlinkedOpenFileFails)
+{
+    RunWithRestartableServer("server_restart_unlinked", 39800, { [](RestartSetup& setup) {
+        const int gone = OpenNew(setup.mount / "gone");
+        const int kept = OpenNew(setup.mount / "kept");
+        bool result = Check(gone >= 0 && kept >= 0 && unlink((setup.mount / "gone").c_str()) == 0 && fsync(gone) == 0, "before");
+        setup.remote.Stop();
+        result = Check(WriteAll(gone, "lost", 0) && WriteAll(kept, "kept", 0), "write") && result;
+        setup.remote.Start();
+        result = Check(fsync(kept) == 0, "fsync of the other file") && result;
+        result = Check(fsync(gone) == -1, "fsync of the unlinked file fails") && result;
+        close(gone);
+        close(kept);
+        result = result && SameContent(ReadWhole(setup.server / "kept"), "kept", "server");
+        return result;
+    } });
+}
+
+// The server outlives its client and serves the next one.
+TEST(ServerRestartTest, ClientStartsAnew)
+{
+    const auto client = [](RestartSetup& setup) {
+        std::error_code error;
+        const bool again = std::filesystem::exists(setup.mount / "file", error);
+        bool result = Check(again == std::filesystem::exists(setup.server / "file") && !error, "the mount shows the server");
+        const int file = OpenNew(setup.mount / "file");
+        result = Check(file >= 0 && WriteAll(file, again ? "second" : "first", 0) && fsync(file) == 0, "write") && result;
+        // Left open: the server closes it when the next client comes.
+        const int left = open((setup.mount / "file").c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+        result = result && SameContent(ReadWhole(setup.server / "file"), again ? "second" : "first", "server");
+        close(left);
+        close(file);
+        return result;
+    };
+    RunWithRestartableServer("client_restart", 40100, { client, client });
+}
+
+namespace {
+
+// Chains of changes in which each needs the ones before: names used again,
+// files moved in and out of directories that are themselves moved.
+bool ChangeNames(const std::filesystem::path& mount)
+{
+    const auto rename = [&](const char* from, const char* target) { return ::rename((mount / from).c_str(), (mount / target).c_str()) == 0; };
+    return Check(mkdir((mount / "a").c_str(), 0755) == 0, "mkdir a")
+        && Check(CreateWith(mount / "a" / "f", "first"), "create a/f")
+        && Check(rename("a", "b"), "rename a b")
+        && Check(mkdir((mount / "a").c_str(), 0700) == 0, "mkdir a again")
+        && Check(CreateWith(mount / "b" / "g", "second"), "create b/g")
+        && Check(rename("b/g", "a/g"), "rename b/g a/g")
+        && Check(CreateWith(mount / "b" / "g", "third"), "create b/g again")
+        && Check(rename("b/f", "b/g"), "rename b/f over b/g")
+        && Check(CreateWith(mount / "b" / "t", "temporary"), "create b/t")
+        && Check(unlink((mount / "b" / "t").c_str()) == 0, "unlink b/t")
+        && Check(mkdir((mount / "b" / "sub").c_str(), 0755) == 0 && rmdir((mount / "b" / "sub").c_str()) == 0, "mkdir and rmdir b/sub")
+        && Check(rename("b", "a/b"), "rename b a/b")
+        && Check(rename("old", "a/old"), "rename old a/old")
+        && Check(chmod((mount / "a" / "g").c_str(), 0600) == 0 && truncate((mount / "a" / "g").c_str(), 3) == 0, "chmod and truncate a/g");
+}
+
+bool NamesAreChanged(const std::filesystem::path& root)
+{
+    struct stat status {};
+    constexpr mode_t PermissionBits = 07777;
+    bool result = SameContent(ReadWhole(root / "a" / "b" / "g"), "first", "a/b/g") && SameContent(ReadWhole(root / "a" / "g"), "sec", "a/g") && SameContent(ReadWhole(root / "a" / "old"), "old", "a/old");
+    result = Check(stat((root / "a").c_str(), &status) == 0 && (status.st_mode & PermissionBits) == 0700, "mode of a") && result; // NOLINT(hicpp-signed-bitwise)
+    result = Check(stat((root / "a" / "g").c_str(), &status) == 0 && (status.st_mode & PermissionBits) == 0600, "mode of a/g") && result; // NOLINT(hicpp-signed-bitwise)
+    for (const char* gone : { "b", "old", "a/f", "a/b/f", "a/b/t", "a/b/sub" }) {
+        result = Check(!std::filesystem::exists(root / gone), gone) && result;
+    }
+    return result;
+}
+
+// The client knows the names in the root, so that it needs no answer for them.
+bool PrepareNames(RestartSetup& setup)
+{
+    // Not on the server: its notification may be late.
+    const bool result = Check(CreateWith(setup.mount / "old", "old") && SyncFile(setup.mount), "create old");
+    // To the end: a part of a listing does not tell what is missing.
+    const auto listed = std::distance(std::filesystem::directory_iterator(setup.mount), std::filesystem::directory_iterator {});
+    return Check(listed == 1, "list the root") && result;
+}
+
+} // namespace
+
+// The client has been sending again for a while: its packets reach the new
+// server before that has said that it is a new one.
+TEST(ServerRestartTest, LongOutage)
+{
+    RunWithRestartableServer("server_restart_long", 41000, { [](RestartSetup& setup) {
+        const int file = OpenNew(setup.mount / "file");
+        bool result = Check(file >= 0 && fsync(file) == 0, "before");
+        for (int round = 0; round < 3 && result; ++round) {
+            const std::string text = Pattern(300000, 10 + static_cast<unsigned>(round));
+            setup.remote.Stop();
+            result = Check(WriteAll(file, text, 0), "write");
+            setup.link.DropSyns(true);
+            setup.remote.Start();
+            std::this_thread::sleep_for(1500ms);
+            setup.link.DropSyns(false);
+            auto sync = std::async(std::launch::async, [&] { return fsync(file) == 0; });
+            result = Check(Finishes(sync, 15s) && sync.get(), "fsync") && result && SameContent(ReadWhole(setup.server / "file"), text, "server");
+        }
+        close(file);
+        return result;
+    } });
+}
+
+// Names are changed on the client while there is no server. When it is back it
+// gets all of it, in order.
+TEST(ServerRestartTest, NamesAreChangedWithoutTheServer)
+{
+    RunWithRestartableServer("server_restart_names", 40400, { [](RestartSetup& setup) {
+        bool result = PrepareNames(setup);
+        setup.remote.Stop();
+        auto changes = std::async(std::launch::async, [&] { return ChangeNames(setup.mount); });
+        result = Check(Finishes(changes, 10s), "no change waits for the server") && result;
+        setup.remote.Start();
+        result = Check(changes.get(), "changes") && result;
+        result = Check(SyncFile(setup.mount), "fsync") && result;
+        return NamesAreChanged(setup.server) && NamesAreChanged(setup.mount) && result;
+    } });
+}
+
+// The server had made the changes, all or some of them, when it stopped, and the
+// client did not hear of it.
+TEST(ServerRestartTest, ChangedNamesAreNotChangedTwice)
+{
+    RunWithRestartableServer("server_restart_twice", 40700, { [](RestartSetup& setup) {
+        bool result = PrepareNames(setup);
+        setup.link.DropAnswers(true);
+        auto changes = std::async(std::launch::async, [&] { return ChangeNames(setup.mount); });
+        result = Check(Finishes(changes, 10s), "no change waits for the server") && result;
+        result = Check(WaitFor([&] { return std::filesystem::exists(setup.server / "a" / "old"); }), "the server made them") && result;
+        setup.remote.Stop();
+        setup.link.DropAnswers(false);
+        // Someone uses a name the client used in between.
+        std::ofstream(setup.server / "b") << "not the client's";
+        setup.remote.Start();
+        result = Check(changes.get(), "changes") && result;
+        result = Check(SyncFile(setup.mount), "fsync") && result;
+        result = SameContent(ReadWhole(setup.server / "b"), "not the client's", "b") && result;
+        std::filesystem::remove(setup.server / "b");
+        return NamesAreChanged(setup.server) && Check(WaitFor([&] { return !std::filesystem::exists(setup.mount / "b"); }), "b is gone") && NamesAreChanged(setup.mount) && result;
+    } });
 }
 
 #endif // __linux__

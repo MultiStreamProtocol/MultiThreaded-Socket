@@ -107,8 +107,8 @@ ResponseFuseNetworkJob::Message ResponseSetAttrJob::ExecuteResponse(std::stop_to
     writer << MessageType::ResponseGetAttr;
     writer << request;
 
-    int error = ApplyAttributes(path, leaf.IsDetached(), attr);
-    if (!leaf.IsDetached()) {
+    int error = IsDone() ? GetDoneResult() : SetResult(ApplyAttributes(path, leaf.IsDetached(), attr));
+    if (!leaf.IsDetached() && !IsDone()) {
         fileTree.GetOwnChanges().Add(path);
     }
     struct stat stbuf {};

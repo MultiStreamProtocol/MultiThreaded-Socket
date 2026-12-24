@@ -88,6 +88,11 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
         return dataPackets;
     }
 
+    if (handleOwner->openError != 0) {
+        writer << handleOwner->openError;
+        return dataPackets;
+    }
+
     errno = 0;
     const std::size_t toRead = std::cmp_greater(size, skipped) ? size - static_cast<std::size_t>(skipped) : 0;
     Message readed = toRead == 0 ? Message() : handleOwner->file2->Read(dataPackets, toRead, offset + skipped);

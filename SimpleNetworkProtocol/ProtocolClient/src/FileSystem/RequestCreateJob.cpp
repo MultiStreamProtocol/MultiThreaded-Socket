@@ -4,6 +4,10 @@
 #include <fuse3/fuse_lowlevel.h>
 
 #include "ClientLeaf.hpp"
+#include "FileTree.hpp"
+#include "FuseRequestTracker.hpp"
+#include "Leaf.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
@@ -30,17 +34,40 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
              << " name: " << _name
              << " mode: " << _params.mode;
 
-    // A new entry changes the directory's times.
-    InvalidateAttributes(_parent);
+    const timespec now = LocalChanges::Now();
+    const auto remoteFile = GetTree() != nullptr ? GetTree()->NewClientFileId() : FileSystem::RemoteFileId::Invalid;
+    std::uint64_t newInode = 0;
+    fuse_req_t request = _request;
+    constexpr mode_t PermissionBits = 07777;
+    const auto entry = LocalChanges::Create(GetTree(), _parent, { .name = _name, .mode = S_IFREG | (_params.mode & PermissionBits), .uid = _params.uid, .gid = _params.gid }, now, GetChange()); // NOLINT(hicpp-signed-bitwise)
+    if (entry) {
+        auto& leaf = *GetChange().leaf;
+        newInode = leaf.GetServerInode();
+        GetTree()->NoteFileOpened(remoteFile, { .serverInode = newInode, .flags = _fileInfo.flags, .directory = false, .request = GetRequestId() });
+        request = nullptr;
+    } else {
+        // A new entry changes the directory's times.
+        InvalidateAttributes(_parent);
+        newInode = GetTree() != nullptr ? GetTree()->NewClientInode() : 0;
+    }
 
     writer << MessageType::RequestCreate;
-    writer << _request;
+    writer << request;
     writer << ToServerInode(_parent);
     writer << _name;
     writer << _fileInfo;
     writer << _params.mode;
     writer << _params.uid;
     writer << _params.gid;
+    writer << newInode;
+    writer << remoteFile;
+    writer << now;
+
+    if (entry) {
+        _fileInfo.fh = reinterpret_cast<std::uint64_t>(new FileHandle { .localFile = {}, .remoteFile = remoteFile, .failedWritesSeen = 0 }); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-owning-memory)
+        TRACER() << "created on the client" << " request: " << _request;
+        FUSE_ASSERT_REPLY(fuse_reply_create(FUSE_UNTRACK(std::exchange(_request, nullptr)), &*entry, &_fileInfo));
+    }
 
     return {};
 }

@@ -10,6 +10,7 @@
 #include "FileHandle.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
+#include "NativeFile.hpp"
 #include "RemoteFileHandle.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseReleaseJob] " // NOLINT(cppcoreguidelines-macro-usage)
@@ -65,8 +66,14 @@ ResponseFuseNetworkJob::Message ResponseReleaseJob::ExecuteResponse(std::stop_to
     // Closing a handle open for writing raises IN_CLOSE_WRITE: mark the path
     // after the close (see OwnChanges). A read on the disk thread may still
     // hold the handle and close it later; that close is not an own change.
+    // Closing a handle open for reading raises nothing: marking the path would
+    // only hide someone else's change made at this moment.
+    const auto* const file = dynamic_cast<const FileSystem::NativeFile*>(owner->file2.get());
+    const bool writable = file != nullptr && file->IsOpenForWriting();
     owner.reset();
-    fileTree.GetOwnChanges().Add(path);
+    if (writable) {
+        fileTree.GetOwnChanges().Add(path);
+    }
 
     writer << error;
     writer << handle;

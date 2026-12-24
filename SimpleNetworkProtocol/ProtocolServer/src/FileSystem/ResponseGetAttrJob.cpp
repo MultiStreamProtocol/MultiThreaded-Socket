@@ -57,7 +57,8 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
         : nullptr;
     // Before the attributes are read: the client keeps them.
     fileTree.WatchDirectory(GetLeaf(inode, fileTree));
-    if (handleOwner != nullptr) {
+    // A file that could not be opened still has attributes.
+    if (handleOwner != nullptr && handleOwner->openError == 0) {
         error = handleOwner->file2->Stat(stbuf) == 0 ? 0 : errno;
     } else {
         error = stat(GetFilePath(GetLeaf(inode, fileTree)).c_str(), &stbuf) == 0 ? 0 : errno;

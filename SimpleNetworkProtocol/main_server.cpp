@@ -6,6 +6,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <sys/resource.h>
 
 #include "ConnectionAddr.hpp"
 #include "FastTransportProtocol.hpp"
@@ -53,6 +54,19 @@ void RunFileServer(std::stop_token stop, std::string_view srcAddress, uint16_t s
     scheduler.Wait(stop);
 }
 
+// One descriptor per file the clients have open; the usual limit is 1024.
+void RaiseFileLimit()
+{
+    rlimit limit {};
+    if (getrlimit(RLIMIT_NOFILE, &limit) != 0) {
+        return;
+    }
+    limit.rlim_cur = limit.rlim_max;
+    if (setrlimit(RLIMIT_NOFILE, &limit) != 0) {
+        std::cerr << "cannot raise the limit of open files\n";
+    }
+}
+
 uint16_t ParsePort(std::string_view arg)
 {
     const int value = std::stoi(std::string(arg));
@@ -66,6 +80,7 @@ uint16_t ParsePort(std::string_view arg)
 
 int main(int argc, char** argv)
 try {
+    RaiseFileLimit();
     const auto args = std::span(argv, static_cast<std::size_t>(argc));
     // args: <bind_addr> <bind_port> <dst_addr> <dst_port> <share_dir> <cache_dir>
     if (args.size() < 7) {

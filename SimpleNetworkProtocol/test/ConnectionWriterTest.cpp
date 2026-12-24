@@ -22,6 +22,7 @@ namespace {
         ~MockConnection() override = default;
 
         MOCK_METHOD(bool, IsConnected, (), (const, override));
+        MOCK_METHOD(std::chrono::steady_clock::duration, GetSilence, (), (const, override));
         MOCK_METHOD(IStatistics&, GetStatistics, (), (const, override));
         MOCK_METHOD(ConnectionContext&, GetContext, ());
 

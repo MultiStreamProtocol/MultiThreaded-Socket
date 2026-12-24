@@ -8,8 +8,10 @@
 #include <span>
 #include <string>
 #include <sys/types.h>
+#include <thread>
 
 #include "FileTree.hpp"
+#include "Inode.hpp"
 #include "Leaf.hpp"
 #include "Packet.hpp"
 #include "PieceStatus.hpp"
@@ -739,3 +741,27 @@ TEST(LeafCacheTest, AddDataPrependOverPinnedRangeAtSameOffset)
 }
 
 } // namespace FastTransport::FileSystem
+
+// A notification about the root ran on the shard of its inode (1) and changed
+// the shard of its address, which belongs to another thread. ThreadSanitizer
+// sees it.
+TEST(FileCacheTest, InvalidatingTheRootTouchesNoOtherShard)
+{
+    using FastTransport::FileSystem::FileTree;
+    using FastTransport::FileSystem::Leaf;
+    FileTree tree("/tmp/test_root_shard", "/tmp/test_root_shard_cache");
+    const auto inodeOf = [](const Leaf& leaf) { return reinterpret_cast<std::uint64_t>(&leaf); }; // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    const auto shard = FileTree::ShardForInode(inodeOf(tree.GetRoot()));
+    Leaf* sameShard = nullptr;
+    for (int number = 0; sameShard == nullptr; ++number) {
+        auto& leaf = tree.GetRoot().AddChild(std::to_string(number), std::filesystem::file_type::regular, 0);
+        if (FileTree::ShardForInode(inodeOf(leaf)) == shard) {
+            sameShard = &leaf;
+        }
+    }
+    {
+        const std::jthread owner([&] { tree.NoteBlockOnDisk(*sameShard, 0); });
+        const std::jthread notified([&] { EXPECT_TRUE(tree.InvalidateData(FastTransport::FileSystem::RootInode).empty()); });
+    }
+    EXPECT_TRUE(tree.InvalidateData(inodeOf(*sameShard)).empty());
+}

@@ -24,6 +24,10 @@ ResponseInFuseNetworkJob::Message ResponseCreateInJob::ExecuteResponse(ITaskSche
     TRACER() << "Execute"
              << " request: " << request;
 
+    if (TakeLocalAnswer(scheduler, fileTree, request)) {
+        return GetFreeReadPackets();
+    }
+
     fuse_entry_param entry {};
     if (const int error = ReadEntry(fileTree, request, entry); error != 0) {
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
@@ -36,6 +40,7 @@ ResponseInFuseNetworkJob::Message ResponseCreateInJob::ExecuteResponse(ITaskSche
     reader >> GetFileHandle(&fileInfo).remoteFile;
     if (const auto* leaf = ToClientLeaf(entry.ino); leaf != nullptr) {
         GetFileHandle(&fileInfo).failedWritesSeen = leaf->GetFailedWrites();
+        fileTree.NoteFileOpened(GetFileHandle(&fileInfo).remoteFile, { .serverInode = leaf->GetServerInode(), .flags = fileInfo.flags, .directory = false });
     }
     ReplyEntry(scheduler, request, entry, [entry, fileInfo](fuse_req_t req) { return fuse_reply_create(req, &entry, &fileInfo); });
 

@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <set>
 #include <string>
 #include <sys/types.h>
@@ -97,12 +98,34 @@ FileTree& FileTree::operator=(FileTree&& that) noexcept
     _trackedLeaves = that._trackedLeaves.load();
     _serverForgets = std::move(that._serverForgets);
     _orphanPackets = std::move(that._orphanPackets);
+    _sentRequests = std::move(that._sentRequests);
+    _openFiles = std::move(that._openFiles);
+    _serverBoot = std::move(that._serverBoot);
+    _nextServerInode = that._nextServerInode;
+    _issuedLeaves = std::move(that._issuedLeaves);
+    _issuedLeavesToSweep = that._issuedLeavesToSweep;
+    _staleLeaf = std::move(that._staleLeaf);
+    if (_staleLeaf != nullptr) {
+        _staleLeaf->SetTree(this);
+    }
     _ownChanges = std::move(that._ownChanges);
     if (_root != nullptr) {
         RebindSubtreeTree(*_root, this);
     }
     return *this;
 }
+
+namespace {
+    // Where a run of the server begins to count its IDs: above every address, so
+    // they do not meet those of Leaves without an ID (RegisterLeaf), and apart
+    // from the IDs of other runs.
+    std::uint64_t RandomEpoch()
+    {
+        constexpr std::uint64_t AboveAddresses = 1ULL << 62U;
+        constexpr std::uint64_t Epochs = 1ULL << 30U;
+        return AboveAddresses | (std::random_device {}() % Epochs) << 32U | 1U;
+    }
+} // namespace
 
 FileTree::~FileTree()
 {
@@ -114,6 +137,118 @@ FileTree::~FileTree()
     if (_root != nullptr) {
         _root->DropPinsRecursively();
     }
+    if (_staleLeaf != nullptr) {
+        _staleLeaf->DropPinsRecursively();
+    }
+}
+
+bool FileTree::NoteServerBoot(std::string&& boot)
+{
+    const std::string last = std::exchange(_serverBoot, std::move(boot));
+    return !last.empty() && last != _serverBoot;
+}
+
+void FileTree::DropServerForgets()
+{
+    _serverForgets.clear();
+    _moreToDrop = _moreUnusedLeaves;
+}
+
+std::uint64_t FileTree::IssueServerInode(Leaf& leaf)
+{
+    if (!leaf.HasServerInode()) {
+        if (_nextServerInode == 0) {
+            _nextServerInode = RandomEpoch();
+        }
+        ReclaimServerInode(leaf, _nextServerInode++);
+    }
+    return leaf.GetServerInode();
+}
+
+void FileTree::ReclaimServerInode(Leaf& leaf, std::uint64_t serverInode)
+{
+    leaf.SetServerInode(serverInode);
+    if (_issuedLeaves.size() >= _issuedLeavesToSweep) {
+        std::erase_if(_issuedLeaves, [](const auto& issued) { return issued.second.expired(); });
+        _issuedLeavesToSweep = std::max(MinIssuedLeavesToSweep, _issuedLeaves.size() * 2);
+    }
+    _issuedLeaves.insert_or_assign(serverInode, leaf.weak_from_this());
+}
+
+std::shared_ptr<Leaf> FileTree::FindIssuedLeaf(std::uint64_t serverInode) const
+{
+    const auto issued = _issuedLeaves.find(serverInode);
+    return issued != _issuedLeaves.end() ? issued->second.lock() : nullptr;
+}
+
+void FileTree::AddServerInodeAlias(Leaf& leaf, std::uint64_t serverInode)
+{
+    _issuedLeaves.insert_or_assign(serverInode, leaf.weak_from_this());
+}
+
+std::uint64_t FileTree::FirstClientInode()
+{
+    constexpr std::uint64_t ClientInodeBit = 1ULL << 63U;
+    constexpr std::uint64_t Epochs = 1ULL << 31U;
+    return ClientInodeBit | (std::random_device {}() % Epochs) << 32U | 1U;
+}
+
+void FileTree::ReplaceServerInode(Leaf& leaf, std::uint64_t serverInode)
+{
+    for (auto& [remoteFile, file] : _openFiles) {
+        if (file.serverInode == leaf.GetServerInode()) {
+            file.serverInode = serverInode;
+        }
+    }
+    leaf.SetServerInode(serverInode);
+}
+
+void FileTree::NoteNameChanged(const Leaf& directory, const std::string& name)
+{
+    if (const auto changing = _changingNames.find({ &directory, name }); changing != _changingNames.end() && --changing->second == 0) {
+        _changingNames.erase(changing);
+    }
+}
+
+Leaf& FileTree::GetStaleLeaf()
+{
+    if (_staleLeaf == nullptr) {
+        // The parent is a file, so nothing can be created there either.
+        _staleLeaf = std::make_shared<Leaf>(std::filesystem::path("/proc/self/stat/stale"), std::filesystem::file_type::regular, 0, nullptr);
+        _staleLeaf->SetTree(this);
+    }
+    return *_staleLeaf;
+}
+
+void FileTree::ForgetClient()
+{
+    _remoteFileHandleRegistry->Clear();
+    std::vector<std::shared_ptr<Leaf>> leaves;
+    for (const auto& [name, leaf] : _root->GetChildren()) {
+        leaves.push_back(leaf);
+    }
+    for (const auto& leaf : leaves) {
+        _root->RemoveChild(std::string(leaf->GetName().native()));
+    }
+    // From the end: what is in a directory lets it go first.
+    for (std::size_t i = 0; i < leaves.size(); ++i) {
+        const auto leaf = leaves[i];
+        for (const auto& [name, child] : leaf->GetChildren()) {
+            leaves.push_back(child);
+        }
+        UnwatchDirectory(*leaf);
+        if (leaf->GetNlookup() > 0) {
+            leaf->ReleaseRef(leaf->GetNlookup());
+        }
+    }
+    UnwatchDirectory(*_root);
+    // Unlinked files the client had open.
+    for (const auto& [serverInode, issued] : _issuedLeaves) {
+        if (const auto leaf = issued.lock(); leaf != nullptr && leaf != _root && leaf->GetNlookup() > 0) {
+            leaf->ReleaseRef(leaf->GetNlookup());
+        }
+    }
+    _issuedLeaves.clear();
 }
 
 void FileTree::SetRoot(std::shared_ptr<Leaf> root) noexcept
@@ -217,6 +352,10 @@ FileTree::Data FileTree::TakeOrphanPackets()
 
 FileTree::Data FileTree::InvalidateData(std::uint64_t inode)
 {
+    if (inode == RootInode) {
+        // Has no data, and its inode is not its address: the shard would be wrong.
+        return {};
+    }
     auto& leaf = GetLeaf(inode);
     auto freePackets = leaf.InvalidateDataCache();
     UncountCachedPackets(inode, freePackets.size());
@@ -415,14 +554,14 @@ void FileTree::NoteRequestSent(fuse_req_t request)
     NoteSetAttrSent(request, std::nullopt, false);
 }
 
-void FileTree::NoteOpenSent(fuse_req_t request, std::uint64_t failedWrites)
+void FileTree::NoteOpenSent(fuse_req_t request, std::uint64_t failedWrites, std::uint64_t serverInode)
 {
-    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = std::nullopt, .setsMtime = false, .failedWrites = failedWrites });
+    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = std::nullopt, .setsMtime = false, .failedWrites = failedWrites, .offset = -1, .serverInode = serverInode });
 }
 
 void FileTree::NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime)
 {
-    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = truncate, .setsMtime = setsMtime, .failedWrites = 0 });
+    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = truncate, .setsMtime = setsMtime, .failedWrites = 0, .offset = -1, .serverInode = 0 });
 }
 
 void FileTree::InvalidateMetadata() noexcept
@@ -703,6 +842,9 @@ std::vector<FileTree::ServerForget> FileTree::TakeServerForgets(std::size_t limi
 
 void FileTree::ReleaseReferences(Leaf& leaf, std::uint64_t nlookup)
 {
+    if (&leaf == _staleLeaf.get()) {
+        return;
+    }
     std::shared_ptr<Leaf> current = leaf.shared_from_this();
     current->ReleaseRef(nlookup);
     // A detached Leaf lives by its references only, and its parent may be gone.

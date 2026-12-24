@@ -4,6 +4,7 @@
 #include <fuse3/fuse_lowlevel.h>
 
 #include "ClientLeaf.hpp"
+#include "FileTree.hpp"
 #include "FuseNetworkJob.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
@@ -31,6 +32,9 @@ FuseNetworkJob::Message RequestReadDirPlusJob::ExecuteMain(std::stop_token /*sto
     NoteUsed(_inode);
 
     NoteRequestSent(_request);
+    if (GetTree() != nullptr) {
+        GetTree()->NoteListingSent(_request, _off);
+    }
     writer << MessageType::RequestReadDirPlus;
     writer << _request;
     writer << _inode;

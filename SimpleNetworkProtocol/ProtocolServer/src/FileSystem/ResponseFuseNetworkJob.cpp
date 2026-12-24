@@ -1,7 +1,11 @@
 #include "ResponseFuseNetworkJob.hpp"
+#include "RequestProgress.hpp"
 
+#include <array>
 #include <cerrno>
 #include <cstdint>
+#include <ctime>
+#include <fcntl.h>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -67,17 +71,31 @@ ResponseFuseNetworkJob::Message ResponseFuseNetworkJob::GetFreeReadPackets()
     return _reader.GetPackets();
 }
 
+int ResponseFuseNetworkJob::GetDoneResult() const noexcept
+{
+    return _progress != nullptr ? _progress->GetError(_reader.GetId()) : 0;
+}
+
 ResponseFuseNetworkJob::Leaf& ResponseFuseNetworkJob::GetLeaf(std::uint64_t inode, FileTree& fileTree)
 {
-    return inode == FastTransport::FileSystem::RootInode ? fileTree.GetRoot() : *(reinterpret_cast<Leaf*>(inode)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+    if (inode == FastTransport::FileSystem::RootInode) {
+        return fileTree.GetRoot();
+    }
+    // The tree holds it, or the client's references do.
+    if (const auto leaf = fileTree.FindIssuedLeaf(inode); leaf != nullptr) {
+        return *leaf;
+    }
+    // Not told to a client yet.
+    const auto leaf = fileTree.FindLeafByServerInode(inode);
+    return leaf != nullptr ? *leaf : fileTree.GetStaleLeaf();
 }
 
-std::uint64_t ResponseFuseNetworkJob::GetINode(const Leaf& leaf)
+std::uint64_t ResponseFuseNetworkJob::GetINode(Leaf& leaf)
 {
-    return reinterpret_cast<std::uint64_t>(&leaf); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    return leaf.GetTree()->IssueServerInode(leaf);
 }
 
-ResponseFuseNetworkJob::Leaf* ResponseFuseNetworkJob::WriteEntry(Writer& writer, Leaf& parent, const std::string& name, bool replace)
+ResponseFuseNetworkJob::Leaf* ResponseFuseNetworkJob::WriteEntry(Writer& writer, Leaf& parent, const std::string& name, bool replace, std::uint64_t newInode)
 {
     FileTree& tree = *parent.GetTree();
     // The client keeps what it is told about the name, missing or not.
@@ -110,18 +128,39 @@ ResponseFuseNetworkJob::Leaf* ResponseFuseNetworkJob::WriteEntry(Writer& writer,
         tree.ReleaseReferences(leaf, 1);
         return nullptr;
     }
+    if (newInode != 0 && !leaf.HasServerInode()) {
+        tree.ReclaimServerInode(leaf, newInode);
+    } else if (newInode != 0 && leaf.GetServerInode() != newInode) {
+        // Someone else created it first, and the client heard of it by another ID.
+        tree.AddServerInodeAlias(leaf, newInode);
+    }
+    WriteAttributes(writer, GetINode(leaf), stbuf);
+    return &leaf;
+}
+
+void ResponseFuseNetworkJob::WriteKnownEntry(Writer& writer, Leaf& leaf)
+{
+    struct stat stbuf {};
+    if (stat(GetFilePath(leaf).c_str(), &stbuf) != 0) {
+        writer << errno;
+        return;
+    }
+    WriteAttributes(writer, leaf.GetServerInode(), stbuf);
+}
+
+void ResponseFuseNetworkJob::WriteAttributes(Writer& writer, std::uint64_t inode, const struct stat& stbuf)
+{
     writer << 0; // No error
-    writer << GetINode(leaf);
+    writer << inode;
     writer << stbuf.st_mode;
     writer << stbuf.st_nlink;
     // The size on disk: the Leaf keeps the size it was created with.
-    writer << size;
+    writer << (S_ISREG(stbuf.st_mode) ? static_cast<std::uintmax_t>(stbuf.st_size) : 0); // NOLINT(hicpp-signed-bitwise)
     writer << stbuf.st_uid;
     writer << stbuf.st_gid;
     writer << stbuf.st_mtim;
     writer << stbuf.st_atim;
     writer << stbuf.st_ctim;
-    return &leaf;
 }
 
 std::filesystem::path ResponseFuseNetworkJob::GetFilePath(const Leaf& leaf)
@@ -135,7 +174,7 @@ std::filesystem::path ResponseFuseNetworkJob::GetFilePath(const Leaf& leaf)
     return leaf.GetFullPath();
 }
 
-void ResponseFuseNetworkJob::SetCreatorAttributes(const std::filesystem::path& path, mode_t mode, uid_t uid, gid_t gid)
+void ResponseFuseNetworkJob::SetCreatorAttributes(const std::filesystem::path& path, mode_t mode, uid_t uid, gid_t gid, const timespec& mtime)
 {
     constexpr mode_t PermissionBits = 07777;
     if (chmod(path.c_str(), mode & PermissionBits) != 0) {
@@ -143,6 +182,10 @@ void ResponseFuseNetworkJob::SetCreatorAttributes(const std::filesystem::path& p
     }
     if (geteuid() == 0 && lchown(path.c_str(), uid, gid) != 0) {
         LOGGER() << "[ResponseFuseNetworkJob] " << "lchown " << path << " failed, errno: " << errno;
+    }
+    const std::array<timespec, 2> times { timespec { .tv_sec = 0, .tv_nsec = UTIME_OMIT }, mtime };
+    if (mtime.tv_sec != 0 && utimensat(AT_FDCWD, path.c_str(), times.data(), AT_SYMLINK_NOFOLLOW) != 0) {
+        LOGGER() << "[ResponseFuseNetworkJob] " << "utimensat " << path << " failed, errno: " << errno;
     }
 }
 

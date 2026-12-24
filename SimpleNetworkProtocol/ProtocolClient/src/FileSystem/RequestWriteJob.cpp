@@ -14,6 +14,7 @@
 #include "HeaderTypes.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "UnsyncedChanges.hpp"
@@ -50,7 +51,8 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
 
     // The kernel holds the inode for the whole request, so its Leaf is alive.
     auto& leaf = *ToClientLeaf(_inode);
-    leaf.NoteWriteSent(static_cast<std::uintmax_t>(_offset) + _data->size());
+    const timespec now = LocalChanges::Now();
+    leaf.NoteWriteSent(static_cast<std::uintmax_t>(_offset) + _data->size(), now);
     FileSystem::UnsyncedChanges::Reply reply = [request = _request, length = _data->size()](int error) {
         FUSE_ASSERT_REPLY(error == 0 ? fuse_reply_write(FUSE_UNTRACK(request), length) : fuse_reply_err(FUSE_UNTRACK(request), error));
     };
@@ -60,6 +62,7 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
     writer << writeId;
     writer << _remoteFile;
     writer << _offset;
+    writer << now;
     writer << std::span<const std::byte>(*_data);
 
     // From here, not from the FUSE thread: a block that a read asks for after

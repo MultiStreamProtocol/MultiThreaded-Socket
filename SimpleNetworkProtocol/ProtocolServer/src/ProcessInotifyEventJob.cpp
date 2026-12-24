@@ -111,8 +111,8 @@ void ProcessInotifyEventJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskSche
         const auto fileType = _event.isDir ? std::filesystem::file_type::directory : std::filesystem::file_type::regular;
         const std::uintmax_t size = _event.isDir ? 0 : std::filesystem::file_size(_event.path, errCode);
         const std::uintmax_t resolvedSize = errCode ? 0 : size;
-        const FileSystem::Leaf& newLeaf = parentLeaf->AddChild(std::filesystem::path(_event.name), fileType, resolvedSize);
-        const std::uint64_t newServerInode = newLeaf.GetServerInode();
+        FileSystem::Leaf& newLeaf = parentLeaf->AddChild(std::filesystem::path(_event.name), fileType, resolvedSize);
+        const std::uint64_t newServerInode = fileTree.IssueServerInode(newLeaf);
         const std::uint64_t parentServerInode = WireInode(fileTree, *parentLeaf);
         scheduler.Schedule(std::make_unique<SendNotifyInvalEntryJob>(
             _event.type, parentServerInode, _event.name.string(), newServerInode, resolvedSize, _event.isDir));

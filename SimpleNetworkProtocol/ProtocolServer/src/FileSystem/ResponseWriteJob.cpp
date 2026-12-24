@@ -1,9 +1,11 @@
 #include "ResponseWriteJob.hpp"
 #include <Tracy.hpp>
 
+#include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <span>
 #include <stop_token>
 #include <sys/stat.h>
@@ -27,10 +29,12 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     std::uint64_t writeId = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     off_t offset = 0;
+    timespec mtime {};
     std::vector<std::byte> data;
     reader >> writeId;
     reader >> remoteFile;
     reader >> offset;
+    reader >> mtime;
     reader >> data;
 
     TRACER() << "Execute"
@@ -46,12 +50,28 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     const auto* file = handleOwner != nullptr ? dynamic_cast<const FileSystem::NativeFile*>(handleOwner->file2.get()) : nullptr;
     if (file == nullptr) {
         TRACER() << "unknown handle " << remoteFile << ", replying EBADF";
-        writer << EBADF;
+        writer << SetResult(EBADF);
         return {};
     }
 
-    int error = file->Write(std::span<const std::byte>(data), offset);
-    fileTree.GetOwnChanges().Add(file->GetPath());
+    if (handleOwner->openError != 0) {
+        writer << SetResult(handleOwner->openError);
+        return {};
+    }
+
+    int error = 0;
+    if (IsDone()) {
+        error = GetDoneResult();
+    } else {
+        error = SetResult(file->Write(std::span<const std::byte>(data), offset));
+        // The client shows the time of its write at once. A server that does not
+        // own the file cannot set it: then the answer brings its own.
+        const std::array<timespec, 2> times { timespec { .tv_sec = 0, .tv_nsec = UTIME_OMIT }, mtime };
+        if (error == 0 && mtime.tv_sec != 0) {
+            (void)futimens(file->GetHandle(), times.data());
+        }
+        fileTree.GetOwnChanges().Add(file->GetPath());
+    }
     struct stat stbuf {};
     if (error == 0 && fstat(file->GetHandle(), &stbuf) != 0) {
         error = errno;

@@ -115,7 +115,7 @@ IPacket::List MessageWriter::GetWritedPackets()
 {
     IPacket::List writedPackets;
 
-    if (_packet == _packets.begin() && _offset == sizeof(int)) {
+    if (_packet == _packets.begin() && _offset == HeaderSize) {
         return writedPackets;
     }
 
@@ -125,9 +125,27 @@ IPacket::List MessageWriter::GetWritedPackets()
 
     assert(_packet != _packets.end());
     std::memcpy(_packets.front()->GetPayload().data(), &_writedPacketNumber, sizeof(_writedPacketNumber));
+    std::memcpy(_packets.front()->GetPayload().subspan(sizeof(_writedPacketNumber)).data(), &_id, sizeof(_id));
     _packet++;
     writedPackets.splice(_packets, _packets.begin(), _packet);
     return writedPackets;
+}
+
+std::vector<std::byte> MessageWriter::CopyWritten()
+{
+    std::vector<std::byte> content;
+    content.reserve(_writedPacketNumber * MaxPayloadSize);
+    std::size_t begin = HeaderSize;
+    for (auto packet = _packets.begin();; ++packet) {
+        const bool last = packet == _packet;
+        const auto payload = (*packet)->GetPayload();
+        const auto written = payload.subspan(begin, (last ? _offset : payload.size()) - begin);
+        content.insert(content.end(), written.begin(), written.end());
+        begin = 0;
+        if (last) {
+            return content;
+        }
+    }
 }
 
 IPacket::List MessageWriter::GetDataPackets(std::size_t size)

@@ -13,8 +13,9 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestFsyncJob::RequestFsyncJob(fuse_req_t request, fuse_ino_t inode, FileHandle* handle, bool dataOnly)
-    : _request(request)
+RequestFsyncJob::RequestFsyncJob(const FileSystem::PendingSyncs& pending, std::uint64_t syncId, fuse_ino_t inode, FileHandle* handle, bool dataOnly)
+    : _pending(pending)
+    , _syncId(syncId)
     , _inode(inode)
     , _handle(handle)
     , _dataOnly(dataOnly)
@@ -26,11 +27,19 @@ FuseNetworkJob::Message RequestFsyncJob::ExecuteMain(std::stop_token /*stop*/, W
 {
     ZoneScopedN("RequestFsyncJob::ExecuteMain");
     TRACER() << "Execute"
-             << " request: " << _request;
+             << " sync: " << _syncId;
+    if (!_pending.get().Contains(_syncId)) {
+        // It has failed already, and the handle may be closed.
+        return {};
+    }
     NoteUsed(_inode);
 
+    if (auto* const leaf = GetTree() != nullptr ? ToClientLeaf(_inode) : nullptr; leaf != nullptr) {
+        leaf->NoteSyncSent(_syncId);
+    }
+
     writer << MessageType::RequestFsync;
-    writer << _request;
+    writer << _syncId;
     writer << _inode;
     writer << _handle;
     writer << _handle->remoteFile;

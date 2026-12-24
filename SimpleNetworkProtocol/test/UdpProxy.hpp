@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <netinet/in.h>
 #include <poll.h>
@@ -15,6 +16,8 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+
+#include "HeaderTypes.hpp"
 
 namespace FastTransport::Test {
 
@@ -57,6 +60,14 @@ public:
     // Nothing passes in either direction until Release.
     void Hold() { _held = true; }
     void Release() { _held = false; }
+    // While set, what the server sends is lost: it does the requests, and the
+    // client does not hear of it.
+    void DropAnswers(bool drop) { _dropAnswers = drop; }
+    // While set, the server cannot say that it is a new one: only its other
+    // packets reach the client.
+    void DropSyns(bool drop) { _dropSyns = drop; }
+    // Forgets what is held.
+    void DropHeld() { _dropHeld = true; }
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -77,6 +88,16 @@ private:
         return address;
     }
 
+    static bool IsSyn(std::span<const std::byte> data)
+    {
+        Protocol::PacketType type {};
+        if (data.size() < sizeof(Protocol::MagicNumber) + sizeof(type)) {
+            return false;
+        }
+        std::memcpy(&type, data.subspan(sizeof(Protocol::MagicNumber)).data(), sizeof(type));
+        return type == Protocol::PacketType::Syn;
+    }
+
     void Run(std::stop_token stop)
     {
         std::vector<std::byte> buffer(65536);
@@ -93,9 +114,18 @@ private:
                 ssize_t received = 0;
                 while ((received = recvfrom(_sockets.at(i), buffer.data(), buffer.size(), 0, reinterpret_cast<sockaddr*>(&from), &length)) >= 0) { // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
                     const bool fromClient = ntohs(from.sin_port) == _clientPort + i;
+                    if (!fromClient && _dropAnswers) {
+                        continue;
+                    }
                     const auto data = std::span(buffer).first(static_cast<std::size_t>(received));
+                    if (!fromClient && _dropSyns && IsSyn(data)) {
+                        continue;
+                    }
                     waiting.push_back({ .due = Clock::now() + _delay.load(), .index = i, .port = static_cast<std::uint16_t>((fromClient ? _serverPort : _clientPort) + i), .data = { data.begin(), data.end() } });
                 }
+            }
+            if (_dropHeld.exchange(false)) {
+                waiting.clear();
             }
             while (!_held && !waiting.empty() && waiting.front().due <= Clock::now()) {
                 const auto& datagram = waiting.front();
@@ -113,6 +143,9 @@ private:
     std::array<int, Ports> _sockets {};
     std::atomic<std::chrono::milliseconds> _delay { std::chrono::milliseconds(0) };
     std::atomic<bool> _held { false };
+    std::atomic<bool> _dropAnswers { false };
+    std::atomic<bool> _dropSyns { false };
+    std::atomic<bool> _dropHeld { false };
     std::jthread _thread;
 };
 

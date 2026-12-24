@@ -11,6 +11,8 @@ namespace FastTransport::TaskQueue {
 class NotifyInvalAllJob : public ResponseInFuseNetworkJob {
 public:
     Message ExecuteResponse(ITaskScheduler& scheduler, std::stop_token stop, FileTree& fileTree) override;
+    // Main queue.
+    static void InvalidateAll(FileTree& fileTree);
 };
 
 } // namespace FastTransport::TaskQueue

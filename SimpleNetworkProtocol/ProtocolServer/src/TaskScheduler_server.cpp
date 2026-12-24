@@ -9,6 +9,7 @@
 #include "FreeRecvPacketsJob.hpp"
 #include "InotifyWatcherJob.hpp"
 #include "Logger.hpp"
+#include "RequestProgress.hpp"
 #include "ResponseFuseNetworkJob.hpp"
 #include "SendMessageJob.hpp"
 
@@ -23,6 +24,7 @@ namespace FastTransport::TaskQueue {
 
 ServerTaskScheduler::ServerTaskScheduler(IConnection& connection, FileTree& fileTree)
     : TaskSchedulerBase(connection, fileTree)
+    , _progress(fileTree.GetCacheFolder() / "progress")
 {
 }
 
@@ -35,6 +37,12 @@ ServerTaskScheduler::~ServerTaskScheduler() // NOLINT(bugprone-exception-escape)
     _inotifyQueue.RequestStop();
     _inotifyQueue.Join();
     ShutdownCommonQueues();
+}
+
+void ServerTaskScheduler::BeginSession(std::stop_token /*stop*/)
+{
+    LOGGER() << "[ServerTaskScheduler] " << "the client was started anew";
+    Tree().ForgetClient();
 }
 
 void ServerTaskScheduler::ScheduleResponseFuseNetworkJob(std::unique_ptr<ResponseFuseNetworkJob>&& job)
@@ -51,16 +59,31 @@ void ServerTaskScheduler::ScheduleResponseFuseNetworkJob(std::unique_ptr<Respons
         assert(!FreeSendPackets().empty());
         auto writerPackets = FreeSendPackets().TryGenerate(MaxWriterPackets);
         Protocol::MessageWriter writer(std::move(writerPackets));
+        writer.SetId(job->GetReader().GetId());
+        const std::uint64_t request = job->GetReader().GetId();
+        using Repeat = ResponseFuseNetworkJob::Repeat;
+        auto repeat = Repeat::No;
+        if (job->GetReader().IsRepeated() && request <= _progress.GetBegun()) {
+            repeat = request <= _progress.GetDone() ? Repeat::Done : Repeat::Maybe;
+        }
+        job->SetProgress(_progress, repeat);
+        const bool counted = job->ChangesFiles() && request != 0 && repeat != Repeat::Done;
+        if (counted) {
+            _progress.Begin(request);
+        }
         Message freePackets = [&] {
             ZoneScopedN("ScheduleResponseFuseNetworkJob::ExecuteResponse");
             return job->ExecuteResponse(stop, writer, Tree());
         }();
+        if (counted) {
+            _progress.Finish(request, job->GetResult());
+        }
         freePackets.splice(job->GetFreeReadPackets());
 
         auto writedPackets = writer.GetWritedPackets();
         TRACER() << "writedPackets.size(): " << writedPackets.size();
         if (!writedPackets.empty()) {
-            ScheduleWriteNetworkJob(std::make_unique<SendMessageJob>(std::move(writedPackets)));
+            ScheduleWriteNetworkJob(std::make_unique<SendMessageJob>(std::move(writedPackets), GetSession()));
         }
 
         if (!freePackets.empty()) {
@@ -95,16 +118,17 @@ void ServerTaskScheduler::ScheduleResponseDiskJob(std::unique_ptr<ResponseDiskJo
 
         // Phase 2 (disk thread): perform the blocking file read.
         PostToDiskQueue(
-            [job = std::move(job), writerPackets = std::move(writerPackets), this](std::stop_token diskStop) mutable {
+            [job = std::move(job), writerPackets = std::move(writerPackets), session = GetSession(), this](std::stop_token diskStop) mutable {
                 ZoneScopedN("TaskScheduler::ScheduleResponseDiskJob::read");
                 Protocol::MessageWriter writer(std::move(writerPackets));
+                writer.SetId(job->GetReader().GetId());
                 Message unusedDataPackets = job->ExecuteResponse(diskStop, writer, Tree());
                 Message freeRecvPackets = job->GetFreeReadPackets();
 
                 auto writedPackets = writer.GetWritedPackets();
                 TRACER() << "ScheduleResponseDiskJob writedPackets.size(): " << writedPackets.size();
                 if (!writedPackets.empty()) {
-                    ScheduleWriteNetworkJob(std::make_unique<SendMessageJob>(std::move(writedPackets)));
+                    ScheduleWriteNetworkJob(std::make_unique<SendMessageJob>(std::move(writedPackets), session));
                 }
                 if (!freeRecvPackets.empty()) {
                     ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freeRecvPackets)));

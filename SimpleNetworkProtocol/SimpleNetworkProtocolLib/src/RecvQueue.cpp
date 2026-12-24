@@ -83,6 +83,27 @@ void RecvQueue::AddCredit(std::size_t packets)
     _creditEnd += static_cast<SeqNumberType>(packets);
 }
 
+IPacket::List RecvQueue::Reset()
+{
+    IPacket::List packets;
+    for (auto& packet : _queue) {
+        if (packet) {
+            packets.push_back(std::move(packet));
+        }
+    }
+    {
+        const std::scoped_lock lock(_selectiveAcksMutex);
+        _selectiveAcks.clear();
+    }
+    // Everything before _beginFullRecievedAck went to the application.
+    _creditEnd -= _beginFullRecievedAck - 1;
+    _beginFullRecievedAck = 1;
+    _announcedEnd = 1 + InitialWindow;
+    _refused = false;
+    _outOfOrderLogged = false;
+    return packets;
+}
+
 SeqNumberType RecvQueue::GetWindowEnd() const
 {
     return std::min<SeqNumberType>(_creditEnd, _beginFullRecievedAck + static_cast<SeqNumberType>(QueueSize));

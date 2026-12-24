@@ -31,11 +31,15 @@ public:
 
     virtual void SetDestinationID(ConnectionID destinationId) = 0;
     [[nodiscard]] virtual ConnectionID GetDestinationID() const = 0;
+    [[nodiscard]] virtual std::uint32_t GetInstance() const = 0;
 
     [[nodiscard]] virtual const ConnectionKey& GetConnectionKey() const = 0;
 
     virtual IPacket::Ptr GetFreeSendPacket() = 0;
     virtual void AddFreeUserSendPackets(IPacket::List&& freePackets) = 0;
     virtual void NotifySendPacketsEvent() const = 0;
+    // Nothing was sent for KeepAliveInterval: the other side cannot tell
+    // whether this one is still there. Send thread.
+    [[nodiscard]] virtual bool NeedsKeepAlive() const = 0;
 };
 } // namespace FastTransport::Protocol

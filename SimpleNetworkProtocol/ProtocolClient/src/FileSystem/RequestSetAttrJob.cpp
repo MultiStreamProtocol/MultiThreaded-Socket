@@ -10,8 +10,12 @@
 
 #include "ClientLeaf.hpp"
 #include "FileAttributes.hpp"
+#include "FileCache/ResizeLeafCacheJob.hpp"
+#include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
+#include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
@@ -28,12 +32,13 @@ namespace {
     constexpr int KernelTimes = FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_CTIME; // NOLINT(hicpp-signed-bitwise)
 } // namespace
 
-RequestSetAttrJob::RequestSetAttrJob(fuse_req_t request, fuse_ino_t inode, const struct stat& attr, int toSet, FileSystem::RemoteFileId remoteFile)
+RequestSetAttrJob::RequestSetAttrJob(fuse_req_t request, fuse_ino_t inode, const struct stat& attr, int toSet, FileSystem::RemoteFileId remoteFile, ITaskScheduler* scheduler)
     : _request(request)
     , _inode(inode)
     , _attr(attr)
     , _toSet(toSet)
     , _remoteFile(remoteFile)
+    , _scheduler(scheduler)
 {
     TRACER() << "Create";
 }
@@ -61,13 +66,16 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
             _toSet |= FUSE_SET_ATTR_MTIME; // NOLINT(hicpp-signed-bitwise)
             _attr.st_mtim = pending.mtime;
         }
+        SetLocally(leaf);
     }
 
     // The reply takes a new size of the file for this truncate's result
     // (Leaf::Truncate), if it is one.
     const bool truncates = (_toSet & FUSE_SET_ATTR_SIZE) != 0; // NOLINT(hicpp-signed-bitwise)
-    NoteSetAttrSent(_request, truncates ? std::optional(static_cast<std::uintmax_t>(_attr.st_size)) : std::nullopt,
-        truncates || (_toSet & (FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_MTIME_NOW)) != 0); // NOLINT(hicpp-signed-bitwise)
+    if (_request != nullptr) {
+        NoteSetAttrSent(_request, truncates ? std::optional(static_cast<std::uintmax_t>(_attr.st_size)) : std::nullopt,
+            truncates || (_toSet & (FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_MTIME_NOW)) != 0); // NOLINT(hicpp-signed-bitwise)
+    }
     writer << MessageType::RequestSetAttr;
     writer << _request;
     writer << _inode;
@@ -82,6 +90,74 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     writer << _attr.st_mtim;
 
     return {};
+}
+
+void RequestSetAttrJob::SetLocally(FileSystem::Leaf& leaf)
+{
+    // NOLINTBEGIN(hicpp-signed-bitwise)
+    auto attr = leaf.GetCachedStat(_inode);
+    const bool truncates = (_toSet & FUSE_SET_ATTR_SIZE) != 0;
+    if (!attr || !LocalChanges::CanSetAttributes(GetTree(), leaf, *attr) || (truncates && (_scheduler == nullptr || !S_ISREG(attr->st_mode)))) {
+        return;
+    }
+    // The server's kernel may clear these bits, or refuse them.
+    constexpr mode_t SpecialBits = S_ISUID | S_ISGID;
+    if ((attr->st_mode & SpecialBits) != 0 || ((_toSet & FUSE_SET_ATTR_MODE) != 0 && (_attr.st_mode & SpecialBits) != 0)) {
+        return;
+    }
+    const bool newOwner = ((_toSet & FUSE_SET_ATTR_UID) != 0 && _attr.st_uid != attr->st_uid) || ((_toSet & FUSE_SET_ATTR_GID) != 0 && _attr.st_gid != attr->st_gid);
+    if (const auto& server = GetTree()->GetServerIdentity(); newOwner && (!server || server->uid != 0)) {
+        return;
+    }
+
+    // The same times on both sides.
+    const timespec now = LocalChanges::Now();
+    if ((_toSet & FUSE_SET_ATTR_ATIME_NOW) != 0) {
+        _attr.st_atim = now;
+        _toSet = (_toSet & ~FUSE_SET_ATTR_ATIME_NOW) | FUSE_SET_ATTR_ATIME;
+    }
+    if ((_toSet & FUSE_SET_ATTR_MTIME_NOW) != 0 || (truncates && (_toSet & FUSE_SET_ATTR_MTIME) == 0)) {
+        _attr.st_mtim = now;
+        _toSet = (_toSet & ~FUSE_SET_ATTR_MTIME_NOW) | FUSE_SET_ATTR_MTIME;
+    }
+    if ((_toSet & FUSE_SET_ATTR_MODE) != 0) {
+        attr->st_mode = (attr->st_mode & S_IFMT) | (_attr.st_mode & ~S_IFMT);
+    }
+    if ((_toSet & FUSE_SET_ATTR_UID) != 0) {
+        attr->st_uid = _attr.st_uid;
+    }
+    if ((_toSet & FUSE_SET_ATTR_GID) != 0) {
+        attr->st_gid = _attr.st_gid;
+    }
+    if ((_toSet & FUSE_SET_ATTR_ATIME) != 0) {
+        attr->st_atim = _attr.st_atim;
+    }
+    if ((_toSet & FUSE_SET_ATTR_MTIME) != 0) {
+        attr->st_mtim = _attr.st_mtim;
+    }
+    if (truncates) {
+        attr->st_size = _attr.st_size;
+        leaf.NoteTruncateSent(static_cast<std::uintmax_t>(_attr.st_size));
+    }
+    // NOLINTEND(hicpp-signed-bitwise)
+    attr->st_ctim = now;
+    leaf.SetAttributesLocally(*attr);
+
+    auto& change = GetChange();
+    change.kind = LocalChange::Kind::SetAttributes;
+    change.leaf = leaf.shared_from_this();
+    change.truncates = truncates;
+    LocalChanges::Begin(*GetTree(), change);
+
+    TRACER() << "set on the client"
+             << " request: " << _request;
+    auto reply = [stbuf = *attr, timeout = GetTree()->GetKernelTimeout()](fuse_req_t request) { return fuse_reply_attr(request, &stbuf, timeout); };
+    if (truncates) {
+        // The kernel must not read the old data after the reply.
+        _scheduler->Schedule(std::make_unique<ResizeLeafCacheJob>(change.leaf, _inode, static_cast<std::uintmax_t>(_attr.st_size), ResizeLeafCacheJob::OwnTruncate {}, std::exchange(_request, nullptr), std::move(reply)));
+    } else {
+        FUSE_ASSERT_REPLY(reply(FUSE_UNTRACK(std::exchange(_request, nullptr))));
+    }
 }
 
 bool RequestSetAttrJob::SetTimesLocally(FileSystem::Leaf& leaf)

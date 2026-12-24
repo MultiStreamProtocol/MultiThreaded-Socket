@@ -50,4 +50,16 @@ enum class MessageType {
     // fsync(2): the reply comes when the file is on the server's disk.
     RequestFsync = 44,
     ResponseFsync = 45,
+    // The answer to RequestHello: the boot ID of the server's system, the last
+    // request done and the last begun (RequestProgress), the user and group of
+    // the server, the mode and the links of the root.
+    NotifySession = 46,
+    // To a server that was started anew, before the requests it has not
+    // answered: the files the client knows, and those it holds open. No reply.
+    RequestReclaimLeaves = 47,
+    RequestReclaimFiles = 48,
+    // The content of an unanswered RequestRename, before RequestReclaimFiles.
+    RequestReclaimRename = 49,
+    // The client begins a session: the ID its requests are counted under.
+    RequestHello = 50,
 };

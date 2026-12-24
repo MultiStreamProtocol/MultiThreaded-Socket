@@ -704,3 +704,36 @@ TEST(LeafTest, NoteReadTellsSequentialFromRandomReads)
     // Back to the start of the file: a new pass.
     EXPECT_TRUE(file.NoteRead(0, ReadSize));
 }
+
+// The window grows only for a reader that has to wait, once per window, and
+// starts again when the reader jumps.
+TEST(LeafTest, ReadAheadFollowsTheReader)
+{
+    Leaf file("file", std::filesystem::file_type::regular, 10000 * Leaf::BlockSize, nullptr);
+    constexpr auto Block = static_cast<std::size_t>(Leaf::BlockSize);
+    EXPECT_TRUE(file.NoteRead(0, Block));
+    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
+    // Reads the kernel sent together at the start of the file.
+    file.NoteReaderWaits(1);
+    file.NoteReaderWaits(Leaf::MinReadAhead - 1);
+    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
+
+    file.NoteReaderWaits(Leaf::MinReadAhead);
+    file.NoteReaderWaits(Leaf::MinReadAhead + 1);
+    EXPECT_EQ(file.GetReadAhead(), 2 * Leaf::MinReadAhead);
+    for (std::size_t block = Leaf::MinReadAhead; block < 5000; ++block) {
+        file.NoteReaderWaits(block);
+    }
+    EXPECT_EQ(file.GetReadAhead(), Leaf::MaxReadAhead);
+
+    // Out of order, but not a jump.
+    file.NoteRead(5002 * Leaf::BlockSize, Block);
+    file.NoteReaderWaits(5002);
+    EXPECT_FALSE(file.NoteRead(5000 * Leaf::BlockSize, Block));
+    EXPECT_TRUE(file.NoteRead(5001 * Leaf::BlockSize, Block));
+
+    EXPECT_FALSE(file.NoteRead(100 * Leaf::BlockSize, Block));
+    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
+    file.NoteReaderWaits(100);
+    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
+}

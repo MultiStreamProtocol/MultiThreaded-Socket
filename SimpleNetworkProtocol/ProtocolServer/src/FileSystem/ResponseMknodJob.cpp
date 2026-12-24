@@ -34,6 +34,11 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
     reader >> rdev;
     reader >> uid;
     reader >> gid;
+    // Chosen by the client; 0 if it leaves that to the server.
+    std::uint64_t newInode = 0;
+    timespec mtime {};
+    reader >> newInode;
+    reader >> mtime;
 
     TRACER() << "Execute"
              << " request: " << request
@@ -48,15 +53,43 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
     writer << parentId;
     writer << name;
 
-    const int result = S_ISDIR(mode) ? mkdir(path.c_str(), mode) : mknod(path.c_str(), mode, rdev); // NOLINT(hicpp-signed-bitwise)
-    if (result != 0) {
-        writer << errno;
+    if (IsDone()) {
+        const auto known = request == nullptr ? fileTree.FindIssuedLeaf(newInode) : nullptr;
+        if (const int error = GetDoneResult(); error != 0) {
+            writer << error;
+        } else if (known != nullptr) {
+            WriteKnownEntry(writer, *known);
+        } else if (request == nullptr) {
+            // Removed again since.
+            writer << ENOENT;
+        } else {
+            WriteEntry(writer, parent, name, false, newInode);
+        }
         return {};
     }
-    SetCreatorAttributes(path, mode, uid, gid);
+
+    const int result = S_ISDIR(mode) ? mkdir(path.c_str(), mode) : mknod(path.c_str(), mode, rdev); // NOLINT(hicpp-signed-bitwise)
+    if (result != 0) {
+        const int error = errno;
+        std::error_code ignored;
+        const bool sameType = std::filesystem::is_directory(path, ignored) == S_ISDIR(mode); // NOLINT(hicpp-signed-bitwise)
+        // The last run of the server may have done it, or someone else was
+        // faster than a client that did not wait: both see one entry.
+        if (error != EEXIST || !sameType || (!MayBeDone() && request != nullptr)) {
+            writer << SetResult(error);
+            return {};
+        }
+        if (!MayBeDone()) {
+            LOGGER() << "[ResponseMknodJob] " << "conflict: created by the client and by someone else: " << path;
+        }
+    }
+    const bool created = result == 0 || MayBeDone();
+    if (created) {
+        SetCreatorAttributes(path, mode, uid, gid, mtime);
+    }
     // After the last change to the file: see OwnChanges.
     fileTree.GetOwnChanges().Add(path);
-    WriteEntry(writer, parent, name, true);
+    WriteEntry(writer, parent, name, created, newInode);
 
     return {};
 }

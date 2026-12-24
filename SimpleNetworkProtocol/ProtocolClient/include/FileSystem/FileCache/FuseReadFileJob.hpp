@@ -18,6 +18,8 @@ public:
     FuseReadFileJob(FuseReadFileJob&&) = delete;
     FuseReadFileJob& operator=(const FuseReadFileJob&) = delete;
     FuseReadFileJob& operator=(FuseReadFileJob&&) = delete;
+    // The read waited for a block: the Leaf has already noted it (Leaf::NoteRead).
+    void SetRunsAgain() noexcept { _runsAgain = true; }
     void ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, std::stop_token stop, FileTree& tree) override;
     [[nodiscard]] std::uint64_t GetInode() const noexcept override { return _inode; }
 
@@ -28,7 +30,7 @@ private:
     // false, the Zero block made NotFound, when the other block's bytes are on
     // disk or only partly cached: the read then goes the usual way.
     bool ReplyZeros(FileSystem::Leaf& leaf, FileTree& tree, TaskQueue::ITaskScheduler& scheduler);
-    void TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex, TaskQueue::ITaskScheduler& scheduler);
+    void TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex, const FileTree& tree, TaskQueue::ITaskScheduler& scheduler);
     static FileSystem::NativeFile::Ptr OpenCacheFile(FileSystem::Leaf& leaf, size_t blockIndex, FileTree& tree);
     fuse_req_t _request;
     fuse_ino_t _inode;
@@ -37,6 +39,7 @@ private:
     FileSystem::RemoteFileId _remoteFile;
     // The read continues the previous one (Leaf::NoteRead): read ahead.
     bool _sequential = false;
+    bool _runsAgain = false;
     // Pins to prevent eviction before ExecuteCachedTree runs.
     // _arrivedBlockPin: the block that just arrived (triggered scheduling this job).
     // _requestBlockPin: the block containing _offset (may differ from arrived block).

@@ -1,9 +1,13 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
 #include <shared_mutex>
 #include <stop_token>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 #include "Connection.hpp"
 #include "ConnectionEvents.hpp"
@@ -61,6 +65,17 @@ private:
     mutable Mutex _mutex;
     std::condition_variable_any _condition;
 
+    struct UnknownConnection {
+        ConnectionAddr address;
+        ConnectionID peer;
+        ConnectionID connection;
+    } __attribute__((aligned(128)));
+    static constexpr std::size_t MaxResets = 100;
+    std::mutex _resetsMutex;
+    std::vector<UnknownConnection> _resets;
+    // Tells this context from the one that had the address before it.
+    std::uint32_t _instance;
+
     // _udpQueue must be declared after _condition so it is destroyed first:
     // its internal threads call _condition.notify_all() via OnOutgoingPackets(),
     // so they must stop before _condition is destroyed.
@@ -87,5 +102,10 @@ private:
     IPacket::List GetConnectionsFreeRecvPackets();
 
     static ConnectionID GenerateID();
+
+    // Tells the sender of `packet` that its connection is unknown here: this
+    // program was started anew.
+    void RequestReset(const IPacket& packet);
+    [[nodiscard]] OutgoingPacket::List MakeResets();
 };
 } // namespace FastTransport::Protocol

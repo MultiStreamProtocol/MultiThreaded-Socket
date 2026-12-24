@@ -6,10 +6,12 @@
 #include <memory>
 #include <optional>
 #include <stop_token>
+#include <utility>
 
 #include "FileHandle.hpp"
 #include "IPacket.hpp"
 #include "Job.hpp"
+#include "LocalChange.hpp"
 #include "MessageReader.hpp"
 #include "MessageWriter.hpp"
 
@@ -36,6 +38,11 @@ public:
     // that run a job on its own.
     void AttachTree(FileSystem::FileTree& tree) noexcept { _tree = &tree; }
 
+    // The ID of the message ExecuteMain writes (RequestLog).
+    void SetRequestId(std::uint64_t requestId) noexcept { _requestId = requestId; }
+    // What ExecuteMain did in the client's tree without waiting for the answer.
+    [[nodiscard]] LocalChange TakeChange() { return std::exchange(_change, {}); }
+
     void InitReader(Reader&& reader);
     Reader& GetReader();
     Message GetFreeReadPackets();
@@ -48,8 +55,13 @@ protected:
     void NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime);
     [[nodiscard]] FileSystem::FileTree* GetTree() const noexcept { return _tree; }
 
+    [[nodiscard]] std::uint64_t GetRequestId() const noexcept { return _requestId; }
+    [[nodiscard]] LocalChange& GetChange() noexcept { return _change; }
+
 private:
     FileSystem::FileTree* _tree = nullptr;
+    std::uint64_t _requestId = 0;
+    LocalChange _change;
     Reader _reader;
 };
 

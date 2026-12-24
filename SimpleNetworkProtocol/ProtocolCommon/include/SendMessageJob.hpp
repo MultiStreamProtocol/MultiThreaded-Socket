@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstdint>
+#include <optional>
+
 #include "IPacket.hpp"
 #include "WriteNetworkJob.hpp"
 
@@ -14,11 +17,14 @@ public:
     static std::unique_ptr<WriteNetworkJob> Create(Message&& message);
 
     explicit SendMessageJob(Message&& message);
+    // Dropped if another session has begun (IConnection::SendInSession).
+    SendMessageJob(Message&& message, std::uint32_t session);
 
     void ExecuteWriteNetwork(std::stop_token stop, ITaskScheduler& scheduler, Protocol::IConnection& connection) override;
 
 private:
     Message _message;
+    std::optional<std::uint32_t> _session;
 };
 
 } // namespace FastTransport::TaskQueue

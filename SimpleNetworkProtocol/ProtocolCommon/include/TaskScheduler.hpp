@@ -39,9 +39,16 @@ public:
     void ScheduleReadNetworkJob(std::unique_ptr<ReadNetworkJob>&& job) override;
     void ScheduleDiskJob(std::unique_ptr<DiskJob>&& job) override;
     void ScheduleCacheTreeJob(std::unique_ptr<CacheTreeJob>&& job) override;
+    void OnConnectionRestarted() override;
     void ReturnFreeDiskPackets(FastTransport::Protocol::IPacket::List&& packets) override;
 
 protected:
+    // Main queue: the other side has forgotten everything (OnConnectionRestarted).
+    // Jobs that ran before belong to the last session: what they send is dropped.
+    virtual void BeginSession(std::stop_token stop) = 0;
+    // Main queue: the session messages are made for now.
+    [[nodiscard]] std::uint32_t GetSession() const noexcept { return _session; }
+
     // Stop and join the common queues. Derived destructors must call this BEFORE
     // they return, so worker threads cannot make virtual calls on `*this` while
     // the vptr transitions from the derived to the base class. Idempotent.
@@ -79,6 +86,7 @@ private:
     std::reference_wrapper<FileTree> _fileTree;
     std::array<Message, DiskThreadCount> _freeDiskPackets;
     Message _freeSendPackets;
+    std::uint32_t _session;
     std::atomic<size_t> _nextDiskQueue { 0 };
 
     // Common worker queues. Derived destructors call ShutdownCommonQueues()

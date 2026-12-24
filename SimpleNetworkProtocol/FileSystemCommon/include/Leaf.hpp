@@ -98,6 +98,16 @@ public:
     // of the file): the reader goes through the file in order, so reading
     // ahead pays off. A read run again after its block arrived does not count.
     bool NoteRead(off_t offset, std::size_t size);
+    // How many blocks to fetch ahead of a sequential reader. Starts small,
+    // doubles when the reader catches up with the fetches, so that a longer round
+    // trip gets more blocks on their way, and starts again when the reader jumps.
+    static constexpr std::size_t MinReadAhead = 32;
+    static constexpr std::size_t MaxReadAhead = 192;
+    [[nodiscard]] std::size_t GetReadAhead() const noexcept { return _readAhead; }
+    // The reader waits for `blockIndex`, which is being fetched. Doubles at most
+    // once in as many blocks as were read ahead: the kernel sends many reads at
+    // once, and all of them wait.
+    void NoteReaderWaits(std::size_t blockIndex) noexcept;
     // A fetched block was added to the cache (see ApplyWriteToCache).
     void NoteBlockArrived(std::size_t blockIndex);
     bool IsDeleted() const;
@@ -310,22 +320,53 @@ public:
     void SetServerMtime(const timespec& mtime) noexcept { _serverMtime = mtime; }
     // The client is sending `mtime` without waiting for a reply.
     void NoteMtimeSent(const timespec& mtime) noexcept;
+    // Client, main queue: someone else changed the file's data. The kernel is
+    // told to drop its pages (FuseNotifier), but an open may be faster.
+    void NoteForeignChange() noexcept { _kernelPagesStale = true; }
+    // For an open: whether the kernel must drop the pages it kept. The open
+    // makes it do so.
+    [[nodiscard]] bool TakeKernelPagesStale() noexcept { return std::exchange(_kernelPagesStale, false); }
+    // Client, main queue: the server refused an open the application was told
+    // succeeded. Later ones wait for the server, so they fail themselves.
+    void NoteOpenRefused() noexcept { _openRefused = true; }
+    // Whether an open need not wait for the server: the file is there as far as
+    // the client knows, and the server holds its Leaf for the client.
+    [[nodiscard]] bool CanOpenLocally() const noexcept
+    {
+        return _type == std::filesystem::file_type::regular && !_detached && !_openRefused && HasServerInode() && HasServerLookups();
+    }
     // Writes sent to the server and not answered, oldest first (main queue).
-    // `end`: the offset after the written bytes. The kept attributes, and
-    // replies to requests sent before now, are out of date. Requests sent later
-    // reach the server after the write.
-    void NoteWriteSent(std::uintmax_t end);
+    // `end`: the offset after the written bytes. `now`: the file's times from now
+    // on, on the server too. Replies to requests sent before now are out of
+    // date. Requests sent later reach the server after the write.
+    void NoteWriteSent(std::uintmax_t end, const timespec& now);
     // The oldest one was answered. `mtime`: the file's after the write; nullptr
     // if the write failed.
     void NoteWriteAnswered(const timespec* mtime) noexcept;
-    [[nodiscard]] bool HasWritesInFlight() const noexcept { return !_writesInFlight.empty(); }
-    // The file is at least this long: the largest end of the writes in flight.
-    [[nodiscard]] std::uintmax_t GetWrittenEnd() const noexcept;
+    [[nodiscard]] bool HasWritesInFlight() const noexcept { return _writesInFlight > 0; }
+    // The same for a truncate the application need not wait for.
+    void NoteTruncateSent(std::uintmax_t size);
+    void NoteTruncateAnswered() noexcept { NoteSizeAnswered(); }
+    // The size the file has with the writes and truncates on their way; nullopt
+    // if there are none: then the server's size counts.
+    [[nodiscard]] const std::optional<std::uintmax_t>& GetLocalSize() const noexcept { return _localSize; }
+    // The client changed the file, or the entries of the directory, itself: the
+    // kept attributes follow it, and older replies are not kept.
+    void NoteOwnChange(const timespec& now, bool data, int links);
+    // The client changed the attributes itself (setattr).
+    void SetAttributesLocally(struct stat& attr);
     // A write failed after the application was told it succeeded. Every handle
     // open at the time reports it once: `seen` is the handle's, and starts as
     // GetFailedWrites.
     void NoteWriteFailed(int error) noexcept;
     [[nodiscard]] std::uint64_t GetFailedWrites() const noexcept { return _failedWrites; }
+    // An fsync was sent: it covers the writes sent before it.
+    void NoteSyncSent(std::uint64_t syncId) { _syncs.emplace_back(syncId, _writesDone + _writesInFlight); }
+    // It succeeded.
+    void NoteSynced(std::uint64_t syncId);
+    void NoteAllSynced() noexcept { _writesSynced = _writesDone; }
+    // The server has answered writes that may not be on its disk.
+    [[nodiscard]] bool HasUnsyncedWrites() const noexcept { return _writesDone > _writesSynced; }
     [[nodiscard]] int TakeWriteError(std::uint64_t& seen) const noexcept;
     [[nodiscard]] const std::optional<FileAttributes>& GetAttributes() const noexcept { return _attributes; }
     // The kept attributes as a getattr reply for `inode`, the file's FUSE
@@ -343,9 +384,19 @@ public:
     // FileTree::GetMetadataLifetime: a notification may be lost.
     void SetChildrenKnown(bool known) noexcept;
     [[nodiscard]] bool ChildrenKnown() const noexcept;
+    // The server said there is no `name`, or the client removed it. Holds as
+    // long as attributes do, or until something gets the name.
+    void NoteMissing(const std::string& name);
+    // Whether a lookup of `name` fails, without asking the server.
+    [[nodiscard]] bool IsKnownMissing(const std::string& name) const;
+    // A page of a listing came: it began at `offset`, ends before `next`, and was
+    // asked for at `changes` (FileTree::SentRequest). At the end of a whole
+    // listing the children are known.
+    void NoteListed(off_t offset, off_t next, std::uint64_t changes);
     // Client, main queue: a lookup may be answered locally only while the
     // server holds a lookup of the Leaf, so that it cannot free its own.
     [[nodiscard]] bool HasServerLookups() const noexcept { return _serverLookups > 0; }
+    [[nodiscard]] std::uint64_t GetServerLookups() const noexcept { return _serverLookups; }
     [[nodiscard]] std::uint64_t TakeServerLookups() noexcept { return std::exchange(_serverLookups, 0); }
     PendingTimes TakePendingTimes() noexcept;
 
@@ -405,15 +456,30 @@ private:
     std::chrono::steady_clock::time_point _attributesReceived;
     // FileTree::NextChange of the last known change of the file.
     std::uint64_t _changedAt = 0;
-    // The end of each.
-    std::deque<std::uintmax_t> _writesInFlight;
+    std::uint64_t _writesInFlight = 0;
+    // Writes and truncates on their way, and the size after them.
+    std::uint64_t _sizeChanges = 0;
+    std::optional<std::uintmax_t> _localSize;
+    void NoteSizeSent(std::uintmax_t size);
+    void NoteSizeAnswered() noexcept;
     std::uint64_t _failedWrites = 0;
+    std::uint64_t _writesDone = 0; // answered
+    std::uint64_t _writesSynced = 0;
+    // fsyncs on their way, with the writes each covers.
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> _syncs;
     int _writeError = 0;
     std::optional<timespec> _serverMtime;
     PendingTimes _pendingTimes;
+    static constexpr std::size_t MaxMissing = 10000;
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point> _missing;
+    // The listing so far: when it began, and where it goes on.
+    std::uint64_t _listedSince = 0;
+    off_t _listedUpTo = -1;
     bool _childrenKnown = false;
     std::chrono::steady_clock::time_point _childrenKnownSince;
     std::uint64_t _serverLookups = 0;
+    bool _kernelPagesStale = false;
+    bool _openRefused = false;
     std::chrono::steady_clock::time_point _lastUse;
     // Server: open listings (NoteListing).
     mutable int _listings = 0;
@@ -435,6 +501,9 @@ private:
     std::unordered_set<size_t> _arrivedDuringWrite;
     // Where the last read ended (NoteRead).
     off_t _readEnd = 0;
+    std::size_t _readAhead = MinReadAhead;
+    // The first block whose wait widens it.
+    std::size_t _widenFrom = MinReadAhead;
     // Ranges replaced by newer data while a reply still pointed into them. Out
     // of _data, so never read or evicted; their packets go back to the pool
     // (through AddData's return value or FileTree::GetFreeData) once the pins

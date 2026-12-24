@@ -29,6 +29,9 @@ FuseNetworkJob::Message RequestOpenDirJob::ExecuteMain(std::stop_token /*stop*/,
              << " fileInfo: " << &_fileInfo;
     NoteUsed(_inode);
 
+    if (GetTree() != nullptr) {
+        GetTree()->NoteOpenSent(_request, 0, ToServerInode(_inode));
+    }
     writer << MessageType::RequestOpenDir;
     writer << _request;
     writer << ToServerInode(_inode);

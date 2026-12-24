@@ -33,9 +33,27 @@ void MessageTypeReadJob::ExecuteReadNetwork(std::stop_token stop, ITaskScheduler
     ZoneScopedN("MessageTypeReadJob::ExecuteReadNetwork");
     TRACER() << "Execute";
 
+    const auto restart = [&] {
+        // The rest of a message will never come.
+        connection.AddFreeRecvPackets(std::move(_messages));
+        if (connection.Restart(stop)) {
+            scheduler.OnConnectionRestarted();
+            scheduler.Schedule(CreateNext({}));
+        }
+    };
+
     while (_messages.empty()) {
         if (stop.stop_requested()) {
             return;
+        }
+        if (connection.IsLost()) {
+            auto received = connection.Recv(stop, IPacket::List());
+            if (received.empty()) {
+                restart();
+                return;
+            }
+            _messages.splice(std::move(received));
+            break;
         }
         ZoneScopedN("MessageTypeReadJob::RecvFirst");
         auto messages = connection.Recv(stop, IPacket::List());
@@ -53,6 +71,10 @@ void MessageTypeReadJob::ExecuteReadNetwork(std::stop_token stop, ITaskScheduler
         TRACER() << "Recv Lost: " << connection.GetStatistics().GetLostPackets()
                  << " Duplicate: " << connection.GetStatistics().GetDuplicatePackets();
         if (stop.stop_requested()) {
+            return;
+        }
+        if (messages.empty() && connection.IsLost()) {
+            restart();
             return;
         }
         _messages.splice(std::move(messages));

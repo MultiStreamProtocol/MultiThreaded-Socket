@@ -10,11 +10,13 @@
 #include <functional>
 #include <fuse3/fuse_lowlevel.h>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <span>
+#include <string>
 #include <sys/types.h>
 #include <unordered_map>
 #include <utility>
@@ -101,6 +103,13 @@ public:
     bool NeedsEviction() const;
 
     static constexpr int MaxCachePackets = 10000;
+    // Blocks on their way from the server. Reading ahead stops at the limit:
+    // their packets come out of the pools both sides created at start, and
+    // other replies need some too. Any thread.
+    static constexpr int MaxFetches = 200;
+    void NoteFetches(int change) noexcept { _fetches.fetch_add(change, std::memory_order_relaxed); }
+    [[nodiscard]] int GetFetches() const noexcept { return _fetches.load(std::memory_order_relaxed); }
+
     // In one go: the main queue has requests to serve.
     static constexpr std::size_t MaxDroppedLeaves = 10000;
     struct ServerForget {
@@ -227,10 +236,19 @@ public:
     // Client: what the application was told is done and the server has not
     // confirmed.
     [[nodiscard]] UnsyncedChanges& GetUnsyncedChanges() noexcept { return *_unsyncedChanges; }
+    [[nodiscard]] const UnsyncedChanges& GetUnsyncedChanges() const noexcept { return *_unsyncedChanges; }
+
+    // Client, main queue: the ID of a file it opens without waiting for the
+    // server (RequestOpenJob).
+    [[nodiscard]] RemoteFileId NewClientFileId() noexcept { return static_cast<RemoteFileId>(ClientFileIdBit | ++_lastClientFile); } // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
 
     // Client: how long attributes and the names of a directory are trusted
     // without asking the server. Notifications drop them earlier, but one may
     // be lost. Set before the tree is used.
+    // Client: how long the server may be silent before fsync gives up.
+    void SetServerTimeout(std::chrono::steady_clock::duration timeout) noexcept { _serverTimeout = timeout; }
+    [[nodiscard]] std::chrono::steady_clock::duration GetServerTimeout() const noexcept { return _serverTimeout; }
+
     void SetMetadataLifetime(std::chrono::steady_clock::duration lifetime) noexcept { _metadataLifetime = lifetime; }
     [[nodiscard]] std::chrono::steady_clock::duration GetMetadataLifetime() const noexcept { return _metadataLifetime; }
 
@@ -246,6 +264,10 @@ public:
         bool setsMtime = false;
         // open: Leaf::GetFailedWrites.
         std::uint64_t failedWrites = 0;
+        // readdirplus: where the page begins.
+        off_t offset = -1;
+        // open, opendir.
+        std::uint64_t serverInode = 0;
     } __attribute__((aligned(64)));
     std::uint64_t NextChange() noexcept { return ++_changes; }
     // Any file may have changed: no attributes, names or replies from before
@@ -254,17 +276,78 @@ public:
     [[nodiscard]] std::uint64_t GetAllChangedAt() const noexcept { return _allChangedAt; }
     [[nodiscard]] std::chrono::steady_clock::time_point GetMetadataInvalidatedAt() const noexcept { return _metadataInvalidatedAt; }
     void NoteRequestSent(fuse_req_t request);
+    void NoteListingSent(fuse_req_t request, off_t offset) { _sentRequests[request].offset = offset; }
+
+    // Client, main queue: the files and directories it holds open, by the ID the
+    // server knows them by. A server started anew opens them again.
+    struct OpenFile {
+        std::uint64_t serverInode;
+        int flags;
+        bool directory;
+        // The request that opens it, if nobody waited for the answer; or 0.
+        std::uint64_t request = 0;
+    } __attribute__((aligned(32)));
+    void NoteFileOpened(RemoteFileId remoteFile, OpenFile file) { _openFiles.insert_or_assign(remoteFile, file); }
+    void NoteFileReleased(RemoteFileId remoteFile) { _openFiles.erase(remoteFile); }
+    [[nodiscard]] const std::unordered_map<RemoteFileId, OpenFile>& GetOpenFiles() const noexcept { return _openFiles; }
+    // Client, main queue: the server told its boot ID. Returns whether its system
+    // was started anew since the last time.
+    bool NoteServerBoot(std::string&& boot);
+    // Client, main queue: whose files the server makes. Unknown until it answers
+    // the client's hello; then the client can make files itself.
+    struct ServerIdentity {
+        uid_t uid;
+        gid_t gid;
+        mode_t rootMode;
+        // Of the root: 1 if the file system does not count subdirectories (btrfs).
+        std::uint64_t rootLinks;
+    } __attribute__((aligned(32)));
+    void SetServerIdentity(const ServerIdentity& identity) noexcept { _serverIdentity = identity; }
+    [[nodiscard]] const std::optional<ServerIdentity>& GetServerIdentity() const noexcept { return _serverIdentity; }
+    // Client, main queue: the server inode of a file it creates without waiting
+    // for the server. Apart from the server's (IssueServerInode) and from
+    // those of another run of the client.
+    [[nodiscard]] std::uint64_t NewClientInode() noexcept { return _nextClientInode++; }
+    // Client, main queue: the server calls the new file by another ID, because
+    // it knew it already.
+    void ReplaceServerInode(Leaf& leaf, std::uint64_t serverInode);
+    // Client, main queue: a change of the entry `name` of the directory is on
+    // its way to the server. What the server tells of the name until then is older.
+    void NoteNameChanging(const Leaf& directory, const std::string& name) { ++_changingNames[{ &directory, name }]; }
+    void NoteNameChanged(const Leaf& directory, const std::string& name);
+    [[nodiscard]] bool IsNameChanging(const Leaf& directory, const std::string& name) const { return _changingNames.contains({ &directory, name }); }
+    // Client, main queue: a server started anew has no lookups to forget.
+    void DropServerForgets();
+
+    // Server, main queue: the ID the client knows the Leaf by. Never used
+    // again, also not by the next run of the server.
+    std::uint64_t IssueServerInode(Leaf& leaf);
+    // Server, main queue: takes over the ID the client had from the last run.
+    void ReclaimServerInode(Leaf& leaf, std::uint64_t serverInode);
+    // Server, main queue: the client calls the Leaf by another ID too.
+    void AddServerInodeAlias(Leaf& leaf, std::uint64_t serverInode);
+    // Server, main queue: the Leaf with this ID, also when its file is unlinked
+    // and the client still refers to it.
+    [[nodiscard]] std::shared_ptr<Leaf> FindIssuedLeaf(std::uint64_t serverInode) const;
+    // Server, main queue: stands for a file whose ID nobody knows, such as one
+    // unlinked before the server was started anew. Its path does not exist.
+    Leaf& GetStaleLeaf();
+    // Server, main queue: another client begins. Closes the files and forgets
+    // the Leaves of the last one.
+    void ForgetClient();
     void NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime);
-    void NoteOpenSent(fuse_req_t request, std::uint64_t failedWrites);
+    void NoteOpenSent(fuse_req_t request, std::uint64_t failedWrites, std::uint64_t serverInode);
     // Called by every reply to a noted request, errors included.
     SentRequest TakeSentRequest(fuse_req_t request);
 
 private:
     std::atomic<std::chrono::steady_clock::duration> _metadataLifetime { std::chrono::minutes(30) };
+    std::atomic<std::chrono::steady_clock::duration> _serverTimeout { std::chrono::seconds(30) };
     std::atomic<std::chrono::steady_clock::duration> _dataLifetime { std::chrono::minutes(30) };
     std::atomic<std::uint64_t> _diskLimit { 10ULL * 1024 * 1024 * 1024 };
     std::atomic<std::uint64_t> _diskUsage { 0 };
     std::uint64_t _changes = 0;
+    std::uint64_t _lastClientFile = 0;
     // The Leaves of the client's tree by last use, the oldest first.
     std::set<std::pair<std::chrono::steady_clock::time_point, Leaf*>> _leavesByUse;
     std::atomic<std::size_t> _trackedLeaves { 0 };
@@ -272,6 +355,17 @@ private:
     std::uint64_t _allChangedAt = 0;
     std::chrono::steady_clock::time_point _metadataInvalidatedAt;
     std::unordered_map<fuse_req_t, SentRequest> _sentRequests;
+    std::unordered_map<RemoteFileId, OpenFile> _openFiles;
+    std::string _serverBoot;
+    std::optional<ServerIdentity> _serverIdentity;
+    std::uint64_t _nextClientInode = FirstClientInode();
+    static std::uint64_t FirstClientInode();
+    std::map<std::pair<const Leaf*, std::string>, int> _changingNames;
+    std::uint64_t _nextServerInode = 0;
+    // Server: _serverInodeIndex loses a Leaf when its file is unlinked.
+    std::unordered_map<std::uint64_t, std::weak_ptr<Leaf>> _issuedLeaves;
+    std::size_t _issuedLeavesToSweep = MinIssuedLeavesToSweep;
+    static constexpr std::size_t MinIssuedLeavesToSweep = 1000;
     // Packets of Leaves that died with data in the cache (see
     // ReturnOrphanPackets). Before _root, so it outlives the Leaves that
     // ~FileTree destroys.
@@ -294,6 +388,7 @@ private:
     // nullptr from FindLeafByServerInode) rather than a dangling raw pointer.
     std::unordered_map<std::uint64_t, std::weak_ptr<Leaf>> _serverInodeIndex;
     LeafPtr _root;
+    LeafPtr _staleLeaf;
 
     // Per-shard cache index; each shard is owned exclusively by its
     // corresponding cacheTreeQueue worker, so no cross-shard locking is
@@ -328,6 +423,7 @@ private:
     void UncountCachedPackets(std::uint64_t inode, size_t packets);
     Data TakeOrphanPackets();
     std::atomic<int> _grandTotalCachedPackets { 0 };
+    std::atomic<int> _fetches { 0 };
     std::vector<std::weak_ptr<Leaf>> _pendingTimes;
     std::atomic<bool> _hasPendingTimes { false };
     std::atomic<bool> _moreToDrop { false };

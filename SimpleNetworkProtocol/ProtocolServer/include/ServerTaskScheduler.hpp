@@ -1,6 +1,7 @@
 #pragma once
 
 #include "IServerTaskScheduler.hpp"
+#include "RequestProgress.hpp"
 #include "TaskScheduler.hpp"
 
 namespace FastTransport::TaskQueue {
@@ -18,7 +19,11 @@ public:
     void ScheduleResponseDiskJob(std::unique_ptr<ResponseDiskJob>&& job) override;
     void ScheduleInotifyWatcherJob(std::unique_ptr<InotifyWatcherJob>&& job) override;
 
+protected:
+    void BeginSession(std::stop_token stop) override;
+
 private:
+    RequestProgress _progress;
     // Dedicated queue for InotifyWatcherJob so it doesn't block the mainQueue.
     TaskQueue _inotifyQueue;
 };

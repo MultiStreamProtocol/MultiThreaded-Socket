@@ -39,9 +39,20 @@ ResponseFuseNetworkJob::Message ResponseUnlinkJob::ExecuteResponse(std::stop_tok
     Leaf& parent = GetLeaf(parentId, fileTree);
     const std::filesystem::path path = parent.GetFullPath() / name;
 
-    const int result = directory != 0 ? rmdir(path.c_str()) : unlink(path.c_str());
-    const int error = result == 0 ? 0 : errno;
-    if (error == 0) {
+    int error = 0;
+    if (IsDone()) {
+        error = GetDoneResult();
+    } else {
+        const int result = directory != 0 ? rmdir(path.c_str()) : unlink(path.c_str());
+        error = result == 0 ? 0 : errno;
+        if (error == ENOENT && MayBeDone()) {
+            // Done before the server was started anew.
+            error = 0;
+        }
+        SetResult(error);
+    }
+    // If the client did not wait, it has told this server what is there now.
+    if (error == 0 && (!IsDone() || request != nullptr)) {
         fileTree.GetOwnChanges().Add(path);
         // The Leaf stays alive while the client still references it; the
         // client's forget releases it (see Leaf).

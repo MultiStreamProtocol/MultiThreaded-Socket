@@ -47,7 +47,10 @@ public:
     // After TakeWrite: the next write that need not wait any more. Its reply is set.
     [[nodiscard]] std::optional<Write> TakeConfirmed();
 
-    // Other changes made without waiting (unlink).
+    // Other changes made without waiting (create, mkdir, unlink, rename, setattr).
+    // Past the limit they wait for the server: each takes a packet on its way.
+    static constexpr std::uint64_t MaxOthers = 4096;
+    [[nodiscard]] bool CanAddOther() const noexcept { return _limit > 0 && _others < MaxOthers; }
     void AddOther();
     void OtherAnswered();
 
@@ -56,11 +59,13 @@ public:
     bool WaitUntilSynced(std::chrono::steady_clock::duration patience);
 
 private:
+    void NoteChange();
     void NoteAnswer();
 
     std::uint64_t _limit = DefaultLimit;
     std::uint64_t _lastId = 0;
     std::uint64_t _bytes = 0;
+    std::uint64_t _others = 0;
     std::deque<Write> _writes;
     // Those of _writes whose application waits; only id, leaf and reply are set.
     std::deque<Write> _waiting;

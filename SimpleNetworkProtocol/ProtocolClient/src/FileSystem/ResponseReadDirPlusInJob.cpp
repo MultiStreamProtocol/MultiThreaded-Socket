@@ -65,7 +65,8 @@ fuse_ino_t ResolveClientInode(std::string_view name, fuse_ino_t parentInode, Fas
 // sync only as long as both are built against compatible libfuse/kernel headers.
 // If libfuse ever switches to a non-public encoding, this code will silently
 // produce garbage. Keep this parser the only place that touches the raw layout.
-void PopulateTreeAndPatchInodes(fuse_ino_t parentInode, FastTransport::FileSystem::Leaf& parentLeaf, std::span<std::byte> payload, const CheckEntry& checkData)
+// Returns the offset after the last entry, or `next` without any.
+off_t PopulateTreeAndPatchInodes(off_t next, fuse_ino_t parentInode, FastTransport::FileSystem::Leaf& parentLeaf, std::span<std::byte> payload, const CheckEntry& checkData)
 {
     constexpr size_t kNameOff = offsetof(::fuse_direntplus, dirent.name);
     size_t pos = 0;
@@ -91,9 +92,11 @@ void PopulateTreeAndPatchInodes(fuse_ino_t parentInode, FastTransport::FileSyste
         entry.entry_out.attr.ino = localIno;
         entry.dirent.ino = localIno;
         std::memcpy(entrySpan.data(), &entry, sizeof(entry));
+        next = static_cast<off_t>(entry.dirent.off);
 
         pos += (kNameOff + namelen + (sizeof(uint64_t) - 1)) & ~(sizeof(uint64_t) - 1);
     }
+    return next;
 }
 
 } // namespace
@@ -136,6 +139,7 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
         UpdateData(scheduler, leaf, inode, static_cast<std::uintmax_t>(attr.st_size), change, nullptr, [](fuse_req_t) { return 0; });
     };
 
+    off_t next = sent.offset;
     int index = 0;
     for (auto& packet : data) {
         auto payload = packet->GetPayload();
@@ -146,7 +150,11 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
         buffer.flags = std::bit_cast<fuse_buf_flags>(0);
         buffer.pos = 0;
 
-        PopulateTreeAndPatchInodes(clientInode, parentLeaf, payload, checkData);
+        next = PopulateTreeAndPatchInodes(next, clientInode, parentLeaf, payload, checkData);
+    }
+
+    if (sent.offset >= 0) {
+        parentLeaf.NoteListed(sent.offset, next, sent.changes);
     }
 
     FUSE_ASSERT_REPLY(fuse_reply_data(FUSE_UNTRACK(request), buffVector.get(), fuse_buf_copy_flags::FUSE_BUF_SPLICE_MOVE));

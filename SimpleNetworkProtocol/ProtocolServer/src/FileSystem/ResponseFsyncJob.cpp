@@ -30,7 +30,13 @@ ResponseFuseNetworkJob::Message ResponseFsyncJob::ExecuteResponse(std::stop_toke
     ZoneScopedN("ResponseFsyncJob::ExecuteResponse");
     const auto handle = fileTree.GetRemoteFileHandleRegistry().Acquire(_remoteFile);
     const auto* file = handle != nullptr ? dynamic_cast<const FileSystem::NativeFile*>(handle->file2.get()) : nullptr;
-    const int error = file != nullptr ? file->Sync(_dataOnly) : EBADF;
+    int error = EBADF;
+    if (file != nullptr) {
+        error = handle->openError != 0 ? handle->openError : file->Sync(_dataOnly);
+        if (error == 0) {
+            error = file->SyncDirectoryEntry();
+        }
+    }
     TRACER() << "Execute"
              << " remoteFile: " << _remoteFile
              << " error: " << error;

@@ -16,6 +16,28 @@ RemoteFileId RemoteFileHandleRegistry::Register(std::shared_ptr<RemoteFileHandle
     return handleId;
 }
 
+bool RemoteFileHandleRegistry::RegisterAs(RemoteFileId handleId, std::shared_ptr<RemoteFileHandle> handle)
+{
+    if ((std::to_underlying(handleId) & ClientFileIdBit) == 0) {
+        return false;
+    }
+    const std::scoped_lock lock(_mutex);
+    return _handles.emplace(handleId, std::move(handle)).second;
+}
+
+void RemoteFileHandleRegistry::Reclaim(RemoteFileId handleId, std::shared_ptr<RemoteFileHandle> handle)
+{
+    const std::scoped_lock lock(_mutex);
+    _handles.insert_or_assign(handleId, std::move(handle));
+}
+
+void RemoteFileHandleRegistry::Clear()
+{
+    std::unordered_map<RemoteFileId, std::shared_ptr<RemoteFileHandle>> handles;
+    const std::scoped_lock lock(_mutex);
+    handles.swap(_handles);
+}
+
 std::shared_ptr<RemoteFileHandle> RemoteFileHandleRegistry::Acquire(RemoteFileId handleId)
 {
     const std::scoped_lock lock(_mutex);

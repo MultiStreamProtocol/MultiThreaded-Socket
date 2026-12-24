@@ -1,6 +1,9 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <stop_token>
 
 #include "IPacket.hpp"
@@ -34,6 +37,26 @@ public:
 
     virtual void AddFreeRecvPackets(IPacket::List&& freePackets) = 0;
     virtual void AddFreeSendPackets(IPacket::List&& freePackets) = 0;
+
+    // How long nothing has come from the other side. While it is alive and
+    // reachable, this stays below a few KeepAliveInterval.
+    [[nodiscard]] virtual std::chrono::steady_clock::duration GetSilence() const = 0;
+    static constexpr std::chrono::seconds KeepAliveInterval { 3 };
+
+    // The program on the other side may be started anew. It knows nothing of this
+    // connection then, and what was on its way is lost. An application that can
+    // recover from that calls ExpectRestart at start; the connection is then lost
+    // (IsLost) instead of closed, Recv returns nothing once everything received
+    // before is taken, and packets to send go straight back to the free ones.
+    // Restart begins the next session, with the same packet pools; it waits for
+    // the other side if that is the one that connects, and returns false on `stop`.
+    // A transport without this never loses a connection.
+    virtual void ExpectRestart() { }
+    [[nodiscard]] virtual bool IsLost() const { return false; }
+    [[nodiscard]] virtual bool Restart(std::stop_token /*stop*/) { return false; }
+    // Grows with each Restart. A message made for an earlier session is not sent.
+    [[nodiscard]] virtual std::uint32_t GetSession() const { return 0; }
+    virtual void SendInSession(std::uint32_t /*session*/, IPacket::List&& data) { Send(std::move(data)); }
 
     virtual void Close() = 0;
     [[nodiscard]] virtual bool IsClosed() const = 0;

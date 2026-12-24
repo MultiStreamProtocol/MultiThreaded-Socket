@@ -15,6 +15,7 @@
 
 #include "FileTree.hpp"
 #include "HeaderTypes.hpp"
+#include "IConnection.hpp"
 #include "PacketPools.hpp"
 
 namespace FastTransport::TaskQueue {
@@ -60,6 +61,9 @@ ClientSettings ClientSettings::Parse(std::span<const char* const> args)
     // The clock counts nanoseconds: a century is far from its end.
     constexpr std::uint64_t LongestLifetime = 100ULL * 366 * 86400;
     constexpr std::uint64_t SmallestCache = 1ULL << 20U;
+    // A healthy server sends something every KeepAliveInterval; some of it gets lost.
+    constexpr std::uint64_t ShortestServerTimeout = 10;
+    static_assert(std::chrono::seconds(ShortestServerTimeout) > 3 * Protocol::IConnection::KeepAliveInterval);
 
     ClientSettings settings;
     std::vector<std::string_view> positional;
@@ -77,6 +81,8 @@ ClientSettings ClientSettings::Parse(std::span<const char* const> args)
             settings.cacheSize = ParseWithUnit(option, value, SizeUnits, SmallestCache, std::numeric_limits<std::uint64_t>::max());
         } else if (option == "--max-unsynced") {
             settings.maxUnsynced = ParseWithUnit(option, value, SizeUnits, 0, std::numeric_limits<std::uint64_t>::max());
+        } else if (option == "--server-timeout") {
+            settings.serverTimeout = std::chrono::seconds(ParseWithUnit(option, value, TimeUnits, ShortestServerTimeout, LongestLifetime));
         } else {
             throw std::invalid_argument("unknown option: " + std::string(arg));
         }
@@ -100,6 +106,7 @@ void ClientSettings::Apply(FileSystem::FileTree& tree) const
     tree.SetDataLifetime(cacheLifetime);
     tree.SetDiskLimit(cacheSize);
     tree.GetUnsyncedChanges().SetLimit(maxUnsynced);
+    tree.SetServerTimeout(serverTimeout);
 }
 
 std::size_t ClientSettings::GetSendPackets() const

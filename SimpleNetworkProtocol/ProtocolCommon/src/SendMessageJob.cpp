@@ -21,6 +21,12 @@ SendMessageJob::SendMessageJob(Message&& message)
     TRACER() << "Create";
 }
 
+SendMessageJob::SendMessageJob(Message&& message, std::uint32_t session)
+    : _message(std::move(message))
+    , _session(session)
+{
+}
+
 void SendMessageJob::ExecuteWriteNetwork(std::stop_token /*stop*/, ITaskScheduler& /*scheduler*/, Protocol::IConnection& connection)
 {
     ZoneScopedN("SendMessageJob::ExecuteWriteNetwork");
@@ -28,6 +34,6 @@ void SendMessageJob::ExecuteWriteNetwork(std::stop_token /*stop*/, ITaskSchedule
 
     TRACER() << "Send Lost: " << connection.GetStatistics().GetLostPackets()
              << " Duplicate: " << connection.GetStatistics().GetDuplicatePackets();
-    connection.Send(std::move(_message));
+    connection.SendInSession(_session.value_or(connection.GetSession()), std::move(_message));
 }
 } // namespace FastTransport::TaskQueue

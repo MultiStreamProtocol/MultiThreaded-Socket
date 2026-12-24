@@ -4,8 +4,10 @@
 
 #ifdef __linux__
 #include <fcntl.h>
+#include <string>
 #include <sys/stat.h>
 #include <sys/uio.h>
+#include <system_error>
 #include <unistd.h>
 #endif
 
@@ -71,6 +73,32 @@ int NativeFile::Write(std::span<const std::byte> data, off_t offset) const
     return 0;
 }
 
+int NativeFile::SyncDirectoryEntry() const
+{
+    struct stat status {};
+    if (fstat(_file, &status) != 0) {
+        return errno;
+    }
+    if (status.st_nlink == 0 || S_ISDIR(status.st_mode)) { // NOLINT(hicpp-signed-bitwise)
+        return 0;
+    }
+    // _name is the name at the time of the open.
+    std::error_code error;
+    const auto path = std::filesystem::read_symlink("/proc/self/fd/" + std::to_string(_file), error);
+    if (error) {
+        return error.value();
+    }
+    const int directory = open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); // NOLINT(hicpp-vararg, cppcoreguidelines-pro-type-vararg, hicpp-signed-bitwise)
+    if (directory < 0) {
+        // Moved or removed meanwhile, or not readable by the server.
+        return errno == ENOENT || errno == EACCES ? 0 : errno;
+    }
+    // EINVAL: a filesystem that cannot sync directories.
+    const int result = fsync(directory) == 0 || errno == EINVAL ? 0 : errno;
+    close(directory);
+    return result;
+}
+
 bool NativeFile::PunchHole(off_t offset, off_t size) const
 {
     return fallocate(_file, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, offset, size) == 0; // NOLINT(hicpp-signed-bitwise)
@@ -85,6 +113,12 @@ void NativeFile::Create()
 bool NativeFile::IsOpened() const
 {
     return _file != -1;
+}
+
+bool NativeFile::IsOpenForWriting() const
+{
+    const int flags = fcntl(_file, F_GETFL); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    return flags != -1 && (flags & O_ACCMODE) != O_RDONLY; // NOLINT(hicpp-signed-bitwise)
 }
 
 int NativeFile::Close()

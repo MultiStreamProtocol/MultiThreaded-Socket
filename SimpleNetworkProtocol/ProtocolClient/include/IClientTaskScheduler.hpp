@@ -1,8 +1,11 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <stop_token>
 
 #include "ITaskScheduler.hpp"
+#include "PendingSyncs.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -23,6 +26,16 @@ public:
     // Sends the file times set on the client only to the server, after the
     // requests scheduled before (see FlushTimesJob).
     virtual void ScheduleFlushTimes() = 0;
+
+    // Main queue: the server answered the client's hello. If it was started anew,
+    // its last run had done every request up to `done` and begun `begun`
+    // (see MessageType::NotifySession).
+    virtual void OnServerReady(std::stop_token /*stop*/, std::uint64_t /*done*/, std::uint64_t /*begun*/) { }
+
+    [[nodiscard]] FileSystem::PendingSyncs& GetPendingSyncs() noexcept { return _pendingSyncs; }
+
+private:
+    FileSystem::PendingSyncs _pendingSyncs;
 };
 
 } // namespace FastTransport::TaskQueue

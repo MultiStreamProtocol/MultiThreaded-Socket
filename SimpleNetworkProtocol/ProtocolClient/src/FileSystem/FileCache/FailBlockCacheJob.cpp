@@ -34,7 +34,8 @@ void FailBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::st
     }
 
     for (auto& pendingJob : leaf.TakePendingJobs(blockIndex)) {
-        if (_error == EBADF && pendingJob->GetRemoteFile() != _remoteFile) {
+        // The error may be the handle's: closed, or its open was refused.
+        if (pendingJob->GetRemoteFile() != _remoteFile) {
             pendingJob->Execute();
         } else {
             pendingJob->Fail(_error);

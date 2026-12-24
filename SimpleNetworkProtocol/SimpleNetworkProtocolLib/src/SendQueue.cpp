@@ -88,6 +88,29 @@ void SendQueue::SetWindowEnd(SeqNumberType end)
     }
 }
 
+IPacket::List SendQueue::Reset(IPacket::List& service)
+{
+    IPacket::List data;
+    for (auto& packet : _resendPackets) {
+        data.push_back(std::move(packet.GetPacket()));
+    }
+    _resendPackets.clear();
+    OutgoingPacket::List waiting;
+    waiting.swap(_needToSend);
+    for (auto& packet : waiting) {
+        data.push_back(std::move(packet.GetPacket()));
+    }
+    OutgoingPacket::List servicePackets;
+    servicePackets.swap(_serviceNeedToSend);
+    for (auto& packet : servicePackets) {
+        service.push_back(std::move(packet.GetPacket()));
+    }
+    _nextPacketNumber = 0;
+    _windowEnd = 1 + InitialWindow;
+    _blockedSince.reset();
+    return data;
+}
+
 OutgoingPacket::List SendQueue::GetServicePacketsToSend()
 {
     OutgoingPacket::List result;
