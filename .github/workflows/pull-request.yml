@@ -48,6 +48,14 @@ jobs:
     clang-tidy-job:
         needs: clang-format-job
         runs-on: ubuntu-24.04
+        # Each job checks its part of the files.
+        strategy:
+            fail-fast: false
+            matrix:
+                shard: [0, 1, 2]
+        env:
+            SHARD: ${{ matrix.shard }}
+            SHARDS: 3
         container:
             image: ghcr.io/drlk/clang-tidy-image:v16
             credentials:
@@ -60,25 +68,33 @@ jobs:
                 ref: ${{ github.head_ref }}
                 submodules: true
             - name: clang-tidy
-              shell: sh
+              shell: bash
               run: |
                 cmake --version
                 clang-tidy --version
-                g++ --version
                 clang++ --version
                 cd ./SimpleNetworkProtocol/build
-                time cmake ..
-                time cmake --build . -- -j12
-                rm -r *
                 export CC=clang
                 export CXX=clang++
                 time cmake -G "Ninja" -DCMAKE_CXX_CLANG_TIDY="clang-tidy;-header-filter=." ..
-                time cmake --build .
+                # Every object is in one of the parts; precompiled headers are
+                # built where they are needed.
+                ninja -t targets all | sed -nE 's/^(.*\.o): .*/\1/p' | sort >objects.txt
+                awk -v shard="$SHARD" -v shards="$SHARDS" 'NR % shards == shard' objects.txt >part.txt
+                echo "$(wc -l <part.txt) of $(wc -l <objects.txt) files"
+                test -s part.txt
+                time xargs -a part.txt ninja
 
     test-job:
         needs: clang-format-job
         runs-on: ubuntu-24.04
         timeout-minutes: 30
+        # Each on its own runner: the tests share the host's network and many
+        # depend on time.
+        strategy:
+            fail-fast: false
+            matrix:
+                shard: [0, 1]
         steps:
             - name: Checkout
               uses: actions/checkout@v3
@@ -108,6 +124,8 @@ jobs:
               run: |
                 docker run --rm \
                   --privileged \
+                  -e GTEST_TOTAL_SHARDS=2 \
+                  -e GTEST_SHARD_INDEX=${{ matrix.shard }} \
                   --network=host \
                   --device /dev/fuse \
                   --security-opt apparmor:unconfined \
@@ -121,6 +139,12 @@ jobs:
         needs: clang-format-job
         runs-on: ubuntu-24.04
         timeout-minutes: 30
+        # Each on its own runner: the tests share the host's network and many
+        # depend on time.
+        strategy:
+            fail-fast: false
+            matrix:
+                shard: [0, 1]
         steps:
             - name: Checkout
               uses: actions/checkout@v3
@@ -150,6 +174,8 @@ jobs:
               run: |
                 docker run --rm \
                   --privileged \
+                  -e GTEST_TOTAL_SHARDS=2 \
+                  -e GTEST_SHARD_INDEX=${{ matrix.shard }} \
                   --network=host \
                   --device /dev/fuse \
                   --security-opt apparmor:unconfined \
@@ -163,6 +189,12 @@ jobs:
         needs: clang-format-job
         runs-on: ubuntu-24.04
         timeout-minutes: 30
+        # Each on its own runner: the tests share the host's network and many
+        # depend on time.
+        strategy:
+            fail-fast: false
+            matrix:
+                shard: [0, 1]
         steps:
             - name: Checkout
               uses: actions/checkout@v3
@@ -192,6 +224,8 @@ jobs:
               run: |
                 docker run --rm \
                   --privileged \
+                  -e GTEST_TOTAL_SHARDS=2 \
+                  -e GTEST_SHARD_INDEX=${{ matrix.shard }} \
                   --network=host \
                   --device /dev/fuse \
                   --security-opt apparmor:unconfined \
@@ -205,6 +239,12 @@ jobs:
         needs: clang-format-job
         runs-on: ubuntu-24.04
         timeout-minutes: 30
+        # Each on its own runner: the tests share the host's network and many
+        # depend on time.
+        strategy:
+            fail-fast: false
+            matrix:
+                shard: [0, 1]
         steps:
             - name: Checkout
               uses: actions/checkout@v3
@@ -234,6 +274,8 @@ jobs:
               run: |
                 docker run --rm \
                   --privileged \
+                  -e GTEST_TOTAL_SHARDS=2 \
+                  -e GTEST_SHARD_INDEX=${{ matrix.shard }} \
                   --network=host \
                   --device /dev/fuse \
                   --security-opt apparmor:unconfined \
