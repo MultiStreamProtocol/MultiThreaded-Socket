@@ -1,5 +1,6 @@
 #include "RequestProgress.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -10,6 +11,7 @@
 #include <sys/mman.h>
 #include <system_error>
 #include <unistd.h>
+#include <utility>
 
 namespace FastTransport::TaskQueue {
 
@@ -42,36 +44,57 @@ RequestProgress::~RequestProgress()
     munmap(_state, sizeof(State));
 }
 
-void RequestProgress::SetClient(std::uint64_t client)
+bool RequestProgress::Knows(std::uint64_t client) const noexcept
+{
+    return std::ranges::contains(_state->clients, client, &ClientState::client);
+}
+
+bool RequestProgress::SetClient(std::uint64_t client)
 {
     const BootId boot = ReadBootId();
-    if (_state->client != client) {
-        *_state = {};
-        _state->client = client;
-        _state->boot = boot;
+    auto* state = std::ranges::find(_state->clients, client, &ClientState::client);
+    if (state == _state->clients.end()) {
+        state = std::ranges::min_element(_state->clients, {}, &ClientState::used);
+        *state = {};
+        state->client = client;
+        state->boot = boot;
     }
-    if (_state->boot != boot) {
-        _state->boot = boot;
-        _state->begun = std::numeric_limits<std::uint64_t>::max();
+    state->used = std::ranges::max(_state->clients, {}, &ClientState::used).used + 1;
+    if (state->boot != boot) {
+        state->boot = boot;
+        state->begun = std::numeric_limits<std::uint64_t>::max();
     }
-    _done = _state->done;
-    _begun = _state->begun;
+    _done = state->done;
+    _begun = state->begun;
+    return std::exchange(_client, state) != state;
+}
+
+void RequestProgress::Begin(std::uint64_t request) noexcept
+{
+    if (_client != nullptr) {
+        _client->begun = request;
+    }
 }
 
 void RequestProgress::Finish(std::uint64_t request, int error) noexcept
 {
-    if (error != 0) {
-        const std::size_t slot = _state->failures++ % MaxFailures;
-        _state->lastFailures.at(slot) = { .request = request, .error = static_cast<std::uint64_t>(error) };
+    if (_client == nullptr) {
+        return;
     }
-    _state->done = request;
+    if (error != 0) {
+        const std::size_t slot = _client->failures++ % MaxFailures;
+        _client->lastFailures.at(slot) = { .request = request, .error = static_cast<std::uint64_t>(error) };
+    }
+    _client->done = request;
 }
 
 int RequestProgress::GetError(std::uint64_t request) const noexcept
 {
-    for (const auto& failure : _state->lastFailures) {
-        if (failure.request == request) {
-            return static_cast<int>(failure.error);
+    if (_client != nullptr) {
+        for (const auto& failure : _client->lastFailures) {
+            if (failure.request == request) {
+                return static_cast<int>(failure.error);
+            }
         }
     }
     return 0;

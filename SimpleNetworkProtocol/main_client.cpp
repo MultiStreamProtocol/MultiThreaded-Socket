@@ -12,6 +12,7 @@
 #include "PacketPools.hpp"
 #include "UnsyncedChanges.hpp"
 
+#include "ChangeJournal.hpp"
 #include "ClientMessageTypeReadJob.hpp"
 #include "ClientSettings.hpp"
 #include "ClientTaskScheduler.hpp"
@@ -28,6 +29,7 @@ using FastTransport::Protocol::FastTransportContext;
 using FastTransport::Protocol::IConnection;
 using FastTransport::Protocol::IPacket;
 using FastTransport::Protocol::PacketPools;
+using FastTransport::TaskQueue::ChangeJournal;
 using FastTransport::TaskQueue::ClientMessageTypeReadJob;
 using FastTransport::TaskQueue::ClientSettings;
 using FastTransport::TaskQueue::ClientTaskScheduler;
@@ -51,13 +53,15 @@ void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
     if (!std::filesystem::exists(cacheFolder)) {
         std::filesystem::create_directories(cacheFolder);
     }
+    // Before anything is touched there: it fails if another client uses the folder.
+    ChangeJournal journal(cacheFolder / "journal");
     FileCache::RemoveLeftovers(cacheFolder);
 
     FileTree fileTree(std::move(cacheRoot), std::move(cacheFolder));
     settings.Apply(fileTree);
     // Destroyed after the scheduler, whose jobs reply to its requests.
     RemoteFileSystem filesystem(settings.mountPoint, settings.fuseOptions);
-    ClientTaskScheduler destinationScheduler(*dstConnection, fileTree);
+    ClientTaskScheduler destinationScheduler(*dstConnection, fileTree, &journal);
     destinationScheduler.Schedule(ClientMessageTypeReadJob::Create(fileTree, IPacket::List()));
 
     RemoteFileSystem::scheduler = &destinationScheduler;
@@ -70,7 +74,7 @@ void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
     const bool synced = fileTree.GetUnsyncedChanges().WaitUntilSynced(Patience);
     RemoteFileSystem::notifier = nullptr;
     if (!synced) {
-        throw std::runtime_error("the server does not answer: changes confirmed to applications are lost");
+        throw std::runtime_error("the server does not answer: the changes it does not have will be sent when the client is started again");
     }
 }
 

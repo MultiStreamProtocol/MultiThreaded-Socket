@@ -16,10 +16,10 @@ std::uint64_t UnsyncedChanges::AddWrite(std::shared_ptr<Leaf> leaf, off_t offset
     NoteChange();
     const std::uint64_t writeId = ++_lastId;
     _bytes += length;
-    if (_bytes > _limit) {
-        _waiting.push_back({ .id = writeId, .leaf = leaf, .offset = offset, .length = length, .reply = std::exchange(reply, nullptr) });
+    if (_bytes > _limit || !_durable) {
+        _waiting.push_back({ .id = writeId, .leaf = leaf, .offset = offset, .length = length, .reply = std::exchange(reply, nullptr), .mustWait = !_durable });
     }
-    _writes.push_back({ .id = writeId, .leaf = std::move(leaf), .offset = offset, .length = length, .reply = nullptr });
+    _writes.push_back({ .id = writeId, .leaf = std::move(leaf), .offset = offset, .length = length, .reply = nullptr, .mustWait = false });
     return writeId;
 }
 
@@ -41,7 +41,7 @@ std::optional<UnsyncedChanges::Write> UnsyncedChanges::TakeWrite(std::uint64_t w
 
 std::optional<UnsyncedChanges::Write> UnsyncedChanges::TakeConfirmed()
 {
-    if (_waiting.empty() || _bytes > _limit) {
+    if (_waiting.empty() || _bytes > _limit || _waiting.front().mustWait) {
         return std::nullopt;
     }
     std::optional<Write> write = std::move(_waiting.front());

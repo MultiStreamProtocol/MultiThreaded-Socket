@@ -29,6 +29,7 @@ ResponseInFuseNetworkJob::Message NotifySessionJob::ExecuteResponse(ITaskSchedul
     reader >> identity.gid;
     reader >> identity.rootMode;
     reader >> identity.rootLinks;
+    reader >> identity.share;
     fileTree.SetServerIdentity(identity);
     if (fileTree.NoteServerBoot(std::move(boot))) {
         ReportLostWrites(fileTree);

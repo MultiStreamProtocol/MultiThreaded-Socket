@@ -37,12 +37,17 @@ FuseNetworkJob::Message RequestRenameJob::ExecuteMain(std::stop_token /*stop*/, 
              << " newName: " << _names.newName
              << " flags: " << _flags;
 
+    NoteContext();
     if (RenameLocally()) {
         WriteRequest(writer, nullptr);
+        LogRequest(writer);
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), 0));
         return {};
     }
 
+    // The journal has it too: changes that follow are written down with the old
+    // name until the answer.
+    GetContext().renameWaits = true;
     // Both directories, the moved entry and the one it replaces change.
     InvalidateChildAttributes(_names.parent, _names.name);
     if ((_flags & RENAME_EXCHANGE) != 0U) {
@@ -55,6 +60,23 @@ FuseNetworkJob::Message RequestRenameJob::ExecuteMain(std::stop_token /*stop*/, 
 
     WriteRequest(writer, _request);
     return {};
+}
+
+void RequestRenameJob::NoteContext()
+{
+    auto* const parent = LocalChanges::ToLeaf(GetTree(), _names.parent);
+    const auto* const newParent = LocalChanges::ToLeaf(GetTree(), _names.newParent);
+    if (parent == nullptr || newParent == nullptr || parent->IsDetached() || newParent->IsDetached()) {
+        return;
+    }
+    auto& context = GetContext();
+    context.Need(*parent);
+    context.Need(*newParent);
+    if (const auto leaf = parent->FindChild(_names.name); leaf != nullptr && leaf->HasServerInode()) {
+        context.Need(*leaf);
+    }
+    context.renamedParent = LocalChanges::WireInode(*parent);
+    context.renamedName = _names.name;
 }
 
 bool RequestRenameJob::RenameLocally()

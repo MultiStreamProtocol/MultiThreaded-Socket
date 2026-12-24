@@ -32,12 +32,18 @@ public:
         std::size_t length;
         // Set if the application still waits for this write.
         Reply reply;
+        // Whatever the limit.
+        bool mustWait = false;
     } __attribute__((aligned(128)));
 
     static constexpr std::uint64_t DefaultLimit = 32ULL * 1024 * 1024;
     // Bytes of confirmed writes. Past it a write is confirmed only when the
     // server has caught up; with 0 every write waits for its answer. Set before use.
     void SetLimit(std::uint64_t bytes) noexcept { _limit = bytes; }
+
+    // False while a change would not outlive the client (ChangeJournal): changes
+    // wait for the server then.
+    void SetDurable(bool durable) noexcept { _durable = durable; }
 
     // A write is being sent. Returns its ID. `reply` is taken if the
     // application has to wait; otherwise the caller confirms the write.
@@ -50,7 +56,7 @@ public:
     // Other changes made without waiting (create, mkdir, unlink, rename, setattr).
     // Past the limit they wait for the server: each takes a packet on its way.
     static constexpr std::uint64_t MaxOthers = 4096;
-    [[nodiscard]] bool CanAddOther() const noexcept { return _limit > 0 && _others < MaxOthers; }
+    [[nodiscard]] bool CanAddOther() const noexcept { return _durable && _limit > 0 && _others < MaxOthers; }
     void AddOther();
     void OtherAnswered();
 
@@ -62,6 +68,7 @@ private:
     void NoteChange();
     void NoteAnswer();
 
+    bool _durable = true;
     std::uint64_t _limit = DefaultLimit;
     std::uint64_t _lastId = 0;
     std::uint64_t _bytes = 0;

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <fuse3/fuse_lowlevel.h>
+#include <memory>
+#include <optional>
 #include <sys/stat.h>
 
 #include "FuseNetworkJob.hpp"
@@ -28,6 +30,13 @@ private:
     // Any change the client may make itself (LocalChanges::CanSetAttributes):
     // answers it. The request is still sent, with `_request` null.
     void SetLocally(FileSystem::Leaf& leaf);
+    struct LocalReply {
+        struct stat attr;
+        // Truncated.
+        std::shared_ptr<FileSystem::Leaf> leaf;
+    } __attribute__((aligned(128)));
+    // After SetLocally, once the request is logged.
+    void ReplyLocally(const LocalReply& local);
 
     fuse_req_t _request;
     fuse_ino_t _inode;
@@ -36,5 +45,6 @@ private:
     FileSystem::RemoteFileId _remoteFile;
     // Runs the truncate of the cached data; without it truncates wait.
     ITaskScheduler* _scheduler;
+    std::optional<LocalReply> _localReply;
 };
 } // namespace FastTransport::TaskQueue

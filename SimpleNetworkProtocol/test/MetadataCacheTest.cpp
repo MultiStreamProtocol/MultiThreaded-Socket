@@ -424,7 +424,7 @@ protected:
     void ReceiveSession(uid_t uid, mode_t rootMode)
     {
         MessageWriter message(UDPQueue::CreateBuffers(2));
-        message << std::string("boot") << std::uint64_t { 0 } << std::uint64_t { 0 } << uid << gid_t { 0 } << rootMode << std::uint64_t { 2 };
+        message << std::string("boot") << std::uint64_t { 0 } << std::uint64_t { 0 } << uid << gid_t { 0 } << rootMode << std::uint64_t { 2 } << std::uint64_t { 1 };
         Receive(FastTransport::TaskQueue::NotifySessionJob {}, message);
     }
 
@@ -719,7 +719,7 @@ TEST_F(MetadataCacheTest, UnsyncedWritesAreLostWithTheServersSystem)
     auto& pending = scheduler.GetPendingSyncs();
     const auto boot = [&](const std::string& bootId) {
         MessageWriter message(UDPQueue::CreateBuffers(2));
-        message << bootId << std::uint64_t { 0 } << std::uint64_t { 0 } << uid_t { 0 } << gid_t { 0 } << DirectoryMode << std::uint64_t { 2 };
+        message << bootId << std::uint64_t { 0 } << std::uint64_t { 0 } << uid_t { 0 } << gid_t { 0 } << DirectoryMode << std::uint64_t { 2 } << std::uint64_t { 1 };
         Receive(FastTransport::TaskQueue::NotifySessionJob {}, message);
     };
     const auto write = [&](Leaf& leaf, std::uint64_t writeId) {

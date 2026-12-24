@@ -72,12 +72,12 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     // The reply takes a new size of the file for this truncate's result
     // (Leaf::Truncate), if it is one.
     const bool truncates = (_toSet & FUSE_SET_ATTR_SIZE) != 0; // NOLINT(hicpp-signed-bitwise)
-    if (_request != nullptr) {
+    if (!_localReply) {
         NoteSetAttrSent(_request, truncates ? std::optional(static_cast<std::uintmax_t>(_attr.st_size)) : std::nullopt,
             truncates || (_toSet & (FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_MTIME_NOW)) != 0); // NOLINT(hicpp-signed-bitwise)
     }
     writer << MessageType::RequestSetAttr;
-    writer << _request;
+    writer << (_localReply ? nullptr : _request);
     writer << _inode;
     writer << ToServerInode(_inode);
     writer << _remoteFile;
@@ -88,6 +88,10 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     writer << _attr.st_size;
     writer << _attr.st_atim;
     writer << _attr.st_mtim;
+    LogRequest(writer);
+    if (_localReply) {
+        ReplyLocally(*_localReply);
+    }
 
     return {};
 }
@@ -151,10 +155,16 @@ void RequestSetAttrJob::SetLocally(FileSystem::Leaf& leaf)
 
     TRACER() << "set on the client"
              << " request: " << _request;
-    auto reply = [stbuf = *attr, timeout = GetTree()->GetKernelTimeout()](fuse_req_t request) { return fuse_reply_attr(request, &stbuf, timeout); };
-    if (truncates) {
+    GetContext().Need(leaf);
+    _localReply = LocalReply { .attr = *attr, .leaf = truncates ? change.leaf : nullptr };
+}
+
+void RequestSetAttrJob::ReplyLocally(const LocalReply& local)
+{
+    auto reply = [stbuf = local.attr, timeout = GetTree()->GetKernelTimeout()](fuse_req_t request) { return fuse_reply_attr(request, &stbuf, timeout); };
+    if (local.leaf != nullptr) {
         // The kernel must not read the old data after the reply.
-        _scheduler->Schedule(std::make_unique<ResizeLeafCacheJob>(change.leaf, _inode, static_cast<std::uintmax_t>(_attr.st_size), ResizeLeafCacheJob::OwnTruncate {}, std::exchange(_request, nullptr), std::move(reply)));
+        _scheduler->Schedule(std::make_unique<ResizeLeafCacheJob>(local.leaf, _inode, static_cast<std::uintmax_t>(_attr.st_size), ResizeLeafCacheJob::OwnTruncate {}, std::exchange(_request, nullptr), std::move(reply)));
     } else {
         FUSE_ASSERT_REPLY(reply(FUSE_UNTRACK(std::exchange(_request, nullptr))));
     }

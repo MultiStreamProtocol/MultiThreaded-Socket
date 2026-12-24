@@ -45,6 +45,9 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
         newInode = leaf.GetServerInode();
         GetTree()->NoteFileOpened(remoteFile, { .serverInode = newInode, .flags = _fileInfo.flags, .directory = false, .request = GetRequestId() });
         request = nullptr;
+        GetContext().Need(*GetChange().parent);
+        GetContext().createdInode = newInode;
+        GetContext().createdFile = remoteFile;
     } else {
         // A new entry changes the directory's times.
         InvalidateAttributes(_parent);
@@ -62,6 +65,7 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
     writer << newInode;
     writer << remoteFile;
     writer << now;
+    LogRequest(writer);
 
     if (entry) {
         _fileInfo.fh = reinterpret_cast<std::uint64_t>(new FileHandle { .localFile = {}, .remoteFile = remoteFile, .failedWritesSeen = 0 }); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-owning-memory)

@@ -26,7 +26,7 @@ std::uint64_t Add(RequestLog& log, MessageType type, std::uint64_t first)
     const auto requestId = log.NextId();
     MessageWriter writer(UDPQueue::CreateBuffers(2));
     writer << type << first;
-    log.Add(writer.CopyWritten(), {});
+    log.Add(writer, {}, {});
     return requestId;
 }
 

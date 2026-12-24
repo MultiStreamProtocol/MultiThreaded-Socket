@@ -40,6 +40,8 @@ FuseNetworkJob::Message RequestMknodJob::ExecuteMain(std::stop_token /*stop*/, W
     if (entry) {
         newInode = GetChange().leaf->GetServerInode();
         request = nullptr;
+        GetContext().Need(*GetChange().parent);
+        GetContext().createdInode = newInode;
     } else {
         // A new entry changes the directory's times (and links, for mkdir).
         InvalidateAttributes(_parent);
@@ -56,6 +58,7 @@ FuseNetworkJob::Message RequestMknodJob::ExecuteMain(std::stop_token /*stop*/, W
     writer << _params.gid;
     writer << newInode;
     writer << now;
+    LogRequest(writer);
 
     if (entry) {
         TRACER() << "created on the client" << " request: " << _request;

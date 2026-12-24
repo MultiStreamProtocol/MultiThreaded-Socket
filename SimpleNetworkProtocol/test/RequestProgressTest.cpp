@@ -69,6 +69,32 @@ TEST_F(RequestProgressTest, AnotherClientBeginsAnew)
     EXPECT_EQ(progress.GetError(5), 0);
 }
 
+// Its journal may come after other clients were there.
+TEST_F(RequestProgressTest, LastClientsAreRemembered)
+{
+    {
+        RequestProgress progress(directory / "progress");
+        EXPECT_FALSE(progress.Knows(Client));
+        EXPECT_TRUE(progress.SetClient(Client));
+        progress.Begin(4);
+        progress.Finish(4, EACCES);
+        for (std::uint64_t i = 1; i < RequestProgress::MaxClients; ++i) {
+            EXPECT_TRUE(progress.SetClient(Client + i));
+            progress.Finish(i, 0);
+        }
+        EXPECT_FALSE(progress.SetClient(Client + RequestProgress::MaxClients - 1)) << "the same again";
+    }
+    RequestProgress progress(directory / "progress");
+    EXPECT_TRUE(progress.Knows(Client));
+    EXPECT_TRUE(progress.SetClient(Client));
+    EXPECT_EQ(progress.GetDone(), 4U);
+    EXPECT_EQ(progress.GetError(4), EACCES);
+    // One too many: the one that was away the longest is dropped.
+    progress.SetClient(Client + 1000);
+    EXPECT_TRUE(progress.Knows(Client));
+    EXPECT_FALSE(progress.Knows(Client + 1));
+}
+
 // The disk may have the changes of later requests than the file tells.
 TEST_F(RequestProgressTest, AfterARebootLaterRequestsMayBeDone)
 {

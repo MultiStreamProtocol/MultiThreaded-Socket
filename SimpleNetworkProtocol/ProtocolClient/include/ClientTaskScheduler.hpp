@@ -3,9 +3,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <thread>
+#include <unordered_set>
 
+#include "ChangeJournal.hpp"
 #include "IClientTaskScheduler.hpp"
+#include "JournalReplay.hpp"
 #include "MessageWriter.hpp"
 #include "RequestLog.hpp"
 #include "TaskScheduler.hpp"
@@ -14,7 +18,13 @@ namespace FastTransport::TaskQueue {
 
 class ClientTaskScheduler final : public TaskSchedulerBase, public IClientTaskScheduler {
 public:
-    ClientTaskScheduler(IConnection& connection, FileTree& fileTree);
+    // The journal keeps changes the server does not have; without one they are
+    // lost with the process.
+    ClientTaskScheduler(IConnection& connection, FileTree& fileTree, ChangeJournal* journal);
+    ClientTaskScheduler(IConnection& connection, FileTree& fileTree)
+        : ClientTaskScheduler(connection, fileTree, nullptr)
+    {
+    }
     ClientTaskScheduler(const ClientTaskScheduler&) = delete;
     ClientTaskScheduler(ClientTaskScheduler&&) = delete;
     ClientTaskScheduler& operator=(const ClientTaskScheduler&) = delete;
@@ -44,10 +54,19 @@ private:
     // ahead of it (LocalChange).
     void SendReclaimedLeaves(const std::stop_token& stop, std::uint64_t done);
     void SendReclaimedFiles(const std::stop_token& stop, std::uint64_t done);
+    // Sends the changes of the earlier client that is next in the journal, and
+    // then the hello of this one.
+    void Replay(const std::stop_token& stop, JournalReplay& replay, std::uint64_t done, std::uint64_t begun);
+    void BeginNextReplay();
+    [[nodiscard]] std::uint64_t GetShare();
     // Main queue. Sends what `write` writes, at most `packets`.
     void SendMessage(const std::stop_token& stop, std::uint64_t messageId, std::size_t packets, const std::function<void(Protocol::MessageWriter&)>& write);
 
     RequestLog _requestLog;
+    ChangeJournal* _journal;
+    // Main queue: the changes of an earlier client go first.
+    std::optional<JournalReplay> _replay;
+    std::unordered_set<std::uint64_t> _skipped;
     // Main queue: between BeginSession and OnServerReady.
     bool _recovering = false;
 

@@ -65,6 +65,14 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
     writer << now;
     writer << std::span<const std::byte>(*_data);
 
+    // Without a name on the server nobody could find the data after a crash.
+    if (!leaf.IsDetached()) {
+        GetContext().Need(leaf);
+        GetContext().file = _remoteFile;
+        GetContext().fileInode = leaf.GetServerInode();
+    }
+    LogRequest(writer);
+
     // From here, not from the FUSE thread: a block that a read asks for after
     // the shard ran this job is requested after the write was sent, so the
     // server reads it with the new bytes.

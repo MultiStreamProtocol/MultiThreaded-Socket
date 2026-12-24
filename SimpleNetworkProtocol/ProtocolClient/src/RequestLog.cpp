@@ -42,8 +42,24 @@ MessageType RequestLog::TypeOf(std::span<const std::byte> content)
     return type;
 }
 
-void RequestLog::Add(std::vector<std::byte>&& content, LocalChange&& change)
+void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context)
 {
+    const std::size_t size = message.GetWrittenSize();
+    Request request { .content = {}, .copy = {}, .change = std::move(change) };
+    std::span<std::byte> content;
+    if (_journal != nullptr && !context.Empty()) {
+        content = _journal->Add(_lastId, context, size);
+    }
+    if (content.empty()) {
+        request.copy.resize(size);
+        content = request.copy;
+    }
+    message.CopyWritten(content);
+    request.content = content;
+    if (_journal != nullptr) {
+        _journal->Commit();
+    }
+
     switch (TypeOf(content)) {
     case MessageType::RequestForgetMulti:
         // A new server is told what the client still holds.
@@ -57,7 +73,7 @@ void RequestLog::Add(std::vector<std::byte>&& content, LocalChange&& change)
         }
         break;
     }
-    _requests.emplace(_lastId, Request { .content = std::move(content), .change = std::move(change) });
+    _requests.emplace(_lastId, std::move(request));
 }
 
 LocalChange RequestLog::Answered(std::uint64_t requestId)
@@ -65,10 +81,12 @@ LocalChange RequestLog::Answered(std::uint64_t requestId)
     LocalChange change;
     if (auto request = _requests.extract(requestId); !request.empty()) {
         change = std::move(request.mapped().change);
+        if (_journal != nullptr) {
+            _journal->Answered(requestId);
+        }
     }
     while (!_silent.empty() && _silent.front() < requestId) {
-        _requests.erase(_silent.front());
-        _silent.pop_front();
+        DropSilent();
     }
     return change;
 }
@@ -77,9 +95,17 @@ void RequestLog::DropDone(std::uint64_t done)
 {
     // The files opened by them are among the open files (FileTree::OpenFile).
     while (!_silent.empty() && _silent.front() <= done) {
-        _requests.erase(_silent.front());
-        _silent.pop_front();
+        DropSilent();
     }
+}
+
+void RequestLog::DropSilent()
+{
+    _requests.erase(_silent.front());
+    if (_journal != nullptr) {
+        _journal->Answered(_silent.front());
+    }
+    _silent.pop_front();
 }
 
 } // namespace FastTransport::TaskQueue

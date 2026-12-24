@@ -133,17 +133,32 @@ IPacket::List MessageWriter::GetWritedPackets()
 
 std::vector<std::byte> MessageWriter::CopyWritten()
 {
-    std::vector<std::byte> content;
-    content.reserve(_writedPacketNumber * MaxPayloadSize);
+    std::vector<std::byte> content(GetWrittenSize());
+    CopyWritten(content);
+    return content;
+}
+
+std::size_t MessageWriter::GetWrittenSize()
+{
+    std::size_t size = 0;
+    for (auto packet = _packets.begin(); packet != _packet; ++packet) {
+        size += (*packet)->GetPayload().size();
+    }
+    return size + _offset - HeaderSize;
+}
+
+void MessageWriter::CopyWritten(std::span<std::byte> content)
+{
     std::size_t begin = HeaderSize;
     for (auto packet = _packets.begin();; ++packet) {
         const bool last = packet == _packet;
         const auto payload = (*packet)->GetPayload();
         const auto written = payload.subspan(begin, (last ? _offset : payload.size()) - begin);
-        content.insert(content.end(), written.begin(), written.end());
+        std::ranges::copy(written, content.begin());
+        content = content.subspan(written.size());
         begin = 0;
         if (last) {
-            return content;
+            return;
         }
     }
 }

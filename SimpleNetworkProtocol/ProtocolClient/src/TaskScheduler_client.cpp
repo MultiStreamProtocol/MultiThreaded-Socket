@@ -22,14 +22,17 @@
 #include <utility>
 #include <vector>
 
+#include "ChangeJournal.hpp"
 #include "FileSystem/DropUnusedMetadataJob.hpp"
 #include "FileSystem/FileCache/DropUnusedCacheJob.hpp"
 #include "FileSystem/FlushTimesJob.hpp"
 #include "FileSystem/NotifyInvalAllJob.hpp"
+#include "FileSystem/NotifySessionJob.hpp"
 #include "FileTree.hpp"
 #include "FreeRecvPacketsJob.hpp"
 #include "FuseNetworkJob.hpp"
 #include "FuseRequestTracker.hpp"
+#include "JournalReplay.hpp"
 #include "Leaf.hpp"
 #include "LocalChange.hpp"
 #include "LocalChanges.hpp"
@@ -48,8 +51,10 @@ namespace FastTransport::TaskQueue {
 // responses, and FUSE-side cache tree work.
 // ===========================================================================
 
-ClientTaskScheduler::ClientTaskScheduler(IConnection& connection, FileTree& fileTree)
+ClientTaskScheduler::ClientTaskScheduler(IConnection& connection, FileTree& fileTree, ChangeJournal* journal)
     : TaskSchedulerBase(connection, fileTree)
+    , _requestLog(journal)
+    , _journal(journal)
     , _housekeeper([this](std::stop_token stop) {
         static constexpr auto Interval = std::chrono::seconds(1);
         std::mutex mutex;
@@ -76,7 +81,12 @@ ClientTaskScheduler::ClientTaskScheduler(IConnection& connection, FileTree& file
         }
     })
 {
-    PostToMainQueue([this](std::stop_token stop) { SendHello(stop); });
+    PostToMainQueue([this](std::stop_token stop) {
+        BeginNextReplay();
+        // Requests wait for it.
+        _recovering = _replay.has_value();
+        SendHello(stop);
+    });
 }
 
 ClientTaskScheduler::~ClientTaskScheduler() // NOLINT(bugprone-exception-escape)
@@ -107,12 +117,18 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         writer.SetId(requestId);
         job->SetRequestId(requestId);
         job->AttachTree(Tree());
+        if (_journal != nullptr) {
+            Tree().GetUnsyncedChanges().SetDurable(_journal->Prepare());
+        }
+        job->SetLog([this, &job = *job](Protocol::MessageWriter& message) {
+            if (message.GetWrittenSize() > 0) {
+                _requestLog.Add(message, job.TakeChange(), job.GetLoggedContext());
+            }
+        });
         Message freePackets = job->ExecuteMain(stop, writer);
         freePackets.splice(job->GetFreeReadPackets());
 
-        if (auto content = writer.CopyWritten(); !content.empty()) {
-            _requestLog.Add(std::move(content), job->TakeChange());
-        }
+        job->LogRequest(writer);
         auto writedPackets = writer.GetWritedPackets();
         TRACER() << "writedPackets.size() 2: " << writedPackets.size();
         if (_recovering) {
@@ -159,7 +175,8 @@ void ClientTaskScheduler::SendHello(const std::stop_token& stop)
 {
     SendMessage(stop, 0, 1, [this](Protocol::MessageWriter& writer) {
         writer << MessageType::RequestHello;
-        writer << _requestLog.GetClientId();
+        writer << (_replay ? _replay->GetClientId() : _requestLog.GetClientId());
+        writer << static_cast<std::uint8_t>(_replay ? 1 : 0);
     });
 }
 
@@ -167,15 +184,63 @@ void ClientTaskScheduler::BeginSession(std::stop_token stop)
 {
     LOGGER() << "[ClientTaskScheduler] " << "the server was started anew, unanswered requests: " << _requestLog.Size();
     _recovering = true;
+    if (_replay) {
+        _replay->NoteServerRestarted();
+    }
     SendHello(stop);
 }
 
 void ClientTaskScheduler::OnServerReady(std::stop_token stop, std::uint64_t done, std::uint64_t begun)
 {
+    if (_replay) {
+        Replay(stop, *_replay, done, begun);
+        return;
+    }
+    if (_journal != nullptr) {
+        _journal->SetOwner(_requestLog.GetClientId(), GetShare());
+    }
     if (_recovering) {
         Recover(stop, done, begun);
         _recovering = false;
     }
+}
+
+std::uint64_t ClientTaskScheduler::GetShare()
+{
+    const auto& identity = Tree().GetServerIdentity();
+    return identity ? identity->share : 0;
+}
+
+void ClientTaskScheduler::BeginNextReplay()
+{
+    _replay.reset();
+    if (_journal == nullptr) {
+        return;
+    }
+    for (const auto& unfinished : _journal->GetUnfinished()) {
+        if (!_skipped.contains(unfinished.client)) {
+            _replay.emplace(unfinished);
+            return;
+        }
+    }
+}
+
+void ClientTaskScheduler::Replay(const std::stop_token& stop, JournalReplay& replay, std::uint64_t done, std::uint64_t begun)
+{
+    const std::uint64_t client = replay.GetClientId();
+    const auto unfinished = std::ranges::find_if(_journal->GetUnfinished(), [client](const auto& other) { return other.client == client; });
+    if (unfinished->share != GetShare()) {
+        LOGGER() << "[ClientTaskScheduler] " << "changes of an earlier client are for another server or directory, or the server has forgotten the client. They are not sent, but kept in "
+                 << unfinished->files.front().parent_path() << ": " << unfinished->records.size();
+        _skipped.insert(client);
+        BeginNextReplay();
+    } else if (replay.Continue(done, begun, [this, &stop](std::uint64_t messageId, std::size_t bytes, const auto& write) { SendMessage(stop, messageId, PacketsFor(bytes), write); })) {
+        LOGGER() << "[ClientTaskScheduler] " << "the server has all changes of an earlier client";
+        _journal->DropUnfinished(client);
+        BeginNextReplay();
+    }
+    // Of the next one; or the same again, to hear when all is done.
+    SendHello(stop);
 }
 
 void ClientTaskScheduler::Recover(const std::stop_token& stop, std::uint64_t done, std::uint64_t begun)
@@ -341,6 +406,12 @@ void ClientTaskScheduler::ScheduleResponseInFuseNetworkJob(std::unique_ptr<Respo
 {
     PostToMainQueue([job = std::move(job), this](std::stop_token stop) mutable {
         ZoneScopedN("TaskScheduler::ScheduleResponseInFuseNetworkJob");
+        if (_replay && dynamic_cast<NotifySessionJob*>(job.get()) == nullptr) {
+            // All answers are for the earlier client.
+            _replay->NoteAnswer(job->GetReader().GetId(), job->GetReader());
+            ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(job->GetFreeReadPackets()));
+            return;
+        }
         if (const auto answered = job->GetReader().GetId(); answered != 0) {
             job->SetChange(_requestLog.Answered(answered));
         }

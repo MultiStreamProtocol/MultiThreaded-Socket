@@ -301,6 +301,9 @@ public:
         mode_t rootMode;
         // Of the root: 1 if the file system does not count subdirectories (btrfs).
         std::uint64_t rootLinks;
+        // Tells the exported directory from others. 0: the server does not know
+        // the earlier client it was asked about.
+        std::uint64_t share;
     } __attribute__((aligned(32)));
     void SetServerIdentity(const ServerIdentity& identity) noexcept { _serverIdentity = identity; }
     [[nodiscard]] const std::optional<ServerIdentity>& GetServerIdentity() const noexcept { return _serverIdentity; }

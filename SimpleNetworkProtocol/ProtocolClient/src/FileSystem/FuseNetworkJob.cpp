@@ -1,6 +1,7 @@
 #include "FuseNetworkJob.hpp"
 
 #include <memory>
+#include <utility>
 
 #include "FileTree.hpp"
 #include "IClientTaskScheduler.hpp"
@@ -31,6 +32,13 @@ void FuseNetworkJob::NoteSetAttrSent(fuse_req_t request, std::optional<std::uint
 {
     if (_tree != nullptr) {
         _tree->NoteSetAttrSent(request, truncate, setsMtime);
+    }
+}
+
+void FuseNetworkJob::LogRequest(Writer& writer)
+{
+    if (const Log log = std::exchange(_log, {}); log) {
+        log(writer);
     }
 }
 

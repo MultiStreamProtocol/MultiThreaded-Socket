@@ -7,12 +7,9 @@ the failures described were not reproduced. Remove an entry when it is done.
 
 1. **Sessions for several clients.** The server listens, clients connect.
    Keepalive, a restart of either side and repeated requests work for one client.
-2. **Queue of unsynced changes on disk.** `RequestLog` holds every unanswered change
-   in order, with what the client did in its own tree (`LocalChange`), but in memory:
-   a crash of the client loses it.
-3. **Written data in the disk cache** with valid and unsynced ranges, so that a file
+2. **Written data in the disk cache** with valid and unsynced ranges, so that a file
    just written is read without the server, and the conflict rule for writes.
-4. **Remaining file semantics and scaling.**
+3. **Remaining file semantics and scaling.**
 
 Encryption, authentication and server-side locks depend on the intended use,
 which the user has not decided: one machine on a trusted LAN can wait for them,
@@ -63,10 +60,24 @@ done in the client's tree, answered at once and sent without waiting
 - The client's clock gives the times of new and written files, on the server too if
   the server owns them. `ctime` cannot be set: it changes to the server's later.
 - Data just written is not read without the server unless its whole block is cached.
-- Confirmed writes exist only in the client's memory until the server has them: a
-  crash of the client loses them; a restart of the server does not. The client process ends
-  after the unmount only when they arrived, or after 30 s without an answer, with
-  exit code 1.
+- Confirmed changes the server has not answered are in the journal, mapped files in
+  `<cache>/journal` (`ChangeJournal`): they survive a crash of the client, but not of its
+  operating system (nothing is synced to the disk per change; `fsync` is for that).
+  The next client sends them under the old client's ID before its own requests
+  (`JournalReplay`). A job must call `LogRequest` before it answers the application,
+  and set `GetContext()` to what a server that knows nothing of the client must be told
+  first. If the journal cannot be written (disk full), changes wait for the server.
+- What the journal does not cover:
+  - Writes to an open file whose name is gone, also if it has another hard link.
+  - File times set locally in the last second (`FlushTimesJob`).
+  - An error of a replayed change: the application is gone, so it is only logged.
+  - Changes for another server or exported directory, or if the server has forgotten the
+    client (`RequestProgress` remembers the last 16): repeating them could destroy
+    files, so they stay in the journal and the log tells. Nothing removes or sends
+    them later but a start with the right server.
+- One client per cache directory: a second one does not start.
+- The client process ends after the unmount only when all changes arrived, or after 30 s
+  without an answer, with exit code 1. The journal is synced to the disk then.
 - The cache does not survive a client restart: cache files are named by a number
   valid in one process and deleted with their `Leaf`.
 - File data has a lifetime and a size limit on disk, both client options
@@ -151,8 +162,8 @@ Not decided by the user:
   connection object and its packets stay.
 - After a restart of the server the client tells it the files and handles it has
   (`RequestReclaimLeaves`, `RequestReclaimFiles`) and repeats the unanswered requests
-  in order (`RequestLog`, `ClientTaskScheduler::Recover`). `RequestLog` keeps a
-  copy of each unanswered request, writes included.
+  in order (`RequestLog`, `ClientTaskScheduler::Recover`). `RequestLog` keeps each
+  unanswered request, writes included, in the journal if it is there.
 - The server notes in a file in its cache directory which request it began and which
   it finished (`RequestProgress`), and tells the client when that says hello
   (`RequestHello`, `NotifySession`). What was done is only answered. A new request that
@@ -167,8 +178,8 @@ Not decided by the user:
     ones if its system crashed, count as done if the disk looks that way, also when
     someone else did it meanwhile. `RENAME_EXCHANGE` fails with EIO then, since nobody
     can tell.
-  - `RequestProgress` is for one client; the result of a failed request is kept for the
-    last 256 failures.
+  - `RequestProgress` serves one client at a time; the result of a failed request is kept
+    for the last 256 failures of each.
   - A directory being listed may show an entry twice or miss one.
   - If the server's operating system was started anew (`NotifySession` brings its
     boot ID), files with answered but not synced writes report EIO once. Metadata

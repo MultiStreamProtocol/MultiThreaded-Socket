@@ -8,8 +8,10 @@
 #include <utility>
 #include <vector>
 
+#include "ChangeJournal.hpp"
 #include "LocalChange.hpp"
 #include "MessageType.hpp"
+#include "MessageWriter.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -21,10 +23,22 @@ class RequestLog {
 public:
     struct Request {
         // What follows the header of the message.
-        std::vector<std::byte> content;
+        std::span<const std::byte> content;
+        // Holds it, unless the journal does.
+        std::vector<std::byte> copy;
         // What the client did without waiting for the answer.
         LocalChange change;
     } __attribute__((aligned(128)));
+
+    // With a journal, the changes outlive the process.
+    explicit RequestLog(ChangeJournal* journal)
+        : _journal(journal)
+    {
+    }
+    RequestLog()
+        : RequestLog(nullptr)
+    {
+    }
 
     // The ID for the next message. The answer carries it too.
     [[nodiscard]] std::uint64_t NextId() noexcept { return ++_lastId; }
@@ -32,7 +46,8 @@ public:
     [[nodiscard]] std::uint64_t GetClientId() const noexcept { return _clientId; }
 
     // The message with the last ID was sent.
-    void Add(std::vector<std::byte>&& content, LocalChange&& change);
+    // `context` is for the journal: empty for what need not go there.
+    void Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context);
     // The server answers its requests in order, save for those it hands to a
     // disk thread, and those come to its main queue in order too. So with this
     // answer it has also done all earlier requests that get none.
@@ -47,6 +62,9 @@ public:
 
 private:
     static std::uint64_t MakeClientId();
+    void DropSilent();
+
+    ChangeJournal* _journal;
 
     std::uint64_t _clientId = MakeClientId();
     std::uint64_t _lastId = 0;

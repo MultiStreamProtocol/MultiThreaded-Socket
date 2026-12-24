@@ -59,7 +59,7 @@ FuseNetworkJob::Message RequestUnlinkJob::ExecuteMain(std::stop_token /*stop*/, 
         LocalChanges::Begin(*GetTree(), change);
         TRACER() << "unlinked on the client"
                  << " request: " << _request;
-        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), 0));
+        GetContext().Need(*parent);
         request = nullptr;
         replyParent = LocalChanges::WireInode(*parent);
     } else {
@@ -74,6 +74,10 @@ FuseNetworkJob::Message RequestUnlinkJob::ExecuteMain(std::stop_token /*stop*/, 
     writer << ToServerInode(_parent);
     writer << _name;
     writer << static_cast<std::uint8_t>(_directory ? 1 : 0);
+    LogRequest(writer);
+    if (request == nullptr && _request != nullptr) {
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), 0));
+    }
 
     return {};
 }

@@ -2,12 +2,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <optional>
 #include <stop_token>
 #include <utility>
 
+#include "ChangeJournal.hpp"
 #include "FileHandle.hpp"
 #include "IPacket.hpp"
 #include "Job.hpp"
@@ -43,6 +45,15 @@ public:
     // What ExecuteMain did in the client's tree without waiting for the answer.
     [[nodiscard]] LocalChange TakeChange() { return std::exchange(_change, {}); }
 
+    // Keeps the message ExecuteMain wrote until the server has answered it.
+    using Log = std::function<void(Writer& writer)>;
+    void SetLog(Log log) { _log = std::move(log); }
+    // The message is complete. A job that tells the application of a change
+    // before the server has it calls this first: from here on the change
+    // outlives the process. The scheduler calls it for the others. Takes the change.
+    void LogRequest(Writer& writer);
+    [[nodiscard]] const JournalContext& GetLoggedContext() const noexcept { return _context; }
+
     void InitReader(Reader&& reader);
     Reader& GetReader();
     Message GetFreeReadPackets();
@@ -57,11 +68,15 @@ protected:
 
     [[nodiscard]] std::uint64_t GetRequestId() const noexcept { return _requestId; }
     [[nodiscard]] LocalChange& GetChange() noexcept { return _change; }
+    // Set for what goes into the journal.
+    [[nodiscard]] JournalContext& GetContext() noexcept { return _context; }
 
 private:
     FileSystem::FileTree* _tree = nullptr;
     std::uint64_t _requestId = 0;
     LocalChange _change;
+    JournalContext _context;
+    Log _log;
     Reader _reader;
 };
 
