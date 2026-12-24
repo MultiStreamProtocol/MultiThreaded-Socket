@@ -2,6 +2,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -801,4 +802,45 @@ TEST(LeafTest, LeafOutlivesItsRemovedDirectory)
     FastTransport::FileSystem::FileTree moved(std::move(tree));
     EXPECT_NE(looked.GetFullPath(), held->GetFullPath());
     moved.ReleaseReferences(const_cast<Leaf&>(looked), 1); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+}
+
+// Regression: what came into a removed directory was tracked like the rest of
+// the tree. It went with the directory, and DropUnusedLeaves used what was left.
+TEST(LeafTest, RemovedDirectoryTakesInOnlyRemovedLeaves)
+{
+    using std::filesystem::file_type;
+    std::weak_ptr<const Leaf> pinned;
+    {
+        FastTransport::FileSystem::FileTree tree("/tmp/test_removed_directory", "/tmp/test_removed_directory/cache");
+        auto& root = tree.GetRoot();
+        auto directory = root.AddChild("directory", file_type::directory, 0).shared_from_this();
+        root.AddOrReplaceChild("moved", file_type::directory, 0, 11).AddOrReplaceChild("inside", file_type::regular, 1, 12);
+        root.AddOrReplaceChild("exchanged", file_type::regular, 1, 13);
+        root.RemoveChild("directory");
+
+        // A listing on its way when the directory was removed, and a rename the
+        // server refused.
+        const Leaf& listed = directory->AddOrReplaceChild("listed", file_type::regular, 1, 14);
+        auto moved = root.MoveChild("moved", *directory, "moved");
+        auto exchanged = root.ExchangeChildren("exchanged", *directory, "none").first;
+        EXPECT_TRUE(listed.IsDetached());
+        EXPECT_TRUE(directory->AddChild("added", file_type::regular, 1).IsDetached());
+        ASSERT_NE(moved, nullptr);
+        EXPECT_TRUE(moved->IsDetached());
+        EXPECT_TRUE(moved->FindChild("inside")->IsDetached());
+        ASSERT_NE(exchanged, nullptr);
+        EXPECT_TRUE(exchanged->IsDetached());
+        listed.AddRef();
+        pinned = listed.weak_from_this();
+
+        // Nobody else holds these.
+        moved.reset();
+        exchanged.reset();
+        directory.reset();
+        EXPECT_EQ(tree.GetTrackedLeaves(), 0U);
+        EXPECT_TRUE(tree.DropUnusedLeaves(std::chrono::steady_clock::now() + std::chrono::hours(24)).empty());
+        EXPECT_FALSE(pinned.expired());
+    }
+    // The last forget never came.
+    EXPECT_TRUE(pinned.expired());
 }

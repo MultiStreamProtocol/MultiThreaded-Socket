@@ -286,7 +286,7 @@ public:
 
     Leaf* GetParent() const noexcept { return _parent; }
     // Removed from the tree (unlinked, or replaced by a rename) while the
-    // kernel may still hold it. Main queue only.
+    // kernel may still hold it, or in a directory that was. Main queue only.
     [[nodiscard]] bool IsDetached() const noexcept { return _detached; }
     void SetServerInode(std::uint64_t inode);
     // Returns the inode this Leaf has on the remote server.
@@ -463,6 +463,9 @@ public:
     void DropPinsRecursively() noexcept;
 
 private:
+    // This Leaf and what is in it left the tree, or came into a directory that
+    // did: nobody finds them by the server's inode or drops them as unused.
+    void Detach();
     // Whether metadata received at `received` may still be used.
     [[nodiscard]] bool IsFresh(std::chrono::steady_clock::time_point received) const noexcept;
 

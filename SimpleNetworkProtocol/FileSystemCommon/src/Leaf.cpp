@@ -69,6 +69,9 @@ Leaf& Leaf::AddChild(std::filesystem::path&& name, std::filesystem::file_type ty
     if (_tree != nullptr && result) {
         _tree->RegisterLeaf(child.GetServerInode(), childPtr);
     }
+    if (_detached) {
+        child.Detach();
+    }
     return child;
 }
 
@@ -93,6 +96,9 @@ Leaf& Leaf::AddChild(std::shared_ptr<Leaf> leaf)
     } else {
         child._tree = _tree;
     }
+    if (_detached) {
+        child.Detach();
+    }
     return child;
 }
 
@@ -104,29 +110,34 @@ void Leaf::RemoveChild(const std::string& name)
     }
     // One link less, if the file is still in use.
     entry->second->InvalidateAttributes();
-    if (_tree != nullptr) {
-        // Unregister the entire subtree before erasing so no stale pointers
-        // remain in the index.
-        std::vector<Leaf*> queue { entry->second.get() };
-        while (!queue.empty()) {
-            Leaf* current = queue.back();
-            queue.pop_back();
-            _tree->UnregisterLeaf(current->GetServerInode(), *current);
-            current->_detached = true;
-            if (current->_selfPin != nullptr) {
-                _tree->NoteDetached(current->_selfPin);
-            }
-            _tree->StopTracking(*current);
-            for (auto& [childName, grandchild] : current->children) {
-                queue.push_back(grandchild.get());
-            }
-        }
-    }
+    // Before erasing, so no stale pointers remain in the index.
+    entry->second->Detach();
     // Drop the parent's shared_ptr. If the kernel still holds nlookup
     // references (_selfPin set), the Leaf survives until the last ReleaseRef
     // (routed via FuseForget → ReleaseLeafRefJob) releases the pin. Otherwise
     // the Leaf is destroyed here.
     children.erase(entry);
+}
+
+void Leaf::Detach()
+{
+    if (_tree == nullptr) {
+        return;
+    }
+    std::vector<Leaf*> queue { this };
+    while (!queue.empty()) {
+        Leaf* current = queue.back();
+        queue.pop_back();
+        _tree->UnregisterLeaf(current->GetServerInode(), *current);
+        current->_detached = true;
+        if (current->_selfPin != nullptr) {
+            _tree->NoteDetached(current->_selfPin);
+        }
+        _tree->StopTracking(*current);
+        for (auto& [childName, grandchild] : current->children) {
+            queue.push_back(grandchild.get());
+        }
+    }
 }
 
 std::shared_ptr<Leaf> Leaf::MoveChild(const std::string& name, Leaf& newParent, const std::string& newName)
@@ -147,6 +158,9 @@ std::shared_ptr<Leaf> Leaf::MoveChild(const std::string& name, Leaf& newParent, 
     leaf->_parent = &newParent;
     newParent.children[newName] = leaf;
     newParent._missing.erase(newName);
+    if (newParent._detached) {
+        leaf->Detach();
+    }
     return leaf;
 }
 
@@ -161,12 +175,18 @@ std::pair<std::shared_ptr<Leaf>, std::shared_ptr<Leaf>> Leaf::ExchangeChildren(c
         first->_parent = &otherParent;
         otherParent.children[otherName] = first;
         otherParent._missing.erase(otherName);
+        if (otherParent._detached) {
+            first->Detach();
+        }
     }
     if (second != nullptr) {
         second->_name = name;
         second->_parent = this;
         children[name] = second;
         _missing.erase(name);
+        if (_detached) {
+            second->Detach();
+        }
     }
     return { first, second };
 }
