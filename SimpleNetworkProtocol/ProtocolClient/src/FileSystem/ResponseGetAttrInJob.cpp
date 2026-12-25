@@ -95,7 +95,7 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
     // It answers the request, but neither side keeps it.
     const bool stale = leaf.ChangedSince(sent.changes);
     const double timeout = stale ? 0.0 : 1.0;
-    const bool isFile = S_ISREG(stbuf.st_mode); // NOLINT(hicpp-signed-bitwise)
+    const bool isFile = S_ISREG(stbuf.st_mode); // NOLINT(bugprone-signed-bitwise)
     DataChange change = DataChange::None;
     if (stale) {
         leaf.ShowOwnChanges(stbuf);

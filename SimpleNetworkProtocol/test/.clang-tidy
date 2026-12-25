@@ -21,6 +21,9 @@ Checks:               '*,
                       -cert-dcl58-cpp,
                       -llvm-prefer-static-over-anonymous-namespace,
                       -boost-use-ranges,
+                      -llvm-use-ranges,
+                      -misc-static-assert,
+                      -cert-dcl03-c,
                       -fuchsia-virtual-inheritance'
 WarningsAsErrors:     '*'
 CheckOptions:

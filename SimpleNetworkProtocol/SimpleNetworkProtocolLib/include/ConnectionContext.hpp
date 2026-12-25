@@ -12,7 +12,7 @@ namespace FastTransport::Protocol {
 enum class Settings {
     MaxSpeed = 0,
     MinSpeed = 1,
-    Max = 2
+    Max = 2,
 };
 
 class ConnectionContext {

@@ -25,7 +25,7 @@ TEST(ConnectionContextTest, ConnectionContextGetSet)
 
 TEST(ConnectionContextTest, ConnectionContextSubscribeUnsubscribe)
 {
-    auto context = std::make_shared<ConnectionContext>();
+    const auto context = std::make_shared<ConnectionContext>();
 
     class MockSubscriber : public ConnectionContext::Subscriber {
     public:

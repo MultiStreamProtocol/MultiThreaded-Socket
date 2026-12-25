@@ -73,7 +73,7 @@ void ServerTaskScheduler::AddToLane(const std::stop_token& stop, const Protocol:
 void ServerTaskScheduler::ScheduleResponseFuseNetworkJob(std::unique_ptr<ResponseFuseNetworkJob>&& job)
 {
     PostToMainQueue([job = std::move(job), this](const std::stop_token& stop) mutable {
-        auto& reader = job->GetReader();
+        const auto& reader = job->GetReader();
         if (reader.Overtakes()) {
             RunRequest(stop, *job, GetSession(), Mode::Ordered);
             return;
@@ -163,7 +163,7 @@ void ServerTaskScheduler::ScheduleResponseDiskJob(std::unique_ptr<ResponseDiskJo
 {
     PostToMainQueue([job = std::move(job), this](const std::stop_token& stop) mutable {
         const std::uint32_t session = GetSession();
-        auto& reader = job->GetReader();
+        const auto& reader = job->GetReader();
         job->ReadRequest();
         if (reader.Overtakes()) {
             assert(!job->ChangesFiles());
@@ -190,7 +190,7 @@ void ServerTaskScheduler::ScheduleResponseDiskJob(std::unique_ptr<ResponseDiskJo
 
 void ServerTaskScheduler::BeginHurry(const std::stop_token& stop, std::unique_ptr<ResponseDiskJob>&& job, std::uint32_t session)
 {
-    auto hurry = std::make_shared<Hurry>();
+    const auto hurry = std::make_shared<Hurry>();
     hurry->session = session;
     // All of them have arrived: they were sent before this one.
     for (const std::uint64_t request : job->GetNeededRequests()) {

@@ -170,7 +170,7 @@ TEST(RemoteFileHandleRegistryTest, IdsAreNeverReused)
 
     // Even if the allocator hands the freed handle's address to the next
     // Register, the old ID must not resolve to the new handle.
-    auto second = MakeHandle();
+    const auto second = MakeHandle();
     const auto secondId = registry.Register(second);
     EXPECT_NE(secondId, firstId);
     EXPECT_EQ(registry.Acquire(firstId), nullptr);
@@ -181,7 +181,7 @@ TEST(RemoteFileHandleRegistryTest, IdsAreNeverReused)
 TEST(RemoteFileHandleRegistryTest, TakeTwiceReturnsNull)
 {
     RemoteFileHandleRegistry registry;
-    auto handle = MakeHandle();
+    const auto handle = MakeHandle();
     const auto handleId = registry.Register(handle);
 
     EXPECT_EQ(registry.Take(handleId), handle);
@@ -195,7 +195,7 @@ TEST(RemoteFileHandleRegistryTest, AcquiredHandleOutlivesTake)
     RemoteFileHandleRegistry registry;
     const auto handleId = registry.Register(MakeHandle());
 
-    auto inFlight = registry.Acquire(handleId);
+    const auto inFlight = registry.Acquire(handleId);
     ASSERT_NE(inFlight, nullptr);
     auto owner = registry.Take(handleId);
     owner.reset();
@@ -205,7 +205,7 @@ TEST(RemoteFileHandleRegistryTest, AcquiredHandleOutlivesTake)
 TEST(RemoteFileHandleRegistryTest, FileTreeMoveConstructKeepsHandles)
 {
     FileTree source("/tmp/test", "/tmp/test/cache");
-    auto handle = MakeHandle();
+    const auto handle = MakeHandle();
     const auto handleId = source.GetRemoteFileHandleRegistry().Register(handle);
 
     FileTree moved(std::move(source));
@@ -216,7 +216,7 @@ TEST(RemoteFileHandleRegistryTest, FileTreeMoveConstructKeepsHandles)
 TEST(RemoteFileHandleRegistryTest, FileTreeMoveAssignKeepsHandles)
 {
     FileTree source("/tmp/test", "/tmp/test/cache");
-    auto handle = MakeHandle();
+    const auto handle = MakeHandle();
     const auto handleId = source.GetRemoteFileHandleRegistry().Register(handle);
 
     FileTree target("/tmp/other", "/tmp/other/cache");
@@ -633,7 +633,7 @@ TEST(RemoteFileHandleRegistryTest, RootHasTheAttributesOfTheDirectory)
     reader >> attr.st_mode >> attr.st_nlink >> attr.st_size >> attr.st_uid >> attr.st_gid >> attr.st_mtim;
     EXPECT_EQ(error, 0);
     EXPECT_EQ(inode, static_cast<fuse_ino_t>(FUSE_ROOT_ID));
-    EXPECT_EQ(attr.st_mode, static_cast<mode_t>(S_IFDIR) | Mode); // NOLINT(hicpp-signed-bitwise)
+    EXPECT_EQ(attr.st_mode, static_cast<mode_t>(S_IFDIR) | Mode); // NOLINT(bugprone-signed-bitwise)
     EXPECT_EQ(attr.st_uid, expected.st_uid);
     EXPECT_EQ(attr.st_gid, expected.st_gid);
     EXPECT_EQ(attr.st_mtim.tv_sec, expected.st_mtim.tv_sec);
@@ -845,9 +845,9 @@ constexpr std::uint64_t ClientInode = (1ULL << 63U) | 77U;
 // and the inode in the answer.
 std::pair<int, std::uint64_t> RunCreate(FileTree& tree, FastTransport::TaskQueue::RequestProgress& progress, Repeat repeat, const std::string& name)
 {
-    constexpr mode_t Mode = S_IFREG | 0640; // NOLINT(hicpp-signed-bitwise)
+    constexpr mode_t Mode = S_IFREG | 0640; // NOLINT(bugprone-signed-bitwise)
     fuse_file_info fileInfo {};
-    fileInfo.flags = O_RDWR | O_CREAT | O_TRUNC; // NOLINT(hicpp-signed-bitwise)
+    fileInfo.flags = O_RDWR | O_CREAT | O_TRUNC; // NOLINT(bugprone-signed-bitwise)
     MessageWriter request(MakeFreePackets(4));
     request << static_cast<fuse_req_t>(nullptr) << std::uint64_t { FastTransport::FileSystem::RootInode } << name << fileInfo << Mode << getuid() << getgid() << ClientInode << ClientFile << timespec { .tv_sec = 1234, .tv_nsec = 0 };
     FastTransport::TaskQueue::ResponseCreateJob job;
@@ -886,7 +886,7 @@ TEST(LocalCreateTest, ServerTakesTheClientsIdsAndTime)
     struct stat status {};
     ASSERT_EQ(stat((dir.Path() / "file").c_str(), &status), 0);
     EXPECT_EQ(status.st_mtim.tv_sec, 1234);
-    EXPECT_EQ(status.st_mode, S_IFREG | 0640U); // NOLINT(hicpp-signed-bitwise)
+    EXPECT_EQ(status.st_mode, S_IFREG | 0640U); // NOLINT(bugprone-signed-bitwise)
     EXPECT_EQ(RunWrite(tree, ClientFile), 0);
     EXPECT_EQ(ContentOf(dir.Path() / "file").size(), 10U);
 }

@@ -84,8 +84,8 @@ std::optional<fuse_entry_param> LocalChanges::Create(FileTree* tree, fuse_ino_t 
     if (!CanChange(tree, parent) || entry.name.size() > NAME_MAX || !parent->IsKnownMissing(entry.name)) {
         return std::nullopt;
     }
-    const bool directory = S_ISDIR(entry.mode); // NOLINT(hicpp-signed-bitwise)
-    if (!directory && !S_ISREG(entry.mode)) { // NOLINT(hicpp-signed-bitwise)
+    const bool directory = S_ISDIR(entry.mode); // NOLINT(bugprone-signed-bitwise)
+    if (!directory && !S_ISREG(entry.mode)) { // NOLINT(bugprone-signed-bitwise)
         return std::nullopt;
     }
     // In a set-group-ID directory the new file gets another group and mode.
@@ -99,7 +99,7 @@ std::optional<fuse_entry_param> LocalChanges::Create(FileTree* tree, fuse_ino_t 
     if (!isRoot && !attributes) {
         return std::nullopt;
     }
-    if (((isRoot ? server.rootMode : attributes->mode) & S_ISGID) != 0) { // NOLINT(hicpp-signed-bitwise)
+    if (((isRoot ? server.rootMode : attributes->mode) & S_ISGID) != 0) { // NOLINT(bugprone-signed-bitwise)
         return std::nullopt;
     }
 
@@ -137,7 +137,7 @@ std::optional<fuse_entry_param> LocalChanges::Create(FileTree* tree, fuse_ino_t 
 
 std::shared_ptr<Leaf> LocalChanges::FindChangeable(Leaf& directory, const std::string& name)
 {
-    auto leaf = directory.FindChild(name);
+    const auto leaf = directory.FindChild(name);
     return leaf != nullptr && leaf->HasServerInode() && leaf->HasServerLookups() ? leaf : nullptr;
 }
 

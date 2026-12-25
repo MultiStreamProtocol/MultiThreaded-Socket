@@ -68,11 +68,11 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
         return {};
     }
 
-    const int result = S_ISDIR(mode) ? mkdir(path.c_str(), mode) : mknod(path.c_str(), mode, rdev); // NOLINT(hicpp-signed-bitwise)
+    const int result = S_ISDIR(mode) ? mkdir(path.c_str(), mode) : mknod(path.c_str(), mode, rdev); // NOLINT(bugprone-signed-bitwise)
     if (result != 0) {
         const int error = errno;
         std::error_code ignored;
-        const bool sameType = std::filesystem::is_directory(path, ignored) == S_ISDIR(mode); // NOLINT(hicpp-signed-bitwise)
+        const bool sameType = std::filesystem::is_directory(path, ignored) == S_ISDIR(mode); // NOLINT(bugprone-signed-bitwise)
         // The last run of the server may have done it, or someone else was
         // faster than a client that did not wait: both see one entry.
         if (error != EEXIST || !sameType || (!MayBeDone() && request != nullptr)) {

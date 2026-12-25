@@ -31,7 +31,7 @@ TEST(MessageReader, Payload)
     EXPECT_EQ(reader.GetId(), 0x0000000300000002U);
 
     std::array<std::uint32_t, 97> payload {};
-    auto bytePayload = std::as_writable_bytes(std::span<std::uint32_t>(payload));
+    const auto bytePayload = std::as_writable_bytes(std::span<std::uint32_t>(payload));
     reader.read(bytePayload.data(), bytePayload.size());
     EXPECT_THAT(payload, ::testing::ElementsAreArray(testData.begin() + 3, testData.end()));
 }

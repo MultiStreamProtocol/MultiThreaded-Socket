@@ -23,7 +23,7 @@ void* LocalPoolAllocator::Allocate(std::size_t size, std::size_t alignment)
     auto& backetSize = _backetSize[{ size, alignment }];
     auto free = _pool.find({ size, alignment });
     if (free != _pool.end()) {
-        auto node = _pool.extract(free);
+        const auto node = _pool.extract(free);
         backetSize--;
         return node.mapped();
     }
@@ -41,7 +41,7 @@ void* LocalPoolAllocator::Allocate(std::size_t size, std::size_t alignment)
     }
 
     if (free != _pool.end()) {
-        auto node = _pool.extract(free);
+        const auto node = _pool.extract(free);
         backetSize--;
         return node.mapped();
     }

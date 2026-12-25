@@ -127,7 +127,7 @@ TEST(FileTreeCacheTest, GetFreeDataEmptyWhenNoCachedData)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     for (size_t shard = 0; shard < FileTree::ShardCount; ++shard) {
-        auto freeData = tree.GetFreeData(shard);
+        const auto freeData = tree.GetFreeData(shard);
         EXPECT_EQ(freeData.data.size(), 0);
     }
 }
@@ -147,7 +147,7 @@ TEST(FileTreeCacheTest, GetFreeDataDecrementsUntilUnderLimit)
     ASSERT_TRUE(tree.NeedsEviction());
 
     while (tree.NeedsEviction()) {
-        auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
+        const auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
         if (freeData.data.empty()) {
             break;
         }
@@ -175,7 +175,7 @@ TEST(FileTreeCacheTest, InvalidateDataReturnsPacketsAndUncounts)
     }
     ASSERT_TRUE(tree.NeedsEviction());
 
-    auto freePackets = tree.InvalidateData(inode);
+    const auto freePackets = tree.InvalidateData(inode);
 
     EXPECT_EQ(freePackets.size(), PacketsPerBlock * Blocks);
     EXPECT_FALSE(tree.NeedsEviction());
@@ -196,7 +196,7 @@ TEST(FileTreeCacheTest, DeletedLeafPacketsComeBackWithoutTouchingIt)
 
     tree.GetRoot().RemoveChild("file"); // last owner: the Leaf is destroyed
 
-    auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
+    const auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
     EXPECT_EQ(freeData.data.size(), 10);
     EXPECT_EQ(freeData.size, 0);
     EXPECT_EQ(freeData.leaf, nullptr);
@@ -213,7 +213,7 @@ TEST(FileTreeCacheTest, ResizeDataReturnsPacketsAndSetsSize)
 
     tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 1));
 
-    auto freePackets = tree.ResizeData(inode, 5);
+    const auto freePackets = tree.ResizeData(inode, 5);
 
     EXPECT_EQ(freePackets.size(), 10);
     EXPECT_EQ(file.GetSize(), 5);
@@ -224,7 +224,7 @@ namespace {
 
     // The bytes the cache holds at [offset, offset + size), or "" if it does not
     // hold all of them.
-    std::string CachedBytes(FileTree& tree, std::uint64_t inode, off_t offset, std::size_t size)
+    std::string CachedBytes(const FileTree& tree, std::uint64_t inode, off_t offset, std::size_t size)
     {
         std::string bytes;
         const auto view = tree.GetData(inode, offset, size);
@@ -435,7 +435,7 @@ TEST(FileTreeCacheTest, GetFreeDataSetsStatusNotFound)
     auto data = MakePackets(1, 0);
     tree.AddData(inode, 0, 1400, std::move(data));
 
-    auto piecesStatus = file.GetPiecesStatus();
+    const auto piecesStatus = file.GetPiecesStatus();
     EXPECT_EQ(piecesStatus->GetStatus(0), PieceStatus::InCache);
 
     tree.GetFreeData(FileTree::ShardForInode(inode));
@@ -454,7 +454,7 @@ TEST(FileTreeCacheTest, GetFreeDataSetsCorrectSizeForFullBlock)
     auto data = MakePackets(Packets, 0);
     tree.AddData(inode, 0, static_cast<size_t>(Leaf::BlockSize), std::move(data));
 
-    auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
+    const auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
     ASSERT_GT(freeData.data.size(), 0);
     EXPECT_EQ(freeData.offset, 0);
     EXPECT_EQ(freeData.size, static_cast<size_t>(Leaf::BlockSize));
@@ -474,7 +474,7 @@ TEST(FileTreeCacheTest, GetFreeDataDoesNotWritePartialBlock)
     auto data = MakePackets(50, 0);
     tree.AddData(inode, 0, 50ULL * 1400, std::move(data));
 
-    auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
+    const auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
     EXPECT_EQ(freeData.data.size(), 50U);
     EXPECT_EQ(freeData.size, 0U);
     EXPECT_EQ(file.GetPiecesStatus()->GetStatus(0), PieceStatus::NotFound);
@@ -493,7 +493,7 @@ TEST(FileTreeCacheTest, GetFreeDataDoesNotWriteBlockWithGap)
     tree.AddData(inode, Leaf::BlockSize, 1400, MakePackets(1, 1));
     tree.AddData(inode, Leaf::BlockSize + (2L * 1400), 1400, MakePackets(1, 3));
 
-    auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
+    const auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
     EXPECT_EQ(freeData.data.size(), 2U);
     EXPECT_EQ(freeData.size, 0U);
 }
@@ -511,7 +511,7 @@ TEST(FileTreeCacheTest, GetFreeDataSetsCorrectSizeForLastBlock)
     const off_t lastBlockOffset = Leaf::BlockSize;
     tree.AddData(inode, lastBlockOffset, LastBlockBytes, std::move(data));
 
-    auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
+    const auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
     ASSERT_GT(freeData.data.size(), 0);
     EXPECT_EQ(freeData.size, LastBlockBytes);
 }
@@ -530,12 +530,12 @@ TEST(FileTreeCacheTest, GetFreeDataEvictsOldestBlock)
     tree.AddData(inode, 2 * Leaf::BlockSize, 1400, std::move(data2));
 
     // GetFreeData should evict block 0 (smallest index)
-    auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
+    const auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
     ASSERT_GT(freeData.data.size(), 0);
     EXPECT_EQ(freeData.offset, 0);
 
     // Block 0 should now be NotFound, block 2 still InCache
-    auto piecesStatus = file.GetPiecesStatus();
+    const auto piecesStatus = file.GetPiecesStatus();
     EXPECT_EQ(piecesStatus->GetStatus(0), PieceStatus::NotFound);
     EXPECT_EQ(piecesStatus->GetStatus(2), PieceStatus::InCache);
 }
@@ -568,7 +568,7 @@ TEST(FileTreeCacheTest, EvictionReturnsRetiredPacketsAfterPinRelease)
     } // pin released; no further AddData on this file
 
     for (int i = 0; i < 10; ++i) {
-        auto freeData = tree.GetFreeData(shard);
+        const auto freeData = tree.GetFreeData(shard);
         if (freeData.data.empty()) {
             break;
         }

@@ -207,7 +207,7 @@ ConnectionState DataState::SendPackets(IConnectionInternal& connection)
 {
     ZoneScopedN("DataState::SendPackets");
     std::vector<SeqNumberType> acks = connection.GetRecvQueue().GetSelectiveAcks();
-    auto lastAck = connection.GetRecvQueue().GetLastAck();
+    const auto lastAck = connection.GetRecvQueue().GetLastAck();
     // TODO: maybe error after std::move second loop
     size_t acksOffset = 0;
     // A keep-alive is a window update that says nothing new.

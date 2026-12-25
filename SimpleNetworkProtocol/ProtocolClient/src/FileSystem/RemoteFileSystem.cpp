@@ -45,7 +45,7 @@
 #define TRACER() TRACE_LOGGER() << "[RemoteFileSystem] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace {
-FastTransport::FileSystem::FileHandle& GetFileHandle(fuse_file_info* fileInfo)
+FastTransport::FileSystem::FileHandle& GetFileHandle(const fuse_file_info* fileInfo)
 {
     return *(reinterpret_cast<FastTransport::FileSystem::FileHandle*>(fileInfo->fh)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 }
@@ -282,7 +282,7 @@ void RemoteFileSystem::FuseMkdir(fuse_req_t request, fuse_ino_t parent, const ch
 
     const fuse_ctx* const context = fuse_req_ctx(request);
     scheduler->Schedule(std::make_unique<RequestMknodJob>(request, parent, name,
-        RequestMknodJob::Params { .mode = mode | S_IFDIR, .rdev = 0, .uid = context->uid, .gid = context->gid })); // NOLINT(hicpp-signed-bitwise)
+        RequestMknodJob::Params { .mode = mode | S_IFDIR, .rdev = 0, .uid = context->uid, .gid = context->gid })); // NOLINT(bugprone-signed-bitwise)
 }
 
 void RemoteFileSystem::FuseUnlink(fuse_req_t request, fuse_ino_t parent, const char* name)

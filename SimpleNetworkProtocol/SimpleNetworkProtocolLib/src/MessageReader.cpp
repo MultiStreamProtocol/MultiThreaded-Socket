@@ -32,7 +32,7 @@ MessageReader& MessageReader::read(void* data, std::size_t size)
             packet = &GetNextPacket();
         }
 
-        auto readSize = std::min(dest.size(), packet->GetPayload().size() - _offset);
+        const auto readSize = std::min(dest.size(), packet->GetPayload().size() - _offset);
         std::memcpy(dest.data(), packet->GetPayload().subspan(_offset).data(), readSize);
         _offset += readSize;
         dest = dest.subspan(readSize);

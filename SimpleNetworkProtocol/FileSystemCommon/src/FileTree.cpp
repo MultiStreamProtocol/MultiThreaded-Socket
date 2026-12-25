@@ -521,7 +521,7 @@ std::shared_ptr<Leaf> FileTree::FindLeafByServerInode(std::uint64_t serverInode)
     if (serverInode == _root->GetServerInode()) {
         return _root;
     }
-    auto entry = _serverInodeIndex.find(serverInode);
+    const auto entry = _serverInodeIndex.find(serverInode);
     if (entry == _serverInodeIndex.end()) {
         return nullptr;
     }
@@ -542,7 +542,7 @@ void FileTree::RegisterLeaf(std::uint64_t serverInode, const std::shared_ptr<Lea
 
 void FileTree::UnregisterLeaf(std::uint64_t serverInode, const Leaf& leaf)
 {
-    auto entry = _serverInodeIndex.find(serverInode);
+    const auto entry = _serverInodeIndex.find(serverInode);
     if (entry == _serverInodeIndex.end()) {
         return;
     }
@@ -626,7 +626,7 @@ void FileTree::InvalidateMetadata() noexcept
 
 FileTree::SentRequest FileTree::TakeSentRequest(fuse_req_t request)
 {
-    auto node = _sentRequests.extract(request);
+    const auto node = _sentRequests.extract(request);
     return node.empty() ? SentRequest {} : node.mapped();
 }
 

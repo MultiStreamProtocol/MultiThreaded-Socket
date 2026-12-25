@@ -44,7 +44,7 @@ inline void InvalidateAttributes(FileSystem::FileTree* tree, fuse_ino_t inode)
 inline void InvalidateChildAttributes(fuse_ino_t parent, const std::string& name)
 {
     if (auto* leaf = ToClientLeaf(parent); leaf != nullptr) {
-        if (auto child = leaf->FindChild(name); child != nullptr) {
+        if (const auto child = leaf->FindChild(name); child != nullptr) {
             child->InvalidateAttributes();
         }
     }
@@ -55,7 +55,7 @@ inline void InvalidateChildAttributes(fuse_ino_t parent, const std::string& name
 inline void NoteChildUnlinked(fuse_ino_t parent, const std::string& name)
 {
     auto* leaf = ToClientLeaf(parent);
-    if (auto child = leaf != nullptr ? leaf->FindChild(name) : nullptr; child != nullptr) {
+    if (const auto child = leaf != nullptr ? leaf->FindChild(name) : nullptr; child != nullptr) {
         child->InvalidateAttributes();
     }
 }

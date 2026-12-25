@@ -37,12 +37,12 @@ TEST(TimeRangedStatsTest, AddPacket)
 {
     TimeRangedStats stats;
 
-    auto now = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
     stats.AddPacket(false, now, 10ms);
 
     const std::vector<SampleStats>& samples = stats.GetSamplesStats();
 
-    auto sample = std::ranges::find_if(samples, [now](const SampleStats& sample) {
+    const auto sample = std::ranges::find_if(samples, [now](const SampleStats& sample) {
         return sample.GetStart() <= now && sample.GetEnd() >= now;
     });
 
@@ -58,7 +58,7 @@ TEST(TimeRangedStatsTest, AddPacket2)
 {
     TimeRangedStats stats;
 
-    auto now = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
     stats.AddPacket(false, now, 10ms);
     stats.AddPacket(false, now + TimeRangedStats::Interval, 20ms);
     stats.AddPacket(false, now + 2 * TimeRangedStats::Interval, 30ms);
@@ -95,7 +95,7 @@ TEST(TimeRangedStatsTest, AddPacket2)
 TEST(TimeRangedStatsTest, UpdateStats1)
 {
     TimeRangedStats stats1;
-    auto now = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
     stats1.AddPacket(false, now, 10ms);
 
     TimeRangedStats stats2;
@@ -155,7 +155,7 @@ TEST(TimeRangedStatsTest, UpdateStats2)
     TimeRangedStats finalStats(now);
 
     const int packetCount = 200;
-    auto packetInterval = TimeRangedStats::Interval / 200;
+    const auto packetInterval = TimeRangedStats::Interval / 200;
 
     for (int i = 0; i < packetCount; i++) {
         TimeRangedStats stats(now);
@@ -171,7 +171,7 @@ TEST(TimeRangedStatsTest, UpdateStats2)
             return accumulator + sample.GetAllPackets();
         });
 
-    auto sample = std::ranges::find_if(samples,
+    const auto sample = std::ranges::find_if(samples,
         [](const SampleStats& sample) {
             return sample.GetAllPackets() == packetCount;
         });

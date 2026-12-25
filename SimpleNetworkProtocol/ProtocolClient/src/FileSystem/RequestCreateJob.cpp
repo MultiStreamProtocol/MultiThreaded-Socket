@@ -42,9 +42,9 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
     auto* const parent = LocalChanges::ToLeaf(GetTree(), _parent);
     // What had the name before may still have it on the server.
     const bool nameIsFree = parent != nullptr && !GetTree()->IsNameChanging(*parent, _name);
-    const auto entry = LocalChanges::Create(GetTree(), _parent, { .name = _name, .mode = S_IFREG | (_params.mode & PermissionBits), .uid = _params.uid, .gid = _params.gid }, now, GetChange()); // NOLINT(hicpp-signed-bitwise)
+    const auto entry = LocalChanges::Create(GetTree(), _parent, { .name = _name, .mode = S_IFREG | (_params.mode & PermissionBits), .uid = _params.uid, .gid = _params.gid }, now, GetChange()); // NOLINT(bugprone-signed-bitwise)
     if (entry) {
-        auto& leaf = *GetChange().leaf;
+        const auto& leaf = *GetChange().leaf;
         newInode = leaf.GetServerInode();
         GetTree()->NoteFileOpened(remoteFile, { .serverInode = newInode, .flags = _fileInfo.flags, .directory = false, .request = GetRequestId() });
         request = nullptr;

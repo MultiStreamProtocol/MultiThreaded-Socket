@@ -94,7 +94,7 @@ LocalChange RequestLog::Answered(std::uint64_t requestId)
 {
     LocalChange change;
     bool overtook = true;
-    if (auto request = _requests.extract(requestId); !request.empty()) {
+    if (const auto request = _requests.extract(requestId); !request.empty()) {
         change = std::move(request.mapped().change);
         overtook = request.mapped().overtakes || request.mapped().hurried;
         if (_journal != nullptr) {

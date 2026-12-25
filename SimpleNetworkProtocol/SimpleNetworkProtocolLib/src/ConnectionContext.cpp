@@ -64,7 +64,7 @@ void ConnectionContext::UnSubscribe(Subscriber& subscriber)
 void ConnectionContext::NotifyIntSubscribers(Settings key, size_t value)
 {
     const std::scoped_lock lock(_intSubscribersMutex);
-    for (auto& subscriber : _intSubscribers) {
+    for (const auto& subscriber : _intSubscribers) {
         subscriber.get().OnSettingsChanged(key, value);
     }
 }

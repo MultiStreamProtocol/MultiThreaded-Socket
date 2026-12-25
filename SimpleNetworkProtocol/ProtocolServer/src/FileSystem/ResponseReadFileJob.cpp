@@ -80,7 +80,7 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
     // Pin the handle through the disk read: a concurrent ResponseReleaseJob
     // on the main queue may have already Take-n it from the registry, but its
     // shared_ptr keeps the underlying file alive until we drop `handleOwner`.
-    auto handleOwner = fileTree.GetRemoteFileHandleRegistry().Acquire(remoteFile);
+    const auto handleOwner = fileTree.GetRemoteFileHandleRegistry().Acquire(remoteFile);
     if (handleOwner == nullptr) {
         TRACER() << "handle already released, replying EBADF";
         const int error = EBADF;
