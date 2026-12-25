@@ -89,10 +89,11 @@ public:
     [[nodiscard]] FileTree::Data ResizeData(std::uint64_t inode, std::uintmax_t size);
     // Leaf::Truncate, same accounting.
     [[nodiscard]] FileTree::Data TruncateData(std::uint64_t inode, std::uintmax_t size);
-    // Same, for the Leaf::ApplyWriteToCache, FinishWrite and DropBlocks of the
+    // Same, for the Leaf::ApplyWriteToCache, FinishWrite, ReplaceRange and DropBlocks of the
     // inode's Leaf.
     [[nodiscard]] FileTree::Data ApplyWriteToCache(std::uint64_t inode, off_t offset, const Protocol::PayloadParts& data);
     [[nodiscard]] FileTree::Data FinishWrite(std::uint64_t inode, off_t offset, std::size_t length, bool failed, std::uintmax_t size);
+    [[nodiscard]] FileTree::Data ReplaceRange(std::uint64_t inode, off_t offset, std::size_t length, std::uintmax_t size);
     [[nodiscard]] FileTree::Data DropBlock(std::uint64_t inode, std::size_t blockIndex);
     // A Leaf is being destroyed with packets still cached: keeps them until
     // GetFreeData hands them back to the receive pool. Any thread.

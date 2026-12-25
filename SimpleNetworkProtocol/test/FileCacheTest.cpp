@@ -314,6 +314,31 @@ TEST(FileTreeCacheTest, FailedWriteDropsWhatItCached)
     EXPECT_EQ(file.GetSize(), 3LL * Leaf::BlockSize);
 }
 
+// The server copied other bytes into the file.
+TEST(FileTreeCacheTest, ReplaceRangeDropsOnlyTheBlocksWithIt)
+{
+    std::filesystem::create_directories("/tmp/test_cache_tree/cache");
+    FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
+    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 4LL * Leaf::BlockSize);
+    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
+    for (const off_t block : { 0, 1, 2 }) {
+        tree.AddData(inode, block * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 'a'));
+    }
+
+    // The last byte is that before block 2.
+    EXPECT_EQ(tree.ReplaceRange(inode, Leaf::BlockSize + 10, Leaf::BlockSize - 10, 4LL * Leaf::BlockSize).size(), 4);
+    const auto& status = *file.GetPiecesStatus();
+    EXPECT_EQ(status.GetStatus(0), PieceStatus::InCache);
+    EXPECT_EQ(status.GetStatus(1), PieceStatus::NotFound);
+    EXPECT_EQ(status.GetStatus(2), PieceStatus::InCache);
+
+    EXPECT_EQ(tree.ReplaceRange(inode, 0, 0, 4LL * Leaf::BlockSize).size(), 0) << "nothing was copied";
+    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(0), PieceStatus::InCache);
+    // A block at a time: what is left is still counted for eviction.
+    EXPECT_EQ(tree.GetFreeData(FileTree::ShardForInode(inode)).data.size(), 4);
+    EXPECT_EQ(tree.GetFreeData(FileTree::ShardForInode(inode)).data.size(), 4);
+}
+
 TEST(FileTreeCacheTest, ResizeDataKeepsTheBlocksBeforeTheNewEnd)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");

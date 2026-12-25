@@ -37,6 +37,12 @@ public:
     // The client's own truncate to `size` (Leaf::Truncate).
     struct OwnTruncate { };
 
+    // The server copied other bytes into the file (Leaf::ReplaceRange).
+    struct Replaced {
+        off_t offset = 0;
+        std::size_t length = 0;
+    } __attribute__((aligned(16)));
+
     // Someone else changed the file: none of the cached data can be trusted,
     // the kernel's (told through `notifier`, if any) included.
     struct ForeignChange {
@@ -46,6 +52,7 @@ public:
     ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, Written written, fuse_req_t request, Reply reply);
     ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, OwnTruncate truncate, fuse_req_t request, Reply reply);
     ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, ForeignChange change, fuse_req_t request, Reply reply);
+    ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, Replaced replaced, fuse_req_t request, Reply reply);
     ResizeLeafCacheJob(const ResizeLeafCacheJob&) = delete;
     ResizeLeafCacheJob(ResizeLeafCacheJob&&) = delete;
     ResizeLeafCacheJob& operator=(const ResizeLeafCacheJob&) = delete;
@@ -62,6 +69,7 @@ private:
     Written _written;
     bool _ownTruncate = false;
     std::optional<ForeignChange> _foreignChange;
+    std::optional<Replaced> _replaced;
     fuse_req_t _request;
     Reply _reply;
 };

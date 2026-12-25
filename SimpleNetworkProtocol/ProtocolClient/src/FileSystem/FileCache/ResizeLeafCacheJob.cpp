@@ -40,6 +40,12 @@ ResizeLeafCacheJob::ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, f
     _foreignChange = change;
 }
 
+ResizeLeafCacheJob::ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, Replaced replaced, fuse_req_t request, Reply reply)
+    : ResizeLeafCacheJob(std::move(leaf), clientInode, size, Written {}, request, std::move(reply))
+{
+    _replaced = replaced;
+}
+
 ResizeLeafCacheJob::~ResizeLeafCacheJob() // NOLINT(bugprone-exception-escape)
 {
     // Destroyed without running (scheduler shut down): do not leave the
@@ -65,6 +71,8 @@ void ResizeLeafCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
     FileSystem::FileTree::Data freePackets;
     if (_written.length > 0) {
         freePackets = tree.FinishWrite(_clientInode, _written.offset, _written.length, _written.failed, _size);
+    } else if (_replaced) {
+        freePackets = tree.ReplaceRange(_clientInode, _replaced->offset, _replaced->length, _size);
     } else if (_ownTruncate) {
         freePackets = tree.TruncateData(_clientInode, _size);
     } else {

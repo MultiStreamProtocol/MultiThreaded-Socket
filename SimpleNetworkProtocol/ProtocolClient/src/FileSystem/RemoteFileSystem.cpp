@@ -20,6 +20,7 @@
 #include "Logger.hpp"
 #include "ReadFuseBuffer.hpp"
 #include "ReleaseLeafRefJob.hpp"
+#include "RequestCopyRangeJob.hpp"
 #include "RequestCreateJob.hpp"
 #include "RequestFlushJob.hpp"
 #include "RequestForgetMultiJob.hpp"
@@ -524,12 +525,25 @@ void RemoteFileSystem::ScheduleFsync(fuse_req_t request, fuse_ino_t inode, bool 
     scheduler->Schedule(std::make_unique<RequestFsyncJob>(pending, syncId, inode, &GetFileHandle(fileInfo), dataOnly));
 }
 
-void RemoteFileSystem::FuseCopyFileRange(fuse_req_t request, fuse_ino_t /*inodeIn*/, off_t /*offsetIn*/, fuse_file_info* /*fileInfoIn*/,
-    fuse_ino_t /*inodeOut*/, off_t /*offsetOut*/, fuse_file_info* /*fileInfoOut*/, size_t /*length*/, int /*flags*/)
+void RemoteFileSystem::FuseCopyFileRange(fuse_req_t request, fuse_ino_t inodeIn, off_t offsetIn, fuse_file_info* fileInfoIn,
+    fuse_ino_t inodeOut, off_t offsetOut, fuse_file_info* fileInfoOut, size_t length, int flags)
 {
     FUSE_TRACK(request, "copy_file_range");
-    // ENOSYS makes the kernel copy through read and write instead.
-    FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), ENOSYS));
+    TRACER() << "[copy_file_range]"
+             << " request: " << request
+             << " inodeIn: " << inodeIn
+             << " offsetIn: " << offsetIn
+             << " inodeOut: " << inodeOut
+             << " offsetOut: " << offsetOut
+             << " length: " << length;
+
+    if (flags != 0) {
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EINVAL));
+        return;
+    }
+    scheduler->Schedule(std::make_unique<RequestCopyRangeJob>(request,
+        RequestCopyRangeJob::Place { .inode = inodeIn, .file = GetFileHandle(fileInfoIn).remoteFile, .offset = offsetIn },
+        RequestCopyRangeJob::Place { .inode = inodeOut, .file = GetFileHandle(fileInfoOut).remoteFile, .offset = offsetOut }, length));
 }
 
 } // namespace FastTransport::TaskQueue

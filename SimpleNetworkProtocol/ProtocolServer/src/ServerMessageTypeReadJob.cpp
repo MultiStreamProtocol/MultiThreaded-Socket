@@ -6,6 +6,7 @@
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
 
+#include "FileSystem/ResponseCopyRangeJob.hpp"
 #include "FileSystem/ResponseCreateJob.hpp"
 #include "FileSystem/ResponseForgetMultiJob.hpp"
 #include "FileSystem/ResponseFsyncJob.hpp"
@@ -168,6 +169,12 @@ bool ServerMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     }
     case MessageType::RequestFsync: {
         auto job = std::make_unique<ResponseFsyncJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestCopyRange: {
+        auto job = std::make_unique<ResponseCopyRangeJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

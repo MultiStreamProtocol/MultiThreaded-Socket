@@ -1060,6 +1060,15 @@ Leaf::Data Leaf::FinishWrite(off_t offset, std::size_t length, bool failed, std:
     return freePackets;
 }
 
+Leaf::Data Leaf::ReplaceRange(off_t offset, std::size_t length, std::uintmax_t size)
+{
+    auto freePackets = Resize(size);
+    if (length > 0) {
+        freePackets.splice(DropBlocks(static_cast<std::size_t>(offset / BlockSize), static_cast<std::size_t>((offset + static_cast<off_t>(length) - 1) / BlockSize)));
+    }
+    return freePackets;
+}
+
 bool Leaf::HasPendingWrite(std::size_t blockIndex) const
 {
     return _pendingWrites.contains(blockIndex);
