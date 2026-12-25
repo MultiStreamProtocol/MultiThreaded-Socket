@@ -12,7 +12,7 @@ jobs:
     clang-tidy-job:
         runs-on: ubuntu-26.04
         container:
-            image: ghcr.io/drlk/clang-tidy-image:v16
+            image: ghcr.io/multistreamprotocol/clang-tidy-image:v17
             credentials:
                username: drlk
                password: ${{  secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
