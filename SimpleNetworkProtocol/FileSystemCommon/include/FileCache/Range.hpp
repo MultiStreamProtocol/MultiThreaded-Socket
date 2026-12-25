@@ -53,7 +53,7 @@ private:
 };
 
 // Transparent comparator used by std::set<std::shared_ptr<Range>, ...> so the
-// owning containers (e.g. Leaf::_data) can keep ranges alive via shared_ptr
+// owning containers (e.g. BlockCache::_data) can keep ranges alive via shared_ptr
 // without sacrificing the natural Range ordering.
 struct RangePtrLess {
     using is_transparent = void;

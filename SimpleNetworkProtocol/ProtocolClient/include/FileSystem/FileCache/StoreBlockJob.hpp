@@ -15,7 +15,7 @@ class Leaf;
 
 namespace FastTransport::FileCache {
 
-// Writes a block to the cache file, between Leaf::BeginStore and FinishStore.
+// Writes a block to the cache file, between BlockCache::BeginStore and FinishStore.
 class StoreBlockJob : public TaskQueue::DiskJob {
 public:
     using Message = Protocol::IPacket::List;
