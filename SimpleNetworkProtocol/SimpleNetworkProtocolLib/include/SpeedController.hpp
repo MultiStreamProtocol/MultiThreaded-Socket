@@ -1,31 +1,38 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <memory>
 
 #include "ConnectionContext.hpp"
-#include "ISpeedControllerState.hpp"
-#include "TimeRangedStats.hpp"
 
 namespace FastTransport::Protocol {
 
-class ConnectionContext;
-
+// Congestion control. Decides how many packets may go now, and when one counts as
+// lost. Used on the send thread only.
+//
+// Follows the idea of BBR: it measures how fast the other side gets the packets
+// and the shortest round trip, and keeps about as much on its way as the link
+// holds. Lost packets alone do not slow it down, as a radio link loses some at any
+// speed; many of them limit what is on its way (_inflightLimit).
 class SpeedController : private ConnectionContext::Subscriber {
-
+public:
     using clock = std::chrono::steady_clock;
 
-    enum class SpeedState : int16_t {
-        Fast,
-        BBQ,
-        Stable,
-    };
+    // What was known when a packet was sent, to measure the speed with its ack.
+    struct Stamp {
+        std::uint64_t delivered = 0;
+        clock::time_point deliveredTime;
+        clock::time_point firstSent;
+        // There was not enough to send: it tells less than the link can do.
+        bool idle = false;
+        // Sent before: nobody knows which one the ack is for.
+        bool repeated = false;
+    } __attribute__((aligned(32)));
 
-public:
     explicit SpeedController(const std::shared_ptr<ConnectionContext>& context);
     SpeedController(const SpeedController& that) = delete;
     SpeedController(SpeedController&& that) = delete;
@@ -33,32 +40,113 @@ public:
     SpeedController& operator=(SpeedController&& that) = delete;
     ~SpeedController() override = default;
 
-    size_t GetNumberPacketToSend();
-    void RevertNumberPacketToSend(size_t number);
-    void UpdateStats(const TimeRangedStats& stats);
-    [[nodiscard]] clock::duration GetTimeout() const;
+    // How many packets may be sent now.
+    [[nodiscard]] std::size_t GetAllowance(clock::time_point now);
+    // GetAllowance gave less than the window allows: ask again after PaceInterval.
+    // In the other cases an ack opens the window.
+    [[nodiscard]] bool WaitsForTime() const noexcept { return _waitsForTime; }
+    static constexpr std::chrono::milliseconds PaceInterval { 1 };
+    // `count` packets of the last allowance go; with less than that the application
+    // has no more. The stamp is for each of them.
+    [[nodiscard]] Stamp OnSend(std::size_t count, clock::time_point now);
+
+    // An ack came for a packet that left at `sent`. Then, for all of them, OnAcksEnd.
+    void OnAck(const Stamp& stamp, clock::time_point sent, clock::time_point now);
+    void OnAcksEnd(clock::time_point now);
+    // Whether to send it again; it is no longer on its way then.
+    [[nodiscard]] bool CheckLost(clock::time_point sent, clock::time_point now);
+    // After CheckLost of all packets.
+    void OnLostEnd();
+
+    // Packets per second; 0 if not measured yet.
+    [[nodiscard]] double GetSpeed() const noexcept;
+    [[nodiscard]] std::size_t GetWindow() const;
+    [[nodiscard]] std::size_t GetInFlight() const noexcept { return _inFlight; }
+    [[nodiscard]] clock::duration GetTimeout() const noexcept { return _timeout; }
+
+    static constexpr std::size_t InitialWindow = 128;
 
 private:
-    clock::time_point _lastSend;
-    size_t _packetPerSecond { 0 };
-    static constexpr std::chrono::seconds QueueTimeInterval = std::chrono::seconds(10);
-    static constexpr std::chrono::milliseconds Interval = TimeRangedStats::Interval / 2;
+    enum class Phase : std::uint8_t {
+        // The speed doubles each round trip until it does not help.
+        Startup,
+        // The queue this has made gets empty.
+        Drain,
+        // Tries a bit more now and then.
+        Cruise,
+        // Lets the queue run empty, to see the real round trip.
+        ProbeRtt,
+    };
 
-    TimeRangedStats _stats;
+    void OnSettingsChanged(Settings key, std::size_t value) override;
+    void MeasureRtt(clock::duration rtt, clock::time_point now);
+    void MeasureSpeed(clock::time_point now);
+    void EndRound();
+    void UpdatePhase(clock::time_point now);
+    void EndProbeRtt(clock::time_point now);
+    [[nodiscard]] double GetGain() const noexcept;
+    [[nodiscard]] double GetPace() const;
+    // What the link holds at the measured speed.
+    [[nodiscard]] double GetLinkPackets(clock::duration minLatency) const;
 
-    std::map<SpeedState, std::unique_ptr<ISpeedControllerState>> _states;
-    SpeedState _currentState = SpeedState::Stable;
+    Phase _phase = Phase::Startup;
+    std::size_t _inFlight = 0;
+    std::uint64_t _delivered = 0;
+    clock::time_point _deliveredTime;
+    clock::time_point _firstSent;
+    // The packets up to this one were sent with nothing waiting behind them.
+    std::uint64_t _idleUntil = 0;
 
-    SpeedControllerState _speedState {};
-    bool _up { true };
-    int64_t _speedIncrement { 1 };
-    std::atomic<size_t> _minSpeed { 0 };
-    std::atomic<size_t> _maxSpeed { 0 };
-    std::shared_ptr<ConnectionContext> _context;
-    size_t _number { 0 };
+    // A round ends with the ack of a packet sent after it began.
+    std::uint64_t _round = 0;
+    std::uint64_t _roundEnd = 0;
+    std::uint64_t _roundDelivered = 0;
+    std::uint64_t _roundLost = 0;
 
-    void OnSettingsChanged(Settings key, size_t value) override;
-    void OnMinSpeedChanged(size_t minSpeed);
-    void OnMaxSpeedChanged(size_t maxSpeed);
+    // The best speed of each of the last rounds.
+    static constexpr std::size_t SpeedRounds = 10;
+    struct RoundSpeed {
+        std::uint64_t round = 0;
+        double speed = 0;
+    } __attribute__((aligned(16)));
+    std::array<RoundSpeed, SpeedRounds> _speeds {};
+
+    // The newest acked packet since OnAcksEnd.
+    bool _acked = false;
+    Stamp _ackedStamp;
+    clock::time_point _ackedSent;
+    // The latest departure that is known to have arrived, and its round trip.
+    clock::time_point _latestArrived;
+    clock::duration _latestRtt {};
+
+    clock::duration _smoothRtt {};
+    clock::duration _rttDeviation {};
+    clock::duration _minRtt = clock::duration::max();
+    clock::time_point _minRttTime;
+    // The shortest since the last ProbeRtt began.
+    clock::duration _probedRtt = clock::duration::max();
+    clock::duration _timeout;
+    // Packets were lost for `_timeout`, and nothing new arrived since.
+    bool _timedOut = false;
+
+    // Startup: rounds without a clear gain, and the speed they are compared with.
+    int _roundsWithoutGain = 0;
+    double _startupSpeed = 0;
+    std::size_t _startupWindow = InitialWindow;
+    std::size_t _cruiseStep = 0;
+    clock::time_point _stepStart;
+    clock::time_point _probeEnd;
+    double _inflightLimit;
+
+    double _tokens = InitialWindow;
+    clock::time_point _tokensTime;
+    std::size_t _allowance = 0;
+    bool _waitsForTime = false;
+
+    // Packets per SettingsInterval.
+    static constexpr std::chrono::milliseconds SettingsInterval { 50 };
+    std::atomic<std::size_t> _minSpeed { 0 };
+    std::atomic<std::size_t> _maxSpeed { 0 };
 };
+
 } // namespace FastTransport::Protocol

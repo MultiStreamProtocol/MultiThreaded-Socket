@@ -1,0 +1,295 @@
+# What is not implemented yet
+
+Snapshot of 2026-12-24, branch `perf/writeback-cache`, made by reading the code;
+the failures described were not reproduced. Remove an entry when it is done.
+
+## Suggested order
+
+1. **Sessions for several clients.** The server listens, clients connect.
+   Keepalive, a restart of either side and repeated requests work for one client.
+2. **Remaining file semantics and scaling.**
+
+Encryption, authentication and server-side locks depend on the intended use,
+which the user has not decided: one machine on a trusted LAN can wait for them,
+several clients or the internet cannot.
+
+## Local first: cache and background sync
+
+Works now: file data is cached in memory and evicted to disk; written bytes enter
+the cache before the request is sent; file times are set locally and sent later
+(`FlushTimesJob`); create, mkdir, rename, unlink, rmdir, setattr and truncate are
+done in the client's tree, answered at once and sent without waiting
+(`LocalChanges`).
+
+- A write is confirmed once it is in the connection's ordered stream
+  (`RequestWriteJob`, `UnsyncedChanges`), so whatever the client asks later reaches
+  the server after it. The server runs these requests in order (`RequestLane`): writes
+  on a thread of their own, the others on the main queue once the writes before them
+  are done.
+- A request that changes nothing goes ahead of what waits to be sent, if the server
+  has done every earlier request about the same file (`RequestOrder`,
+  `FuseNetworkJob::OvertakeOthers`, `IConnection::SendUrgent`), nor does it wait for
+  the server's disk (`MessageReader::Overtakes`). It still waits for the
+  message being sent, up to 1 MB: 80 ms at 100 Mbit/s for each round trip. Writes
+  split into smaller messages would shorten that. Changes keep the common order,
+  save for those an `fsync` needs.
+- Past `--max-unsynced` (32 MB) of confirmed bytes the writer waits.
+- `fsync` waits until the file is on the server's disk. A confirmed write that
+  fails later is reported once by `fsync` or `close` of every handle open at the
+  time (`Leaf::TakeWriteError`); `close` does not wait, so an error that comes after
+  it is only logged.
+- `fsync` also syncs the directory the file is in, so a new file survives a power
+  loss; `fsyncdir` works too. A server silent for `--server-timeout` (30 s) makes
+  waiting `fsync` calls fail with EIO (`PendingSyncs`,
+  `ClientTaskScheduler::FailSyncsIfServerIsGone`). Other calls wait on.
+- An open of a file the client knows does not wait (`RequestOpenJob`,
+  `Leaf::CanOpenLocally`): the client chooses the `RemoteFileId`. If the server
+  refuses, `fsync` gets the reason and `read` gets `EIO` (the kernel's choice), and
+  later opens of the file wait. The IDs are unique within one connection only: a
+  second client needs a registry per session.
+- An open keeps the kernel's pages (`keep_cache`) unless someone else changed the
+  file (`Leaf::NoteForeignChange`). After an own write the kernel still drops them,
+  because the new mtime reaches it with the next getattr (`AUTO_INVAL_DATA`).
+- Reading ahead starts at 4 MB and grows to 24 MB while the reader has to wait
+  (`Leaf::NoteReaderWaits`). `FileTree::MaxFetches` limits it for all files together,
+  so that the packets in the pools suffice; one stream is thus limited to about
+  26 MB per round trip.
+- A change of names or attributes waits for the server only if the client cannot tell
+  the result (`LocalChanges`): the name is not known to be free
+  (`Leaf::IsKnownMissing`), the directory to remove is not known to be empty, the
+  parent is set-group-ID, a set-user-ID bit is involved, the server's user does not own
+  the file, a special file, `RENAME_EXCHANGE`, or a directory that is replaced. The
+  same holds past `UnsyncedChanges::MaxOthers` (4096) unanswered changes and with
+  `--max-unsynced 0`. The first change in a directory so often costs one lookup.
+- If the server refuses such a change, the client puts its tree right and reports the
+  error once from `fsync` or `close` of the file and `fsync` of the directory. An
+  application that calls neither does not hear of it: only the log tells.
+- The client's clock gives the times of new and written files, on the server too if
+  the server owns them. `ctime` cannot be set: it changes to the server's later.
+- Data just written is read without the server. It goes to the cache file, after the
+  rest of its block if that is in memory, and `Leaf::_written` tells which bytes of the block
+  are good there (`Leaf::IsOnDisk`). A block fetched later only fills the gaps
+  (`Leaf::MergeBlock`). Past `Leaf::MaxWrittenRanges` (64) pieces a block is
+  dropped and fetched again. Each such write costs a `pwrite` on the client.
+- `fsync` of a file takes along only the changes of that file that wait
+  (`FuseNetworkJob::HurryChanges`, `IConnection::SendHurrying`), and the server does
+  them ahead of its order (`RequestLane::Take`). They are writes, setattr, opens and
+  the create. What comes after them still waits for them, and the server notes each of
+  them for the recovery (`RequestProgress::BeginEarly`). An answer to one tells the
+  client nothing of the requests before it.
+- `fsync` still waits for all changes before it if one of these holds:
+  - a rename, an unlink or `FlushTimesJob` concerns the file, or a directory got
+    another mode or owner, and the server has not done that;
+  - the file is new, and its directory is too, or its name was just used by another;
+  - the file has several names, or the client does not know how many;
+  - more than `MaxHurriedRequests` (1024) changes or `RequestLog::MaxHurriedBytes`
+    (16 MB) wait for it: the server holds them until the `fsync` comes.
+- `fsync` of a directory waits for all changes up to the last one in it. Neither is a
+  barrier for other files.
+- Confirmed changes the server has not answered are in the journal, mapped files in
+  `<cache>/journal` (`ChangeJournal`): they survive a crash of the client, but not of its
+  operating system (nothing is synced to the disk per change; `fsync` is for that).
+  The next client sends them under the old client's ID before its own requests
+  (`JournalReplay`). A thread of the journal writes it, so a slow disk does not hold up
+  the main queue; the application is told of a change when it is written or when the
+  server has answered, whichever is first (`ChangeJournal::WhenSafe`). A job must call
+  `LogRequest` before it answers the application, answer with `WhenSafe`, and set
+  `GetContext()` to what a server that knows nothing of the client must be told first.
+  If the journal cannot be written (disk full), changes wait for the server.
+- What the journal does not cover:
+  - Writes to an open file whose name is gone, also if it has another hard link.
+  - File times set locally in the last second (`FlushTimesJob`).
+  - An error of a replayed change: the application is gone, so it is only logged.
+  - Changes for another server or exported directory, or if the server has forgotten the
+    client (`RequestProgress` remembers the last 16): repeating them could destroy
+    files, so they stay in the journal and the log tells. Nothing removes or sends
+    them later but a start with the right server.
+- One client per cache directory: a second one does not start.
+- The client process ends after the unmount only when all changes arrived, or after 30 s
+  without an answer, with exit code 1. The journal is synced to the disk then.
+- The cache does not survive a client restart: cache files are named by a number
+  valid in one process and deleted with their `Leaf`.
+- File data has a lifetime and a size limit on disk, both client options
+  (`ClientSettings`: `--cache-lifetime`, `--cache-size`). `DropUnusedCacheJob` drops
+  files not used for the lifetime, `WriteFileCacheJob` frees the blocks of the least
+  recently used file past the limit. "Least recently used" is per shard and per
+  file, not per block. Reads the kernel answers from its page cache do not count
+  as a use: such a file leaves the client's cache, and the kernel keeps its pages.
+  Blocks with unsynced writes are dropped freely: the bytes are in the stream, and a
+  block fetched again is read after them.
+- The limit of the data in memory, `FileTree::MaxCachePackets` (about 13 MB), is
+  still a constant.
+- Attributes and the full list of names (`Leaf::_attributes`, `_childrenKnown`) are
+  trusted until a notification, for at most `FileTree::GetMetadataLifetime`
+  (`--cache-lifetime`). The kernel adds its own timeout, `GetKernelTimeout`.
+- Metadata leaves the client's tree after the same lifetime (`DropUnusedMetadataJob`,
+  `FileTree::DropUnusedLeaves`). The client holds its lookups on the server until
+  then, also when the kernel forgets sooner, so the data stays cached and the
+  directory watched. Entries the kernel holds are let go with `FUSE_NOTIFY_PRUNE`
+  (Linux 6.18); on an older kernel they stay until it needs memory. A directory
+  stays as long as something in it.
+- The server drops a `Leaf` nothing refers to (`FileTree::ReleaseReferences`), but
+  not while its directory is listed: an offset in a listing is a number of Leaves.
+  Entries a notification created stay until the directory is closed or forgotten.
+  A client that disappears never forgets.
+- The server watches only the directories the client uses, from the first reply
+  the client keeps (`FileTree::WatchDirectory`) until the client forgets them. Past
+  `fs.inotify.max_user_watches` a failed watch is only logged: changes there are
+  seen after `GetMetadataLifetime`. A new request handler whose reply the client
+  caches must call `WatchDirectory` before it reads the disk.
+- `ResponseReadDirPlusJob` reads the whole directory again (`Leaf::Rescan`) for
+  every page of a listing, and creates a `Leaf` for every file and subdirectory in
+  it: quadratic in the directory size.
+- The kernel may keep names and attributes for the lifetime, at most 1000 s
+  (`FileTree::GetKernelTimeout`), on top of the client's own.
+- A conflict is noticed only for a create: if someone else made the name first, both
+  get the one file, with their data where the client wrote none. In the data of a
+  file the client's bytes win where it wrote and the rest is the server's, because
+  the server applies the writes to the changed file; it is logged if the
+  notification comes while writes are unanswered (`NotifyInvalInodeJob`). One found
+  only by the mtime is not logged. A conflict in a rename is not detected: the client's
+  change wins.
+- The kernel's writeback cache is off, on purpose: with it the kernel ignores the
+  size the server reports, so a file resized there is read cut at its old size. It
+  was also slower. Delaying writes is the client's job. Without it the kernel does
+  not send the times that `RequestSetAttrJob::SetTimesLocally` answers, so that
+  path and `FlushTimesJob` are idle until local answers use them.
+
+Decided by the user (2026-12-23): the cache holds only files used in the last N
+minutes, not the whole export. Metadata follows the same rule: only what the
+client requested, for the same N minutes. The cache also has a size limit.
+Defaults to start with: N = 30 minutes, 10 GB. Both are settings of the client; the
+server has none of its own and follows the client's forgets. Implemented.
+Writes are confirmed before the server has them; `fsync` waits for the server.
+
+Decided by the user (2026-12-24): if a file changed on the client and on the server,
+the client's data stays in the ranges the client wrote, the rest comes from the
+server, and the conflict is logged. Implemented for creates and writes.
+
+Not decided by the user:
+- Whether the mount must work while the server is unreachable.
+
+## File data and packets
+
+The user's rule: file data travels only in `IPacket`, is not copied in the process,
+and no packets are created while running.
+
+- A write is read from the FUSE pipe into free send packets (`ReadFuseBuffer`), behind
+  a gap for the fields of the message (`RequestWriteJob::DataOffset`). The packets are
+  the message; the cache file and the journal are written from them with `pwritev`
+  (`SharedPackets`). They are free again (`SendPool::GiveBack`) when the server has
+  acknowledged them and nobody reads them; without a journal the `RequestLog` holds
+  them until the answer, and sends the same packets again after a restart of the server.
+- The server writes a file from the received packets (`MessageReader::ReadParts`). Reads
+  go from the file into packets and from packets to FUSE on both sides.
+- A write waits for free packets on its FUSE thread. It leaves 4000 for the other
+  requests: those of the writes come back only after the main queue has sent them. So
+  that others find a thread meanwhile, libfuse may start 100 of them.
+- Still copied:
+  - A write of less than a page: libfuse has read it into its own memory before the
+    client sees it.
+  - What the journal has already is copied from its mapped file into packets when it is
+    sent again (`RequestLog::Write`, `JournalReplay`).
+  - Names, attributes and listings are not file data: they are copied into messages.
+
+## Protocol and security
+
+- The inode on the wire is an ID the server issues and looks up
+  (`FileTree::IssueServerInode`, `ResponseFuseNetworkJob::GetLeaf`), or the client for a
+  file it creates (`FileTree::NewClientInode`, bit 63 and a random epoch); one it does not
+  know stands for a file that does not exist (`GetStaleLeaf`). Requests still carry
+  the client's `fuse_req_t`, and replies bring it back unchecked. Only `fsync` uses
+  an ID.
+- A message carries the ID of its request (`MessageWriter::HeaderSize`), and
+  `RepeatedBit` if the request is sent again.
+- No protocol version, no authentication, no encryption.
+- Names from the client are joined to the path unchecked; `/etc/x` or `..` leaves
+  the export. `openat2` with `RESOLVE_BENEATH` would also cover symlinks.
+- `MessageReader` checks its bounds with `assert` only, and resizes strings and
+  vectors to a size the peer sent.
+
+## Sessions
+
+- The server connects to one client given on its command line (`main_server.cpp`).
+- An idle connection sends a packet every 3 s, and silence never closes it
+  (`IConnection::KeepAliveInterval`, `GetSilence`).
+- A side that was started anew is noticed by its SYN, or by the `Close` packet it
+  answers unknown packets with (`IConnection::ExpectRestart`, `Restart`). The
+  connection object and its packets stay.
+- After a restart of the server the client tells it the files and handles it has
+  (`RequestReclaimLeaves`, `RequestReclaimFiles`) and repeats the unanswered requests
+  in order (`RequestLog`, `ClientTaskScheduler::Recover`). `RequestLog` keeps each
+  unanswered request, writes included, in the journal if it is there.
+- The server notes in a file in its cache directory which request it began and which
+  it finished (`RequestProgress`), and tells the client when that says hello
+  (`RequestHello`, `NotifySession`). What was done is only answered. A new request that
+  changes files must override `ChangesFiles`, and handle `IsDone` and `MayBeDone`. One
+  that an `fsync` may hurry also meets `IsDoneEarly`: earlier requests are not done.
+- After a restart of the client the server closes its files and forgets its Leaves
+  (`FileTree::ForgetClient`).
+- Limits of the recovery:
+  - The server must come back at the same address and port.
+  - An unlinked file that is still open is lost with the server: its reads and
+    `fsync` fail. So does a file whose mode no longer allows the open.
+  - The one request the server was busy with when it was killed, and all unanswered
+    ones if its system crashed, count as done if the disk looks that way, also when
+    someone else did it meanwhile. `RENAME_EXCHANGE` fails with EIO then, since nobody
+    can tell.
+  - `RequestProgress` serves one client at a time; the result of a failed request is kept
+    for the last 256 failures of each.
+  - A directory being listed may show an entry twice or miss one.
+  - If the server's operating system was started anew (`NotifySession` brings its
+    boot ID), files with answered but not synced writes report EIO once. Metadata
+    changes lost that way are not noticed.
+- Requests other than `fsync` wait as long as the server is away; there is no
+  option to make them fail (NFS calls it `soft`).
+
+## Transport
+
+- Congestion control (`SpeedController`) follows BBR, tested on simulated links
+  (`SpeedControllerTest`) and with `netem`. Not done: how it shares a link with TCP or
+  with a second connection was not measured, and after the round trip of the route
+  grows a lot it needs up to 10 s to notice.
+- `TimeRangedStats` and `SampleStats` are left from the control before that; only
+  their tests use them.
+- An acknowledgement takes a whole packet of 1400 bytes (`Socket::GsoSize`): 7-20 % of
+  the data goes the other way.
+- One ordered stream per connection: a lost data packet delays metadata too.
+- `ConnectionAddr` comparison throws for IPv6.
+
+## File semantics
+
+- An open with `O_TRUNC` takes two requests, the open and a setattr: `FuseInit` turns
+  `FUSE_CAP_ATOMIC_O_TRUNC` off, because the open does not truncate.
+- No symlink, readlink, link, xattr or statfs. `copy_file_range` returns ENOSYS,
+  so copies go through the client.
+- The server acts as its own user; the caller's uid and gid are used only for
+  new files.
+- Locks work only inside one client.
+- The kernel checks permissions (`default_permissions`) if other users are let in: always
+  when root mounts, else with the option `allow_other` (`FileSystem::GetMountOptions`).
+  It compares the caller's uid and gid with the server's numbers; nothing maps them.
+
+## Cache consistency
+
+- A lost notification is caught by the file's mtime (`Leaf::NoteServerMtime`) when
+  the client next asks for attributes, at most `GetMetadataLifetime` plus the
+  kernel's timeout later. After `IN_Q_OVERFLOW` the server sends `NotifyInvalAll` and
+  the client asks at once. Someone else's change just before an own write is still
+  hidden: the write's reply brings a newer mtime.
+
+## Scaling
+
+- Metadata of all files shares the server's one main queue, and all writes one thread;
+  reads and `fsync` go to the disk queues. A change of a name waits for the writes
+  before it, whatever files they are for.
+- 80,000 packets for one connection on the server and 86,000 on the client, about 130 MB
+  of RSS (it was 520,000 and 870 MB). 70,000 of them are the application's
+  (`PacketPools`; 76,000 on the client): each
+  further connection needs its own, created at start, so the number of clients must
+  be known then, or they have to share. Nothing decides that yet.
+- The receiver announces its window in the sequence number of a `Sack`, and the
+  sender keeps to it (`SendQueue::GetAllowedPackets`). A slow application on one side
+  so stops the sender instead of using up the packets for acknowledgements.
+- `--max-unsynced` above 25 MB adds to the client's packets, up to 200,000.
+- No benchmark against NFS.

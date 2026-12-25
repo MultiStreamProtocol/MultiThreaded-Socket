@@ -18,7 +18,6 @@
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
 #include "IRecvQueue.hpp"
-#include "ISpeedControllerState.hpp"
 #include "LockedList.hpp"
 #include "Logger.hpp"
 #include "Packet.hpp"

@@ -2,27 +2,39 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <random>
+#include <set>
+#include <string>
 #include <sys/types.h>
 #include <utility>
+#include <vector>
 
 #include "FileCache/FileCache.hpp"
 #include "Inode.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
+#include "NativeFile.hpp"
+#include "PayloadParts.hpp"
 
-#define TRACER() LOGGER() << "[FileTree] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[FileTree] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::FileSystem {
 
 FileTree::FileTree(std::filesystem::path&& name, std::filesystem::path&& cacheFolder)
     : _cacheFolder(std::move(cacheFolder))
-    , _root(std::make_shared<Leaf>(std::move(name), std::filesystem::file_type::directory, 0, nullptr))
     , _fileCache(std::make_unique<FileCache::FileCache>())
+    // In a file, so there is nothing in it and nothing can be created there.
+    , _goneDirectory(std::make_shared<Leaf>(std::filesystem::path("/proc/self/stat/gone"), std::filesystem::file_type::directory, 0, nullptr))
+    , _root(std::make_shared<Leaf>(std::move(name), std::filesystem::file_type::directory, 0, nullptr))
 {
+    _goneDirectory->SetTree(this);
     _root->SetTree(this);
 }
 
@@ -48,18 +60,34 @@ namespace {
 } // namespace
 
 FileTree::FileTree(FileTree&& that) noexcept
-    : _orphanPackets(std::move(that._orphanPackets))
+    : _metadataLifetime(that._metadataLifetime.load())
+    , _dataLifetime(that._dataLifetime.load())
+    , _diskLimit(that._diskLimit.load())
+    , _diskUsage(that._diskUsage.load())
+    , _leavesByUse(std::move(that._leavesByUse))
+    , _trackedLeaves(that._trackedLeaves.load())
+    , _serverForgets(std::move(that._serverForgets))
+    , _orphanPackets(std::move(that._orphanPackets))
     , _ownChanges(std::move(that._ownChanges))
     , _cacheFolder(std::move(that._cacheFolder))
+    , _fileCache(std::move(that._fileCache))
     , _serverInodeIndex(std::move(that._serverInodeIndex))
+    , _goneDirectory(std::move(that._goneDirectory))
     , _root(std::move(that._root))
+    , _detachedLeaves(std::move(that._detachedLeaves))
+    , _fileHandles(std::move(that._fileHandles))
     , _cachePerShard(std::move(that._cachePerShard))
     , _grandTotalCachedPackets(that._grandTotalCachedPackets.load())
-    , _fileCache(std::move(that._fileCache))
     , _remoteFileHandleRegistry(std::move(that._remoteFileHandleRegistry))
 {
+    if (_goneDirectory != nullptr) {
+        _goneDirectory->SetTree(this);
+    }
     if (_root != nullptr) {
         RebindSubtreeTree(*_root, this);
+    }
+    for (const auto& [key, leaf] : _detachedLeaves) {
+        RebindSubtreeTree(*leaf, this);
     }
 }
 
@@ -75,13 +103,55 @@ FileTree& FileTree::operator=(FileTree&& that) noexcept
     _grandTotalCachedPackets = that._grandTotalCachedPackets.load();
     _fileCache = std::move(that._fileCache);
     _remoteFileHandleRegistry = std::move(that._remoteFileHandleRegistry);
+    _metadataLifetime = that._metadataLifetime.load();
+    _dataLifetime = that._dataLifetime.load();
+    _diskLimit = that._diskLimit.load();
+    _diskUsage = that._diskUsage.load();
+    _leavesByUse = std::move(that._leavesByUse);
+    _trackedLeaves = that._trackedLeaves.load();
+    _serverForgets = std::move(that._serverForgets);
     _orphanPackets = std::move(that._orphanPackets);
+    _sentRequests = std::move(that._sentRequests);
+    _openFiles = std::move(that._openFiles);
+    _serverBoot = std::move(that._serverBoot);
+    _nextServerInode = that._nextServerInode;
+    _issuedLeaves = std::move(that._issuedLeaves);
+    _issuedLeavesToSweep = that._issuedLeavesToSweep;
+    _staleLeaf = std::move(that._staleLeaf);
+    if (_staleLeaf != nullptr) {
+        _staleLeaf->SetTree(this);
+    }
     _ownChanges = std::move(that._ownChanges);
+    _detachedLeaves = std::move(that._detachedLeaves);
+    _fileHandles = std::move(that._fileHandles);
+    // Swapped: Leaves this tree had until now may still have it for a parent.
+    std::swap(_goneDirectory, that._goneDirectory);
+    if (_goneDirectory != nullptr) {
+        _goneDirectory->SetTree(this);
+    }
+    if (that._goneDirectory != nullptr) {
+        that._goneDirectory->SetTree(&that);
+    }
     if (_root != nullptr) {
         RebindSubtreeTree(*_root, this);
     }
+    for (const auto& [key, leaf] : _detachedLeaves) {
+        RebindSubtreeTree(*leaf, this);
+    }
     return *this;
 }
+
+namespace {
+    // Where a run of the server begins to count its IDs: above every address, so
+    // they do not meet those of Leaves without an ID (RegisterLeaf), and apart
+    // from the IDs of other runs.
+    std::uint64_t RandomEpoch()
+    {
+        constexpr std::uint64_t AboveAddresses = 1ULL << 62U;
+        constexpr std::uint64_t Epochs = 1ULL << 30U;
+        return AboveAddresses | (std::random_device {}() % Epochs) << 32U | 1U;
+    }
+} // namespace
 
 FileTree::~FileTree()
 {
@@ -90,9 +160,126 @@ FileTree::~FileTree()
     // matching _selfPin'd Leaves would still hold themselves alive. Walk
     // the tree and force the pins down so the cascading shared_ptr
     // destruction frees everything.
+    // Leaves that left the tree are not under the root.
+    for (const auto& [key, leaf] : _detachedLeaves) {
+        leaf->DropPinsRecursively();
+    }
+    _detachedLeaves.clear();
     if (_root != nullptr) {
         _root->DropPinsRecursively();
     }
+    if (_staleLeaf != nullptr) {
+        _staleLeaf->DropPinsRecursively();
+    }
+}
+
+bool FileTree::NoteServerBoot(std::string&& boot)
+{
+    const std::string last = std::exchange(_serverBoot, std::move(boot));
+    return !last.empty() && last != _serverBoot;
+}
+
+void FileTree::DropServerForgets()
+{
+    _serverForgets.clear();
+    _moreToDrop = _moreUnusedLeaves;
+}
+
+std::uint64_t FileTree::IssueServerInode(Leaf& leaf)
+{
+    if (!leaf.HasServerInode()) {
+        if (_nextServerInode == 0) {
+            _nextServerInode = RandomEpoch();
+        }
+        ReclaimServerInode(leaf, _nextServerInode++);
+    }
+    return leaf.GetServerInode();
+}
+
+void FileTree::ReclaimServerInode(Leaf& leaf, std::uint64_t serverInode)
+{
+    leaf.SetServerInode(serverInode);
+    if (_issuedLeaves.size() >= _issuedLeavesToSweep) {
+        std::erase_if(_issuedLeaves, [](const auto& issued) { return issued.second.expired(); });
+        _issuedLeavesToSweep = std::max(MinIssuedLeavesToSweep, _issuedLeaves.size() * 2);
+    }
+    _issuedLeaves.insert_or_assign(serverInode, leaf.weak_from_this());
+}
+
+std::shared_ptr<Leaf> FileTree::FindIssuedLeaf(std::uint64_t serverInode) const
+{
+    const auto issued = _issuedLeaves.find(serverInode);
+    return issued != _issuedLeaves.end() ? issued->second.lock() : nullptr;
+}
+
+void FileTree::AddServerInodeAlias(Leaf& leaf, std::uint64_t serverInode)
+{
+    _issuedLeaves.insert_or_assign(serverInode, leaf.weak_from_this());
+}
+
+std::uint64_t FileTree::FirstClientInode()
+{
+    constexpr std::uint64_t ClientInodeBit = 1ULL << 63U;
+    constexpr std::uint64_t Epochs = 1ULL << 31U;
+    return ClientInodeBit | (std::random_device {}() % Epochs) << 32U | 1U;
+}
+
+void FileTree::ReplaceServerInode(Leaf& leaf, std::uint64_t serverInode)
+{
+    for (auto& [remoteFile, file] : _openFiles) {
+        if (file.serverInode == leaf.GetServerInode()) {
+            file.serverInode = serverInode;
+        }
+    }
+    leaf.SetServerInode(serverInode);
+}
+
+void FileTree::NoteNameChanged(const Leaf& directory, const std::string& name)
+{
+    if (const auto changing = _changingNames.find({ &directory, name }); changing != _changingNames.end() && --changing->second == 0) {
+        _changingNames.erase(changing);
+    }
+}
+
+Leaf& FileTree::GetStaleLeaf()
+{
+    if (_staleLeaf == nullptr) {
+        // The parent is a file, so nothing can be created there either.
+        _staleLeaf = std::make_shared<Leaf>(std::filesystem::path("/proc/self/stat/stale"), std::filesystem::file_type::regular, 0, nullptr);
+        _staleLeaf->SetTree(this);
+    }
+    return *_staleLeaf;
+}
+
+void FileTree::ForgetClient()
+{
+    _remoteFileHandleRegistry->Clear();
+    std::vector<std::shared_ptr<Leaf>> leaves;
+    for (const auto& [name, leaf] : _root->GetChildren()) {
+        leaves.push_back(leaf);
+    }
+    for (const auto& leaf : leaves) {
+        _root->RemoveChild(std::string(leaf->GetName().native()));
+    }
+    // From the end: what is in a directory lets it go first.
+    for (std::size_t i = 0; i < leaves.size(); ++i) {
+        const auto leaf = leaves[i];
+        for (const auto& [name, child] : leaf->GetChildren()) {
+            leaves.push_back(child);
+        }
+        UnwatchDirectory(*leaf);
+        if (leaf->GetNlookup() > 0) {
+            leaf->ReleaseRef(leaf->GetNlookup());
+        }
+    }
+    UnwatchDirectory(*_root);
+    // Unlinked files the client had open.
+    for (const auto& [serverInode, issued] : _issuedLeaves) {
+        if (const auto leaf = issued.lock(); leaf != nullptr && leaf != _root && leaf->GetNlookup() > 0) {
+            leaf->ReleaseRef(leaf->GetNlookup());
+        }
+    }
+    _issuedLeaves.clear();
 }
 
 void FileTree::SetRoot(std::shared_ptr<Leaf> root) noexcept
@@ -146,14 +333,9 @@ FileTree::Data FileTree::AddData(std::uint64_t inode, off_t offset, size_t size,
     auto& leaf = inode == RootInode ? GetRoot() : *(reinterpret_cast<Leaf*>(inode)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
     auto freePackets = leaf.AddData(offset, size, std::move(data));
     const int added = packetsNumber - static_cast<int>(freePackets.size());
-    auto& entry = _cachePerShard.at(ShardForInode(inode))[inode];
-    if (entry.leaf.lock().get() != &leaf) {
-        // New entry, or one left by a dead Leaf at the same address: its
-        // packets went to the orphans, so stop counting them.
-        _grandTotalCachedPackets.fetch_sub(entry.packets, std::memory_order_relaxed);
-        entry = { .leaf = leaf.shared_from_this(), .packets = 0 };
-    }
-    entry.packets += added;
+    auto& shard = _cachePerShard.at(ShardForInode(inode));
+    const auto entry = GetCachedLeaf(shard, leaf);
+    SetCached(shard, entry, entry->second.packets + added, entry->second.onDisk);
     _grandTotalCachedPackets.fetch_add(added, std::memory_order_relaxed);
 
     return freePackets;
@@ -169,17 +351,14 @@ void FileTree::UncountCachedPackets(std::uint64_t inode, size_t packets)
     if (packets == 0) {
         return;
     }
-    auto& shardCache = _cachePerShard.at(ShardForInode(inode));
-    auto entry = shardCache.find(inode);
-    assert(entry != shardCache.end());
-    if (entry == shardCache.end()) {
+    auto& shard = _cachePerShard.at(ShardForInode(inode));
+    const auto entry = shard.leaves.find(inode);
+    assert(entry != shard.leaves.end());
+    if (entry == shard.leaves.end()) {
         return;
     }
-    entry->second.packets -= static_cast<int>(packets);
-    assert(entry->second.packets >= 0);
-    if (entry->second.packets <= 0) {
-        shardCache.erase(entry);
-    }
+    assert(std::cmp_greater_equal(entry->second.packets, packets));
+    SetCached(shard, entry, entry->second.packets - static_cast<int>(packets), entry->second.onDisk);
     _grandTotalCachedPackets.fetch_sub(static_cast<int>(packets), std::memory_order_relaxed);
 }
 
@@ -204,8 +383,14 @@ FileTree::Data FileTree::TakeOrphanPackets()
 
 FileTree::Data FileTree::InvalidateData(std::uint64_t inode)
 {
-    auto freePackets = GetLeaf(inode).InvalidateDataCache();
+    if (inode == RootInode) {
+        // Has no data, and its inode is not its address: the shard would be wrong.
+        return {};
+    }
+    auto& leaf = GetLeaf(inode);
+    auto freePackets = leaf.InvalidateDataCache();
     UncountCachedPackets(inode, freePackets.size());
+    DropCacheFile(leaf);
     return freePackets;
 }
 
@@ -216,8 +401,16 @@ FileTree::Data FileTree::ResizeData(std::uint64_t inode, std::uintmax_t size)
     return freePackets;
 }
 
-FileTree::Data FileTree::ApplyWriteToCache(std::uint64_t inode, off_t offset, std::span<const std::byte> data)
+FileTree::Data FileTree::TruncateData(std::uint64_t inode, std::uintmax_t size)
 {
+    auto freePackets = GetLeaf(inode).Truncate(size);
+    UncountCachedPackets(inode, freePackets.size());
+    return freePackets;
+}
+
+FileTree::Data FileTree::ApplyWriteToCache(std::uint64_t inode, off_t offset, const Protocol::PayloadParts& data)
+{
+    NoteDataUsed(inode, std::chrono::steady_clock::now());
     auto freePackets = GetLeaf(inode).ApplyWriteToCache(offset, data);
     UncountCachedPackets(inode, freePackets.size());
     return freePackets;
@@ -246,46 +439,37 @@ FreeData FileTree::GetFreeData(size_t shardIdx)
         return { .inode = 0, .offset = 0, .size = 0, .data = std::move(orphans), .leaf = nullptr };
     }
 
-    auto& shardCache = _cachePerShard.at(shardIdx);
-    while (!shardCache.empty()) {
-        auto entry = shardCache.begin();
-        const std::uint64_t inode = entry->first;
+    auto& shard = _cachePerShard.at(shardIdx);
+    for (auto oldest = shard.inMemory.begin(); oldest != shard.inMemory.end();) {
+        const std::uint64_t inode = oldest->second;
+        // Before the entry changes: that may erase `oldest`.
+        ++oldest;
+        const auto entry = shard.leaves.find(inode);
         const std::shared_ptr<Leaf> leaf = entry->second.leaf.lock();
-        const auto forget = [&] {
-            _grandTotalCachedPackets.fetch_sub(entry->second.packets, std::memory_order_relaxed);
-            shardCache.erase(entry);
-        };
         if (leaf == nullptr) {
             // The Leaf is gone; ~Leaf returned its packets as orphans.
-            forget();
+            _grandTotalCachedPackets.fetch_sub(entry->second.packets, std::memory_order_relaxed);
+            ForgetCachedLeaf(shard, entry);
             continue;
         }
-        const auto uncount = [&](size_t packets) {
-            const int extracted = static_cast<int>(packets);
-            entry->second.packets -= extracted;
-            assert(entry->second.packets >= 0);
-            _grandTotalCachedPackets.fetch_sub(extracted, std::memory_order_relaxed);
-            if (entry->second.packets <= 0) {
-                forget();
-            }
-        };
 
         // Retired ranges are out of every block, so ExtractBlock never reaches
         // them: hand their packets back here, or a Leaf that is not written to
         // again keeps them counted forever and stalls this shard's eviction.
         auto retired = leaf->TakeReleasedRetiredPackets();
         if (!retired.empty()) {
-            uncount(retired.size());
+            UncountCachedPackets(inode, retired.size());
             return { .inode = inode, .offset = 0, .size = 0, .data = std::move(retired), .leaf = nullptr };
         }
 
         const size_t blockIndex = leaf->GetFirstBlockIndex();
         if (blockIndex == SIZE_MAX) {
-            // Only pinned retired ranges are left: nothing to free yet.
-            return {};
+            // Every block is being read, or only pinned retired ranges are
+            // left: nothing to free yet.
+            continue;
         }
-        auto [offset, contiguousSize, data] = leaf->ExtractBlock(blockIndex);
-        uncount(data.size());
+        auto [offset, contiguousSize, data, eviction] = leaf->ExtractBlock(blockIndex);
+        UncountCachedPackets(inode, data.size());
 
         // Block status is all-or-nothing, so only a block held as one run covering
         // all of it can go to disk. Anything else is just dropped (size 0) and will
@@ -293,7 +477,10 @@ FreeData FileTree::GetFreeData(size_t shardIdx)
         const size_t blockStart = blockIndex * static_cast<size_t>(Leaf::BlockSize);
         const size_t blockSize = static_cast<size_t>(std::min(Leaf::BlockSize, static_cast<ssize_t>(leaf->GetSize()) - static_cast<ssize_t>(blockStart)));
         const bool complete = std::cmp_equal(offset, blockStart) && contiguousSize >= blockSize;
-        return { .inode = inode, .offset = offset, .size = complete ? blockSize : 0, .data = std::move(data), .leaf = complete ? leaf : nullptr };
+        if (!complete) {
+            (void)leaf->FinishEviction(blockIndex, eviction); // not written to disk
+        }
+        return { .inode = inode, .offset = offset, .size = complete ? blockSize : 0, .data = std::move(data), .leaf = complete ? leaf : nullptr, .eviction = eviction };
     }
     return {};
 }
@@ -324,7 +511,7 @@ void FileTree::Scan(const std::filesystem::path& directoryPath, Leaf& root) // N
             }
         }
     } catch (const std::filesystem::filesystem_error& e) {
-        TRACER() << "Error: " << e.what();
+        LOGGER() << "[FileTree] " << "Error: " << e.what();
         return;
     }
 }
@@ -365,11 +552,380 @@ void FileTree::UnregisterLeaf(std::uint64_t serverInode, const Leaf& leaf)
     }
 }
 
+void FileTree::NoteDetached(const std::shared_ptr<const Leaf>& leaf)
+{
+    _detachedLeaves.insert_or_assign(leaf.get(), std::const_pointer_cast<Leaf>(leaf));
+}
+
+void FileTree::ForgetDetached(const Leaf& leaf)
+{
+    _detachedLeaves.erase(&leaf);
+}
+
+FileHandle* FileTree::NewFileHandle(RemoteFileId remoteFile, std::uint64_t failedWritesSeen)
+{
+    auto handle = std::make_unique<FileHandle>(FileHandle { .localFile = {}, .remoteFile = remoteFile, .failedWritesSeen = failedWritesSeen });
+    auto* const key = handle.get();
+    _fileHandles.emplace(key, std::move(handle));
+    return key;
+}
+
+void FileTree::DeleteFileHandle(const FileHandle* handle)
+{
+    _fileHandles.erase(handle);
+}
+
 void FileTree::CancelAllPendingJobs()
 {
     LOGGER() << "Cancelling pending jobs for all leaves";
     if (_root != nullptr) {
         _root->CancelAllPendingJobs();
+    }
+}
+
+void FileTree::AddPendingTimes(const std::shared_ptr<Leaf>& leaf)
+{
+    _pendingTimes.push_back(leaf);
+    _hasPendingTimes.store(true, std::memory_order_relaxed);
+}
+
+std::vector<std::shared_ptr<Leaf>> FileTree::TakePendingTimes()
+{
+    std::vector<std::shared_ptr<Leaf>> leaves;
+    leaves.reserve(_pendingTimes.size());
+    for (const auto& weak : _pendingTimes) {
+        if (auto leaf = weak.lock(); leaf != nullptr && leaf->HasPendingTimes()) {
+            leaves.push_back(std::move(leaf));
+        }
+    }
+    _pendingTimes.clear();
+    _hasPendingTimes.store(false, std::memory_order_relaxed);
+    return leaves;
+}
+
+void FileTree::NoteRequestSent(fuse_req_t request)
+{
+    NoteSetAttrSent(request, std::nullopt, false);
+}
+
+void FileTree::NoteOpenSent(fuse_req_t request, std::uint64_t failedWrites, std::uint64_t serverInode)
+{
+    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = std::nullopt, .setsMtime = false, .failedWrites = failedWrites, .offset = -1, .serverInode = serverInode, .done = NotOvertaking });
+}
+
+void FileTree::NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime)
+{
+    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = truncate, .setsMtime = setsMtime, .failedWrites = 0, .offset = -1, .serverInode = 0, .done = NotOvertaking });
+}
+
+void FileTree::InvalidateMetadata() noexcept
+{
+    _allChangedAt = NextChange();
+    _metadataInvalidatedAt = std::chrono::steady_clock::now();
+}
+
+FileTree::SentRequest FileTree::TakeSentRequest(fuse_req_t request)
+{
+    auto node = _sentRequests.extract(request);
+    return node.empty() ? SentRequest {} : node.mapped();
+}
+
+bool FileTree::WatchDirectory(const Leaf& leaf)
+{
+    if (_directoryWatcher == nullptr || leaf.GetType() != std::filesystem::file_type::directory || _directoryWatcher->IsWatched(leaf.GetWatch())) {
+        return false;
+    }
+    leaf.SetWatch(_directoryWatcher->Watch(leaf.GetFullPath()));
+    return leaf.GetWatch() != IDirectoryWatcher::NotWatched;
+}
+
+void FileTree::UnwatchDirectory(const Leaf& leaf)
+{
+    if (_directoryWatcher != nullptr && leaf.GetWatch() != IDirectoryWatcher::NotWatched) {
+        _directoryWatcher->Unwatch(leaf.GetWatch());
+        leaf.SetWatch(IDirectoryWatcher::NotWatched);
+    }
+}
+
+FileTree::CachedLeaves::iterator FileTree::GetCachedLeaf(CacheShard& shard, Leaf& leaf)
+{
+    const auto inode = reinterpret_cast<std::uint64_t>(&leaf); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    auto entry = shard.leaves.find(inode);
+    if (entry != shard.leaves.end() && entry->second.leaf.lock().get() != &leaf) {
+        // Left by a dead Leaf at the same address: its packets went to the
+        // orphans, so stop counting them.
+        _grandTotalCachedPackets.fetch_sub(entry->second.packets, std::memory_order_relaxed);
+        ForgetCachedLeaf(shard, entry);
+        entry = shard.leaves.end();
+    }
+    if (entry == shard.leaves.end()) {
+        if (leaf.GetLastDataUse() == std::chrono::steady_clock::time_point {}) {
+            leaf.SetLastDataUse(std::chrono::steady_clock::now());
+        }
+        entry = shard.leaves.emplace(inode, CachedLeaf { .leaf = leaf.shared_from_this(), .lastUse = leaf.GetLastDataUse() }).first;
+    }
+    return entry;
+}
+
+void FileTree::SetCached(CacheShard& shard, CachedLeaves::iterator entry, int packets, bool onDisk)
+{
+    auto& cached = entry->second;
+    const auto place = [&](UseOrder& order, bool was, bool now) {
+        if (was && !now) {
+            order.erase({ cached.lastUse, entry->first });
+        } else if (!was && now) {
+            order.emplace(cached.lastUse, entry->first);
+        }
+    };
+    place(shard.inMemory, cached.packets > 0, packets > 0);
+    place(shard.onDisk, cached.onDisk, onDisk);
+    cached.packets = packets;
+    cached.onDisk = onDisk;
+    if (packets <= 0 && !onDisk) {
+        shard.leaves.erase(entry);
+    }
+}
+
+double FileTree::GetKernelTimeout() const noexcept
+{
+    constexpr double Longest = 1000.0;
+    return std::min(Longest, std::chrono::duration<double>(GetMetadataLifetime()).count());
+}
+
+void FileTree::NoteDataUsed(std::uint64_t inode, std::chrono::steady_clock::time_point now)
+{
+    auto& leaf = GetLeaf(inode);
+    leaf.SetLastDataUse(now);
+    auto& shard = _cachePerShard.at(ShardForInode(inode));
+    const auto entry = shard.leaves.find(inode);
+    if (entry == shard.leaves.end() || entry->second.leaf.lock().get() != &leaf) {
+        return;
+    }
+    auto& cached = entry->second;
+    for (auto* order : { &shard.inMemory, &shard.onDisk }) {
+        if (auto node = order->extract({ cached.lastUse, inode }); !node.empty()) {
+            node.value().first = now;
+            order->insert(std::move(node));
+        }
+    }
+    cached.lastUse = now;
+}
+
+void FileTree::NoteBlockOnDisk(Leaf& leaf, std::size_t blockIndex)
+{
+    if (leaf.AddDiskBlock(blockIndex)) {
+        _diskUsage.fetch_add(static_cast<std::uint64_t>(Leaf::BlockSize), std::memory_order_relaxed);
+    }
+    auto& shard = _cachePerShard.at(ShardForInode(reinterpret_cast<std::uint64_t>(&leaf))); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    const auto entry = GetCachedLeaf(shard, leaf);
+    SetCached(shard, entry, entry->second.packets, true);
+}
+
+void FileTree::NoteCacheFileRemoved(std::size_t blocks) noexcept
+{
+    _diskUsage.fetch_sub(blocks * static_cast<std::uint64_t>(Leaf::BlockSize), std::memory_order_relaxed);
+}
+
+void FileTree::DropCacheFile(Leaf& leaf)
+{
+    leaf.RemoveCacheFile();
+    auto& shard = _cachePerShard.at(ShardForInode(reinterpret_cast<std::uint64_t>(&leaf))); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    const auto entry = shard.leaves.find(reinterpret_cast<std::uint64_t>(&leaf)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    if (entry != shard.leaves.end() && entry->second.leaf.lock().get() == &leaf) {
+        SetCached(shard, entry, entry->second.packets, false);
+    }
+}
+
+bool FileTree::FreeDiskBlock(std::size_t shardIdx)
+{
+    auto& shard = _cachePerShard.at(shardIdx);
+    for (auto oldest = shard.onDisk.begin(); oldest != shard.onDisk.end();) {
+        const auto entry = shard.leaves.find(oldest->second);
+        ++oldest;
+        const std::shared_ptr<Leaf> leaf = entry->second.leaf.lock();
+        if (leaf == nullptr) {
+            // ~Leaf deleted the file. The entry stays while packets are counted.
+            SetCached(shard, entry, entry->second.packets, false);
+            continue;
+        }
+        const auto block = leaf->GetFirstFreeableDiskBlock();
+        if (!block) {
+            continue; // every block is being read
+        }
+        const auto file = _fileCache->GetFile(_cacheFolder / leaf->GetCachePath());
+        if (leaf->GetDiskBlockCount() > 1 && file != nullptr) {
+            const auto [offset, size] = leaf->GetDiskBlockHole(*block);
+            if (file->PunchHole(offset, size)) {
+                leaf->RemoveDiskBlock(*block);
+                NoteCacheFileRemoved(1);
+                return true;
+            }
+            LOGGER() << "[FileTree] " << "cannot free a part of a cache file, errno=" << errno << ", deleting it";
+        }
+        // The last block, or holes are not supported here: the whole file. A
+        // reply that still reads it has it open.
+        leaf->RemoveCacheFile();
+        SetCached(shard, entry, entry->second.packets, false);
+        return true;
+    }
+    return false;
+}
+
+FileTree::Data FileTree::DropUnused(std::size_t shardIdx, std::chrono::steady_clock::time_point now)
+{
+    auto& shard = _cachePerShard.at(shardIdx);
+    const auto usedBefore = now - GetDataLifetime();
+    std::set<std::uint64_t> unused;
+    for (const auto* order : { &shard.inMemory, &shard.onDisk }) {
+        for (const auto& [lastUse, inode] : *order) {
+            if (lastUse > usedBefore) {
+                break;
+            }
+            unused.insert(inode);
+        }
+    }
+    Data freePackets;
+    for (const auto inode : unused) {
+        const auto entry = shard.leaves.find(inode);
+        // Held to the end: the main queue may drop the Leaf meanwhile.
+        const std::shared_ptr<Leaf> leaf = entry->second.leaf.lock();
+        if (leaf == nullptr) {
+            // ~Leaf returned the packets as orphans (GetFreeData).
+            _grandTotalCachedPackets.fetch_sub(entry->second.packets, std::memory_order_relaxed);
+            ForgetCachedLeaf(shard, entry);
+            continue;
+        }
+        freePackets.splice(InvalidateData(inode));
+    }
+    freePackets.splice(TakeOrphanPackets());
+    return freePackets;
+}
+
+void FileTree::NoteUsed(Leaf& leaf, std::chrono::steady_clock::time_point now)
+{
+    if (leaf.GetParent() == nullptr || leaf.IsDetached()) {
+        return;
+    }
+    if (auto node = _leavesByUse.extract({ leaf.GetLastUse(), &leaf }); !node.empty()) {
+        node.value().first = now;
+        _leavesByUse.insert(std::move(node));
+    } else {
+        _leavesByUse.emplace(now, &leaf);
+        ++_trackedLeaves;
+    }
+    leaf.SetLastUse(now);
+}
+
+void FileTree::StopTracking(Leaf& leaf)
+{
+    if (_leavesByUse.erase({ leaf.GetLastUse(), &leaf }) != 0) {
+        --_trackedLeaves;
+    }
+    if (leaf.GetNlookup() == 0) {
+        QueueServerForget(leaf.GetServerInode(), leaf.TakeServerLookups());
+    }
+}
+
+std::vector<std::uint64_t> FileTree::DropUnusedLeaves(std::chrono::steady_clock::time_point now)
+{
+    const auto usedBefore = now - GetMetadataLifetime();
+    std::vector<Leaf*> usedData;
+    std::vector<std::pair<int, Leaf*>> unused; // with the depth
+    for (const auto& [lastUse, leaf] : _leavesByUse) {
+        if (lastUse > usedBefore) {
+            break;
+        }
+        // Reads and writes do not come through the main queue.
+        if (leaf->GetLastDataUse() > usedBefore) {
+            usedData.push_back(leaf);
+            continue;
+        }
+        int depth = 0;
+        for (const auto* parent = leaf->GetParent(); parent != nullptr; parent = parent->GetParent()) {
+            ++depth;
+        }
+        unused.emplace_back(depth, leaf);
+    }
+    for (auto* leaf : usedData) {
+        NoteUsed(*leaf, leaf->GetLastDataUse());
+    }
+    // What is in a directory goes before it, on the client and in the kernel.
+    std::ranges::stable_sort(unused, std::ranges::greater {}, &std::pair<int, Leaf*>::first);
+
+    std::vector<std::uint64_t> heldByKernel;
+    std::size_t dropped = 0;
+    _moreUnusedLeaves = false;
+    for (const auto& [depth, leaf] : unused) {
+        if (leaf->GetNlookup() > 0) {
+            heldByKernel.push_back(reinterpret_cast<std::uint64_t>(leaf)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            continue;
+        }
+        if (!leaf->GetChildren().empty() || leaf->HasPendingTimes() || leaf->HasWritesInFlight()) {
+            continue;
+        }
+        if (dropped == MaxDroppedLeaves) {
+            _moreUnusedLeaves = true;
+            break;
+        }
+        ++dropped;
+        Leaf& parent = *leaf->GetParent();
+        // A name that is not there is no longer missing on the server.
+        parent.SetChildrenKnown(false);
+        parent.RemoveChild(std::string(leaf->GetName().native()));
+    }
+    _moreToDrop = _moreUnusedLeaves || !_serverForgets.empty();
+    return heldByKernel;
+}
+
+void FileTree::QueueServerForget(std::uint64_t serverInode, std::uint64_t nlookup)
+{
+    if (nlookup > 0) {
+        _serverForgets.push_back({ .serverInode = serverInode, .nlookup = nlookup });
+        _moreToDrop = true;
+    }
+}
+
+std::vector<FileTree::ServerForget> FileTree::TakeServerForgets(std::size_t limit)
+{
+    const auto count = static_cast<std::ptrdiff_t>(std::min(limit, _serverForgets.size()));
+    std::vector<ServerForget> forgets(_serverForgets.end() - count, _serverForgets.end());
+    _serverForgets.erase(_serverForgets.end() - count, _serverForgets.end());
+    _moreToDrop = _moreUnusedLeaves || !_serverForgets.empty();
+    return forgets;
+}
+
+void FileTree::ReleaseReferences(Leaf& leaf, std::uint64_t nlookup)
+{
+    if (&leaf == _staleLeaf.get()) {
+        return;
+    }
+    std::shared_ptr<Leaf> current = leaf.shared_from_this();
+    current->ReleaseRef(nlookup);
+    // A detached Leaf lives by its references only, and its parent may be gone.
+    while (current->GetParent() != nullptr && !current->IsDetached() && current->GetNlookup() == 0) {
+        DropUnreferencedChildren(*current);
+        auto parent = current->GetParent()->shared_from_this();
+        if (!current->GetChildren().empty() || parent->IsListed()) {
+            break;
+        }
+        parent->RemoveChild(std::string(current->GetName().native()));
+        current = std::move(parent);
+    }
+}
+
+void FileTree::DropUnreferencedChildren(Leaf& directory)
+{
+    if (directory.IsListed()) {
+        return;
+    }
+    std::vector<std::string> unreferenced;
+    for (const auto& [name, child] : directory.GetChildren()) {
+        if (child->GetNlookup() == 0 && child->GetChildren().empty()) {
+            unreferenced.push_back(name);
+        }
+    }
+    for (const auto& name : unreferenced) {
+        directory.RemoveChild(name);
     }
 }
 

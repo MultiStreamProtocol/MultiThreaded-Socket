@@ -5,14 +5,16 @@
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 
+#include "ClientLeaf.hpp"
 #include "FuseRequestTracker.hpp"
+#include "Leaf.hpp"
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[ResponseCreateInJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseCreateInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
-ResponseInFuseNetworkJob::Message ResponseCreateInJob::ExecuteResponse(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& fileTree)
+ResponseInFuseNetworkJob::Message ResponseCreateInJob::ExecuteResponse(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& fileTree)
 {
     ZoneScopedN("ResponseCreateInJob::ExecuteResponse");
     auto& reader = GetReader();
@@ -22,17 +24,25 @@ ResponseInFuseNetworkJob::Message ResponseCreateInJob::ExecuteResponse(ITaskSche
     TRACER() << "Execute"
              << " request: " << request;
 
+    if (TakeLocalAnswer(scheduler, fileTree, request)) {
+        return GetFreeReadPackets();
+    }
+
     fuse_entry_param entry {};
-    if (const int error = ReadEntry(fileTree, entry); error != 0) {
+    if (const int error = ReadEntry(fileTree, request, entry); error != 0) {
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
         return GetFreeReadPackets();
     }
 
     fuse_file_info fileInfo {};
     reader >> fileInfo;
-    fileInfo.fh = reinterpret_cast<std::uint64_t>(new FileHandle()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-owning-memory)
+    fileInfo.fh = reinterpret_cast<std::uint64_t>(fileTree.NewFileHandle(FileSystem::RemoteFileId::Invalid, 0)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     reader >> GetFileHandle(&fileInfo).remoteFile;
-    FUSE_ASSERT_REPLY(fuse_reply_create(FUSE_UNTRACK(request), &entry, &fileInfo));
+    if (const auto* leaf = ToClientLeaf(entry.ino); leaf != nullptr) {
+        GetFileHandle(&fileInfo).failedWritesSeen = leaf->GetFailedWrites();
+        fileTree.NoteFileOpened(GetFileHandle(&fileInfo).remoteFile, { .serverInode = leaf->GetServerInode(), .flags = fileInfo.flags, .directory = false });
+    }
+    ReplyEntry(scheduler, request, entry, [entry, fileInfo](fuse_req_t req) { return fuse_reply_create(req, &entry, &fileInfo); });
 
     return GetFreeReadPackets();
 }

@@ -8,7 +8,9 @@
 
 #include "FileSystem/ResponseCreateJob.hpp"
 #include "FileSystem/ResponseForgetMultiJob.hpp"
+#include "FileSystem/ResponseFsyncJob.hpp"
 #include "FileSystem/ResponseGetAttrJob.hpp"
+#include "FileSystem/ResponseHelloJob.hpp"
 #include "FileSystem/ResponseLookupJob.hpp"
 #include "FileSystem/ResponseMknodJob.hpp"
 #include "FileSystem/ResponseOpenDirJob.hpp"
@@ -16,10 +18,12 @@
 #include "FileSystem/ResponseReadDirJob.hpp"
 #include "FileSystem/ResponseReadDirPlusJob.hpp"
 #include "FileSystem/ResponseReadFileJob.hpp"
+#include "FileSystem/ResponseReclaimLeavesJob.hpp"
 #include "FileSystem/ResponseReleaseDirJob.hpp"
 #include "FileSystem/ResponseReleaseJob.hpp"
 #include "FileSystem/ResponseRenameJob.hpp"
 #include "FileSystem/ResponseSetAttrJob.hpp"
+#include "FileSystem/ResponseSetTimesJob.hpp"
 #include "FileSystem/ResponseUnlinkJob.hpp"
 #include "FileSystem/ResponseWriteJob.hpp"
 
@@ -128,8 +132,44 @@ bool ServerMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
         scheduler.Schedule(std::move(job));
         return true;
     }
+    case MessageType::RequestSetTimes: {
+        auto job = std::make_unique<ResponseSetTimesJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestFsync: {
+        auto job = std::make_unique<ResponseFsyncJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
     case MessageType::RequestWrite: {
         auto job = std::make_unique<ResponseWriteJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestHello: {
+        auto job = std::make_unique<ResponseHelloJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestReclaimLeaves: {
+        auto job = std::make_unique<ResponseReclaimLeavesJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestReclaimRename: {
+        auto job = std::make_unique<ResponseReclaimRenameJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestReclaimFiles: {
+        auto job = std::make_unique<ResponseReclaimFilesJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

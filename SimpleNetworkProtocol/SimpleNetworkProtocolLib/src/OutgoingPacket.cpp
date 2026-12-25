@@ -37,4 +37,11 @@ void OutgoingPacket::SetSendTime(clock::time_point sendTime)
     _sendTime = sendTime;
 }
 
+void OutgoingPacket::SetStamp(const SpeedController::Stamp& stamp) noexcept
+{
+    _stamp = stamp;
+    _stamp.repeated = _sent;
+    _sent = true;
+}
+
 } // namespace FastTransport::Protocol

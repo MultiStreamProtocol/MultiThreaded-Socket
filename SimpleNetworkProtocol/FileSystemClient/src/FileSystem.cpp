@@ -13,6 +13,7 @@
 #include <fuse3/fuse_common.h>
 #include <fuse3/fuse_lowlevel.h>
 #include <fuse3/fuse_opt.h>
+#include <ranges>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
@@ -27,7 +28,7 @@
 #include "Leaf.hpp"
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[FileSystem] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[FileSystem] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::FileSystem {
 
@@ -87,6 +88,24 @@ FileSystem::FileSystem(std::string_view mountpoint, std::string_view mountOption
 {
 }
 
+std::string FileSystem::GetMountOptions(std::string_view options, bool isRoot)
+{
+    std::string result(options);
+    const auto has = [&result](std::string_view name) {
+        return std::ranges::any_of(std::views::split(result, ','), [name](const auto& option) { return std::string_view(option) == name; });
+    };
+    const auto add = [&result](std::string_view name) {
+        result.append(result.empty() ? "" : ",").append(name);
+    };
+    if (isRoot && !has("allow_other") && !has("allow_root")) {
+        add("allow_other");
+    }
+    if ((has("allow_other") || has("allow_root")) && !has("default_permissions")) {
+        add("default_permissions");
+    }
+    return result;
+}
+
 void FileSystem::Init()
 {
     if (_session != nullptr) {
@@ -106,10 +125,13 @@ void FileSystem::Init()
         .rename = Target(_rename),
         .open = *_open.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
         .read = *_read.target<void (*)(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)>(),
+        .flush = Target(_flush),
         .release = *_release.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
+        .fsync = Target(_fsync),
         .opendir = *_opendir.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
         /* .readdir = *_readDir.target<void (*)(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)>(), */
         .releasedir = *_releaseDir.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
+        .fsyncdir = Target(_fsyncDir),
         .create = Target(_create),
         .write_buf = *_writeBuf.target<void (*)(fuse_req_t, fuse_ino_t, fuse_bufvec*, off_t, fuse_file_info*)>(),
         .forget_multi = *_forgetMulti.target<void (*)(fuse_req_t, size_t, fuse_forget_data*)>(),
@@ -122,8 +144,8 @@ void FileSystem::Init()
     fuse_opt_add_arg(&args, "-oauto_unmount");
     // A read must fit in two cache blocks (see Leaf::BlockSize).
     fuse_opt_add_arg(&args, ("-omax_read=" + std::to_string(Leaf::MaxKernelRead)).c_str());
-    if (!_mountOptions.empty()) {
-        fuse_opt_add_arg(&args, ("-o" + _mountOptions).c_str());
+    if (const std::string options = GetMountOptions(_mountOptions, geteuid() == 0); !options.empty()) {
+        fuse_opt_add_arg(&args, ("-o" + options).c_str());
     }
 
     _session = fuse_session_new(&args, &_fuseOperations, sizeof(_fuseOperations), &_tree);
@@ -166,6 +188,10 @@ void FileSystem::Start(std::stop_token stop)
 
         struct fuse_loop_config* config = fuse_loop_cfg_create();
         fuse_loop_cfg_set_clone_fd(config, 1);
+        // A write may wait here for free packets: the other requests need threads
+        // meanwhile. They are started when all are busy; libfuse allows 10.
+        constexpr unsigned int MaxThreads = 100;
+        fuse_loop_cfg_set_max_threads(config, MaxThreads);
 
         const int ret = fuse_session_loop_mt(_session, config);
         LOGGER() << "[FileSystem] fuse_session_loop_mt exited with return code: " << ret;
@@ -175,7 +201,6 @@ void FileSystem::Start(std::stop_token stop)
         }
 
         fuse_loop_cfg_destroy(config);
-        fuse_remove_signal_handlers(_session);
     });
 }
 
@@ -185,7 +210,12 @@ FileSystem::~FileSystem()
     // destroyed.
     _notifier.reset();
     if (_session != nullptr) {
+        // Not when the session ends: a signal must not kill the client while
+        // it still sends its last changes.
+        fuse_remove_signal_handlers(_session);
         fuse_session_unmount(_session);
+        // Its last steps are with the session too.
+        RequestStopAndWait();
         fuse_session_destroy(_session);
     }
 }
@@ -199,6 +229,13 @@ void FileSystem::RequestStopAndWait()
         _fuseThread.join();
     }
     // After join(), ~jthread() will see !joinable() and skip the second join/request_stop.
+}
+
+void FileSystem::WaitUntilUnmounted()
+{
+    if (_fuseThread.joinable()) {
+        _fuseThread.join();
+    }
 }
 
 // NOLINTBEGIN
@@ -290,6 +327,10 @@ void FileSystem::FuseInit(void* userdata, struct fuse_conn_info* conn)
              << " userdata: " << userdata
              << " conn: " << conn;
 
+    // libfuse turns it on by default, and then open() itself has to truncate for
+    // O_TRUNC. Without it the kernel sends a setattr, which updates the cache.
+    fuse_unset_feature_flag(conn, FUSE_CAP_ATOMIC_O_TRUNC);
+
     if ((conn->capable & FUSE_CAP_SPLICE_READ) != 0U) {
         conn->want |= FUSE_CAP_SPLICE_READ;
     }
@@ -309,6 +350,9 @@ void FileSystem::FuseInit(void* userdata, struct fuse_conn_info* conn)
     if ((conn->capable & FUSE_CAP_ASYNC_READ) != 0U) {
         conn->want |= FUSE_CAP_ASYNC_READ;
     }
+
+    // Not FUSE_CAP_WRITEBACK_CACHE: the kernel then ignores the size and times
+    // the server reports for a file, and a change made there stays hidden.
 
     conn->max_readahead = 4 * 1024 * 1024;
     // Must match the max_read mount option (FileSystem::Start).

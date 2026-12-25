@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <span>
 #include <vector>
 
@@ -20,7 +22,11 @@ public:
     Packet& operator=(Packet&& that) = delete;
 
     explicit Packet(int size);
-    ~Packet() override = default;
+    ~Packet() override;
+
+    // Of the whole process: packets are created only at start.
+    [[nodiscard]] static std::size_t GetCreatedCount() noexcept { return _created.load(std::memory_order_relaxed); }
+    [[nodiscard]] static std::size_t GetDestroyedCount() noexcept { return _destroyed.load(std::memory_order_relaxed); }
 
     [[nodiscard]] std::span<SeqNumberType> GetAcks() override;
     void SetAcks(std::span<const SeqNumberType> acks) override;
@@ -71,9 +77,11 @@ public:
     std::span<ElementType> GetBuffer() override;
 
 private:
+    inline static std::atomic<std::size_t> _created { 0 };
+    inline static std::atomic<std::size_t> _destroyed { 0 };
+
     mutable std::vector<ElementType> _element;
 
-    ConnectionAddr _srcAddr;
     ConnectionAddr _dstAddr;
     std::chrono::nanoseconds _time;
 };

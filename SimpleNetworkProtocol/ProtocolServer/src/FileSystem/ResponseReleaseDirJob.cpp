@@ -10,7 +10,7 @@
 #include "MessageType.hpp"
 #include "RemoteFileHandle.hpp"
 
-#define TRACER() LOGGER() << "[ResponseReleaseDirJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseReleaseDirJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -35,7 +35,11 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
     int error = 0;
 
     auto& leaf = GetLeaf(inode, fileTree);
-    leaf.ReleaseRef();
+    if (&leaf != &fileTree.GetStaleLeaf()) {
+        leaf.NoteListing(-1);
+        FileTree::DropUnreferencedChildren(leaf);
+    }
+    fileTree.ReleaseReferences(leaf, 1);
 
     // Take the registry's owning shared_ptr. A duplicate or stale
     // ReleaseDir (ID already taken, or never issued) gets nullptr back and
@@ -56,7 +60,7 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
         return {};
     }
 
-    if (owner->file2->Close() == -1) {
+    if (owner->openError == 0 && owner->file2->Close() == -1) {
         error = errno;
         writer << error;
         writer << fileHandle;

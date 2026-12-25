@@ -13,5 +13,9 @@ class ResponseGetAttrInJob : public ResponseInFuseNetworkJob {
 
 public:
     Message ExecuteResponse(ITaskScheduler& scheduler, std::stop_token stop, FileTree& fileTree) override;
+
+private:
+    // To a setattr the client made itself (RequestSetAttrJob::SetLocally).
+    void TakeLocalAnswer(ITaskScheduler& scheduler, FileTree& fileTree, int error);
 };
 } // namespace FastTransport::TaskQueue

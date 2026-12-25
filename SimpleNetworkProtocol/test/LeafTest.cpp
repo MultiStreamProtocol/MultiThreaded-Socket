@@ -2,9 +2,11 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <sstream>
 
 #include "ByteStream.hpp"
@@ -703,4 +705,142 @@ TEST(LeafTest, NoteReadTellsSequentialFromRandomReads)
     EXPECT_TRUE(file.NoteRead((10 * Leaf::BlockSize) + ReadSize, ReadSize));
     // Back to the start of the file: a new pass.
     EXPECT_TRUE(file.NoteRead(0, ReadSize));
+}
+
+// The window grows only for a reader that has to wait, once per window, and
+// starts again when the reader jumps.
+TEST(LeafTest, ReadAheadFollowsTheReader)
+{
+    Leaf file("file", std::filesystem::file_type::regular, 10000 * Leaf::BlockSize, nullptr);
+    constexpr auto Block = static_cast<std::size_t>(Leaf::BlockSize);
+    EXPECT_TRUE(file.NoteRead(0, Block));
+    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
+    // Reads the kernel sent together at the start of the file.
+    file.NoteReaderWaits(1);
+    file.NoteReaderWaits(Leaf::MinReadAhead - 1);
+    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
+
+    file.NoteReaderWaits(Leaf::MinReadAhead);
+    file.NoteReaderWaits(Leaf::MinReadAhead + 1);
+    EXPECT_EQ(file.GetReadAhead(), 2 * Leaf::MinReadAhead);
+    for (std::size_t block = Leaf::MinReadAhead; block < 5000; ++block) {
+        file.NoteReaderWaits(block);
+    }
+    EXPECT_EQ(file.GetReadAhead(), Leaf::MaxReadAhead);
+
+    // Out of order, but not a jump.
+    file.NoteRead(5002 * Leaf::BlockSize, Block);
+    file.NoteReaderWaits(5002);
+    EXPECT_FALSE(file.NoteRead(5000 * Leaf::BlockSize, Block));
+    EXPECT_TRUE(file.NoteRead(5001 * Leaf::BlockSize, Block));
+
+    EXPECT_FALSE(file.NoteRead(100 * Leaf::BlockSize, Block));
+    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
+    file.NoteReaderWaits(100);
+    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
+}
+
+// Regression: a file removed while the kernel (or the client) still held it was
+// not under the root any more, so ~FileTree did not release it: it leaked if the
+// last forget never came.
+TEST(LeafTest, TreeReleasesRemovedLeavesStillReferenced)
+{
+    std::weak_ptr<const Leaf> removed;
+    std::weak_ptr<const Leaf> inRemovedDirectory;
+    std::weak_ptr<const Leaf> forgotten;
+    {
+        FastTransport::FileSystem::FileTree tree("/tmp/test_removed_leaves", "/tmp/test_removed_leaves/cache");
+        auto& root = tree.GetRoot();
+        const auto& file = root.AddChild("file", std::filesystem::file_type::regular, 1);
+        file.AddRef();
+        removed = file.weak_from_this();
+        const auto& child = root.AddChild("directory", std::filesystem::file_type::directory, 0).AddChild("child", std::filesystem::file_type::regular, 1);
+        child.AddRef();
+        inRemovedDirectory = child.weak_from_this();
+        const auto& other = root.AddChild("other", std::filesystem::file_type::regular, 1);
+        other.AddRef();
+        forgotten = other.weak_from_this();
+
+        root.RemoveChild("file");
+        root.RemoveChild("directory");
+        root.RemoveChild("other");
+        EXPECT_FALSE(removed.expired());
+        EXPECT_FALSE(inRemovedDirectory.expired());
+        other.ReleaseRef();
+        EXPECT_TRUE(forgotten.expired());
+    }
+    EXPECT_TRUE(removed.expired());
+    EXPECT_TRUE(inRemovedDirectory.expired());
+}
+
+// Regression: a Leaf that outlived its removed directory still pointed to it,
+// and GetFullPath read freed memory.
+TEST(LeafTest, LeafOutlivesItsRemovedDirectory)
+{
+    FastTransport::FileSystem::FileTree tree("/tmp/test_lost_parent", "/tmp/test_lost_parent/cache");
+    auto& root = tree.GetRoot();
+    auto& directory = root.AddChild("directory", std::filesystem::file_type::directory, 0);
+    const std::weak_ptr<const Leaf> directoryAlive = directory.weak_from_this();
+    // One is held by the kernel, the other by a job.
+    const Leaf& looked = directory.AddChild("looked", std::filesystem::file_type::regular, 1);
+    looked.AddRef();
+    const std::shared_ptr<const Leaf> held = directory.AddChild("held", std::filesystem::file_type::regular, 1).shared_from_this();
+
+    root.RemoveChild("directory");
+    ASSERT_TRUE(directoryAlive.expired());
+
+    for (const Leaf* leaf : { &looked, held.get() }) {
+        // Only the root has no parent.
+        ASSERT_NE(leaf->GetParent(), nullptr);
+        EXPECT_TRUE(leaf->IsDetached());
+        // Whatever takes the place of the directory, the path is not in it.
+        std::error_code error;
+        EXPECT_FALSE(std::filesystem::exists(leaf->GetFullPath(), error));
+        EXPECT_FALSE(leaf->GetFullPath().native().starts_with("/tmp/test_lost_parent"));
+    }
+
+    FastTransport::FileSystem::FileTree moved(std::move(tree));
+    EXPECT_NE(looked.GetFullPath(), held->GetFullPath());
+    moved.ReleaseReferences(const_cast<Leaf&>(looked), 1); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+}
+
+// Regression: what came into a removed directory was tracked like the rest of
+// the tree. It went with the directory, and DropUnusedLeaves used what was left.
+TEST(LeafTest, RemovedDirectoryTakesInOnlyRemovedLeaves)
+{
+    using std::filesystem::file_type;
+    std::weak_ptr<const Leaf> pinned;
+    {
+        FastTransport::FileSystem::FileTree tree("/tmp/test_removed_directory", "/tmp/test_removed_directory/cache");
+        auto& root = tree.GetRoot();
+        auto directory = root.AddChild("directory", file_type::directory, 0).shared_from_this();
+        root.AddOrReplaceChild("moved", file_type::directory, 0, 11).AddOrReplaceChild("inside", file_type::regular, 1, 12);
+        root.AddOrReplaceChild("exchanged", file_type::regular, 1, 13);
+        root.RemoveChild("directory");
+
+        // A listing on its way when the directory was removed, and a rename the
+        // server refused.
+        const Leaf& listed = directory->AddOrReplaceChild("listed", file_type::regular, 1, 14);
+        auto moved = root.MoveChild("moved", *directory, "moved");
+        auto exchanged = root.ExchangeChildren("exchanged", *directory, "none").first;
+        EXPECT_TRUE(listed.IsDetached());
+        EXPECT_TRUE(directory->AddChild("added", file_type::regular, 1).IsDetached());
+        ASSERT_NE(moved, nullptr);
+        EXPECT_TRUE(moved->IsDetached());
+        EXPECT_TRUE(moved->FindChild("inside")->IsDetached());
+        ASSERT_NE(exchanged, nullptr);
+        EXPECT_TRUE(exchanged->IsDetached());
+        listed.AddRef();
+        pinned = listed.weak_from_this();
+
+        // Nobody else holds these.
+        moved.reset();
+        exchanged.reset();
+        directory.reset();
+        EXPECT_EQ(tree.GetTrackedLeaves(), 0U);
+        EXPECT_TRUE(tree.DropUnusedLeaves(std::chrono::steady_clock::now() + std::chrono::hours(24)).empty());
+        EXPECT_FALSE(pinned.expired());
+    }
+    // The last forget never came.
+    EXPECT_TRUE(pinned.expired());
 }

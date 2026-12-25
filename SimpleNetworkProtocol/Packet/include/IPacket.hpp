@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <memory> // IWYU pragma: export
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "HeaderTypes.hpp"
@@ -13,6 +14,8 @@ class ConnectionAddr;
 } // namespace FastTransport::Protocol
 
 namespace FastTransport::Protocol {
+class SharedPackets;
+
 class IPacket {
 
 public:
@@ -52,5 +55,19 @@ public:
 
     virtual std::vector<ElementType>& GetElement() = 0;
     virtual std::span<ElementType> GetBuffer() = 0;
+
+    // Others need its data too: it goes back to them, not to the free ones
+    // (SendPool::GiveBack). `index` is its place in the message.
+    void SetShared(std::shared_ptr<SharedPackets> shared, std::size_t index) noexcept
+    {
+        _shared = std::move(shared);
+        _sharedIndex = index;
+    }
+    [[nodiscard]] bool IsShared() const noexcept { return _shared != nullptr; }
+    [[nodiscard]] std::pair<std::shared_ptr<SharedPackets>, std::size_t> TakeShared() noexcept { return { std::move(_shared), _sharedIndex }; }
+
+private:
+    std::shared_ptr<SharedPackets> _shared;
+    std::size_t _sharedIndex = 0;
 };
 } // namespace FastTransport::Protocol

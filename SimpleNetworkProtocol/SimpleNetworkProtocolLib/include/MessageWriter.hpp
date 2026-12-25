@@ -6,6 +6,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "Concepts.hpp"
 #include "IPacket.hpp"
@@ -32,8 +33,36 @@ public:
     template <trivial T>
     MessageWriter& operator<<(std::span<T> span); // NOLINT(fuchsia-overloaded-operator)
                                                   //
+    // The message begins with the number of its packets and an ID: requests are
+    // numbered, an answer carries the ID of its request, others have 0.
+    static constexpr std::size_t HeaderSize = sizeof(std::uint32_t) + sizeof(std::uint64_t);
+    // Set in the ID of a request that is sent again because the other side was
+    // started anew. It may have been done before.
+    static constexpr std::uint64_t RepeatedBit = 1ULL << 63U;
+    // Set in the ID of a request that need not wait for any request before it
+    // that is not answered yet (IConnection::SendUrgent).
+    static constexpr std::uint64_t OvertakesBit = 1ULL << 62U;
+    // Set in the ID of a request that was sent ahead of its order, because a later
+    // one needs it soon (IConnection::SendHurrying). That one follows and names it.
+    static constexpr std::uint64_t HurriedBit = 1ULL << 61U;
+    static constexpr std::uint64_t FlagBits = RepeatedBit | OvertakesBit | HurriedBit;
+    // Of a message that is ready to be sent: its ID with the flags.
+    [[nodiscard]] static std::uint64_t ReadId(IPacket& first);
+    static void WriteId(IPacket& first, std::uint64_t messageId);
+    void SetId(std::uint64_t messageId) noexcept { _id = messageId; }
+    [[nodiscard]] std::uint64_t GetId() const noexcept { return _id; }
+    // What was written, without the header. Not for messages that took over
+    // packets (operator<<(IPacket::List&&)). Before GetWritedPackets.
+    [[nodiscard]] std::vector<std::byte> CopyWritten();
+    // The same into `content`: the first bytes, if it is smaller than GetWrittenSize.
+    void CopyWritten(std::span<std::byte> content);
+    [[nodiscard]] std::size_t GetWrittenSize();
+
     MessageWriter& write(const void* data, std::size_t size);
     MessageWriter& flush();
+    // The next `size` bytes are in the packets already, starting at `offset` of
+    // the first payload: that has to be where the writer is.
+    void Accept(std::size_t offset, std::size_t size);
     [[nodiscard]] IPacket::List GetPackets();
     [[nodiscard]] IPacket::List GetWritedPackets();
     [[nodiscard]] IPacket::List GetDataPackets(std::size_t size);
@@ -52,7 +81,8 @@ private:
     IPacket::List _packets;
     IPacket::List::Iterator _packet;
     std::uint32_t _writedPacketNumber { 1 };
-    std::size_t _offset { sizeof(_writedPacketNumber) };
+    std::uint64_t _id { 0 };
+    std::size_t _offset { HeaderSize };
 };
 
 template <trivial T>

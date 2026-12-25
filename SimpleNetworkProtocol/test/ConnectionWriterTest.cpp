@@ -22,11 +22,13 @@ namespace {
         ~MockConnection() override = default;
 
         MOCK_METHOD(bool, IsConnected, (), (const, override));
+        MOCK_METHOD(std::chrono::steady_clock::duration, GetSilence, (), (const, override));
         MOCK_METHOD(IStatistics&, GetStatistics, (), (const, override));
         MOCK_METHOD(ConnectionContext&, GetContext, ());
 
         MOCK_METHOD(IPacket::List, GetFreeSendPackets, (std::stop_token));
         MOCK_METHOD(IPacket::List, TryGetFreeSendPackets, ());
+        MOCK_METHOD(std::shared_ptr<SendPool>, GetSendPool, (), (override));
         MOCK_METHOD(void, Send, (IPacket::List&&));
         MOCK_METHOD(IPacket::List, Send2, (std::stop_token, IPacket::List&&));
         MOCK_METHOD(IPacket::List, Recv, (std::stop_token, IPacket::List&&));
@@ -44,6 +46,9 @@ TEST(ConnectionWriter, Payload)
     const std::stop_token stop = stopSource.get_token();
     auto connection = std::make_shared<MockConnection>();
     {
+        // All are set before the writer starts its thread: gmock does not allow
+        // to set one while another thread calls the mock.
+        const testing::InSequence inOrder;
         EXPECT_CALL(*connection, Send2)
             .WillOnce(
                 [](std::stop_token /*stop*/, IPacket::List&& packets) {
@@ -58,8 +63,6 @@ TEST(ConnectionWriter, Payload)
                     return freePackets;
                 });
 
-        ConnectionWriter writer(stop, connection);
-
         EXPECT_CALL(*connection, Send2)
             .Times(3)
             .WillRepeatedly(
@@ -72,6 +75,21 @@ TEST(ConnectionWriter, Payload)
                     return std::move(packets);
                 });
 
+        EXPECT_CALL(*connection, Send2)
+            .Times(3)
+            .WillRepeatedly(
+                [](std::stop_token /*stop*/, IPacket::List&& packets) {
+                    EXPECT_TRUE(packets.size() == 1);
+                    auto& packet = packets.back();
+                    int value = 0;
+                    EXPECT_EQ(packet->GetPayload().size(), sizeof(value));
+                    std::memcpy(&value, packet->GetPayload().data(), sizeof(value));
+                    EXPECT_TRUE(value == 958);
+                    return std::move(packets);
+                });
+
+        ConnectionWriter writer(stop, connection);
+
         int value = 957;
         writer << value;
         writer.flush();
@@ -82,18 +100,6 @@ TEST(ConnectionWriter, Payload)
         writer << value;
         writer.flush();
 
-        EXPECT_CALL(*connection, Send2)
-            .Times(3)
-            .WillRepeatedly(
-                [](std::stop_token /*stop*/, IPacket::List&& packets) {
-                    EXPECT_TRUE(packets.size() == 1);
-                    auto& packet = packets.back();
-                    EXPECT_EQ(packet->GetPayload().size(), sizeof(value));
-                    int value = 0;
-                    std::memcpy(&value, packet->GetPayload().data(), sizeof(value));
-                    EXPECT_TRUE(value == 958);
-                    return std::move(packets);
-                });
         value = 958;
         writer << value;
         writer.flush();

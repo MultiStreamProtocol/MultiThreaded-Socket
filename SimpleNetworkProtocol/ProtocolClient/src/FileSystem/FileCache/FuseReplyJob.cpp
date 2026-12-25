@@ -8,7 +8,7 @@
 #include "ITaskScheduler.hpp"
 #include "Logger.hpp"
 
-#define TRACER() LOGGER() << "[FuseReplyJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[FuseReplyJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::FileCache {
 

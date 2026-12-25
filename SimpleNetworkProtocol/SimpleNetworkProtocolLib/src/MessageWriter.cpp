@@ -101,6 +101,19 @@ MessageWriter& MessageWriter::write(const void* data, std::size_t size)
     return *this;
 }
 
+void MessageWriter::Accept(std::size_t offset, std::size_t size)
+{
+    assert(_packet == _packets.begin() && _offset == offset);
+    while (size != 0) {
+        if (_offset == GetPacket().GetPayload().size()) {
+            (void)GetNextPacket();
+        }
+        const auto accepted = std::min(size, GetPacket().GetPayload().size() - _offset);
+        _offset += accepted;
+        size -= accepted;
+    }
+}
+
 MessageWriter& MessageWriter::flush()
 {
     return *this;
@@ -115,7 +128,7 @@ IPacket::List MessageWriter::GetWritedPackets()
 {
     IPacket::List writedPackets;
 
-    if (_packet == _packets.begin() && _offset == sizeof(int)) {
+    if (_packet == _packets.begin() && _offset == HeaderSize) {
         return writedPackets;
     }
 
@@ -125,9 +138,54 @@ IPacket::List MessageWriter::GetWritedPackets()
 
     assert(_packet != _packets.end());
     std::memcpy(_packets.front()->GetPayload().data(), &_writedPacketNumber, sizeof(_writedPacketNumber));
+    std::memcpy(_packets.front()->GetPayload().subspan(sizeof(_writedPacketNumber)).data(), &_id, sizeof(_id));
     _packet++;
     writedPackets.splice(_packets, _packets.begin(), _packet);
     return writedPackets;
+}
+
+std::uint64_t MessageWriter::ReadId(IPacket& first)
+{
+    std::uint64_t messageId = 0;
+    std::memcpy(&messageId, first.GetPayload().subspan(sizeof(_writedPacketNumber)).data(), sizeof(messageId));
+    return messageId;
+}
+
+void MessageWriter::WriteId(IPacket& first, std::uint64_t messageId)
+{
+    std::memcpy(first.GetPayload().subspan(sizeof(_writedPacketNumber)).data(), &messageId, sizeof(messageId));
+}
+
+std::vector<std::byte> MessageWriter::CopyWritten()
+{
+    std::vector<std::byte> content(GetWrittenSize());
+    CopyWritten(content);
+    return content;
+}
+
+std::size_t MessageWriter::GetWrittenSize()
+{
+    std::size_t size = 0;
+    for (auto packet = _packets.begin(); packet != _packet; ++packet) {
+        size += (*packet)->GetPayload().size();
+    }
+    return size + _offset - HeaderSize;
+}
+
+void MessageWriter::CopyWritten(std::span<std::byte> content)
+{
+    std::size_t begin = HeaderSize;
+    for (auto packet = _packets.begin();; ++packet) {
+        const bool last = packet == _packet;
+        const auto payload = (*packet)->GetPayload();
+        const auto written = payload.subspan(begin, std::min((last ? _offset : payload.size()) - begin, content.size()));
+        std::ranges::copy(written, content.begin());
+        content = content.subspan(written.size());
+        begin = 0;
+        if (last || content.empty()) {
+            return;
+        }
+    }
 }
 
 IPacket::List MessageWriter::GetDataPackets(std::size_t size)

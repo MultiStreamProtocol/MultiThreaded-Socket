@@ -8,7 +8,7 @@
 #include "Logger.hpp"
 #include "PieceStatus.hpp"
 
-#define TRACER() LOGGER() << "[FailBlockCacheJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[FailBlockCacheJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -24,15 +24,18 @@ void FailBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::st
 {
     ZoneScopedN("FailBlockCacheJob::ExecuteCachedTree");
     const size_t blockIndex = static_cast<size_t>(_offset) / static_cast<size_t>(Leaf::BlockSize);
-    TRACER() << "inode=" << _inode << " blockIndex=" << blockIndex << " error=" << _error << " remoteFile=" << _remoteFile;
+    LOGGER() << "[FailBlockCacheJob] " << "inode=" << _inode << " blockIndex=" << blockIndex << " error=" << _error << " remoteFile=" << _remoteFile;
 
     auto& leaf = GetLeaf(_inode, tree);
+    const auto pin = leaf.FinishFetch();
+    (void)leaf.TakeStaleFetch(blockIndex); // no data came, stale or not
     if (leaf.GetPiecesStatus()->GetStatus(blockIndex) == FileSystem::PieceStatus::InFlight) {
         leaf.GetPiecesStatus()->SetStatus(blockIndex, FileSystem::PieceStatus::NotFound);
     }
 
     for (auto& pendingJob : leaf.TakePendingJobs(blockIndex)) {
-        if (_error == EBADF && pendingJob->GetRemoteFile() != _remoteFile) {
+        // The error may be the handle's: closed, or its open was refused.
+        if (pendingJob->GetRemoteFile() != _remoteFile) {
             pendingJob->Execute();
         } else {
             pendingJob->Fail(_error);

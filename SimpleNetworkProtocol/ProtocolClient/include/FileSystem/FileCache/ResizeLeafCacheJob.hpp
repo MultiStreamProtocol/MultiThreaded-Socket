@@ -5,11 +5,13 @@
 #include <functional>
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
+#include <optional>
 
 #include "CacheTreeJob.hpp"
 
 namespace FastTransport::FileSystem {
 class Leaf;
+class FuseNotifier;
 } // namespace FastTransport::FileSystem
 
 namespace FastTransport::TaskQueue {
@@ -28,9 +30,22 @@ public:
         off_t offset = 0;
         std::size_t length = 0;
         bool failed = false;
+        // On failure: the kernel must drop what it cached of the write, too.
+        FileSystem::FuseNotifier* notifier = nullptr;
     } __attribute__((aligned(32)));
 
+    // The client's own truncate to `size` (Leaf::Truncate).
+    struct OwnTruncate { };
+
+    // Someone else changed the file: none of the cached data can be trusted,
+    // the kernel's (told through `notifier`, if any) included.
+    struct ForeignChange {
+        FileSystem::FuseNotifier* notifier = nullptr;
+    };
+
     ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, Written written, fuse_req_t request, Reply reply);
+    ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, OwnTruncate truncate, fuse_req_t request, Reply reply);
+    ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, ForeignChange change, fuse_req_t request, Reply reply);
     ResizeLeafCacheJob(const ResizeLeafCacheJob&) = delete;
     ResizeLeafCacheJob(ResizeLeafCacheJob&&) = delete;
     ResizeLeafCacheJob& operator=(const ResizeLeafCacheJob&) = delete;
@@ -45,6 +60,8 @@ private:
     fuse_ino_t _clientInode;
     std::uintmax_t _size;
     Written _written;
+    bool _ownTruncate = false;
+    std::optional<ForeignChange> _foreignChange;
     fuse_req_t _request;
     Reply _reply;
 };

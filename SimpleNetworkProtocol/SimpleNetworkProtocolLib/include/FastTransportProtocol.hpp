@@ -1,9 +1,13 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
 #include <shared_mutex>
 #include <stop_token>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 #include "Connection.hpp"
 #include "ConnectionEvents.hpp"
@@ -39,8 +43,16 @@ public:
     void OnOutgoingPackets() override;
 
 private:
+    static constexpr int ThreadCount = 4;
+    // The packets are created here, at start, and shared by the connections.
+    // What the transport needs to receive with, whatever the applications hold.
+    static constexpr int RecvPacketsPerThread = 2048;
+    // They come back as soon as they are sent.
+    static constexpr std::size_t ServicePackets = 2000;
+
     IPacket::List _freeRecvPackets;
     IPacket::List _freeSendPackets;
+    std::shared_ptr<IPacket::List> _servicePackets;
 
     std::shared_mutex _connectionsMutex;
     std::unordered_map<ConnectionKey, std::shared_ptr<Connection>, ConnectionKey::HashFunction> _connections;
@@ -49,9 +61,22 @@ private:
     OutgoingPacket::List Send(std::stop_token stop, OutgoingPacket::List& packets);
 
     std::atomic_bool _readySend { true };
+    // Send thread: a connection may send more without a new event.
+    bool _waitsForTime = false;
     using Mutex = FastTransport::Thread::SpinLock;
     mutable Mutex _mutex;
     std::condition_variable_any _condition;
+
+    struct UnknownConnection {
+        ConnectionAddr address;
+        ConnectionID peer;
+        ConnectionID connection;
+    } __attribute__((aligned(128)));
+    static constexpr std::size_t MaxResets = 100;
+    std::mutex _resetsMutex;
+    std::vector<UnknownConnection> _resets;
+    // Tells this context from the one that had the address before it.
+    std::uint32_t _instance;
 
     // _udpQueue must be declared after _condition so it is destroyed first:
     // its internal threads call _condition.notify_all() via OnOutgoingPackets(),
@@ -63,7 +88,6 @@ private:
     std::jthread _sendContextThread;
     std::jthread _recvContextThread;
 
-    void InitRecvPackets();
     IPacket::List OnReceive(IPacket::Ptr&& packet);
 
     static void SendThread(std::stop_token stop, FastTransportContext& context);
@@ -80,5 +104,10 @@ private:
     IPacket::List GetConnectionsFreeRecvPackets();
 
     static ConnectionID GenerateID();
+
+    // Tells the sender of `packet` that its connection is unknown here: this
+    // program was started anew.
+    void RequestReset(const IPacket& packet);
+    [[nodiscard]] OutgoingPacket::List MakeResets();
 };
 } // namespace FastTransport::Protocol

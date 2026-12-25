@@ -13,20 +13,22 @@
 
 namespace FastTransport::FileCache {
 
-ReadFileCacheJob::ReadFileCacheJob(fuse_req_t request, FileSystem::NativeFile::Ptr file, size_t size, off_t offset)
+ReadFileCacheJob::ReadFileCacheJob(fuse_req_t request, FileSystem::NativeFile::Ptr file, size_t size, off_t offset, std::shared_ptr<const void> diskPin)
     : _request(request)
     , _file(std::move(file))
     , _size(size)
     , _offset(offset)
+    , _diskPin(std::move(diskPin))
 {
 }
 
 ReadFileCacheJob::ReadFileCacheJob(fuse_req_t request, FileSystem::NativeFile::Ptr file, size_t size, off_t offset,
-    FileSystem::FileCache::PinnedFuseBufVec appendData)
+    std::shared_ptr<const void> diskPin, FileSystem::FileCache::PinnedFuseBufVec appendData)
     : _request(request)
     , _file(std::move(file))
     , _size(size)
     , _offset(offset)
+    , _diskPin(std::move(diskPin))
     , _appendData(std::move(appendData))
 {
 }

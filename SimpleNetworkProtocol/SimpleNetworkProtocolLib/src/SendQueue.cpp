@@ -1,34 +1,58 @@
 #include "SendQueue.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <span>
 #include <utility>
 
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
+#include "MessageWriter.hpp"
 #include "OutgoingPacket.hpp"
 
 namespace FastTransport::Protocol {
 
-SendQueue::SendQueue()
-    : _nextPacketNumber(0)
-{
-}
+SendQueue::SendQueue() = default;
 
 void SendQueue::SendPackets(IPacket::List&& packets, bool needAck) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
 {
+    if (needAck) {
+        if (!packets.empty()) {
+            _messages.push_back(std::move(packets));
+        }
+        return;
+    }
     for (auto&& packet : packets) {
         packet->SetMagic();
-
-        if (needAck) {
-            packet->SetSeqNumber(++_nextPacketNumber);
-            _needToSend.push_back(OutgoingPacket(std::move(packet), needAck));
-        } else {
-            packet->SetSeqNumber(~SeqNumberType {});
-            _serviceNeedToSend.push_back(OutgoingPacket(std::move(packet), needAck));
-        }
+        _serviceNeedToSend.push_back(OutgoingPacket(std::move(packet), needAck));
     }
+}
+
+void SendQueue::SendUrgentPackets(IPacket::List&& packets)
+{
+    if (!packets.empty()) {
+        _urgentMessages.push_back(std::move(packets));
+    }
+}
+
+void SendQueue::Hurry(std::span<const std::uint64_t> messages)
+{
+    if (messages.empty()) {
+        return;
+    }
+    const auto begin = _messages.begin() + (_messageBegun ? 1 : 0);
+    const auto rest = std::stable_partition(begin, _messages.end(), [&](IPacket::List& message) { // NOLINT(boost-use-ranges, modernize-use-ranges): returns the middle
+        return !std::ranges::contains(messages, MessageWriter::ReadId(*message.front()) & ~MessageWriter::FlagBits);
+    });
+    for (auto message = rest; message != _messages.end(); ++message) {
+        auto& first = *message->front();
+        MessageWriter::WriteId(first, MessageWriter::ReadId(first) | MessageWriter::HurriedBit);
+        _urgentMessages.push_back(std::move(*message));
+    }
+    _messages.erase(rest, _messages.end());
 }
 
 void SendQueue::ReSendPackets(OutgoingPacket::List&& packets) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
@@ -50,11 +74,82 @@ OutgoingPacket::List SendQueue::GetPacketsToSend(size_t size)
         size--;
     }
 
-    if (size != 0U) {
-        result.splice(_needToSend.TryGenerate(size));
+    size = std::min(size, GetAllowedPackets());
+    while (size > 0 && !(_messages.empty() && _urgentMessages.empty())) {
+        const bool urgent = !_messageBegun && !_urgentMessages.empty();
+        auto& messages = urgent ? _urgentMessages : _messages;
+        IPacket::List packets = messages.front().TryGenerate(size);
+        const bool finished = messages.front().empty();
+        if (finished) {
+            messages.pop_front();
+        }
+        if (!urgent) {
+            _messageBegun = !finished;
+        }
+        size -= packets.size();
+        for (auto& packet : packets) {
+            packet->SetMagic();
+            packet->SetSeqNumber(++_lastPacketNumber);
+            result.push_back(OutgoingPacket(std::move(packet), true));
+        }
     }
 
     return result;
+}
+
+std::size_t SendQueue::GetAllowedPackets()
+{
+    if (_messages.empty() && _urgentMessages.empty()) {
+        _blockedSince.reset();
+        return 0;
+    }
+    const SeqNumberType next = _lastPacketNumber + 1;
+    const SeqNumberType end = _windowEnd;
+    if (next < end) {
+        _blockedSince.reset();
+        return end - next;
+    }
+    // The announcement that opens the window may get lost. One packet past the
+    // window is sent, and repeated as a lost one, until it is accepted: each
+    // time the other side answers with its window.
+    const auto now = clock::now();
+    if (!_blockedSince) {
+        _blockedSince = now;
+    }
+    return next == end && now - *_blockedSince >= ProbeDelay ? 1 : 0;
+}
+
+void SendQueue::SetWindowEnd(SeqNumberType end)
+{
+    // Announcements may arrive in another order; the window never shrinks.
+    SeqNumberType current = _windowEnd;
+    while (current < end && !_windowEnd.compare_exchange_weak(current, end)) {
+    }
+}
+
+IPacket::List SendQueue::Reset(IPacket::List& service)
+{
+    IPacket::List data;
+    for (auto& packet : _resendPackets) {
+        data.push_back(std::move(packet.GetPacket()));
+    }
+    _resendPackets.clear();
+    for (auto* const messages : { &_messages, &_urgentMessages }) {
+        for (auto& message : *messages) {
+            data.splice(std::move(message));
+        }
+        messages->clear();
+    }
+    _messageBegun = false;
+    OutgoingPacket::List servicePackets;
+    servicePackets.swap(_serviceNeedToSend);
+    for (auto& packet : servicePackets) {
+        service.push_back(std::move(packet.GetPacket()));
+    }
+    _lastPacketNumber = 0;
+    _windowEnd = 1 + InitialWindow;
+    _blockedSince.reset();
+    return data;
 }
 
 OutgoingPacket::List SendQueue::GetServicePacketsToSend()

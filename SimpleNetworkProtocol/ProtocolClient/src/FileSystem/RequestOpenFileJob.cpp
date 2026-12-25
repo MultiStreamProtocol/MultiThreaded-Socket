@@ -1,13 +1,21 @@
 #include "RequestOpenJob.hpp"
 #include <Tracy.hpp>
 
+#include <cstdint>
+#include <fcntl.h>
 #include <fuse3/fuse_lowlevel.h>
 
+#include "ClientLeaf.hpp"
+#include "FileHandle.hpp"
+#include "FileTree.hpp"
+#include "FuseRequestTracker.hpp"
+#include "Leaf.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
+#include "RemoteFileHandle.hpp"
 #include "ServerInode.hpp"
 
-#define TRACER() LOGGER() << "[RequestOpenJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[RequestOpenJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -26,13 +34,50 @@ FuseNetworkJob::Message RequestOpenJob::ExecuteMain(std::stop_token /*stop*/, Wr
              << " request: " << _request
              << " inode: " << _inode
              << " fileInfo: " << &_fileInfo;
+    NoteUsed(_inode);
+    auto* const leaf = GetTree() != nullptr ? ToClientLeaf(_inode) : nullptr;
+    OvertakeOthers(leaf);
+    if (leaf != nullptr && leaf->CanOpenLocally()) {
+        if (!Overtakes()) {
+            // An fsync may need the handle.
+            KeepFileOrder(*leaf);
+        }
+        const auto remoteFile = GetTree()->NewClientFileId();
+        WriteRequest(writer, nullptr, remoteFile);
+        GetTree()->NoteFileOpened(remoteFile, { .serverInode = leaf->GetServerInode(), .flags = _fileInfo.flags, .directory = false, .request = GetRequestId() });
+        ReplyLocally(*leaf, remoteFile);
+        return {};
+    }
 
+    if (leaf != nullptr) {
+        GetTree()->NoteOpenSent(_request, leaf->GetFailedWrites(), leaf->GetServerInode());
+    }
+    WriteRequest(writer, _request, FileSystem::RemoteFileId::Invalid);
+    return {};
+}
+
+void RequestOpenJob::WriteRequest(Writer& writer, fuse_req_t request, FileSystem::RemoteFileId remoteFile) const
+{
     writer << MessageType::RequestOpen;
-    writer << _request;
+    writer << request;
     writer << ToServerInode(_inode);
     writer << _fileInfo;
+    writer << remoteFile;
+}
 
-    return {};
+void RequestOpenJob::ReplyLocally(FileSystem::Leaf& leaf, FileSystem::RemoteFileId remoteFile)
+{
+    TRACER() << "Reply before the server"
+             << " request: " << _request
+             << " remoteFile: " << remoteFile;
+    // What the application does with the file is sent after the open, so the
+    // server knows the ID by then.
+    _fileInfo.fh = reinterpret_cast<std::uint64_t>(GetTree()->NewFileHandle(remoteFile, leaf.GetFailedWrites())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    // Close has nothing to report: the kernel need not ask.
+    _fileInfo.noflush = (_fileInfo.flags & O_ACCMODE) == O_RDONLY ? 1 : 0; // NOLINT(hicpp-signed-bitwise)
+    // The client tells the kernel when someone else changes the file.
+    _fileInfo.keep_cache = leaf.TakeKernelPagesStale() ? 0 : 1;
+    FUSE_ASSERT_REPLY(fuse_reply_open(FUSE_UNTRACK(_request), &_fileInfo));
 }
 
 } // namespace FastTransport::TaskQueue

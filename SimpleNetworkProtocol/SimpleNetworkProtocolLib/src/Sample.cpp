@@ -9,8 +9,7 @@
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
 #include "OutgoingPacket.hpp"
-#include "SampleStats.hpp"
-#include "TimeRangedStats.hpp"
+#include "SpeedController.hpp"
 
 using namespace std::chrono_literals;
 
@@ -23,15 +22,14 @@ Sample::Sample(std::unordered_map<SeqNumberType, OutgoingPacket>&& packets, size
 {
 }
 
-IPacket::List Sample::ProcessAcks(std::unordered_set<SeqNumberType>& acks, SeqNumberType lastAckNumber)
+IPacket::List Sample::ProcessAcks(std::unordered_set<SeqNumberType>& acks, SeqNumberType lastAckNumber, SpeedController& speed)
 {
-    auto now = SampleStats::clock::now();
+    auto now = clock::now();
     IPacket::List freePackets;
     for (auto packet = _packets.begin(); packet != _packets.end();) {
         if (packet->first <= lastAckNumber) {
 
-            const SampleStats::clock::duration rtt = now - packet->second.GetSendTime();
-            _timeRangedStats.AddPacket(false, packet->second.GetSendTime(), rtt);
+            speed.OnAck(packet->second.GetStamp(), packet->second.GetSendTime(), now);
 
             freePackets.push_back(std::move(packet->second.GetPacket()));
             packet = _packets.erase(packet);
@@ -49,8 +47,7 @@ IPacket::List Sample::ProcessAcks(std::unordered_set<SeqNumberType>& acks, SeqNu
         const auto packet = _packets.find(*ack);
         if (packet != _packets.end()) {
 
-            const SampleStats::clock::duration rtt = now - packet->second.GetSendTime();
-            _timeRangedStats.AddPacket(false, packet->second.GetSendTime(), rtt);
+            speed.OnAck(packet->second.GetStamp(), packet->second.GetSendTime(), now);
 
             freePackets.push_back(std::move(packet->second.GetPacket()));
             _packets.erase(packet);
@@ -64,7 +61,7 @@ IPacket::List Sample::ProcessAcks(std::unordered_set<SeqNumberType>& acks, SeqNu
     return freePackets;
 }
 
-OutgoingPacket::List Sample::CheckTimeouts(clock::duration timeout)
+OutgoingPacket::List Sample::CheckTimeouts(SpeedController& speed)
 {
     OutgoingPacket::List needToSend;
 
@@ -75,9 +72,7 @@ OutgoingPacket::List Sample::CheckTimeouts(clock::duration timeout)
     const clock::time_point now = clock::now();
     for (auto iterator = _packets.begin(); iterator != _packets.end();) {
         OutgoingPacket&& packet = std::move(iterator->second);
-        if ((now - packet.GetSendTime()) > timeout) {
-
-            _timeRangedStats.AddPacket(true, packet.GetSendTime(), 0ms);
+        if (speed.CheckLost(packet.GetSendTime(), now)) {
 
             needToSend.push_back(std::move(packet));
             iterator = _packets.erase(iterator);
@@ -94,11 +89,6 @@ bool Sample::IsDead() const
 {
     const bool isEmpty = _packets.empty();
     return isEmpty;
-}
-
-TimeRangedStats Sample::GetStats() const
-{
-    return _timeRangedStats;
 }
 
 IPacket::List Sample::FreePackets()

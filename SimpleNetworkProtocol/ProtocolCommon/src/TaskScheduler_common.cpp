@@ -19,7 +19,7 @@
 #include "SendMessageJob.hpp"
 #include "WriteNetworkJob.hpp"
 
-#define TRACER() LOGGER() << "[TaskScheduler] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[TaskScheduler] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -31,7 +31,9 @@ namespace FastTransport::TaskQueue {
 TaskSchedulerBase::TaskSchedulerBase(IConnection& connection, FileTree& fileTree)
     : _connection(connection)
     , _fileTree(fileTree)
+    , _session(connection.GetSession())
 {
+    connection.ExpectRestart();
 }
 
 TaskSchedulerBase::~TaskSchedulerBase() // NOLINT(bugprone-exception-escape)
@@ -81,6 +83,14 @@ void TaskSchedulerBase::Wait(std::stop_token stop)
     std::unique_lock<std::mutex> lock(mutex);
     std::condition_variable_any stopCondition;
     stopCondition.wait(lock, stop, [] { return false; });
+}
+
+void TaskSchedulerBase::OnConnectionRestarted()
+{
+    PostToMainQueue([this, session = Connection().GetSession()](std::stop_token stop) {
+        _session = session;
+        BeginSession(stop);
+    });
 }
 
 void TaskSchedulerBase::ScheduleMainJob(std::unique_ptr<MainJob>&& job)

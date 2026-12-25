@@ -36,7 +36,10 @@ ResponseInFuseNetworkJob::Message NotifyInvalEntryJob::ExecuteResponse(ITaskSche
 
     // The server sends the root as RootInode (see ProcessInotifyEventJob).
     const auto parentLeaf = parentServerInode == FileSystem::RootInode ? fileTree.GetRoot().shared_from_this() : fileTree.FindLeafByServerInode(parentServerInode);
-    if (parentLeaf != nullptr) {
+    // The client changed this name itself since: what it did comes last.
+    if (parentLeaf != nullptr && !fileTree.IsNameChanging(*parentLeaf, name)) {
+        // Its times; and a listing that is being read may lack the name.
+        parentLeaf->InvalidateAttributes();
         if (eventType == FileSystem::WatchEventType::Created || eventType == FileSystem::WatchEventType::MovedTo) {
             const auto fileType = isDir ? std::filesystem::file_type::directory : std::filesystem::file_type::regular;
             parentLeaf->AddOrReplaceChild(std::filesystem::path(name), fileType, static_cast<std::uintmax_t>(size), serverInode);
@@ -48,6 +51,7 @@ ResponseInFuseNetworkJob::Message NotifyInvalEntryJob::ExecuteResponse(ITaskSche
             }
         } else if (eventType == FileSystem::WatchEventType::Deleted || eventType == FileSystem::WatchEventType::MovedFrom) {
             parentLeaf->RemoveChild(name);
+            parentLeaf->NoteMissing(name);
             if (auto* const notifier = RemoteFileSystem::notifier.load(); notifier != nullptr) {
                 notifier->InvalidateEntry(GetINode(*parentLeaf), name);
             }

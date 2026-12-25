@@ -35,6 +35,9 @@ public:
     // ApplyBlockCacheJob, ...) and server post-disk callbacks (SetPieceOnDiskJob)
     // both need shard-affine dispatch by inode.
     virtual void ScheduleCacheTreeJob(std::unique_ptr<CacheTreeJob>&& job) = 0;
+    // Read queue: the other side was started anew, and the connection to it is
+    // there again (IConnection::Restart).
+    virtual void OnConnectionRestarted() { }
     virtual void ReturnFreeDiskPackets(FastTransport::Protocol::IPacket::List&& packets) = 0;
 };
 

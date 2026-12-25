@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "IPacket.hpp"
+#include "PayloadParts.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -16,6 +17,8 @@ MessageReader::MessageReader(IPacket::List&& packets)
     , _packet(_packets.begin())
 {
     assert(_packet != _packets.end());
+    assert((*_packet)->GetPayload().size() >= _offset);
+    std::memcpy(&_id, (*_packet)->GetPayload().subspan(sizeof(std::uint32_t)).data(), sizeof(_id));
 }
 
 MessageReader& MessageReader::read(void* data, std::size_t size)
@@ -35,6 +38,24 @@ MessageReader& MessageReader::read(void* data, std::size_t size)
         dest = dest.subspan(readSize);
     }
     return *this;
+}
+
+PayloadParts MessageReader::ReadParts()
+{
+    std::uint64_t size = 0;
+    operator>>(size);
+    PayloadParts parts;
+    while (true) {
+        const auto payload = GetPacket().GetPayload().subspan(_offset);
+        const auto part = payload.first(std::min<std::size_t>(payload.size(), size - parts.Size()));
+        parts.Add(part);
+        _offset += part.size();
+        auto next = _packet;
+        if (parts.Size() == size || ++next == _packets.end()) {
+            return parts;
+        }
+        (void)GetNextPacket();
+    }
 }
 
 MessageReader& MessageReader::operator>>(IPacket::List& packets) // NOLINT(fuchsia-overloaded-operator)

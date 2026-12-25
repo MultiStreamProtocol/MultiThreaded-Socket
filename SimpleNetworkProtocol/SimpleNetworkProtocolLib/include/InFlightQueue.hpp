@@ -30,7 +30,8 @@ public:
     [[nodiscard]] IPacket::List ProcessAcks() override;
     [[nodiscard]] OutgoingPacket::List CheckTimeouts() override;
     [[nodiscard]] size_t GetNumberPacketToSend() override;
-    void RevertNumberPacketToSend(size_t number) override;
+    void OnSend(OutgoingPacket::List& packets) override;
+    [[nodiscard]] bool WaitsForTime() const override { return _speedController.WaitsForTime(); }
     [[nodiscard]] IPacket::List GetAllPackets() override;
 
 private:

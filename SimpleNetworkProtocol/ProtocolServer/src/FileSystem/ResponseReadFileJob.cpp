@@ -10,24 +10,14 @@
 #include <utility>
 
 #include "HeaderTypes.hpp"
-#include "IServerTaskScheduler.hpp"
-#include "ITaskScheduler.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "RemoteFileHandle.hpp"
 #include "ResponseFuseNetworkJob.hpp"
 
-#define TRACER() LOGGER() << "[ResponseReadFileJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseReadFileJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
-
-void ResponseReadFileJob::Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>&& job) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
-{
-    // See FuseNetworkJob::Accept for rationale on static_cast over dynamic_cast.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
-    std::unique_ptr<ResponseReadFileJob> typedJob(static_cast<ResponseReadFileJob*>(job.release()));
-    dynamic_cast<IServerTaskScheduler&>(scheduler).ScheduleResponseReadDiskJob(std::move(typedJob));
-}
 
 void ResponseReadFileJob::ReadRequest()
 {
@@ -79,7 +69,7 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
         dataPackets = writer.GetDataPackets((size + Protocol::MaxPayloadSize - 1) / Protocol::MaxPayloadSize);
     }
     if (dataPackets.empty() || size > dataPackets.size() * dataPackets.front()->GetPayload().size()) {
-        // ScheduleResponseReadDiskJob hands over GetWriterPacketsNeeded, up to
+        // ScheduleResponseDiskJob hands over GetWriterPacketsNeeded, up to
         // its limit: a read larger than that is refused.
         TRACER() << "not enough packets for data";
         const int error = ENOBUFS;
@@ -98,6 +88,11 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
         return dataPackets;
     }
 
+    if (handleOwner->openError != 0) {
+        writer << handleOwner->openError;
+        return dataPackets;
+    }
+
     errno = 0;
     const std::size_t toRead = std::cmp_greater(size, skipped) ? size - static_cast<std::size_t>(skipped) : 0;
     Message readed = toRead == 0 ? Message() : handleOwner->file2->Read(dataPackets, toRead, offset + skipped);
@@ -105,7 +100,7 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
     if (readed.empty()) {
         if (errno != 0) {
             error = errno;
-            TRACER() << "preadv failed, error=" << error;
+            LOGGER() << "[ResponseReadFileJob] " << "preadv failed, error=" << error;
             writer << error;
             return dataPackets;
         }

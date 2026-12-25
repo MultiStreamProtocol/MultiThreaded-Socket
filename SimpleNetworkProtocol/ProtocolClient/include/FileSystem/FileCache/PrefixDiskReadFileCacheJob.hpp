@@ -16,7 +16,7 @@ namespace FastTransport::FileCache {
 class PrefixDiskReadFileCacheJob : public TaskQueue::DiskJob {
 public:
     PrefixDiskReadFileCacheJob(fuse_req_t request, FileSystem::FileCache::PinnedFuseBufVec prefixData,
-        std::shared_ptr<FileSystem::NativeFile> file, off_t diskOffset, size_t diskSize);
+        std::shared_ptr<FileSystem::NativeFile> file, off_t diskOffset, size_t diskSize, std::shared_ptr<const void> diskPin);
     Data ExecuteDisk(TaskQueue::ITaskScheduler& scheduler, Data&& free) override;
 
 private:
@@ -25,6 +25,7 @@ private:
     std::shared_ptr<FileSystem::NativeFile> _file;
     off_t _diskOffset;
     size_t _diskSize;
+    std::shared_ptr<const void> _diskPin; // Leaf::PinDisk
 };
 
 } // namespace FastTransport::FileCache

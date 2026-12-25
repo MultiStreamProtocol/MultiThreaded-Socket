@@ -154,7 +154,7 @@ void Unmount(const char* mountPoint)
     waitpid(pid, nullptr, 0);
 }
 
-MessageReader EncodeReleaseResponse(fuse_req_t request)
+MessageReader EncodeReleaseResponse(fuse_req_t request, FileHandle* handle)
 {
     IPacket::List packets;
     for (int i = 0; i < 4; i++) {
@@ -163,7 +163,7 @@ MessageReader EncodeReleaseResponse(fuse_req_t request)
     MessageWriter writer(std::move(packets));
     writer << request;
     writer << 0; // error
-    writer << new FileHandle(); // NOLINT(cppcoreguidelines-owning-memory) — owned and deleted by the job
+    writer << handle;
     return MessageReader(writer.GetWritedPackets());
 }
 
@@ -188,6 +188,7 @@ public:
         std::array<char*, 1> argv = { program.data() };
         fuse_args args = FUSE_ARGS_INIT(static_cast<int>(argv.size()), argv.data());
         _session = fuse_session_new(&args, &_operations, sizeof(_operations), &_held);
+        fuse_opt_free_args(&args);
         if (_session == nullptr || fuse_session_mount(_session, mountPoint) != 0) {
             throw std::runtime_error("HeldReleaseMount: failed to mount");
         }
@@ -204,6 +205,7 @@ public:
         if (_loop.joinable()) {
             UnmountAndStopLoop();
         }
+        fuse_session_unmount(_session); // frees the name of the mount point
         fuse_session_destroy(_session);
     }
 
@@ -237,7 +239,7 @@ void ReplyFromNetwork(fuse_req_t request)
     StubScheduler scheduler;
     const std::stop_source stopSource;
     Job job;
-    job.InitReader(EncodeReleaseResponse(request));
+    job.InitReader(EncodeReleaseResponse(request, tree.NewFileHandle(FastTransport::FileSystem::RemoteFileId::Invalid, 0)));
     job.ExecuteResponse(scheduler, stopSource.get_token(), tree);
 }
 

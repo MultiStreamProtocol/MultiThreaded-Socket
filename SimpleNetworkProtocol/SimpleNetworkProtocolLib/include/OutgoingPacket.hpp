@@ -4,6 +4,7 @@
 
 #include "IPacket.hpp"
 #include "MultiList.hpp" // IWYU pragma: export
+#include "SpeedController.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -26,10 +27,15 @@ public:
     [[nodiscard]] bool NeedAck() const;
     [[nodiscard]] clock::time_point GetSendTime() const;
     void SetSendTime(clock::time_point sendTime);
+    [[nodiscard]] const SpeedController::Stamp& GetStamp() const noexcept { return _stamp; }
+    // Remembers that the packet was sent before.
+    void SetStamp(const SpeedController::Stamp& stamp) noexcept;
 
 private:
+    SpeedController::Stamp _stamp;
     IPacket::Ptr _packet;
     clock::time_point _sendTime;
+    bool _sent {};
     bool _needAck {};
 };
 } // namespace FastTransport::Protocol

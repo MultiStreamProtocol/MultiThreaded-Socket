@@ -14,7 +14,7 @@
 #include "MessageWriter.hpp"
 #include "SendMessageJob.hpp"
 
-#define TRACER() LOGGER() << "[MergeOut] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[MergeOut] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 

@@ -1,96 +1,328 @@
 #include "SpeedController.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
-#include <map>
+#include <limits>
 #include <memory>
 
-#include "ISpeedControllerState.hpp"
-#include "TimeRangedStats.hpp"
-#include <ConnectionContext.hpp>
+#include "ConnectionContext.hpp"
+
+using namespace std::chrono_literals;
 
 namespace FastTransport::Protocol {
-using namespace std::chrono_literals;
+
+namespace {
+    using Seconds = std::chrono::duration<double>;
+
+    // The lowest gain that lets the speed double each round (BBR).
+    constexpr double StartupGain = 2.89;
+    constexpr double WindowGain = 2;
+    // Many lost packets do not make the window smaller than that: they take a part
+    // of it until they are found missing, so with less the speed would sink.
+    constexpr double MinWindowGain = 1.25;
+    constexpr std::array CruiseGains { 1.25, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
+    constexpr double ProbeRttGain = 0.5;
+    constexpr int StartupRounds = 3;
+    constexpr double ClearGain = 1.25;
+    // Of the packets of one round.
+    constexpr double ManyLost = 0.02;
+    constexpr std::uint64_t MinLost = 8;
+
+    // The threads at both ends need this long to pass packets on. A window for the
+    // round trip of a fast local link alone would leave the link idle meanwhile.
+    constexpr auto ProcessingTime = 2ms;
+    constexpr std::size_t MinWindow = 16;
+    // One call of sendmsg takes that many.
+    constexpr double MaxBatch = 64;
+    // The send thread may be late by that much and still catch up.
+    constexpr auto MaxLate = 10ms;
+
+    constexpr auto MinRttLifetime = 10s;
+    constexpr auto ProbeRttTime = 50ms;
+    constexpr auto InitialTimeout = 550ms;
+    constexpr auto MaxTimeout = 2s;
+    constexpr auto TimeoutMargin = 50ms;
+    // Packets go through several sockets and threads and overtake each other.
+    constexpr SpeedController::clock::duration MinReordering = 5ms;
+} // namespace
 
 SpeedController::SpeedController(const std::shared_ptr<ConnectionContext>& context)
     : ConnectionContext::Subscriber(context)
-    , _lastSend(clock::now())
-    , _context(context)
+    , _timeout(InitialTimeout)
+    , _inflightLimit(std::numeric_limits<double>::infinity())
 {
-    _context->Subscribe(*this);
-
-    _states.emplace(SpeedState::Fast, std::make_unique<FastAccelerationState>());
-    _states.emplace(SpeedState::BBQ, std::make_unique<BBQState>());
-    _states.emplace(SpeedState::Stable, std::make_unique<StableState>());
+    context->Subscribe(*this);
 }
 
-size_t SpeedController::GetNumberPacketToSend()
+double SpeedController::GetSpeed() const noexcept
 {
-    auto now = clock::now();
-    auto diff = now - _lastSend;
+    return std::ranges::max(_speeds, {}, &RoundSpeed::speed).speed;
+}
 
-    if (diff < Interval) {
-        return _number;
+double SpeedController::GetGain() const noexcept
+{
+    switch (_phase) {
+    case Phase::Startup:
+        return StartupGain;
+    case Phase::Drain:
+        return 1 / StartupGain;
+    case Phase::Cruise:
+        return CruiseGains.at(_cruiseStep);
+    case Phase::ProbeRtt:
+        break;
     }
+    return 1;
+}
 
-    const auto& state = _states[_currentState];
-    state->Run(_stats, _speedState);
+double SpeedController::GetPace() const
+{
+    double pace = GetGain() * GetSpeed();
+    if (_phase == Phase::Startup) {
+        // The few packets of the first requests say nothing about the link.
+        pace = _smoothRtt == clock::duration::zero()
+            ? std::numeric_limits<double>::infinity()
+            : std::max(pace, StartupGain * static_cast<double>(_startupWindow) / Seconds(_smoothRtt).count());
+    }
+    const double perSecond = 1 / Seconds(SettingsInterval).count();
+    return std::clamp(pace, static_cast<double>(_minSpeed) * perSecond, std::max(static_cast<double>(_minSpeed), static_cast<double>(_maxSpeed)) * perSecond);
+}
 
-    const size_t coeficient = 100s / diff;
-    if (coeficient != 0) {
-        const size_t ration = 1s / TimeRangedStats::Interval;
+double SpeedController::GetLinkPackets(clock::duration minLatency) const
+{
+    return _minRtt == clock::duration::max() ? 0 : GetSpeed() * Seconds(std::max(_minRtt, minLatency)).count();
+}
 
-        const size_t realSpeed = std::clamp<size_t>(_speedState.realSpeed, _minSpeed, _maxSpeed);
-        _number = realSpeed * ration * 100 / coeficient;
-        if (_number != 0) {
-            _lastSend = now;
+std::size_t SpeedController::GetWindow() const
+{
+    double window = 0;
+    if (_phase == Phase::Startup) {
+        window = static_cast<double>(_startupWindow);
+    } else if (_phase == Phase::ProbeRtt) {
+        window = ProbeRttGain * GetLinkPackets(ProcessingTime);
+    } else {
+        const double link = GetLinkPackets(ProcessingTime);
+        window = std::min(WindowGain * link, std::max(_inflightLimit, MinWindowGain * link));
+    }
+    return std::max(static_cast<std::size_t>(window), MinWindow);
+}
+
+std::size_t SpeedController::GetAllowance(clock::time_point now)
+{
+    const double pace = GetPace();
+    const double batch = std::clamp(pace * Seconds(PaceInterval).count(), 1.0, MaxBatch);
+    if (pace == std::numeric_limits<double>::infinity()) {
+        _tokens = static_cast<double>(InitialWindow);
+    } else {
+        _tokens = std::min(_tokens + (pace * Seconds(now - _tokensTime).count()), std::max(pace * Seconds(MaxLate).count(), batch));
+    }
+    _tokensTime = now;
+
+    const std::size_t window = GetWindow();
+    const std::size_t open = window > _inFlight ? window - _inFlight : 0;
+    _waitsForTime = open != 0 && _tokens < batch;
+    _allowance = _waitsForTime ? 0 : std::min(open, static_cast<std::size_t>(_tokens));
+    return _allowance;
+}
+
+SpeedController::Stamp SpeedController::OnSend(std::size_t count, clock::time_point now)
+{
+    if (_inFlight == 0) {
+        _firstSent = now;
+        _deliveredTime = now;
+    }
+    _inFlight += count;
+    _tokens -= static_cast<double>(count);
+    if (count < _allowance) {
+        _idleUntil = _delivered + _inFlight;
+    }
+    return { .delivered = _delivered, .deliveredTime = _deliveredTime, .firstSent = _firstSent, .idle = _idleUntil > _delivered };
+}
+
+void SpeedController::OnAck(const Stamp& stamp, clock::time_point sent, clock::time_point now)
+{
+    _inFlight -= std::min<std::size_t>(_inFlight, 1);
+    ++_delivered;
+    ++_roundDelivered;
+    if (!_acked || stamp.delivered > _ackedStamp.delivered || (stamp.delivered == _ackedStamp.delivered && sent > _ackedSent)) {
+        _acked = true;
+        _ackedStamp = stamp;
+        _ackedSent = sent;
+    }
+    // The ack of a repeated packet that comes sooner than any round trip is for
+    // the first one.
+    const auto rtt = now - sent;
+    if (stamp.repeated && rtt < _minRtt) {
+        return;
+    }
+    if (!stamp.repeated) {
+        MeasureRtt(rtt, now);
+    }
+    if (sent > _latestArrived) {
+        _latestArrived = sent;
+        _latestRtt = rtt;
+    }
+}
+
+void SpeedController::MeasureRtt(clock::duration rtt, clock::time_point now)
+{
+    // As in RFC 6298.
+    if (_smoothRtt == clock::duration::zero()) {
+        _smoothRtt = std::max(rtt, clock::duration(1));
+        _rttDeviation = rtt / 2;
+    } else {
+        _rttDeviation = ((_rttDeviation * 3) + std::chrono::abs(_smoothRtt - rtt)) / 4;
+        _smoothRtt = std::max(((_smoothRtt * 7) + rtt) / 8, clock::duration(1));
+    }
+    _timeout = std::min<clock::duration>(_smoothRtt + (_rttDeviation * 4) + TimeoutMargin, MaxTimeout);
+    _timedOut = false;
+    _probedRtt = std::min(_probedRtt, rtt);
+    if (rtt <= _minRtt) {
+        _minRtt = rtt;
+        _minRttTime = now;
+    }
+}
+
+void SpeedController::OnAcksEnd(clock::time_point now)
+{
+    if (!_acked) {
+        return;
+    }
+    _acked = false;
+    MeasureSpeed(now);
+    if (_ackedStamp.delivered >= _roundEnd) {
+        EndRound();
+        _roundEnd = _delivered;
+    }
+    UpdatePhase(now);
+}
+
+void SpeedController::MeasureSpeed(clock::time_point now)
+{
+    // Packets may arrive in a bunch, or leave in one: the slower of the two counts.
+    const auto time = std::max(now - _ackedStamp.deliveredTime, _ackedSent - _ackedStamp.firstSent);
+    _deliveredTime = now;
+    _firstSent = std::max(_firstSent, _ackedSent);
+    if (time < _minRtt || time <= clock::duration::zero()) {
+        return;
+    }
+    const double speed = static_cast<double>(_delivered - _ackedStamp.delivered) / Seconds(time).count();
+    if (_ackedStamp.idle && speed < GetSpeed()) {
+        return;
+    }
+    for (auto& old : _speeds) {
+        if (old.round + SpeedRounds <= _round) {
+            old = {};
         }
-
-        return _number;
     }
-
-    return 0;
+    auto& best = _speeds.at(_round % SpeedRounds);
+    best = { .round = _round, .speed = std::max(best.speed, speed) };
 }
 
-void SpeedController::RevertNumberPacketToSend(size_t number)
+void SpeedController::EndRound()
 {
-    _number = number;
+    const bool manyLost = _roundLost >= MinLost
+        && static_cast<double>(_roundLost) > ManyLost * static_cast<double>(_roundLost + _roundDelivered);
+    if (_phase == Phase::Startup) {
+        if (GetSpeed() >= _startupSpeed * ClearGain) {
+            _startupSpeed = GetSpeed();
+            _roundsWithoutGain = 0;
+        } else if (!_ackedStamp.idle) {
+            ++_roundsWithoutGain;
+        }
+        if (_roundsWithoutGain >= StartupRounds || manyLost) {
+            _phase = Phase::Drain;
+        } else if (!_ackedStamp.idle && static_cast<double>(_startupWindow) < StartupGain * GetLinkPackets(ProcessingTime)) {
+            _startupWindow += _roundDelivered;
+        }
+    } else if (manyLost) {
+        constexpr double Less = 0.85;
+        _inflightLimit = Less * static_cast<double>(GetWindow());
+    } else if (_phase == Phase::Cruise && _cruiseStep == 0) {
+        _inflightLimit *= ClearGain;
+    }
+    ++_round;
+    _roundLost = 0;
+    _roundDelivered = 0;
 }
 
-void SpeedController::UpdateStats(const TimeRangedStats& stats)
+void SpeedController::UpdatePhase(clock::time_point now)
 {
-    _stats.UpdateStats(stats);
-}
-
-SpeedController::clock::duration SpeedController::GetTimeout() const
-{
-    auto timeout = _stats.GetMaxRtt();
-    return timeout + 50ms;
-}
-
-void SpeedController::OnSettingsChanged(Settings key, size_t value)
-{
-    switch (key) {
-    case Settings::MinSpeed:
-        OnMinSpeedChanged(value);
-        break;
-    case Settings::MaxSpeed:
-        OnMaxSpeedChanged(value);
-        break;
-    default:
-        break;
+    if (_phase == Phase::Drain && static_cast<double>(_inFlight) <= GetLinkPackets(ProcessingTime)) {
+        _phase = Phase::Cruise;
+        _cruiseStep = 2;
+        _stepStart = now;
+    }
+    if (_phase == Phase::Cruise && now - _stepStart > std::max<clock::duration>(_minRtt, ProcessingTime)) {
+        _cruiseStep = (_cruiseStep + 1) % CruiseGains.size();
+        _stepStart = now;
+    }
+    if (_phase == Phase::ProbeRtt && now >= _probeEnd) {
+        EndProbeRtt(now);
+    } else if ((_phase == Phase::Cruise || _phase == Phase::Drain) && now - _minRttTime > MinRttLifetime) {
+        // The route may have become longer.
+        _phase = Phase::ProbeRtt;
+        // What is on its way now still waits in the queue.
+        _probeEnd = now + ProbeRttTime + (_smoothRtt * 2);
+        _probedRtt = clock::duration::max();
     }
 }
 
-void SpeedController::OnMinSpeedChanged(size_t minSpeed)
+void SpeedController::EndProbeRtt(clock::time_point now)
 {
-    _minSpeed = minSpeed;
+    const auto old = _minRtt;
+    if (_probedRtt != clock::duration::max()) {
+        _minRtt = _probedRtt;
+    }
+    _minRttTime = now;
+    if (_minRtt > std::max<clock::duration>(old, ProcessingTime) * 2) {
+        // The window was much too small for this route, and so was the speed.
+        _startupWindow = std::max(InitialWindow, GetWindow());
+        _startupSpeed = 0;
+        _roundsWithoutGain = 0;
+        _inflightLimit = std::numeric_limits<double>::infinity();
+        _phase = Phase::Startup;
+        return;
+    }
+    _phase = Phase::Cruise;
+    _cruiseStep = 2;
+    _stepStart = now;
 }
 
-void SpeedController::OnMaxSpeedChanged(size_t maxSpeed)
+bool SpeedController::CheckLost(clock::time_point sent, clock::time_point now)
 {
-    _maxSpeed = maxSpeed;
+    const auto age = now - sent;
+    // One that left later has arrived (RACK, RFC 8985).
+    const bool overtaken = sent < _latestArrived && age > _latestRtt + std::max(MinReordering, _smoothRtt / 4);
+    // While acks come, a packet is not late: maybe the queue of the link grows.
+    const bool late = age > _timeout && now - _deliveredTime > _timeout;
+    if (!overtaken && !late) {
+        return false;
+    }
+    _timedOut = _timedOut || !overtaken;
+    _inFlight -= std::min<std::size_t>(_inFlight, 1);
+    ++_roundLost;
+    return true;
+}
+
+void SpeedController::OnLostEnd()
+{
+    if (_timedOut) {
+        // Maybe the round trip is longer now. Repeated packets do not tell it, so
+        // without this all packets could be repeated forever.
+        _timeout = std::min<clock::duration>(_timeout * 2, MaxTimeout);
+        _timedOut = false;
+    }
+}
+
+void SpeedController::OnSettingsChanged(Settings key, std::size_t value)
+{
+    if (key == Settings::MinSpeed) {
+        _minSpeed = value;
+    } else if (key == Settings::MaxSpeed) {
+        _maxSpeed = value;
+    }
 }
 
 } // namespace FastTransport::Protocol

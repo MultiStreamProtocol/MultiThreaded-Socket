@@ -8,6 +8,8 @@
 
 #include "Concepts.hpp"
 #include "IPacket.hpp"
+#include "MessageWriter.hpp"
+#include "PayloadParts.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -29,6 +31,16 @@ public:
     template <class T>
     MessageReader& operator>>(std::vector<T>& data); // NOLINT(fuchsia-overloaded-operator)
 
+    // What `operator>>` of a vector would copy, where it lies: good as long as the
+    // packets are here. Less than was written if packets are missing.
+    [[nodiscard]] PayloadParts ReadParts();
+
+    // See MessageWriter::HeaderSize. 0 without a message.
+    [[nodiscard]] std::uint64_t GetId() const noexcept { return _id & ~MessageWriter::FlagBits; }
+    [[nodiscard]] bool Overtakes() const noexcept { return (_id & MessageWriter::OvertakesBit) != 0; }
+    [[nodiscard]] bool IsHurried() const noexcept { return (_id & MessageWriter::HurriedBit) != 0; }
+    [[nodiscard]] bool IsRepeated() const noexcept { return (_id & MessageWriter::RepeatedBit) != 0; }
+
     [[nodiscard]] IPacket::List GetPackets();
     [[nodiscard]] IPacket::List GetFreePackets();
 
@@ -38,7 +50,8 @@ private:
 
     IPacket::List _packets;
     IPacket::List::Iterator _packet;
-    std::size_t _offset { 4 };
+    std::uint64_t _id { 0 };
+    std::size_t _offset { MessageWriter::HeaderSize };
 };
 
 template <trivial T>

@@ -12,5 +12,6 @@ class ResponseRenameJob : public ResponseFuseNetworkJob {
 
 public:
     Message ExecuteResponse(std::stop_token stop, Writer& writer, FileTree& fileTree) override;
+    [[nodiscard]] bool ChangesFiles() const override { return true; }
 };
 } // namespace FastTransport::TaskQueue

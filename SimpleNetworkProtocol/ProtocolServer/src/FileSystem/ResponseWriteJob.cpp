@@ -1,14 +1,14 @@
 #include "ResponseWriteJob.hpp"
 #include <Tracy.hpp>
 
+#include <array>
 #include <cerrno>
 #include <cstddef>
-#include <fuse3/fuse_lowlevel.h>
-#include <span>
+#include <cstdint>
+#include <ctime>
 #include <stop_token>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <vector>
 
 #include "Logger.hpp"
 #include "MessageType.hpp"
@@ -16,7 +16,7 @@
 #include "RemoteFileHandle.hpp"
 #include "RemoteFileHandleRegistry.hpp"
 
-#define TRACER() LOGGER() << "[ResponseWriteJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseWriteJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -24,48 +24,63 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
 {
     ZoneScopedN("ResponseWriteJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
-    fuse_ino_t clientInode = 0;
+    std::uint64_t writeId = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     off_t offset = 0;
-    std::vector<std::byte> data;
-    reader >> request;
-    reader >> clientInode;
+    timespec mtime {};
+    reader >> writeId;
     reader >> remoteFile;
     reader >> offset;
-    reader >> data;
+    reader >> mtime;
+    // It goes to the file from the packets.
+    const auto data = reader.ReadParts();
 
     TRACER() << "Execute"
-             << " request: " << request
+             << " write: " << writeId
              << " remoteFile: " << remoteFile
              << " offset: " << offset
-             << " size: " << data.size();
+             << " size: " << data.Size();
 
     writer << MessageType::ResponseWrite;
-    writer << request;
-    writer << clientInode;
-    // Also on failure: the client drops what it cached for this range.
-    writer << offset;
-    writer << data.size();
+    writer << writeId;
 
     auto handleOwner = fileTree.GetRemoteFileHandleRegistry().Acquire(remoteFile);
     const auto* file = handleOwner != nullptr ? dynamic_cast<const FileSystem::NativeFile*>(handleOwner->file2.get()) : nullptr;
     if (file == nullptr) {
         TRACER() << "unknown handle " << remoteFile << ", replying EBADF";
-        writer << EBADF;
+        writer << SetResult(EBADF);
         return {};
     }
 
-    int error = file->Write(std::span<const std::byte>(data), offset);
-    fileTree.GetOwnChanges().Add(file->GetPath());
+    if (handleOwner->openError != 0) {
+        writer << SetResult(handleOwner->openError);
+        return {};
+    }
+
+    int error = 0;
+    if (IsDone()) {
+        error = GetDoneResult();
+    } else {
+        // The main queue may see the events of the write before Add.
+        fileTree.GetOwnChanges().Begin(file->GetPath());
+        error = SetResult(file->Write(data, offset));
+        // The client shows the time of its write at once. A server that does not
+        // own the file cannot set it: then the answer brings its own.
+        const std::array<timespec, 2> times { timespec { .tv_sec = 0, .tv_nsec = UTIME_OMIT }, mtime };
+        if (error == 0 && mtime.tv_sec != 0) {
+            (void)futimens(file->GetHandle(), times.data());
+        }
+        fileTree.GetOwnChanges().Add(file->GetPath());
+    }
     struct stat stbuf {};
     if (error == 0 && fstat(file->GetHandle(), &stbuf) != 0) {
         error = errno;
     }
     writer << error;
     if (error == 0) {
-        writer << data.size();
         writer << stbuf.st_size;
+        // Lets the client tell its own changes from others' (Leaf::NoteServerMtime).
+        writer << stbuf.st_mtim;
     }
 
     return {};

@@ -3,12 +3,16 @@
 
 #include <fuse3/fuse_lowlevel.h>
 
+#include "ClientLeaf.hpp"
 #include "FuseNetworkJob.hpp"
+#include "FuseRequestTracker.hpp"
+#include "Leaf.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
 
-#define TRACER() LOGGER() << "[RequestGetAttrJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[RequestGetAttrJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -25,7 +29,24 @@ FuseNetworkJob::Message RequestGetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     ZoneScopedN("RequestGetAttrJob::ExecuteMain");
     TRACER() << "Execute"
              << " request: " << _request;
+    NoteUsed(_inode);
 
+    // The attributes the client keeps stay current: the client drops them
+    // when it changes the file on the server, and so does a notification of
+    // a change made by someone else. The root's too: if the kernel checks the
+    // permissions (default_permissions), it asks for them on the way to any file,
+    // and that must not wait for the server.
+    if (const auto* leaf = LocalChanges::ToLeaf(GetTree(), _inode); leaf != nullptr) {
+        if (const auto reply = leaf->GetCachedStat(_inode); reply) {
+            TRACER() << "Reply from the client cache"
+                     << " request: " << _request;
+            FUSE_ASSERT_REPLY(fuse_reply_attr(FUSE_UNTRACK(_request), &reply.value(), 1.0));
+            return {};
+        }
+    }
+
+    OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
+    NoteRequestSent(_request);
     writer << MessageType::RequestGetAttr;
     writer << _request;
     writer << _inode;

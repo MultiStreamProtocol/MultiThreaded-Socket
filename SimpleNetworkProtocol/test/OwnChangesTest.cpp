@@ -72,6 +72,20 @@ TEST(OwnChangesTest, ForgetUpToKeepsLaterChanges)
     EXPECT_FALSE(changes.IsOwnChange("/share/dir/b"));
 }
 
+// A write on another thread: its events may be processed before it ends.
+TEST(OwnChangesTest, UnfinishedChangeIsNotForgotten)
+{
+    OwnChanges changes;
+    changes.Begin("/a/b");
+    EXPECT_TRUE(changes.IsOwnChange("/a/b"));
+    changes.ForgetUpTo(changes.StartPass());
+    EXPECT_TRUE(changes.IsOwnChange("/a/b"));
+    changes.Add("/a/b");
+    EXPECT_TRUE(changes.IsOwnChange("/a/b"));
+    changes.ForgetUpTo(changes.StartPass());
+    EXPECT_FALSE(changes.IsOwnChange("/a/b"));
+}
+
 // Regression: every create, write and unlink the client made came back to it
 // as an inotify notification, which dropped the entries and pages its kernel
 // had just cached (xfstests generic/007 spent a third of its time on that).

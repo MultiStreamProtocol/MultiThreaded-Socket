@@ -24,7 +24,8 @@ public:
     void Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>&& job) override;
 
 private:
-    FileSystem::InotifyWatcher _watcher;
+    // Shared with the tree, whose requests add watches (WatchDirectory).
+    std::shared_ptr<FileSystem::InotifyWatcher> _watcher;
     std::reference_wrapper<FileTree> _fileTree;
     std::reference_wrapper<ITaskScheduler> _scheduler;
     // The OwnChanges sequence of the current read pass (watcher thread only).

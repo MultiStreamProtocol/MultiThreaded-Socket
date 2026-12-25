@@ -1,5 +1,6 @@
 #include "ResponseGetAttrJob.hpp"
 #include <Tracy.hpp>
+#include <cerrno>
 
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
@@ -10,7 +11,7 @@
 #include "RemoteFileHandle.hpp"
 #include "ResponseFuseNetworkJob.hpp"
 
-#define TRACER() LOGGER() << "[ResponseGetAttrJob] " // NOLINT(cppcoreguidelines-macro-usage)
+#define TRACER() TRACE_LOGGER() << "[ResponseGetAttrJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -35,29 +36,16 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
     int error = 0;
     struct stat stbuf {};
 
-    if (inode == FUSE_ROOT_ID) {
-        writer << error;
-        writer << clientInode;
-        // The exact types the client reads: an int here would shift every
-        // field after it.
-        writer << static_cast<mode_t>(S_IFDIR | 0755); // NOLINT(hicpp-signed-bitwise)
-        writer << static_cast<nlink_t>(2);
-        writer << stbuf.st_size;
-        writer << stbuf.st_uid;
-        writer << stbuf.st_gid;
-        writer << stbuf.st_mtim;
-        writer << stbuf.st_atim;
-        writer << stbuf.st_ctim;
-        return {};
-    }
-
     auto handleOwner = remoteFile != FileSystem::RemoteFileId::Invalid
         ? fileTree.GetRemoteFileHandleRegistry().Acquire(remoteFile)
         : nullptr;
-    if (handleOwner != nullptr) {
-        error = handleOwner->file2->Stat(stbuf);
+    // Before the attributes are read: the client keeps them.
+    fileTree.WatchDirectory(GetLeaf(inode, fileTree));
+    // A file that could not be opened still has attributes.
+    if (handleOwner != nullptr && handleOwner->openError == 0) {
+        error = handleOwner->file2->Stat(stbuf) == 0 ? 0 : errno;
     } else {
-        error = stat(GetLeaf(inode, fileTree).GetFullPath().c_str(), &stbuf);
+        error = stat(GetFilePath(GetLeaf(inode, fileTree)).c_str(), &stbuf) == 0 ? 0 : errno;
     }
 
     writer << error;

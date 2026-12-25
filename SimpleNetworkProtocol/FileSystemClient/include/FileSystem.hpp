@@ -23,7 +23,7 @@ class FileSystem {
 
 public:
     // mountOptions: optional comma-separated FUSE mount options (as for
-    // `-o`), e.g. "fsname=snp". Empty means libfuse defaults.
+    // `-o`), e.g. "fsname=snp". See GetMountOptions for those that are added.
     explicit FileSystem(std::string_view mountpoint);
     FileSystem(std::string_view mountpoint, std::string_view mountOptions);
     FileSystem(const FileSystem&) = delete;
@@ -31,6 +31,11 @@ public:
     FileSystem& operator=(const FileSystem&) = delete;
     FileSystem& operator=(FileSystem&&) = delete;
     ~FileSystem();
+    // `options` and those that let other users in: the kernel turns everybody
+    // else away otherwise. Only if root mounts, others need the consent of
+    // /etc/fuse.conf and ask for it with allow_other. Then the kernel must check
+    // the permissions, since neither the client nor the server does.
+    [[nodiscard]] static std::string GetMountOptions(std::string_view options, bool isRoot);
     // Synchronously creates the FUSE session and mounts the filesystem.
     // After Init() returns, GetSession() yields a valid pointer. Idempotent.
     // Allows callers to wire the session into other subsystems before Start()
@@ -48,6 +53,8 @@ public:
     // otherwise the fuse_session_loop thread races against the scheduler's destructor
     // (FUSE callbacks keep calling scheduler->Schedule() while queues are being torn down).
     void RequestStopAndWait();
+    // Returns when the filesystem was unmounted or a signal ended the session.
+    void WaitUntilUnmounted();
 
 protected:
     // NOLINTBEGIN
@@ -71,6 +78,9 @@ protected:
     std::function<void(fuse_req_t, fuse_ino_t, const char*)> _rmdir;
     std::function<void(fuse_req_t, fuse_ino_t, const char*, fuse_ino_t, const char*, unsigned int)> _rename;
     std::function<void(fuse_req_t, fuse_ino_t, const char*, mode_t, fuse_file_info*)> _create;
+    std::function<void(fuse_req_t, fuse_ino_t, fuse_file_info*)> _flush;
+    std::function<void(fuse_req_t, fuse_ino_t, int, fuse_file_info*)> _fsync;
+    std::function<void(fuse_req_t, fuse_ino_t, int, fuse_file_info*)> _fsyncDir;
     std::function<void(fuse_req_t, fuse_ino_t, off_t, fuse_file_info*, fuse_ino_t, off_t, fuse_file_info*, size_t, int)> _copyFileRange = &FileSystem::FuseCopyFileRange;
     // NOLINTEND
 
