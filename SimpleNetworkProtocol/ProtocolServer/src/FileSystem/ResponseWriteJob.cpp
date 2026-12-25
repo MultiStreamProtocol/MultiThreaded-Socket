@@ -44,7 +44,7 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     writer << MessageType::ResponseWrite;
     writer << writeId;
 
-    const auto handleOwner = fileTree.GetRemoteFileHandleRegistry().Acquire(remoteFile);
+    const auto handleOwner = fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(remoteFile);
     const auto* file = handleOwner != nullptr ? dynamic_cast<const FileSystem::NativeFile*>(handleOwner->file2.get()) : nullptr;
     if (file == nullptr) {
         TRACER() << "unknown handle " << remoteFile << ", replying EBADF";
@@ -62,7 +62,7 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
         error = GetDoneResult();
     } else {
         // The main queue may see the events of the write before Add.
-        fileTree.GetOwnChanges().Begin(file->GetPath());
+        fileTree.GetServerFiles().GetOwnChanges().Begin(file->GetPath());
         error = SetResult(file->Write(data, offset));
         // The client shows the time of its write at once. A server that does not
         // own the file cannot set it: then the answer brings its own.
@@ -70,7 +70,7 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
         if (error == 0 && mtime.tv_sec != 0) {
             (void)futimens(file->GetHandle(), times.data());
         }
-        fileTree.GetOwnChanges().Add(file->GetPath());
+        fileTree.GetServerFiles().GetOwnChanges().Add(file->GetPath());
     }
     struct stat stbuf {};
     if (error == 0 && fstat(file->GetHandle(), &stbuf) != 0) {

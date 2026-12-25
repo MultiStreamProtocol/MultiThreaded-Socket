@@ -83,7 +83,7 @@ void ProcessInotifyEventJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskSche
     }
     // The echo of a change the client made: its tree and its kernel already
     // have it (see FileSystem::OwnChanges).
-    if (fileTree.GetOwnChanges().IsOwnChange(_event.path)) {
+    if (fileTree.GetServerFiles().GetOwnChanges().IsOwnChange(_event.path)) {
         TRACER() << "Own change, ignored: " << _event.path;
         return;
     }
@@ -116,8 +116,8 @@ void ProcessInotifyEventJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskSche
             break;
         }
         const std::uintmax_t resolvedSize = S_ISREG(status.st_mode) ? static_cast<std::uintmax_t>(status.st_size) : 0; // NOLINT(bugprone-signed-bitwise)
-        FileSystem::Leaf& newLeaf = fileTree.BindEntry(*parentLeaf, _event.name.string(), status, fileType, false);
-        const std::uint64_t newServerInode = fileTree.IssueServerInode(newLeaf);
+        FileSystem::Leaf& newLeaf = fileTree.GetServerFiles().BindEntry(*parentLeaf, _event.name.string(), status, fileType, false);
+        const std::uint64_t newServerInode = fileTree.GetServerFiles().IssueServerInode(newLeaf);
         const std::uint64_t parentServerInode = WireInode(fileTree, *parentLeaf);
         scheduler.Schedule(std::make_unique<SendNotifyInvalEntryJob>(
             _event.type, parentServerInode, _event.name.string(), newServerInode, resolvedSize, ToFileKind(fileType)));

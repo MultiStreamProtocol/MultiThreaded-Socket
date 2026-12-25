@@ -37,10 +37,10 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
     struct stat stbuf {};
 
     const auto handleOwner = remoteFile != FileSystem::RemoteFileId::Invalid
-        ? fileTree.GetRemoteFileHandleRegistry().Acquire(remoteFile)
+        ? fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(remoteFile)
         : nullptr;
     // Before the attributes are read: the client keeps them.
-    fileTree.WatchDirectory(GetLeaf(inode, fileTree));
+    fileTree.GetServerFiles().WatchDirectory(GetLeaf(inode, fileTree));
     // A file that could not be opened still has attributes.
     if (handleOwner != nullptr && handleOwner->openError == 0) {
         error = handleOwner->file2->Stat(stbuf) == 0 ? 0 : errno;

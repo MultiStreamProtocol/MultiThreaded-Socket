@@ -53,7 +53,7 @@ ResponseFuseNetworkJob::Message ResponseCopyRangeJob::ExecuteResponse(std::stop_
         return {};
     }
 
-    auto& handles = fileTree.GetRemoteFileHandleRegistry();
+    auto& handles = fileTree.GetServerFiles().GetRemoteFileHandleRegistry();
     const auto fromOwner = handles.Acquire(_from);
     const auto toOwner = handles.Acquire(_to);
     for (const auto& owner : { fromOwner, toOwner }) {
@@ -70,7 +70,7 @@ ResponseFuseNetworkJob::Message ResponseCopyRangeJob::ExecuteResponse(std::stop_
     }
 
     // The main queue may see the events of the copy before Add.
-    fileTree.GetOwnChanges().Begin(target->GetPath());
+    fileTree.GetServerFiles().GetOwnChanges().Begin(target->GetPath());
     const ssize_t copied = copy_file_range(source->GetHandle(), &_fromOffset, target->GetHandle(), &_toOffset, _length, 0);
     // ENOSYS would tell the client's kernel never to ask again.
     int error = copied >= 0 ? 0 : (errno == ENOSYS ? EOPNOTSUPP : errno); // NOLINT(readability-avoid-nested-conditional-operator)
@@ -79,7 +79,7 @@ ResponseFuseNetworkJob::Message ResponseCopyRangeJob::ExecuteResponse(std::stop_
         const std::array<timespec, 2> times { timespec { .tv_sec = 0, .tv_nsec = UTIME_OMIT }, _mtime };
         (void)futimens(target->GetHandle(), times.data());
     }
-    fileTree.GetOwnChanges().Add(target->GetPath());
+    fileTree.GetServerFiles().GetOwnChanges().Add(target->GetPath());
 
     struct stat stbuf {};
     if (error == 0 && fstat(target->GetHandle(), &stbuf) != 0) {

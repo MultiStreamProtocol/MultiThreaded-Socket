@@ -97,9 +97,9 @@ TEST(LocalCreateTest, ConflictKeepsWhatIsThere)
     FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
     FastTransport::TaskQueue::RequestProgress progress(dir.Path() / "progress");
     auto& known = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 13);
-    const auto inode = tree.IssueServerInode(known);
+    const auto inode = tree.GetServerFiles().IssueServerInode(known);
     EXPECT_EQ(RunCreate(tree, progress, Repeat::No, "file"), std::make_pair(0, inode));
-    EXPECT_EQ(tree.FindIssuedLeaf(ClientInode).get(), &known);
+    EXPECT_EQ(tree.GetServerFiles().FindIssuedLeaf(ClientInode).get(), &known);
     EXPECT_EQ(ContentOf(path), "0123456789abc");
     EXPECT_EQ(RunWrite(tree, ClientFile), 0);
     EXPECT_EQ(ContentOf(dir.Path() / "file"), std::string(10, '\0') + "abc") << "only the client's range";

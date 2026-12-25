@@ -132,12 +132,12 @@ done in the client's tree, answered at once and sent without waiting
   directory watched. Entries the kernel holds are let go with `FUSE_NOTIFY_PRUNE`
   (Linux 6.18); on an older kernel they stay until it needs memory. A directory
   stays as long as something in it.
-- The server drops a `Leaf` nothing refers to (`FileTree::ReleaseReferences`), but
+- The server drops a `Leaf` nothing refers to (`ServerFiles::ReleaseReferences`), but
   not while its directory is listed: an offset in a listing is a number of Leaves.
   Entries a notification created stay until the directory is closed or forgotten.
   A client that disappears never forgets.
 - The server watches only the directories the client uses, from the first reply
-  the client keeps (`FileTree::WatchDirectory`) until the client forgets them. Past
+  the client keeps (`ServerFiles::WatchDirectory`) until the client forgets them. Past
   `fs.inotify.max_user_watches` a failed watch is only logged: changes there are
   seen after `GetMetadataLifetime`. A new request handler whose reply the client
   caches must call `WatchDirectory` before it reads the disk.
@@ -199,7 +199,7 @@ and no packets are created while running.
 ## Protocol and security
 
 - The inode on the wire is an ID the server issues and looks up
-  (`FileTree::IssueServerInode`, `ResponseFuseNetworkJob::GetLeaf`), or the client for a
+  (`ServerFiles::IssueServerInode`, `ResponseFuseNetworkJob::GetLeaf`), or the client for a
   file it creates (`FileTree::NewClientInode`, bit 63 and a random epoch); one it does not
   know stands for a file that does not exist (`GetStaleLeaf`). Requests still carry
   the client's `fuse_req_t`, and replies bring it back unchecked. Only `fsync` uses
@@ -230,7 +230,7 @@ and no packets are created while running.
   changes files must override `ChangesFiles`, and handle `IsDone` and `MayBeDone`. One
   that an `fsync` may hurry also meets `IsDoneEarly`: earlier requests are not done.
 - After a restart of the client the server closes its files and forgets its Leaves
-  (`FileTree::ForgetClient`).
+  (`ServerFiles::ForgetClient`).
 - Limits of the recovery:
   - The server must come back at the same address and port.
   - An unlinked file that is still open is lost with the server: its reads and
@@ -276,7 +276,7 @@ and no packets are created while running.
   (`ClientMetadata::GetLinkTarget`), but a listing does not bring it: `ls -l` waits for a round trip
   per link it has not seen yet.
 - Hard links: a file is one `Leaf` with several names (`Leaf::GetNames`) on both sides.
-  The server finds it by device and inode (`FileTree::BindEntry`), the client by the
+  The server finds it by device and inode (`ServerFiles::BindEntry`), the client by the
   server's ID. Not covered: a file whose only known name was removed while it is open,
   then found by a name the client had not seen, becomes a second `Leaf`. An fsync of a
   file with several names does not overtake other requests (`HurryChanges`).

@@ -40,7 +40,7 @@ ResponseFuseNetworkJob::Message ResponseOpenDirJob::ExecuteResponse(std::stop_to
     if (!file->IsOpened()) {
         writer << errno;
         // No releasedir comes for it.
-        fileTree.ReleaseReferences(leaf, 1);
+        fileTree.GetServerFiles().ReleaseReferences(leaf, 1);
         return {};
     }
 
@@ -49,7 +49,7 @@ ResponseFuseNetworkJob::Message ResponseOpenDirJob::ExecuteResponse(std::stop_to
     writer << fileInfo;
     const auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file));
     leaf.NoteOpened(handle);
-    writer << fileTree.GetRemoteFileHandleRegistry().Register(handle);
+    writer << fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Register(handle);
 
     return {};
 }

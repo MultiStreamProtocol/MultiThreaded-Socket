@@ -157,7 +157,7 @@ public:
     [[nodiscard]] bool HasServerInode() const noexcept { return _serverInode != 0; }
 
     // Server, main queue: the device and the inode, to find the Leaf by when the
-    // file turns up under another name (FileTree::NoteFileId).
+    // file turns up under another name (ServerFiles::NoteFileId).
     using FileId = std::pair<dev_t, ino_t>;
     [[nodiscard]] const std::optional<FileId>& GetFileId() const noexcept { return _fileId; }
     void SetFileId(const std::optional<FileId>& fileId) noexcept { _fileId = fileId; }
@@ -177,7 +177,7 @@ public:
     [[nodiscard]] std::chrono::steady_clock::time_point GetLastUse() const noexcept { return _lastUse; }
     void SetLastUse(std::chrono::steady_clock::time_point time) noexcept { _lastUse = time; }
 
-    // Server, main queue: the directory's watch (FileTree::WatchDirectory).
+    // Server, main queue: the directory's watch (ServerFiles::WatchDirectory).
     [[nodiscard]] int GetWatch() const noexcept { return _watch; }
     void SetWatch(int watch) const noexcept { _watch = watch; }
 

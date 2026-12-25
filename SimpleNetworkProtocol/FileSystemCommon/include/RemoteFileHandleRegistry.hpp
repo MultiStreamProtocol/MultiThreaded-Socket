@@ -28,7 +28,7 @@ namespace FastTransport::FileSystem {
 //    could hand a released handle's address to the next Open, so a late Read
 //    for file A would silently read file B).
 //
-// Owned per-instance by FileTree — no global state, so multiple servers in
+// Owned per-instance by ServerFiles — no global state, so multiple servers in
 // the same process (e.g. tests) keep their handle namespaces isolated.
 // Unused on the client side (RemoteFileHandle is server-only state).
 class RemoteFileHandleRegistry {

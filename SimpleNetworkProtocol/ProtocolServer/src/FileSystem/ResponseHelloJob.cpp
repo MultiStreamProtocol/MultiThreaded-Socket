@@ -46,7 +46,7 @@ ResponseFuseNetworkJob::Message ResponseHelloJob::ExecuteResponse(std::stop_toke
         if (known) {
             if (progress->SetClient(client)) {
                 // What is left of the other one: its journal was replayed.
-                fileTree.ForgetClient();
+                fileTree.GetServerFiles().ForgetClient();
             }
             done = progress->GetDone();
             begun = progress->GetBegun();

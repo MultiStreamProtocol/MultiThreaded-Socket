@@ -40,7 +40,7 @@ ResponseFuseNetworkJob::Message ResponseReleaseJob::ExecuteResponse(std::stop_to
     auto& leaf = GetLeaf(inode, fileTree);
     // Before the release, which may free the Leaf.
     const std::filesystem::path path = leaf.GetFullPath();
-    fileTree.ReleaseReferences(leaf, 1);
+    fileTree.GetServerFiles().ReleaseReferences(leaf, 1);
 
     if (inode == FUSE_ROOT_ID) {
         assert(false);
@@ -54,7 +54,7 @@ ResponseFuseNetworkJob::Message ResponseReleaseJob::ExecuteResponse(std::stop_to
     // deferred until that copy drops. Dropping `owner` here is the normal
     // path that closes the underlying file descriptor via ~NativeFile.
     // A duplicate or stale Release (unknown ID) is reported as EBADF.
-    auto owner = fileTree.GetRemoteFileHandleRegistry().Take(remoteFile);
+    auto owner = fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Take(remoteFile);
     if (owner == nullptr) {
         TRACER() << "unknown handle " << remoteFile << ", replying EBADF";
         error = EBADF;
@@ -72,7 +72,7 @@ ResponseFuseNetworkJob::Message ResponseReleaseJob::ExecuteResponse(std::stop_to
     const bool writable = file != nullptr && file->IsOpenForWriting();
     owner.reset();
     if (writable) {
-        fileTree.GetOwnChanges().Add(path);
+        fileTree.GetServerFiles().GetOwnChanges().Add(path);
     }
 
     writer << error;

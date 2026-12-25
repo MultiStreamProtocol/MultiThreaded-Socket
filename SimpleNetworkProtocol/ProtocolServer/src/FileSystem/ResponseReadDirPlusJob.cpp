@@ -50,7 +50,7 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
     auto& parent = GetLeaf(inode, fileTree);
     // Not the listed directories: the kernel keeps their entries for a second
     // only, and asks again when they are used.
-    fileTree.WatchDirectory(parent);
+    fileTree.GetServerFiles().WatchDirectory(parent);
     size_t writedSize = 0;
     if (offset < 1) {
         struct stat stbuf {};
@@ -89,7 +89,7 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
             // the offsets of the listing do not shift; a lookup drops it.
             continue;
         }
-        fileTree.BindEntry(parent, name, stbuf, FileTypeFromMode(stbuf.st_mode), false);
+        fileTree.GetServerFiles().BindEntry(parent, name, stbuf, FileTypeFromMode(stbuf.st_mode), false);
         // It may have replaced the entry: another name of a file the tree has.
         child = children.find(name);
         stbuf.st_ino = GetINode(*child->second);

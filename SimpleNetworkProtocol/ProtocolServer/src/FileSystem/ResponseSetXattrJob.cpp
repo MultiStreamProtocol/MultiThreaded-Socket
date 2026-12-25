@@ -66,7 +66,7 @@ ResponseFuseNetworkJob::Message ResponseSetXattrJob::ExecuteResponse(std::stop_t
         error = 0;
     }
     if (error == 0 && !leaf.IsDetached()) {
-        fileTree.GetOwnChanges().Add(path);
+        fileTree.GetServerFiles().GetOwnChanges().Add(path);
     }
     writer << SetResult(error);
     return {};

@@ -58,7 +58,7 @@ void ServerTaskScheduler::BeginSession(std::stop_token stop)
     LOGGER() << "[ServerTaskScheduler] " << "the client was started anew";
     // The writes that wait need the files of the last session.
     _lane.DropHeld(stop);
-    _lane.Run(stop, { .id = 0, .task = [this](const std::stop_token& /*stop*/, Mode /*mode*/) { Tree().ForgetClient(); }, .write = {} });
+    _lane.Run(stop, { .id = 0, .task = [this](const std::stop_token& /*stop*/, Mode /*mode*/) { Tree().GetServerFiles().ForgetClient(); }, .write = {} });
 }
 
 void ServerTaskScheduler::AddToLane(const std::stop_token& stop, const Protocol::MessageReader& reader, RequestLane::Request&& request)

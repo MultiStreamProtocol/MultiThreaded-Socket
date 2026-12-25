@@ -29,7 +29,7 @@ void ResponseFsyncJob::ReadRequest()
 ResponseFuseNetworkJob::Message ResponseFsyncJob::ExecuteResponse(std::stop_token /*stop*/, Writer& writer, FileTree& fileTree)
 {
     ZoneScopedN("ResponseFsyncJob::ExecuteResponse");
-    const auto handle = fileTree.GetRemoteFileHandleRegistry().Acquire(_remoteFile);
+    const auto handle = fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(_remoteFile);
     const auto* file = handle != nullptr ? dynamic_cast<const FileSystem::NativeFile*>(handle->file2.get()) : nullptr;
     int error = EBADF;
     if (file != nullptr) {

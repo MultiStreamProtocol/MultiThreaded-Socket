@@ -85,7 +85,7 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
     writer << name;
 
     if (IsDone()) {
-        const auto known = clientWaits ? nullptr : fileTree.FindIssuedLeaf(newInode);
+        const auto known = clientWaits ? nullptr : fileTree.GetServerFiles().FindIssuedLeaf(newInode);
         if (const int error = GetDoneResult(); error != 0 || (!clientWaits && known == nullptr && !(IsDoneEarly() && std::filesystem::exists(path)))) {
             // ENOENT: removed again since.
             writer << (error != 0 ? error : ENOENT);
@@ -122,9 +122,9 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
             SetCreatorAttributes(path, mode, uid, gid, mtime);
         }
         // After the last change to the file: see OwnChanges.
-        fileTree.GetOwnChanges().Add(path);
+        fileTree.GetServerFiles().GetOwnChanges().Add(path);
     }
-    auto& registry = fileTree.GetRemoteFileHandleRegistry();
+    auto& registry = fileTree.GetServerFiles().GetRemoteFileHandleRegistry();
     if (SetResult(error) != 0) {
         writer << error;
         // What the application does with the file fails with the reason.

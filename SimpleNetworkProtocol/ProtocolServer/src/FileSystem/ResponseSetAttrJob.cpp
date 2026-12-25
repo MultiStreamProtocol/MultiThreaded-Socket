@@ -99,7 +99,7 @@ ResponseFuseNetworkJob::Message ResponseSetAttrJob::ExecuteResponse(std::stop_to
 
     const Leaf& leaf = GetLeaf(inode, fileTree);
     // Before the attributes are read: the client keeps them.
-    fileTree.WatchDirectory(leaf);
+    fileTree.GetServerFiles().WatchDirectory(leaf);
     const std::filesystem::path path = GetFilePath(leaf);
 
     // Same message as a getattr: the client handles both the same way.
@@ -108,7 +108,7 @@ ResponseFuseNetworkJob::Message ResponseSetAttrJob::ExecuteResponse(std::stop_to
 
     int error = IsDone() ? GetDoneResult() : SetResult(ApplyAttributes(path, FollowsLinks(leaf), attr));
     if (!leaf.IsDetached() && !IsDone()) {
-        fileTree.GetOwnChanges().Add(path);
+        fileTree.GetServerFiles().GetOwnChanges().Add(path);
     }
     struct stat stbuf {};
     if (error == 0 && Stat(leaf, stbuf) != 0) {

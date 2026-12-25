@@ -28,14 +28,14 @@ InotifyWatcherJob::InotifyWatcherJob(const std::filesystem::path& root, FileTree
           // Echo suppression (see FileSystem::OwnChanges). Both hooks run on
           // the watcher thread; the drained one schedules after the events.
           FileSystem::DrainHooks {
-              .passStart = [this, &fileTree] { _passSequence = fileTree.GetOwnChanges().StartPass(); },
+              .passStart = [this, &fileTree] { _passSequence = fileTree.GetServerFiles().GetOwnChanges().StartPass(); },
               .drained = [this, &fileTree, &scheduler] { scheduler.Schedule(std::make_unique<ForgetOwnChangesJob>(_passSequence, fileTree)); },
-              .drainFd = fileTree.GetOwnChanges().DrainFd(),
+              .drainFd = fileTree.GetServerFiles().GetOwnChanges().DrainFd(),
           }))
     , _fileTree(fileTree)
     , _scheduler(scheduler)
 {
-    fileTree.SetDirectoryWatcher(_watcher);
+    fileTree.GetServerFiles().SetDirectoryWatcher(_watcher);
 }
 
 void InotifyWatcherJob::ExecuteMainRead(std::stop_token stop, ITaskScheduler& /*scheduler*/)
