@@ -10,6 +10,7 @@ generic/006 # permname: many file names
 generic/007 # nametest: open(O_CREAT)/unlink/stat
 generic/011 # dirstress
 generic/013 # fsstress
+generic/070 # fsstress with extended attributes
 generic/014 # truncfile
 generic/023 # renameat2 without flags
 generic/035 # rename over an existing file/dir
@@ -36,6 +37,8 @@ generic/423 # statx
 generic/215 # c/mtime update on mmap write
 
 # Data I/O
+generic/075 # fsx: random operations on one file
+generic/112 # fsx with asynchronous I/O
 generic/080 # mtime update on mmap write
 generic/246 # truncate after failed write
 generic/308 # write at the maximum file offset
