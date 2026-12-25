@@ -141,14 +141,14 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
     // sends after this reply runs after the update, on the same shard; the
     // attributes the client keeps are as old as the data.
     const auto checkData = [&scheduler, &sent](Leaf& leaf, fuse_ino_t inode, const struct stat& attr, bool noXattrs) {
-        if (leaf.ChangedSince(sent.changes)) {
+        if (leaf.Client().ChangedSince(sent.changes)) {
             return;
         }
         const DataChange change = CheckData(leaf, attr);
         if (change != DataChange::None) {
-            leaf.InvalidateAttributes();
+            leaf.Client().InvalidateAttributes();
         }
-        leaf.SetNoXattrs(noXattrs);
+        leaf.Client().SetNoXattrs(noXattrs);
         if (change == DataChange::None) {
             return;
         }
@@ -157,7 +157,7 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
 
     // The listing overtook a change of the file.
     const auto skip = [&fileTree, &sent](const Leaf& leaf, std::uint64_t serverInode) {
-        if (leaf.GetLastRequest() <= sent.done) {
+        if (leaf.Client().GetLastRequest() <= sent.done) {
             return false;
         }
         // The server counted a lookup.

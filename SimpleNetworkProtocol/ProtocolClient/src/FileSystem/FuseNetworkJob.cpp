@@ -40,39 +40,39 @@ void FuseNetworkJob::NoteSetAttrSent(fuse_req_t request, std::optional<std::uint
 void FuseNetworkJob::KeepOrder(FileSystem::Leaf* leaf) const noexcept
 {
     if (leaf != nullptr) {
-        leaf->NoteRequest(_requestId);
-        leaf->NoteFixedRequest(_requestId);
+        leaf->Client().NoteRequest(_requestId);
+        leaf->Client().NoteFixedRequest(_requestId);
     }
 }
 
 void FuseNetworkJob::KeepFileOrder(FileSystem::Leaf& leaf) const
 {
-    leaf.NoteRequest(_requestId);
+    leaf.Client().NoteRequest(_requestId);
     if (_requests == nullptr) {
-        leaf.NoteFixedRequest(_requestId);
+        leaf.Client().NoteFixedRequest(_requestId);
         return;
     }
-    auto& changes = leaf.GetChanges();
+    auto& changes = leaf.Client().GetChanges();
     while (!changes.empty() && !_requests->IsPending(changes.front())) {
         changes.pop_front();
     }
-    leaf.NoteChange(_requestId);
+    leaf.Client().NoteChange(_requestId);
 }
 
 bool FuseNetworkJob::HurryChanges(FileSystem::Leaf& leaf)
 {
-    if (_requests == nullptr || _tree == nullptr || !MayOvertakeSince(leaf.GetLastFixedRequest())) {
+    if (_requests == nullptr || _tree == nullptr || !MayOvertakeSince(leaf.Client().GetLastFixedRequest())) {
         return false;
     }
-    auto& changes = leaf.GetChanges();
+    auto& changes = leaf.Client().GetChanges();
     std::erase_if(changes, [this](std::uint64_t request) { return !_requests->IsPending(request); });
     if (!changes.empty()) {
         // Changes made by another name of the file would lose their order.
-        const auto& attributes = leaf.GetAttributes();
+        const auto& attributes = leaf.Client().GetAttributes();
         if (!attributes || attributes->nlink != 1) {
             return false;
         }
-        if (changes.front() == leaf.GetCreateRequest() && (leaf.GetParent() == nullptr || !MayOvertakeSince(leaf.GetParent()->GetLastNamesRequest()))) {
+        if (changes.front() == leaf.Client().GetCreateRequest() && (leaf.GetParent() == nullptr || !MayOvertakeSince(leaf.GetParent()->Client().GetLastNamesRequest()))) {
             // The server may not have the directory yet.
             return false;
         }
@@ -90,7 +90,7 @@ void FuseNetworkJob::KeepNamesOrder(FileSystem::Leaf* directory, bool known) con
 {
     KeepOrder(directory);
     if (directory != nullptr && !known) {
-        directory->NoteNamesRequest(_requestId);
+        directory->Client().NoteNamesRequest(_requestId);
     }
 }
 
@@ -110,10 +110,10 @@ bool FuseNetworkJob::MayOvertakeSince(std::uint64_t request) const noexcept
 
 void FuseNetworkJob::OvertakeOthers(FileSystem::Leaf* leaf) noexcept
 {
-    if (leaf != nullptr && MayOvertakeSince(leaf->GetLastRequest())) {
+    if (leaf != nullptr && MayOvertakeSince(leaf->Client().GetLastRequest())) {
         Overtake();
     } else if (leaf != nullptr) {
-        leaf->NoteRequest(_requestId);
+        leaf->Client().NoteRequest(_requestId);
     }
 }
 

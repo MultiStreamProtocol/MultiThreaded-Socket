@@ -12,7 +12,6 @@
 #include "Logger.hpp"
 #include "NativeFile.hpp"
 #include "PieceStatus.hpp"
-#include "PiecesStatus.hpp"
 #include "StoreBlockJob.hpp"
 #include "StoredBlockCacheJob.hpp"
 
@@ -42,18 +41,19 @@ void WriteFileCacheJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, 
     assert(_size <= Leaf::BlockSize);
     if (_size != 0) {
         Leaf& leaf = _leaf != nullptr ? *_leaf : GetLeaf(_inode, fileTree);
+        auto& blocks = leaf.Blocks();
         const auto blockIndex = static_cast<size_t>(_offset / Leaf::BlockSize);
         // Dropped or written meanwhile: these bytes are old, and newer ones may
         // be in the file already.
-        if (leaf.BeginStore(blockIndex, _eviction)) {
-            if (auto file = fileTree.GetFileCache().GetFile(fileTree.GetCacheFolder() / leaf.GetCachePath()); file != nullptr) {
+        if (blocks.BeginStore(blockIndex, _eviction)) {
+            if (auto file = fileTree.GetFileCache().GetFile(fileTree.GetCacheFolder() / blocks.GetCachePath()); file != nullptr) {
                 // Also if the write fails: a part of it may be there.
                 fileTree.NoteBlockOnDisk(leaf, blockIndex);
                 scheduler.ScheduleDiskJob(std::make_unique<StoreBlockJob>(leaf.shared_from_this(), _inode, std::move(file), _size, _offset, std::move(_data), _eviction));
                 return;
             }
             LOGGER() << "[WriteFileCacheJob] " << "cache file cannot be opened, inode=" << _inode << " errno=" << errno;
-            (void)leaf.FinishStore(blockIndex, _eviction);
+            blocks.FinishStore(blockIndex, _eviction, false);
         }
         StoredBlockCacheJob::RunWaiting(leaf, blockIndex);
     }

@@ -145,7 +145,7 @@ protected:
         EXPECT_EQ(EvictToDisk(), InodeOf(leaf));
     }
 
-    static PieceStatus Status(Leaf& leaf, std::size_t block) { return leaf.GetPiecesStatus()->GetStatus(block); }
+    static PieceStatus Status(Leaf& leaf, std::size_t block) { return leaf.Blocks().GetStatus(block); }
     // What the cache files really take.
     [[nodiscard]] std::size_t BytesInFolder() const
     {
@@ -232,7 +232,7 @@ TEST_F(CacheLimitTest, FileInUseOfAnotherThreadIsSkipped)
     auto& old = AddFile(1);
     PutInMemory(old, 0);
     tree.NoteDataUsed(InodeOf(old), start);
-    const auto pin = old.GetData(0, 1);
+    const auto pin = old.Blocks().GetData(0, 1);
     auto& fresh = AddFileOfOtherShard(Blocks);
     for (std::size_t block = 0; block < Blocks; ++block) {
         PutInMemory(fresh, block);
@@ -273,9 +273,9 @@ TEST_F(CacheLimitTest, FileInUseDoesNotStopEviction)
         tree.NoteDataUsed(InodeOf(*leaves.back()), start + std::chrono::seconds(i));
     }
     // All but one are being read, whichever comes first.
-    const auto first = leaves[0]->GetData(0, 1);
-    const auto second = leaves[1]->GetData(0, 1);
-    const auto last = leaves[3]->GetData(0, 1);
+    const auto first = leaves[0]->Blocks().GetData(0, 1);
+    const auto second = leaves[1]->Blocks().GetData(0, 1);
+    const auto last = leaves[3]->Blocks().GetData(0, 1);
     EXPECT_EQ(EvictToDisk(), InodeOf(*leaves[2]));
     EXPECT_TRUE(tree.GetFreeData(shard).data.empty());
 }
@@ -318,11 +318,11 @@ TEST_F(CacheLimitTest, BlockBeingReadStaysOnDisk)
     tree.SetDiskLimit(BlockSize);
     auto& leaf = AddFile(3);
     PutOnDisk(leaf, 0);
-    auto pin = leaf.PinDisk(100, 1000);
+    auto pin = leaf.Blocks().PinDisk(100, 1000);
     PutOnDisk(leaf, 1);
     EXPECT_EQ(Status(leaf, 0), PieceStatus::OnDisk);
     EXPECT_EQ(Status(leaf, 1), PieceStatus::NotFound);
-    std::ifstream file(folder / leaf.GetCachePath());
+    std::ifstream file(folder / leaf.Blocks().GetCachePath());
     EXPECT_EQ(file.get(), 'x');
 
     pin.reset();
@@ -347,7 +347,7 @@ TEST_F(CacheLimitTest, UnusedDataIsDropped)
     EXPECT_EQ(tree.DropUnused(shard, start + 31min).size(), PacketsPerBlock);
     EXPECT_EQ(Status(unused, 0), PieceStatus::NotFound);
     EXPECT_EQ(Status(unused, 1), PieceStatus::NotFound);
-    EXPECT_FALSE(std::filesystem::exists(folder / unused.GetCachePath()));
+    EXPECT_FALSE(std::filesystem::exists(folder / unused.Blocks().GetCachePath()));
     EXPECT_EQ(Status(used, 0), PieceStatus::OnDisk);
     EXPECT_EQ(Status(used, 1), PieceStatus::InCache);
     EXPECT_EQ(tree.GetDiskUsage(), BlockSize);
@@ -403,7 +403,7 @@ TEST_F(CacheLimitTest, DeletedAndChangedFilesFreeTheDisk)
     auto& deleted = AddFile(1);
     PutOnDisk(deleted, 0);
     EXPECT_EQ(tree.GetDiskUsage(), BlockSize);
-    const auto path = folder / deleted.GetCachePath();
+    const auto path = folder / deleted.Blocks().GetCachePath();
     const std::weak_ptr<NativeFile> open = tree.GetFileCache().GetFile(path);
     tree.GetRoot().RemoveChild(deleted.GetName().native());
     EXPECT_EQ(tree.GetDiskUsage(), 0U);

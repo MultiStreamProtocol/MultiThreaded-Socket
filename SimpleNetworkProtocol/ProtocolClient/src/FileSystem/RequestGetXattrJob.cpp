@@ -35,7 +35,7 @@ bool RequestGetXattrJob::ReplyIfNone(fuse_req_t request, fuse_ino_t inode, const
 {
     // The kernel holds the inode for the whole request.
     const auto* const leaf = ToClientLeaf(inode);
-    if (leaf == nullptr || !leaf->HasNoXattrs()) {
+    if (leaf == nullptr || !leaf->Client().HasNoXattrs()) {
         return false;
     }
     if (!name.empty()) {

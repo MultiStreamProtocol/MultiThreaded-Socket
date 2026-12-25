@@ -72,7 +72,7 @@ protected:
         Foreign,
     };
     // `attr` must be newer than the client's last change of the file
-    // (Leaf::ChangedSince), with the server's mtime.
+    // (ClientMetadata::ChangedSince), with the server's mtime.
     static DataChange CheckData(Leaf& leaf, const struct stat& attr);
     // Brings the cached data in line with `size` and `change` (not None) and
     // then calls `reply`.

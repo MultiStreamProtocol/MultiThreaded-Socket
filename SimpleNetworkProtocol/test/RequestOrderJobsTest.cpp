@@ -55,7 +55,7 @@ protected:
     bool LookupOvertakes(fuse_ino_t parent, const std::string& name) { return Overtakes(RequestLookupJob(session.NewRequest(), parent, std::string(name))); }
     bool GetAttrOvertakes(Leaf& leaf)
     {
-        leaf.InvalidateAttributes();
+        leaf.Client().InvalidateAttributes();
         return Overtakes(RequestGetAttrJob(session.NewRequest(), InodeOf(leaf), RemoteFileId::Invalid));
     }
     bool ReadOvertakes(Leaf& leaf)

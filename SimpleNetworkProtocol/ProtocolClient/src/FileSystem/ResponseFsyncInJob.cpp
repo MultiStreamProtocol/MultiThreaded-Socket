@@ -41,9 +41,9 @@ ResponseInFuseNetworkJob::Message ResponseFsyncInJob::ExecuteResponse(ITaskSched
     // answers to the writes before the fsync came before this one.
     Leaf& leaf = GetLeaf(inode, fileTree);
     if (error == 0) {
-        leaf.NoteSynced(syncId);
+        leaf.Client().NoteSynced(syncId);
     }
-    const int writeError = leaf.TakeWriteError(handle->failedWritesSeen);
+    const int writeError = leaf.Client().TakeWriteError(handle->failedWritesSeen);
     FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), writeError != 0 ? writeError : error));
     return {};
 }

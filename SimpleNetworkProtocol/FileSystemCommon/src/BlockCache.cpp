@@ -30,7 +30,7 @@ BlockCache::BlockCache(Leaf& leaf, std::atomic<std::uintmax_t>& size)
     : _leaf(leaf)
     , _size(size)
     , _cacheId(++nextCacheId)
-    , _piecesStatus(std::make_shared<PiecesStatus>((size / BlockSize) + 1))
+    , _piecesStatus((size / BlockSize) + 1)
 {
 }
 
@@ -57,12 +57,9 @@ BlockCache::Data BlockCache::AddData(off_t offset, size_t size, Data&& data)
 {
     auto freePackets = TakeReleasedRetiredPackets();
     const auto index = static_cast<std::size_t>(offset / BlockSize);
-    if (offset % BlockSize != 0 || size == 0 || std::cmp_greater(size, BlockSize) || index >= _piecesStatus->Size()) {
+    if (offset % BlockSize != 0 || size == 0 || std::cmp_greater(size, BlockSize) || index >= _piecesStatus.Size()) {
         LOGGER() << "[BlockCache] " << "not a block, file: " << _leaf.GetName() << " offset: " << offset << " size: " << size;
-        if (index < _piecesStatus->Size() && _piecesStatus->GetStatus(index) == PieceStatus::InFlight) {
-            // This was the answer: the next read asks again.
-            _piecesStatus->SetStatus(index, PieceStatus::NotFound);
-        }
+        NoteNoData(index); // this was the answer
         freePackets.splice(std::move(data));
         return freePackets;
     }
@@ -75,7 +72,7 @@ BlockCache::Data BlockCache::AddData(off_t offset, size_t size, Data&& data)
         freePackets.splice(DropRange(std::move(range)));
     }
     range = std::make_shared<FileCache::Range>(offset, size, std::move(data));
-    _piecesStatus->SetStatus(index, PieceStatus::InCache);
+    _piecesStatus.SetStatus(index, PieceStatus::InCache);
     return freePackets;
 }
 
@@ -108,7 +105,7 @@ BlockCache::ExtractedBlock BlockCache::ExtractBlock(size_t index)
         return { .offset = 0, .size = 0, .data = {}, .eviction = 0 };
     }
 
-    _piecesStatus->SetStatus(index, PieceStatus::NotFound);
+    _piecesStatus.SetStatus(index, PieceStatus::NotFound);
     _evicting[index] = ++_lastEviction;
 
     auto& range = *block.mapped();
@@ -140,10 +137,12 @@ bool BlockCache::BeginStore(size_t index, std::uint64_t eviction)
     return true;
 }
 
-bool BlockCache::FinishStore(size_t index, std::uint64_t eviction)
+void BlockCache::FinishStore(size_t index, std::uint64_t eviction, bool written)
 {
     _storing.erase(index);
-    return FinishEviction(index, eviction);
+    if (FinishEviction(index, eviction) && written) {
+        _piecesStatus.SetStatus(index, PieceStatus::OnDisk);
+    }
 }
 
 size_t BlockCache::GetFirstBlockIndex() const
@@ -205,9 +204,18 @@ FileCache::BufferView BlockCache::GetData(off_t offset, size_t size) const
     return { .spans = std::move(spans), .pin = FileCache::RangePin(std::move(pinnedRanges)) };
 }
 
-std::shared_ptr<PiecesStatus> BlockCache::GetPiecesStatus()
+void BlockCache::NoteNoData(std::size_t index)
 {
-    return _piecesStatus;
+    if (GetStatus(index) == PieceStatus::InFlight) {
+        _piecesStatus.SetStatus(index, PieceStatus::NotFound);
+    }
+}
+
+void BlockCache::ForgetZeros(std::size_t index)
+{
+    if (GetStatus(index) == PieceStatus::Zero) {
+        _piecesStatus.SetStatus(index, PieceStatus::NotFound);
+    }
 }
 
 void BlockCache::MarkFetchStale(std::size_t index)
@@ -223,14 +231,14 @@ std::optional<std::size_t> BlockCache::TakeStaleFetch(std::size_t blockIndex)
     if (node.empty()) {
         return std::nullopt;
     }
-    _piecesStatus->SetStatus(blockIndex, PieceStatus::NotFound);
+    _piecesStatus.SetStatus(blockIndex, PieceStatus::NotFound);
     return node.mapped();
 }
 
 bool BlockCache::SetInFlight(size_t blockIndex)
 {
-    if (_piecesStatus->GetStatus(blockIndex) == PieceStatus::NotFound && !_evicting.contains(blockIndex)) {
-        _piecesStatus->SetStatus(blockIndex, PieceStatus::InFlight);
+    if (GetStatus(blockIndex) == PieceStatus::NotFound && !_evicting.contains(blockIndex)) {
+        _piecesStatus.SetStatus(blockIndex, PieceStatus::InFlight);
         if (++_fetches == 1) {
             _fetchPin = _leaf.shared_from_this();
         }
@@ -270,7 +278,7 @@ BlockCache::Data BlockCache::Resize(std::uintmax_t size)
     const std::size_t first = block(std::min<std::uintmax_t>(size, _size));
     const std::size_t last = block(std::max<std::uintmax_t>(size, _size));
     _size = size;
-    _piecesStatus->Grow(block(size) + 1);
+    _piecesStatus.Grow(block(size) + 1);
     return DropBlocks(first, last);
 }
 
@@ -283,16 +291,16 @@ BlockCache::Data BlockCache::Truncate(std::uintmax_t size)
     const std::uintmax_t low = std::min<std::uintmax_t>(size, _size);
     const std::uintmax_t high = std::max<std::uintmax_t>(size, _size);
     _size = size;
-    _piecesStatus->Grow(block(high) + 1);
+    _piecesStatus.Grow(block(high) + 1);
 
     Data freePackets;
     // The block holding the lower end keeps its bytes before that end.
     const std::size_t first = block(low);
     if (low % BlockSize == 0) {
         freePackets.splice(ZeroBlock(first));
-    } else if (_piecesStatus->GetStatus(first) == PieceStatus::InFlight || HasPendingWrite(first)) {
+    } else if (GetStatus(first) == PieceStatus::InFlight || HasPendingWrite(first)) {
         freePackets.splice(DropBlocks(first, first));
-    } else if (_piecesStatus->GetStatus(first) != PieceStatus::Zero) {
+    } else if (GetStatus(first) != PieceStatus::Zero) {
         freePackets.splice(KeepOnDisk(first, low));
     }
     for (std::size_t index = first + 1; index <= block(high); ++index) {
@@ -303,10 +311,10 @@ BlockCache::Data BlockCache::Truncate(std::uintmax_t size)
 
 BlockCache::Data BlockCache::ZeroBlock(std::size_t index)
 {
-    const PieceStatus status = _piecesStatus->GetStatus(index);
+    const PieceStatus status = GetStatus(index);
     auto freePackets = DropBlocks(index, index);
     if (status != PieceStatus::InFlight && !HasPendingWrite(index)) {
-        _piecesStatus->SetStatus(index, PieceStatus::Zero);
+        _piecesStatus.SetStatus(index, PieceStatus::Zero);
     }
     return freePackets;
 }
@@ -322,7 +330,7 @@ BlockCache::Data BlockCache::ApplyWriteToCache(off_t offset, const Protocol::Pay
         const auto index = static_cast<std::size_t>(offset / BlockSize);
         const auto blockEnd = static_cast<off_t>((index + 1) * static_cast<std::size_t>(BlockSize));
         const std::size_t chunk = std::min(size - done, static_cast<std::size_t>(blockEnd - offset));
-        _piecesStatus->Grow(index + 1);
+        _piecesStatus.Grow(index + 1);
         ++_pendingWrites[index];
         freePackets.splice(MoveToDisk(index));
         if (!WriteToDisk(index, offset, data.Sub(done, chunk))) {
@@ -339,12 +347,12 @@ BlockCache::Data BlockCache::Extend(off_t offset, std::uintmax_t size)
     const std::uintmax_t old = _size;
     const auto index = static_cast<std::size_t>(old / BlockSize);
     _size = size;
-    _piecesStatus->Grow(static_cast<std::size_t>(size / BlockSize) + 1);
+    _piecesStatus.Grow(static_cast<std::size_t>(size / BlockSize) + 1);
     if (old % BlockSize == 0) {
         return {};
     }
     // The block with the old end is no longer whole.
-    if (_piecesStatus->GetStatus(index) == PieceStatus::InFlight) {
+    if (GetStatus(index) == PieceStatus::InFlight) {
         if (std::cmp_greater(offset, old)) {
             // The answer may lack the zeros between the old end and the write.
             return DropBlocks(index, index);
@@ -359,8 +367,8 @@ BlockCache::Data BlockCache::KeepOnDisk(std::size_t index, std::uintmax_t end)
     const auto begin = static_cast<off_t>(index) * BlockSize;
     _evicting.erase(index);
     auto freePackets = MoveToDisk(index);
-    if (_piecesStatus->GetStatus(index) == PieceStatus::OnDisk) {
-        _piecesStatus->SetStatus(index, PieceStatus::NotFound);
+    if (GetStatus(index) == PieceStatus::OnDisk) {
+        _piecesStatus.SetStatus(index, PieceStatus::NotFound);
         (void)AddWritten(index, begin, static_cast<off_t>(end));
     }
     if (const auto written = _written.find(index); written != _written.end()) {
@@ -409,11 +417,11 @@ bool BlockCache::WriteToDisk(std::size_t index, off_t offset, const Protocol::Pa
         LOGGER() << "[BlockCache] " << "cache write failed, file: " << _leaf.GetName() << " offset: " << offset << " error: " << error;
         return false;
     }
-    if (_piecesStatus->GetStatus(index) == PieceStatus::OnDisk) {
+    if (GetStatus(index) == PieceStatus::OnDisk) {
         return true;
     }
-    if (_piecesStatus->GetStatus(index) == PieceStatus::Zero) {
-        _piecesStatus->SetStatus(index, PieceStatus::NotFound);
+    if (GetStatus(index) == PieceStatus::Zero) {
+        _piecesStatus.SetStatus(index, PieceStatus::NotFound);
     }
     return AddWritten(index, offset, offset + static_cast<off_t>(data.Size()));
 }
@@ -423,7 +431,7 @@ bool BlockCache::AddWritten(std::size_t index, off_t begin, off_t end)
     if (begin >= end) {
         return true;
     }
-    const bool fetching = _piecesStatus->GetStatus(index) == PieceStatus::InFlight;
+    const bool fetching = GetStatus(index) == PieceStatus::InFlight;
     const auto [entry, isNew] = _written.try_emplace(index);
     auto& written = entry->second;
     if (const auto pending = _pendingJobs.find(index); isNew && fetching && pending != _pendingJobs.end()) {
@@ -433,7 +441,7 @@ bool BlockCache::AddWritten(std::size_t index, off_t begin, off_t end)
     const auto blockBegin = static_cast<off_t>(index) * BlockSize;
     if (!fetching && written.ranges.Contains(blockBegin, blockBegin + BlockSize)) {
         _written.erase(entry);
-        _piecesStatus->SetStatus(index, PieceStatus::OnDisk);
+        _piecesStatus.SetStatus(index, PieceStatus::OnDisk);
         return true;
     }
     return written.ranges.Count() <= MaxWrittenRanges;
@@ -442,7 +450,7 @@ bool BlockCache::AddWritten(std::size_t index, off_t begin, off_t end)
 void BlockCache::DropWritten(std::size_t index)
 {
     const auto written = _written.extract(index);
-    if (!written.empty() && _piecesStatus->GetStatus(index) == PieceStatus::InFlight) {
+    if (!written.empty() && GetStatus(index) == PieceStatus::InFlight) {
         // The answer may be older than what is dropped.
         _staleFetches.try_emplace(index, written.mapped().readsBefore);
     }
@@ -454,10 +462,10 @@ bool BlockCache::IsOnDisk(off_t offset, std::size_t size) const
     while (offset < end) {
         const auto index = static_cast<std::size_t>(offset / BlockSize);
         const off_t blockEnd = std::min(end, static_cast<off_t>(index + 1) * BlockSize);
-        if (index >= _piecesStatus->Size()) {
+        if (index >= _piecesStatus.Size()) {
             return false;
         }
-        if (_piecesStatus->GetStatus(index) != PieceStatus::OnDisk) {
+        if (GetStatus(index) != PieceStatus::OnDisk) {
             const auto written = _written.find(index);
             if (written == _written.end() || !written->second.ranges.Contains(offset, blockEnd)) {
                 return false;
@@ -485,8 +493,8 @@ std::pair<BlockCache::Merge, off_t> BlockCache::MergeBlock(std::size_t blockInde
         }
     }
     _leaf.GetTree()->NoteBlockOnDisk(_leaf, blockIndex);
-    if (_piecesStatus->GetStatus(blockIndex) == PieceStatus::InFlight) {
-        _piecesStatus->SetStatus(blockIndex, PieceStatus::NotFound);
+    if (GetStatus(blockIndex) == PieceStatus::InFlight) {
+        _piecesStatus.SetStatus(blockIndex, PieceStatus::NotFound);
     }
     const auto blockBegin = static_cast<off_t>(blockIndex) * BlockSize;
     const off_t blockEnd = std::min(blockBegin + BlockSize, static_cast<off_t>(_size.load()));
@@ -560,17 +568,17 @@ void BlockCache::NoteReaderWaits(std::size_t blockIndex) noexcept
 BlockCache::Data BlockCache::DropBlocks(std::size_t first, std::size_t last)
 {
     Data freePackets;
-    for (std::size_t index = first; index <= last && index < _piecesStatus->Size(); ++index) {
+    for (std::size_t index = first; index <= last && index < _piecesStatus.Size(); ++index) {
         if (const auto block = _data.extract(index); !block.empty()) {
             freePackets.splice(DropRange(std::move(block.mapped())));
         }
         // A block on disk, in flight or on its way to disk is stale as well:
         // fetch it again.
         DropWritten(index);
-        if (_piecesStatus->GetStatus(index) == PieceStatus::InFlight) {
+        if (GetStatus(index) == PieceStatus::InFlight) {
             MarkFetchStale(index);
         } else {
-            _piecesStatus->SetStatus(index, PieceStatus::NotFound);
+            _piecesStatus.SetStatus(index, PieceStatus::NotFound);
         }
         _evicting.erase(index);
     }
@@ -588,11 +596,11 @@ BlockCache::Data BlockCache::InvalidateDataCache()
     while (!_written.empty()) {
         DropWritten(_written.begin()->first);
     }
-    const auto old = std::exchange(_piecesStatus, std::make_shared<PiecesStatus>((_size / BlockSize) + 1));
-    for (std::size_t index = 0; index < old->Size(); ++index) {
-        if (old->GetStatus(index) == PieceStatus::InFlight) {
-            _piecesStatus->Grow(index + 1);
-            _piecesStatus->SetStatus(index, PieceStatus::InFlight);
+    const auto old = std::exchange(_piecesStatus, PiecesStatus((_size / BlockSize) + 1));
+    for (std::size_t index = 0; index < old.Size(); ++index) {
+        if (old.GetStatus(index) == PieceStatus::InFlight) {
+            _piecesStatus.Grow(index + 1);
+            _piecesStatus.SetStatus(index, PieceStatus::InFlight);
             MarkFetchStale(index);
         }
     }
@@ -642,8 +650,8 @@ void BlockCache::RemoveDiskBlock(std::size_t index)
 {
     _diskBlocks.erase(index);
     DropWritten(index);
-    if (index < _piecesStatus->Size() && _piecesStatus->GetStatus(index) == PieceStatus::OnDisk) {
-        _piecesStatus->SetStatus(index, PieceStatus::NotFound);
+    if (index < _piecesStatus.Size() && GetStatus(index) == PieceStatus::OnDisk) {
+        _piecesStatus.SetStatus(index, PieceStatus::NotFound);
     }
 }
 

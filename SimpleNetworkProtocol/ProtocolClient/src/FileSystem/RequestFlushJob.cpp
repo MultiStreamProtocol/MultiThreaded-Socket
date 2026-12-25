@@ -30,7 +30,7 @@ FuseNetworkJob::Message RequestFlushJob::ExecuteMain(std::stop_token /*stop*/, W
     NoteUsed(_inode);
 
     const auto* leaf = ToClientLeaf(_inode);
-    const int error = leaf != nullptr ? leaf->TakeWriteError(_handle->failedWritesSeen) : 0;
+    const int error = leaf != nullptr ? leaf->Client().TakeWriteError(_handle->failedWritesSeen) : 0;
     FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(_request), error));
     return {};
 }

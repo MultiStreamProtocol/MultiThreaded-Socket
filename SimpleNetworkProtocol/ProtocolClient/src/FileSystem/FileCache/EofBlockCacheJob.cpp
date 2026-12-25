@@ -48,19 +48,17 @@ void EofBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::sto
         FUSE_ASSERT_REPLY(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), buffVector.get()));
     }
 
-    auto& leaf = GetLeaf(_inode, tree);
-    const auto pin = leaf.FinishFetch();
-    if (leaf.GetPiecesStatus()->GetStatus(blockIndex) == FileSystem::PieceStatus::InFlight) {
-        leaf.GetPiecesStatus()->SetStatus(blockIndex, FileSystem::PieceStatus::NotFound);
-    }
+    auto& blocks = GetLeaf(_inode, tree).Blocks();
+    const auto pin = blocks.FinishFetch();
+    blocks.NoteNoData(blockIndex);
 
     // A read that came after a change of the file asks again: the file may
     // have grown since the server answered.
-    const auto stale = leaf.TakeStaleFetch(blockIndex);
+    const auto stale = blocks.TakeStaleFetch(blockIndex);
     // So does one that waits while the client's own writes to the block are on
     // their way.
-    const bool written = leaf.HasWrittenRanges(blockIndex);
-    auto pendingJobs = leaf.TakePendingJobs(blockIndex);
+    const bool written = blocks.HasWrittenRanges(blockIndex);
+    auto pendingJobs = blocks.TakePendingJobs(blockIndex);
     for (size_t i = 0; i < pendingJobs.size(); ++i) {
         if (written || (stale && i >= *stale)) {
             pendingJobs[i]->Execute();

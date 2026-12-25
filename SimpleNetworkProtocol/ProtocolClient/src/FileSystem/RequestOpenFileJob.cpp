@@ -50,7 +50,7 @@ FuseNetworkJob::Message RequestOpenJob::ExecuteMain(std::stop_token /*stop*/, Wr
     }
 
     if (leaf != nullptr) {
-        GetTree()->NoteOpenSent(_request, leaf->GetFailedWrites(), leaf->GetServerInode());
+        GetTree()->NoteOpenSent(_request, leaf->Client().GetFailedWrites(), leaf->GetServerInode());
     }
     WriteRequest(writer, _request, FileSystem::RemoteFileId::Invalid);
     return {};
@@ -72,11 +72,11 @@ void RequestOpenJob::ReplyLocally(FileSystem::Leaf& leaf, FileSystem::RemoteFile
              << " remoteFile: " << remoteFile;
     // What the application does with the file is sent after the open, so the
     // server knows the ID by then.
-    _fileInfo.fh = reinterpret_cast<std::uint64_t>(GetTree()->NewFileHandle(remoteFile, leaf.GetFailedWrites())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    _fileInfo.fh = reinterpret_cast<std::uint64_t>(GetTree()->NewFileHandle(remoteFile, leaf.Client().GetFailedWrites())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     // Close has nothing to report: the kernel need not ask.
     _fileInfo.noflush = (_fileInfo.flags & O_ACCMODE) == O_RDONLY ? 1 : 0; // NOLINT(bugprone-signed-bitwise)
     // The client tells the kernel when someone else changes the file.
-    _fileInfo.keep_cache = leaf.TakeKernelPagesStale() ? 0 : 1;
+    _fileInfo.keep_cache = leaf.Client().TakeKernelPagesStale() ? 0 : 1;
     FUSE_ASSERT_REPLY(fuse_reply_open(FUSE_UNTRACK(_request), &_fileInfo));
 }
 

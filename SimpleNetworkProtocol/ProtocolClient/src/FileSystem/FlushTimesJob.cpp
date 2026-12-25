@@ -24,7 +24,7 @@ namespace {
     struct Entry {
         std::uint64_t serverInode;
         FileSystem::PendingTimes times;
-    } __attribute__((aligned(128)));
+    } __attribute__((aligned(64)));
 } // namespace
 
 FlushTimesJob::FlushTimesJob(FileSystem::FileTree& tree)
@@ -55,13 +55,13 @@ FuseNetworkJob::Message FlushTimesJob::ExecuteMain(std::stop_token /*stop*/, Wri
         }
         // Without lookups there the server inode may be gone: the times are
         // dropped.
-        const FileSystem::PendingTimes times = leaf->TakePendingTimes();
+        const FileSystem::PendingTimes times = leaf->Client().TakePendingTimes();
         // A file unlinked meanwhile has no name left on the server.
         if (times.Empty() || !leaf->HasServerLookups() || !leaf->HasServerInode() || leaf->IsDetached()) {
             continue;
         }
         if (times.hasMtime) {
-            leaf->NoteMtimeSent(times.mtime);
+            leaf->Client().NoteMtimeSent(times.mtime);
         }
         GetContext().Need(*leaf);
         KeepOrder(leaf.get());

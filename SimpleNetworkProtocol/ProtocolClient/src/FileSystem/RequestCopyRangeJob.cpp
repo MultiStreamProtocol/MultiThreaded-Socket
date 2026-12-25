@@ -46,10 +46,10 @@ FuseNetworkJob::Message RequestCopyRangeJob::ExecuteMain(std::stop_token /*stop*
     auto& target = *ToClientLeaf(_to.inode);
     const timespec now = LocalChanges::Now();
     // As far as the client knows; the answer tells.
-    const std::uintmax_t sourceSize = source.GetLocalSize().value_or(source.GetSize());
+    const std::uintmax_t sourceSize = source.Client().GetLocalSize().value_or(source.GetSize());
     const auto begin = static_cast<std::uintmax_t>(_from.offset);
     const std::uintmax_t expected = std::min<std::uintmax_t>(_length, sourceSize > begin ? sourceSize - begin : 0);
-    target.NoteWriteSent(expected == 0 ? 0 : static_cast<std::uintmax_t>(_to.offset) + expected, now);
+    target.Client().NoteWriteSent(expected == 0 ? 0 : static_cast<std::uintmax_t>(_to.offset) + expected, now);
 
     const auto copyId = GetTree()->GetUnsyncedChanges().AddCopy({
         .leaf = target.shared_from_this(),

@@ -39,8 +39,8 @@ ResponseInFuseNetworkJob::Message ResponseReadlinkInJob::ExecuteResponse(ITaskSc
     // The kernel holds the inode until the reply.
     auto* const leaf = ToClientLeaf(inode);
     FUSE_ASSERT_REPLY(fuse_reply_readlink(FUSE_UNTRACK(request), target.c_str()));
-    if (leaf != nullptr && !leaf->ChangedSince(sent.changes)) {
-        leaf->SetLinkTarget(std::move(target));
+    if (leaf != nullptr && !leaf->Client().ChangedSince(sent.changes)) {
+        leaf->Client().SetLinkTarget(std::move(target));
     }
     return {};
 }

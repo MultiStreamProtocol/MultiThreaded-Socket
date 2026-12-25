@@ -49,11 +49,11 @@ ResponseInFuseNetworkJob::Message NotifyInvalEntryJob::ExecuteResponse(ITaskSche
     // The client changed this name itself since: what it did comes last.
     if (parentLeaf != nullptr && !fileTree.IsNameChanging(*parentLeaf, name)) {
         // Its times; and a listing that is being read may lack the name.
-        parentLeaf->InvalidateAttributes();
+        parentLeaf->Client().InvalidateAttributes();
         if (eventType == FileSystem::WatchEventType::Created || eventType == FileSystem::WatchEventType::MovedTo) {
             auto& leaf = parentLeaf->AddOrReplaceChild(std::filesystem::path(name), ToFileType(kind), static_cast<std::uintmax_t>(size), serverInode);
             // It may be another file moved over the one the client knows.
-            leaf.InvalidateAttributes();
+            leaf.Client().InvalidateAttributes();
             // Invalidate any negative dentry cached by the kernel for this name,
             // otherwise lookup will keep returning ENOENT until the TTL expires.
             // Queued, not called inline: see FuseNotifier.hpp for the deadlock.

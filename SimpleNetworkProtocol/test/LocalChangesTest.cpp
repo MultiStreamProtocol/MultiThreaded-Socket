@@ -60,7 +60,7 @@ TEST_F(MetadataCacheTest, FilesAreCreatedWithoutTheServer)
     const auto& file = *created.leaf;
     EXPECT_NE(file.GetServerInode(), dir.GetServerInode());
     EXPECT_TRUE(IsMissing(InodeOf(dir), "other")) << "a new directory holds only what the client made";
-    EXPECT_TRUE(file.GetCachedStat(InodeOf(file)));
+    EXPECT_TRUE(file.Client().GetCachedStat(InodeOf(file)));
     EXPECT_TRUE(CreateFile(InodeOf(dir), "file").Empty()) << "the name is taken";
     EXPECT_FALSE(tree.GetUnsyncedChanges().CanAddOther() && !tree.IsNameChanging(dir, "file"));
 
@@ -69,7 +69,7 @@ TEST_F(MetadataCacheTest, FilesAreCreatedWithoutTheServer)
     ReceiveMade(std::move(created), 0, fileInode, Attributes(FileMode, 0, 5));
     EXPECT_FALSE(tree.IsNameChanging(dir, "file"));
     EXPECT_EQ(file.GetServerInode(), fileInode);
-    const auto known = file.GetCachedStat(InodeOf(file));
+    const auto known = file.Client().GetCachedStat(InodeOf(file));
     ASSERT_TRUE(known);
     EXPECT_EQ(known->st_mtim.tv_sec, 5) << "as the server has it"; // NOLINT(bugprone-unchecked-optional-access)
 }
@@ -113,8 +113,8 @@ TEST_F(MetadataCacheTest, RefusedCreateIsReportedLater)
     ASSERT_FALSE(created.Empty());
     const auto file = created.leaf;
     ReceiveMade(std::move(created), ENOSPC, 0, {});
-    EXPECT_EQ(file->GetFailedWrites(), 1U);
-    EXPECT_EQ(tree.GetRoot().GetFailedWrites(), 1U);
+    EXPECT_EQ(file->Client().GetFailedWrites(), 1U);
+    EXPECT_EQ(tree.GetRoot().Client().GetFailedWrites(), 1U);
     EXPECT_EQ(tree.GetRoot().FindChild("file"), nullptr);
     EXPECT_FALSE(IsMissing(FUSE_ROOT_ID, "file")) << "the server knows";
 }
@@ -134,8 +134,8 @@ TEST_F(MetadataCacheTest, FileCreatedTwiceIsOneFile)
     ASSERT_EQ(tree.GetOpenFiles().size(), 1U);
     EXPECT_EQ(tree.GetOpenFiles().begin()->second.serverInode, ServerInode);
     EXPECT_EQ(file->GetSize(), 100U);
-    EXPECT_FALSE(file->GetCachedStat(InodeOf(*file))) << "asked again";
-    EXPECT_EQ(file->GetFailedWrites(), 0U);
+    EXPECT_FALSE(file->Client().GetCachedStat(InodeOf(*file))) << "asked again";
+    EXPECT_EQ(file->Client().GetFailedWrites(), 0U);
 }
 
 TEST_F(MetadataCacheTest, RenameWithoutTheServer)
@@ -166,7 +166,7 @@ TEST_F(MetadataCacheTest, RenameWithoutTheServer)
     EXPECT_EQ(over.replaced->GetSize(), 20U);
     ReceiveRenamed(std::move(over), EACCES);
     EXPECT_EQ(root.FindChild("new"), file) << "back where the server has it";
-    EXPECT_EQ(file->GetFailedWrites(), 1U);
+    EXPECT_EQ(file->Client().GetFailedWrites(), 1U);
 }
 
 TEST_F(MetadataCacheTest, OnlyADirectoryKnownToBeEmptyIsRemovedAtOnce)
@@ -214,8 +214,8 @@ TEST_F(MetadataCacheTest, AttributesAreSetWithoutTheServer)
     MessageWriter refused(UDPQueue::CreateBuffers(2));
     refused << static_cast<fuse_req_t>(nullptr) << EPERM;
     ReceiveAnswer(ResponseGetAttrInJob {}, std::move(change), refused);
-    EXPECT_FALSE(file.GetCachedStat(InodeOf(file))) << "asked again";
-    EXPECT_EQ(file.GetFailedWrites(), 1U);
+    EXPECT_FALSE(file.Client().GetCachedStat(InodeOf(file))) << "asked again";
+    EXPECT_EQ(file.Client().GetFailedWrites(), 1U);
 
     const auto& special = AddKnown("special", std::filesystem::file_type::regular, Attributes(FileMode | S_ISUID, 100, 1)); // NOLINT(bugprone-signed-bitwise)
     EXPECT_TRUE(Change(RequestSetAttrJob(session.NewRequest(), InodeOf(special), attr, FUSE_SET_ATTR_UID, RemoteFileId::Invalid, &scheduler)).Empty()) << "the kernel of the server clears the bit"; // NOLINT(bugprone-signed-bitwise)
@@ -258,7 +258,7 @@ TEST_F(MetadataCacheTest, SizeFollowsTheLastOwnChange)
     EXPECT_EQ(size(), 100U) << "answer to the truncate";
     ReceiveWritten(2, 0, 100, 4);
     EXPECT_EQ(size(), 100U);
-    EXPECT_FALSE(file.GetLocalSize());
+    EXPECT_FALSE(file.Client().GetLocalSize());
 }
 
 // The server tells of a name the client has changed since: older news.

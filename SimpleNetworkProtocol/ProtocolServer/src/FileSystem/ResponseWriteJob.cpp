@@ -79,7 +79,7 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     writer << error;
     if (error == 0) {
         writer << stbuf.st_size;
-        // Lets the client tell its own changes from others' (Leaf::NoteServerMtime).
+        // Lets the client tell its own changes from others' (ClientMetadata::NoteServerMtime).
         writer << stbuf.st_mtim;
     }
 

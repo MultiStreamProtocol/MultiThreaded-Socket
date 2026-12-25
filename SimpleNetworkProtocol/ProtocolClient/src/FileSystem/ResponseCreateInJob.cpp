@@ -39,7 +39,7 @@ ResponseInFuseNetworkJob::Message ResponseCreateInJob::ExecuteResponse(ITaskSche
     fileInfo.fh = reinterpret_cast<std::uint64_t>(fileTree.NewFileHandle(FileSystem::RemoteFileId::Invalid, 0)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     reader >> GetFileHandle(&fileInfo).remoteFile;
     if (const auto* leaf = ToClientLeaf(entry.ino); leaf != nullptr) {
-        GetFileHandle(&fileInfo).failedWritesSeen = leaf->GetFailedWrites();
+        GetFileHandle(&fileInfo).failedWritesSeen = leaf->Client().GetFailedWrites();
         fileTree.NoteFileOpened(GetFileHandle(&fileInfo).remoteFile, { .serverInode = leaf->GetServerInode(), .flags = fileInfo.flags, .directory = false });
     }
     ReplyEntry(scheduler, request, entry, [entry, fileInfo](fuse_req_t req) { return fuse_reply_create(req, &entry, &fileInfo); });

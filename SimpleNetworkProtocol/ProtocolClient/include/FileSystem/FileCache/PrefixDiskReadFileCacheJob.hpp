@@ -25,7 +25,7 @@ private:
     std::shared_ptr<FileSystem::NativeFile> _file;
     off_t _diskOffset;
     size_t _diskSize;
-    std::shared_ptr<const void> _diskPin; // Leaf::PinDisk
+    std::shared_ptr<const void> _diskPin; // BlockCache::PinDisk
 };
 
 } // namespace FastTransport::FileCache

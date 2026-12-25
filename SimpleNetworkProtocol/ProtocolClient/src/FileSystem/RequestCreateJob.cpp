@@ -60,7 +60,7 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
     if (entry && nameIsFree) {
         KeepNamesOrder(parent, true);
         KeepFileOrder(*GetChange().leaf);
-        GetChange().leaf->NoteCreateRequest(GetRequestId());
+        GetChange().leaf->Client().NoteCreateRequest(GetRequestId());
     } else {
         NoteCreates(parent, GetChange().leaf.get());
     }

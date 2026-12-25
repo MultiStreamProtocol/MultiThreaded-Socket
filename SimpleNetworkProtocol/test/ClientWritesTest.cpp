@@ -73,7 +73,7 @@ using FastTransport::Test::ServerInode;
 TEST_F(MetadataCacheTest, OlderRepliesShowConfirmedWrites)
 {
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
-    file.InvalidateAttributes();
+    file.Client().InvalidateAttributes();
     const auto write = [&](off_t offset) {
         ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, offset, FastTransport::Test::MakeWriteData(100))));
         scheduler.RunCacheTreeJobs(tree);
@@ -93,9 +93,9 @@ TEST_F(MetadataCacheTest, OlderRepliesShowConfirmedWrites)
     EXPECT_EQ(file.GetSize(), 300U);
 
     ReceiveWritten(2, 0, 300, 3);
-    EXPECT_FALSE(file.HasWritesInFlight());
+    EXPECT_FALSE(file.Client().HasWritesInFlight());
     AskAttributes(file, Attributes(FileMode, 300, 3));
-    EXPECT_TRUE(file.GetCachedStat(InodeOf(file))) << "asked after the last write: kept";
+    EXPECT_TRUE(file.Client().GetCachedStat(InodeOf(file))) << "asked after the last write: kept";
 }
 
 // Every handle that was open reports a lost write once, on close or fsync.
@@ -128,7 +128,7 @@ TEST_F(MetadataCacheTest, EveryHandleReportsAFailedWriteOnce)
     EXPECT_EQ(fsync(other), -ENOSPC);
     EXPECT_EQ(fsync(other), 0);
     FileHandle later;
-    later.failedWritesSeen = file.GetFailedWrites();
+    later.failedWritesSeen = file.Client().GetFailedWrites();
     EXPECT_EQ(fsync(later), 0);
 }
 
@@ -235,12 +235,12 @@ TEST_F(MetadataCacheTest, UnsyncedWritesAreLostWithTheServersSystem)
     answerSync(file, syncId);
 
     boot("first");
-    EXPECT_EQ(file.GetFailedWrites(), 0U);
+    EXPECT_EQ(file.Client().GetFailedWrites(), 0U);
     boot("second");
-    EXPECT_EQ(file.GetFailedWrites(), 1U);
-    EXPECT_EQ(synced.GetFailedWrites(), 0U);
+    EXPECT_EQ(file.Client().GetFailedWrites(), 1U);
+    EXPECT_EQ(synced.Client().GetFailedWrites(), 0U);
     boot("third");
-    EXPECT_EQ(file.GetFailedWrites(), 1U) << "reported once";
+    EXPECT_EQ(file.Client().GetFailedWrites(), 1U) << "reported once";
 }
 
 // With no unsynced bytes allowed the write itself gets the server's error.
@@ -254,7 +254,7 @@ TEST_F(MetadataCacheTest, SynchronousWriteGetsTheError)
     ReceiveWritten(1, ENOSPC, 0, 0);
     EXPECT_EQ(session.Replies(), 1);
     EXPECT_EQ(session.LastError(), -ENOSPC);
-    EXPECT_EQ(file.GetFailedWrites(), 0U) << "it was reported";
+    EXPECT_EQ(file.Client().GetFailedWrites(), 0U) << "it was reported";
 }
 
 // The kernel may forget the file while a confirmed write is on its way.
@@ -282,7 +282,7 @@ TEST_F(MetadataCacheTest, OneFlushSendsTheTimesOfEveryFile)
     for (int i = 0; i < Files; ++i) {
         auto& leaf = tree.GetRoot().AddOrReplaceChild("file" + std::to_string(i), std::filesystem::file_type::regular, 0, 1000U + static_cast<std::uint64_t>(i));
         leaf.AddServerLookup();
-        leaf.SetTimesLocally(nullptr, &mtime, mtime);
+        leaf.Client().SetTimesLocally(nullptr, &mtime, mtime);
         files.push_back(&leaf);
     }
 
@@ -294,7 +294,7 @@ TEST_F(MetadataCacheTest, OneFlushSendsTheTimesOfEveryFile)
     reader >> type >> count;
     EXPECT_EQ(type, MessageType::RequestSetTimes);
     EXPECT_EQ(count, static_cast<std::size_t>(Files));
-    EXPECT_EQ(std::ranges::count_if(files, [](const Leaf* leaf) { return leaf->HasPendingTimes(); }), 0);
+    EXPECT_EQ(std::ranges::count_if(files, [](const Leaf* leaf) { return leaf->Client().HasPendingTimes(); }), 0);
     EXPECT_FALSE(tree.HasPendingTimes());
     for (const auto* leaf : files) {
         leaf->ReleaseRef();

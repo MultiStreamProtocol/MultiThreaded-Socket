@@ -56,7 +56,7 @@ void FileCache::Remove(const std::filesystem::path& path)
 
 void FileCache::RemoveLeftovers(const std::filesystem::path& folder)
 {
-    // The names Leaf::GetCachePath gives.
+    // The names BlockCache::GetCachePath gives.
     constexpr std::string_view Prefix = "leaf-";
     std::error_code errCode;
     std::vector<std::filesystem::path> leftovers;

@@ -56,11 +56,11 @@ ResponseInFuseNetworkJob::Message ResponseWriteInJob::ExecuteResponse(ITaskSched
         size = static_cast<off_t>(leaf.GetSize());
         mtime = {};
     }
-    leaf.NoteWriteAnswered(error == 0 ? &mtime : nullptr);
+    leaf.Client().NoteWriteAnswered(error == 0 ? &mtime : nullptr);
     if (error != 0) {
-        leaf.InvalidateAttributes();
+        leaf.Client().InvalidateAttributes();
         // The kernel has the refused bytes.
-        leaf.NoteForeignChange();
+        leaf.Client().NoteForeignChange();
         if (!write->reply) {
             // The application was told it succeeded.
             LOGGER() << "[ResponseWriteInJob] " << "a confirmed write failed on the server"
@@ -68,15 +68,15 @@ ResponseInFuseNetworkJob::Message ResponseWriteInJob::ExecuteResponse(ITaskSched
                      << " offset: " << write->offset
                      << " size: " << write->length
                      << " error: " << error;
-            leaf.NoteWriteFailed(error);
+            leaf.Client().NoteWriteFailed(error);
         }
     }
 
-    // The cache shard ends the write (Leaf::FinishWrite): on failure the bytes
+    // The cache shard ends the write (BlockCache::FinishWrite): on failure the bytes
     // it put into the cache are dropped. Later writes and truncates may have
     // changed the size the server knew.
     const ResizeLeafCacheJob::Written finished { .offset = write->offset, .length = write->length, .failed = error != 0, .notifier = RemoteFileSystem::notifier.load() };
-    const auto newSize = leaf.GetLocalSize().value_or(static_cast<std::uintmax_t>(size));
+    const auto newSize = leaf.Client().GetLocalSize().value_or(static_cast<std::uintmax_t>(size));
     scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(write->leaf, GetINode(leaf), newSize, finished, nullptr,
         [reply = write->reply, error](fuse_req_t) {
             if (reply) {

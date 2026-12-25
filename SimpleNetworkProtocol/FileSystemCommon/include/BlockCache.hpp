@@ -18,6 +18,7 @@
 #include "IPendingJob.hpp"
 #include "MultiList.hpp"
 #include "PayloadParts.hpp"
+#include "PieceStatus.hpp"
 #include "PiecesStatus.hpp"
 
 namespace FastTransport::Protocol {
@@ -130,8 +131,10 @@ public:
     // the block there, since the older bytes could land on top. Reads of
     // the block wait for the end (SetInFlight), unless it is dropped.
     [[nodiscard]] bool BeginStore(size_t index, std::uint64_t eviction);
-    // The write is done. Returns whether the copy is still good.
-    [[nodiscard]] bool FinishStore(size_t index, std::uint64_t eviction);
+    // The write is over. The block is OnDisk if it was `written` and the copy is
+    // still good. After a failed write it is fetched again, not served from a bad
+    // cache file.
+    void FinishStore(size_t index, std::uint64_t eviction, bool written);
     // A reply is about to read [offset, offset + size) from the cache file:
     // these blocks are not freed while the returned pin lives.
     [[nodiscard]] std::shared_ptr<const void> PinDisk(off_t offset, std::size_t size);
@@ -168,7 +171,12 @@ public:
     static constexpr ssize_t BlockSize = static_cast<const size_t>(101 * 1300U);
     static_assert(static_cast<std::size_t>(BlockSize) >= MaxKernelRead);
 
-    std::shared_ptr<PiecesStatus> GetPiecesStatus();
+    // NotFound past the end. It changes only in here.
+    [[nodiscard]] PieceStatus GetStatus(std::size_t index) const { return index < _piecesStatus.Size() ? _piecesStatus.GetStatus(index) : PieceStatus::NotFound; }
+    // The fetch of the block brought no data: it may be asked for again.
+    void NoteNoData(std::size_t index);
+    // A Zero block is to be read from the server like the others.
+    void ForgetZeros(std::size_t index);
 
     // The Leaf stays alive until FinishFetch, also when the file is deleted and
     // forgotten meanwhile: the answer names it by its address.
@@ -228,7 +236,7 @@ private:
 
     // Block index -> its data.
     std::unordered_map<size_t, std::shared_ptr<FileCache::Range>> _data;
-    std::shared_ptr<PiecesStatus> _piecesStatus;
+    PiecesStatus _piecesStatus;
     std::unordered_map<size_t, std::vector<std::unique_ptr<IPendingJob>>> _pendingJobs;
     // Block index -> its pending jobs when it was dropped (TakeStaleFetch).
     std::unordered_map<size_t, std::size_t> _staleFetches;

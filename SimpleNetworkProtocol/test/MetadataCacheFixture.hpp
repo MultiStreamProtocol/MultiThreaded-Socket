@@ -234,7 +234,7 @@ protected:
     // getattr answered by the server with `attr`.
     void AskAttributes(FileSystem::Leaf& leaf, const struct stat& attr)
     {
-        leaf.InvalidateAttributes();
+        leaf.Client().InvalidateAttributes();
         auto* const request = session.NewRequest();
         ASSERT_TRUE(Send(TaskQueue::RequestGetAttrJob(request, InodeOf(leaf), FileSystem::RemoteFileId::Invalid)));
         ReceiveGetAttr(request, leaf, attr);
@@ -373,7 +373,7 @@ protected:
             opened.flags = session.LastOpen().open_flags;
             const auto* const handle = reinterpret_cast<const FileSystem::FileHandle*>(session.LastOpen().fh); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
             EXPECT_EQ(handle->remoteFile, opened.remoteFile);
-            EXPECT_EQ(handle->failedWritesSeen, leaf.GetFailedWrites());
+            EXPECT_EQ(handle->failedWritesSeen, leaf.Client().GetFailedWrites());
         }
         return opened;
     }
@@ -391,7 +391,7 @@ protected:
         }
         auto& leaf = tree.GetRoot().AddOrReplaceChild(std::filesystem::path(name), type, static_cast<std::uintmax_t>(attr.st_size), inode);
         struct stat known = attr;
-        leaf.UpdateAttributes(known);
+        leaf.Client().UpdateAttributes(known);
         leaf.AddServerLookup();
         return leaf;
     }

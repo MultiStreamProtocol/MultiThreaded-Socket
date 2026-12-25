@@ -17,6 +17,7 @@
 
 namespace {
 
+using FastTransport::FileSystem::BlockCache;
 using FastTransport::FileSystem::Leaf;
 
 std::shared_ptr<Leaf> GetTestLeaf()
@@ -118,32 +119,32 @@ TEST(LeafTest, LeafGetDataTest)
         data.push_back(std::move(packet));
     }
 
-    root.AddData(0, PacketNumber * PacketSize, std::move(data));
+    root.Blocks().AddData(0, PacketNumber * PacketSize, std::move(data));
 
-    auto buffer2 = root.GetData(0, 1400);
+    auto buffer2 = root.Blocks().GetData(0, 1400);
     EXPECT_EQ(buffer2.spans.size(), 1U);
     std::span<const std::byte> span(buffer2.spans[0].data, buffer2.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(buffer.begin(), buffer.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
                                                                                   // j
                                                                                   //
-    auto buffer3 = root.GetData(1, 1399);
+    auto buffer3 = root.Blocks().GetData(1, 1399);
     EXPECT_EQ(buffer3.spans.size(), 1U);
     span = std::span<const std::byte>(buffer3.spans[0].data, buffer3.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(std::next(buffer.begin()), buffer.end()));
     //
-    auto buffer4 = root.GetData(0, 1399);
+    auto buffer4 = root.Blocks().GetData(0, 1399);
     EXPECT_EQ(buffer4.spans.size(), 1U);
     span = std::span<const std::byte>(buffer4.spans[0].data, buffer4.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(buffer.begin(), std::prev(buffer.end())));
     //
-    auto buffer5 = root.GetData(1, 2798);
+    auto buffer5 = root.Blocks().GetData(1, 2798);
     EXPECT_EQ(buffer5.spans.size(), 2U);
     span = std::span<const std::byte>(buffer5.spans[0].data, buffer5.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(std::next(buffer.begin()), buffer.end()));
     span = std::span<const std::byte>(buffer5.spans[1].data, buffer5.spans[1].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(buffer.begin(), std::prev(buffer.end())));
     //
-    auto buffer6 = root.GetData(1401, 2798);
+    auto buffer6 = root.Blocks().GetData(1401, 2798);
     EXPECT_EQ(buffer6.spans.size(), 2U);
     span = std::span<const std::byte>(buffer6.spans[0].data, buffer6.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(std::next(buffer.begin()), buffer.end()));
@@ -158,11 +159,11 @@ TEST(LeafTest, ReadAcrossBlocks)
     constexpr auto Block = static_cast<std::size_t>(Leaf::BlockSize);
     constexpr std::size_t PacketSize = 1300;
     Leaf file("test", std::filesystem::file_type::regular, 4 * Block, nullptr);
-    file.AddData(0, Block, GetTestData(Block, 'a'));
-    file.AddData(Leaf::BlockSize, 2 * PacketSize, GetTestData(2 * PacketSize, 'b'));
+    file.Blocks().AddData(0, Block, GetTestData(Block, 'a'));
+    file.Blocks().AddData(Leaf::BlockSize, 2 * PacketSize, GetTestData(2 * PacketSize, 'b'));
     const auto read = [&file](std::size_t offset, std::size_t size) {
         std::string bytes;
-        const auto view = file.GetData(static_cast<off_t>(offset), size);
+        const auto view = file.Blocks().GetData(static_cast<off_t>(offset), size);
         for (const auto& span : view.spans) {
             bytes.append(reinterpret_cast<const char*>(span.data), span.size); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
         }
@@ -313,9 +314,9 @@ TEST(LeafTest, CacheFileIsPerLeafAndRemovedWithIt)
     FastTransport::FileSystem::Leaf& second = root.AddChild("b", std::filesystem::file_type::directory, 0);
     FastTransport::FileSystem::Leaf& firstBig = first.AddChild("big", std::filesystem::file_type::regular, 0);
     FastTransport::FileSystem::Leaf& secondBig = second.AddChild("big", std::filesystem::file_type::regular, 0);
-    EXPECT_NE(firstBig.GetCachePath(), secondBig.GetCachePath());
+    EXPECT_NE(firstBig.Blocks().GetCachePath(), secondBig.Blocks().GetCachePath());
 
-    const std::filesystem::path cacheFile = cacheFolder / firstBig.GetCachePath();
+    const std::filesystem::path cacheFile = cacheFolder / firstBig.Blocks().GetCachePath();
     std::ofstream(cacheFile) << "cached";
     ASSERT_TRUE(std::filesystem::exists(cacheFile));
     first.RemoveChild("big");
@@ -332,18 +333,12 @@ TEST(LeafTest, BlockCacheIsMadeWithTheFirstUseOfTheData)
     EXPECT_TRUE(file->Resize(3 * Leaf::BlockSize).empty());
     EXPECT_TRUE(file->ReplaceRange(0, 100, 2 * Leaf::BlockSize).empty());
     EXPECT_EQ(file->GetSize(), 2 * Leaf::BlockSize);
-    EXPECT_TRUE(file->DropBlocks(0, 1).empty());
-    EXPECT_TRUE(file->InvalidateDataCache().empty());
-    EXPECT_TRUE(file->GetData(0, 100).spans.empty());
-    EXPECT_FALSE(file->IsOnDisk(0, 100));
-    EXPECT_FALSE(file->HasPendingWrite(0));
-    EXPECT_FALSE(file->TakeStaleFetch(0).has_value());
-    EXPECT_FALSE(file->HasBlockCache());
+    EXPECT_EQ(file->FindBlocks(), nullptr);
 
     // Made now, for the size the file has by now.
-    EXPECT_TRUE(file->SetInFlight(1));
-    EXPECT_TRUE(file->HasBlockCache());
-    EXPECT_EQ(file->FinishFetch(), file);
+    EXPECT_TRUE(file->Blocks().SetInFlight(1));
+    EXPECT_NE(file->FindBlocks(), nullptr);
+    EXPECT_EQ(file->Blocks().FinishFetch(), file);
 }
 
 // The first thing that happens to the data is a truncate: the bytes past the new end
@@ -351,11 +346,11 @@ TEST(LeafTest, BlockCacheIsMadeWithTheFirstUseOfTheData)
 TEST(LeafTest, TruncateOfAnUnusedFileIsRemembered)
 {
     Leaf file("file", std::filesystem::file_type::regular, 3 * Leaf::BlockSize, nullptr);
-    EXPECT_TRUE(file.Truncate(Leaf::BlockSize).empty());
+    EXPECT_TRUE(file.Blocks().Truncate(Leaf::BlockSize).empty());
     EXPECT_EQ(file.GetSize(), Leaf::BlockSize);
-    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(0), FastTransport::FileSystem::PieceStatus::NotFound);
-    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(1), FastTransport::FileSystem::PieceStatus::Zero);
-    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(2), FastTransport::FileSystem::PieceStatus::Zero);
+    EXPECT_EQ(file.Blocks().GetStatus(0), FastTransport::FileSystem::PieceStatus::NotFound);
+    EXPECT_EQ(file.Blocks().GetStatus(1), FastTransport::FileSystem::PieceStatus::Zero);
+    EXPECT_EQ(file.Blocks().GetStatus(2), FastTransport::FileSystem::PieceStatus::Zero);
 }
 
 // Reading ahead only pays off for a reader that goes through the file in order.
@@ -363,15 +358,15 @@ TEST(LeafTest, NoteReadTellsSequentialFromRandomReads)
 {
     Leaf file("file", std::filesystem::file_type::regular, 100 * Leaf::BlockSize, nullptr);
     constexpr std::size_t ReadSize = 4096;
-    EXPECT_TRUE(file.NoteRead(0, ReadSize));
-    EXPECT_TRUE(file.NoteRead(ReadSize, ReadSize));
+    EXPECT_TRUE(file.Blocks().NoteRead(0, ReadSize));
+    EXPECT_TRUE(file.Blocks().NoteRead(ReadSize, ReadSize));
     // A small gap (the kernel's readahead got ahead of the reads) still counts.
-    EXPECT_TRUE(file.NoteRead(3 * ReadSize, ReadSize));
-    EXPECT_FALSE(file.NoteRead(50 * Leaf::BlockSize, ReadSize));
-    EXPECT_FALSE(file.NoteRead(10 * Leaf::BlockSize, ReadSize));
-    EXPECT_TRUE(file.NoteRead((10 * Leaf::BlockSize) + ReadSize, ReadSize));
+    EXPECT_TRUE(file.Blocks().NoteRead(3 * ReadSize, ReadSize));
+    EXPECT_FALSE(file.Blocks().NoteRead(50 * Leaf::BlockSize, ReadSize));
+    EXPECT_FALSE(file.Blocks().NoteRead(10 * Leaf::BlockSize, ReadSize));
+    EXPECT_TRUE(file.Blocks().NoteRead((10 * Leaf::BlockSize) + ReadSize, ReadSize));
     // Back to the start of the file: a new pass.
-    EXPECT_TRUE(file.NoteRead(0, ReadSize));
+    EXPECT_TRUE(file.Blocks().NoteRead(0, ReadSize));
 }
 
 // The window grows only for a reader that has to wait, once per window, and
@@ -380,31 +375,31 @@ TEST(LeafTest, ReadAheadFollowsTheReader)
 {
     Leaf file("file", std::filesystem::file_type::regular, 10000 * Leaf::BlockSize, nullptr);
     constexpr auto Block = static_cast<std::size_t>(Leaf::BlockSize);
-    EXPECT_TRUE(file.NoteRead(0, Block));
-    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
+    EXPECT_TRUE(file.Blocks().NoteRead(0, Block));
+    EXPECT_EQ(file.Blocks().GetReadAhead(), BlockCache::MinReadAhead);
     // Reads the kernel sent together at the start of the file.
-    file.NoteReaderWaits(1);
-    file.NoteReaderWaits(Leaf::MinReadAhead - 1);
-    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
+    file.Blocks().NoteReaderWaits(1);
+    file.Blocks().NoteReaderWaits(BlockCache::MinReadAhead - 1);
+    EXPECT_EQ(file.Blocks().GetReadAhead(), BlockCache::MinReadAhead);
 
-    file.NoteReaderWaits(Leaf::MinReadAhead);
-    file.NoteReaderWaits(Leaf::MinReadAhead + 1);
-    EXPECT_EQ(file.GetReadAhead(), 2 * Leaf::MinReadAhead);
-    for (std::size_t block = Leaf::MinReadAhead; block < 5000; ++block) {
-        file.NoteReaderWaits(block);
+    file.Blocks().NoteReaderWaits(BlockCache::MinReadAhead);
+    file.Blocks().NoteReaderWaits(BlockCache::MinReadAhead + 1);
+    EXPECT_EQ(file.Blocks().GetReadAhead(), 2 * BlockCache::MinReadAhead);
+    for (std::size_t block = BlockCache::MinReadAhead; block < 5000; ++block) {
+        file.Blocks().NoteReaderWaits(block);
     }
-    EXPECT_EQ(file.GetReadAhead(), Leaf::MaxReadAhead);
+    EXPECT_EQ(file.Blocks().GetReadAhead(), BlockCache::MaxReadAhead);
 
     // Out of order, but not a jump.
-    file.NoteRead(5002 * Leaf::BlockSize, Block);
-    file.NoteReaderWaits(5002);
-    EXPECT_FALSE(file.NoteRead(5000 * Leaf::BlockSize, Block));
-    EXPECT_TRUE(file.NoteRead(5001 * Leaf::BlockSize, Block));
+    file.Blocks().NoteRead(5002 * Leaf::BlockSize, Block);
+    file.Blocks().NoteReaderWaits(5002);
+    EXPECT_FALSE(file.Blocks().NoteRead(5000 * Leaf::BlockSize, Block));
+    EXPECT_TRUE(file.Blocks().NoteRead(5001 * Leaf::BlockSize, Block));
 
-    EXPECT_FALSE(file.NoteRead(100 * Leaf::BlockSize, Block));
-    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
-    file.NoteReaderWaits(100);
-    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
+    EXPECT_FALSE(file.Blocks().NoteRead(100 * Leaf::BlockSize, Block));
+    EXPECT_EQ(file.Blocks().GetReadAhead(), BlockCache::MinReadAhead);
+    file.Blocks().NoteReaderWaits(100);
+    EXPECT_EQ(file.Blocks().GetReadAhead(), BlockCache::MinReadAhead);
 }
 
 // Regression: a file removed while the kernel (or the client) still held it was

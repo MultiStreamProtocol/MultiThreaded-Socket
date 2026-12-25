@@ -42,10 +42,12 @@ Leaf::~Leaf()
     if (_tree == nullptr) {
         return;
     }
-    RemoveCacheFile();
-    Data freePackets = InvalidateDataCache();
-    freePackets.splice(TakeReleasedRetiredPackets());
-    _tree->ReturnOrphanPackets(std::move(freePackets));
+    if (_blocks != nullptr) {
+        _blocks->RemoveCacheFile();
+        Data freePackets = _blocks->InvalidateDataCache();
+        freePackets.splice(_blocks->TakeReleasedRetiredPackets());
+        _tree->ReturnOrphanPackets(std::move(freePackets));
+    }
 }
 
 Leaf& Leaf::AddChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size)
@@ -99,7 +101,7 @@ void Leaf::RemoveChild(const std::string& name)
         return;
     }
     // One link less, if the file is still in use.
-    entry->second->InvalidateAttributes();
+    entry->second->Client().InvalidateAttributes();
     // Before erasing, so no stale pointers remain in the index.
     if (!entry->second->DropName(*this, name)) {
         entry->second->Detach();
@@ -172,7 +174,7 @@ void Leaf::DetachChild(const std::string& name)
 {
     const auto entry = children.find(name);
     if (entry->second->DropName(*this, name)) {
-        entry->second->InvalidateAttributes();
+        entry->second->Client().InvalidateAttributes();
         children.erase(entry);
     } else {
         entry->second->Detach();
@@ -197,7 +199,7 @@ void Leaf::Detach()
         _tree->ForgetFileId(*current);
         for (auto child = current->children.begin(); child != current->children.end();) {
             if (child->second->DropName(*current, child->first)) {
-                child->second->InvalidateAttributes();
+                child->second->Client().InvalidateAttributes();
                 child = current->children.erase(child);
             } else {
                 queue.push_back(child->second.get());
@@ -546,7 +548,7 @@ void Leaf::NoteListed(off_t offset, off_t next, std::uint64_t changes)
         return;
     }
     // Something that left the directory meanwhile moves the rest of the listing.
-    if (ChangedSince(_listedSince)) {
+    if (_client.ChangedSince(_listedSince)) {
         _listedUpTo = -1;
         return;
     }
