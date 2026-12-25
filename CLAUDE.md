@@ -75,7 +75,7 @@ Custom `std::pmr::memory_resource` implementations: `PoolAllocator` (global, thr
 
 ### LockedList/
 
-`LockedList<T>` — a `MultiList` wrapped with a mutex and condition variable. Supports blocking `wait`, atomic push/pop, and O(1) splice for producer-consumer handoff between protocol threads.
+`LockedList<T>` — a `MultiList` wrapped with a mutex and condition variable. Supports blocking `wait`, atomic push/pop, and O(1) splice for producer-consumer handoff between protocol threads. The list nodes come from `NodeAllocator`: each thread keeps the nodes it freed for its next ones.
 
 ## CMake Options
 
