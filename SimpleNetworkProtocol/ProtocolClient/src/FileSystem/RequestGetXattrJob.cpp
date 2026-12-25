@@ -31,6 +31,23 @@ RequestGetXattrJob::RequestGetXattrJob(fuse_req_t request, fuse_ino_t inode, std
     TRACER() << "Create";
 }
 
+bool RequestGetXattrJob::ReplyIfNone(fuse_req_t request, fuse_ino_t inode, const std::string& name, std::size_t size)
+{
+    // The kernel holds the inode for the whole request.
+    const auto* const leaf = ToClientLeaf(inode);
+    if (leaf == nullptr || !leaf->HasNoXattrs()) {
+        return false;
+    }
+    if (!name.empty()) {
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), ENODATA));
+    } else if (size == 0) {
+        FUSE_ASSERT_REPLY(fuse_reply_xattr(FUSE_UNTRACK(request), 0));
+    } else {
+        FUSE_ASSERT_REPLY(fuse_reply_buf(FUSE_UNTRACK(request), nullptr, 0));
+    }
+    return true;
+}
+
 FuseNetworkJob::Message RequestGetXattrJob::ExecuteMain(std::stop_token /*stop*/, Writer& writer)
 {
     ZoneScopedN("RequestGetXattrJob::ExecuteMain");
@@ -38,15 +55,8 @@ FuseNetworkJob::Message RequestGetXattrJob::ExecuteMain(std::stop_token /*stop*/
              << " request: " << _request
              << " name: " << _name;
     NoteUsed(_inode);
-    if (const auto* leaf = ToClientLeaf(_inode); leaf != nullptr && leaf->HasNoXattrs()) {
-        auto* const request = FUSE_UNTRACK(_request);
-        if (!_name.empty()) {
-            FUSE_ASSERT_REPLY(fuse_reply_err(request, ENODATA));
-        } else if (_size == 0) {
-            FUSE_ASSERT_REPLY(fuse_reply_xattr(request, 0));
-        } else {
-            FUSE_ASSERT_REPLY(fuse_reply_buf(request, nullptr, 0));
-        }
+    // It may have become known since.
+    if (ReplyIfNone(_request, _inode, _name, _size)) {
         return {};
     }
 

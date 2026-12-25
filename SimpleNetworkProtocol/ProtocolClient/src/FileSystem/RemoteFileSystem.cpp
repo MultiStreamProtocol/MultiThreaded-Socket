@@ -438,7 +438,9 @@ void RemoteFileSystem::FuseGetxattr(fuse_req_t request, fuse_ino_t inode, const 
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EOPNOTSUPP));
         return;
     }
-    scheduler->Schedule(std::make_unique<RequestGetXattrJob>(request, inode, name, size, false));
+    if (!RequestGetXattrJob::ReplyIfNone(request, inode, name, size)) {
+        scheduler->Schedule(std::make_unique<RequestGetXattrJob>(request, inode, name, size, false));
+    }
 }
 
 void RemoteFileSystem::FuseListxattr(fuse_req_t request, fuse_ino_t inode, size_t size)
@@ -449,6 +451,9 @@ void RemoteFileSystem::FuseListxattr(fuse_req_t request, fuse_ino_t inode, size_
              << " inode: " << inode
              << " size: " << size;
 
+    if (RequestGetXattrJob::ReplyIfNone(request, inode, std::string(), size)) {
+        return;
+    }
     const bool isRoot = fuse_req_ctx(request)->uid == 0;
     scheduler->Schedule(std::make_unique<RequestGetXattrJob>(request, inode, std::string(), size, isRoot));
 }
