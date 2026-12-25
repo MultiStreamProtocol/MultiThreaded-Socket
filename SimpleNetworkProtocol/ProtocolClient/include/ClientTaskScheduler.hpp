@@ -46,7 +46,7 @@ protected:
 
 private:
     // Ends the waiting fsyncs with EIO when the server has been silent for too
-    // long (FileTree::GetServerTimeout). Their data stays queued.
+    // long (ClientSession::GetServerTimeout). Their data stays queued.
     void FailSyncsIfServerIsGone();
 
     void SendHello(const std::stop_token& stop);

@@ -24,7 +24,7 @@ ResponseInFuseNetworkJob::Message ResponseOpenDirInJob::ExecuteResponse(ITaskSch
     TRACER() << "Execute"
              << " request: " << request;
 
-    const auto sent = fileTree.TakeSentRequest(request);
+    const auto sent = fileTree.GetClientSession().TakeSentRequest(request);
     if (error != 0) {
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
         return {};
@@ -32,9 +32,9 @@ ResponseInFuseNetworkJob::Message ResponseOpenDirInJob::ExecuteResponse(ITaskSch
 
     fuse_file_info fileInfo {};
     reader >> fileInfo;
-    fileInfo.fh = reinterpret_cast<std::uint64_t>(fileTree.NewFileHandle(FileSystem::RemoteFileId::Invalid, 0)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    fileInfo.fh = reinterpret_cast<std::uint64_t>(fileTree.GetClientSession().NewFileHandle(FileSystem::RemoteFileId::Invalid, 0)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     reader >> GetFileHandle(&fileInfo).remoteFile;
-    fileTree.NoteFileOpened(GetFileHandle(&fileInfo).remoteFile, { .serverInode = sent.serverInode, .flags = fileInfo.flags, .directory = true });
+    fileTree.GetClientSession().NoteFileOpened(GetFileHandle(&fileInfo).remoteFile, { .serverInode = sent.serverInode, .flags = fileInfo.flags, .directory = true });
 
     FUSE_ASSERT_REPLY(fuse_reply_open(FUSE_UNTRACK(request), &fileInfo));
     return {};

@@ -30,8 +30,8 @@ ResponseInFuseNetworkJob::Message ResponseReleaseDirInJob::ExecuteResponse(ITask
     // so the client-side handle is freed even when the server reports an
     // error (e.g. EBADF for an unknown remote handle).
     if (handle != nullptr) {
-        fileTree.NoteFileReleased(handle->remoteFile);
-        fileTree.DeleteFileHandle(handle);
+        fileTree.GetClientSession().NoteFileReleased(handle->remoteFile);
+        fileTree.GetClientSession().DeleteFileHandle(handle);
     }
 
     // The kernel has its reply already (RequestReleaseDirJob).

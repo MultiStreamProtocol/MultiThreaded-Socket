@@ -71,7 +71,7 @@ void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
 
     filesystem.WaitUntilUnmounted();
     constexpr auto Patience = std::chrono::seconds(30);
-    const bool synced = fileTree.GetUnsyncedChanges().WaitUntilSynced(Patience);
+    const bool synced = fileTree.GetClientSession().GetUnsyncedChanges().WaitUntilSynced(Patience);
     RemoteFileSystem::notifier = nullptr;
     if (!synced) {
         throw std::runtime_error("the server does not answer: the changes it does not have will be sent when the client is started again");

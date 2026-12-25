@@ -84,7 +84,7 @@ public:
 
 protected:
     // The reply to `request` will tell whether the files changed since now
-    // (FileTree::SentRequest).
+    // (ClientSession::SentRequest).
     void NoteRequestSent(fuse_req_t request);
     void NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime);
 

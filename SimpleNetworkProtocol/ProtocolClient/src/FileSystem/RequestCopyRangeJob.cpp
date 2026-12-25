@@ -51,7 +51,7 @@ FuseNetworkJob::Message RequestCopyRangeJob::ExecuteMain(std::stop_token /*stop*
     const std::uintmax_t expected = std::min<std::uintmax_t>(_length, sourceSize > begin ? sourceSize - begin : 0);
     target.Client().NoteWriteSent(expected == 0 ? 0 : static_cast<std::uintmax_t>(_to.offset) + expected, now);
 
-    const auto copyId = GetTree()->GetUnsyncedChanges().AddCopy({
+    const auto copyId = GetTree()->GetClientSession().GetUnsyncedChanges().AddCopy({
         .leaf = target.shared_from_this(),
         .offset = _to.offset,
         .length = _length,

@@ -22,7 +22,7 @@ ResponseInFuseNetworkJob::Message NotifyInvalAllJob::ExecuteResponse(ITaskSchedu
 
 void NotifyInvalAllJob::InvalidateAll(FileTree& fileTree)
 {
-    fileTree.InvalidateMetadata();
+    fileTree.GetClientSession().InvalidateMetadata();
 
     // The kernel must ask too: names for the lookup, attributes for the files
     // it holds.

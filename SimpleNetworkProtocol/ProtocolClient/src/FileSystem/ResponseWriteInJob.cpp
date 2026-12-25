@@ -41,7 +41,7 @@ ResponseInFuseNetworkJob::Message ResponseWriteInJob::ExecuteResponse(ITaskSched
         reader >> mtime;
     }
 
-    auto& unsynced = fileTree.GetUnsyncedChanges();
+    auto& unsynced = fileTree.GetClientSession().GetUnsyncedChanges();
     const auto write = unsynced.TakeWrite(writeId);
     if (!write) {
         LOGGER() << "[ResponseWriteInJob] " << "answer to an unknown write: " << writeId;

@@ -466,6 +466,30 @@ TEST(LeafTest, LeafOutlivesItsRemovedDirectory)
     moved.GetServerFiles().ReleaseReferences(const_cast<Leaf&>(looked), 1); // NOLINT(cppcoreguidelines-pro-type-const-cast)
 }
 
+// A moved tree still knows what the server has not confirmed.
+TEST(LeafTest, MovedTreeKeepsTheClientSession)
+{
+    FastTransport::FileSystem::FileTree tree("/tmp/test", "/tmp/test/cache");
+    auto& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 1);
+    auto& session = tree.GetClientSession();
+    session.AddPendingTimes(file.shared_from_this());
+    session.NoteNameChanging(tree.GetRoot(), "file");
+    session.GetUnsyncedChanges().AddOther();
+    const auto change = session.NextChange();
+
+    FastTransport::FileSystem::FileTree moved(std::move(tree));
+    auto& kept = moved.GetClientSession();
+    EXPECT_TRUE(kept.HasPendingTimes());
+    EXPECT_TRUE(kept.IsNameChanging(moved.GetRoot(), "file"));
+    EXPECT_FALSE(kept.GetUnsyncedChanges().WaitUntilSynced(std::chrono::seconds(0)));
+    EXPECT_GT(kept.NextChange(), change);
+    kept.GetUnsyncedChanges().OtherAnswered();
+
+    FastTransport::FileSystem::FileTree target("/tmp/other", "/tmp/other/cache");
+    target = std::move(moved);
+    EXPECT_TRUE(target.GetClientSession().HasPendingTimes());
+}
+
 // Regression: what came into a removed directory was tracked like the rest of
 // the tree. It went with the directory, and DropUnusedLeaves used what was left.
 TEST(LeafTest, RemovedDirectoryTakesInOnlyRemovedLeaves)

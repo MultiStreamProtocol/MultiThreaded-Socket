@@ -18,7 +18,7 @@ struct RemoteFileHandle {
 
 // Opaque wire ID of a server-side RemoteFileHandle. Issued from a monotonically
 // increasing counter, by RemoteFileHandleRegistry or by the client that opens
-// without waiting (FileTree::NewClientFileId), and never reused, so a stale ID
+// without waiting (ClientSession::NewClientFileId), and never reused, so a stale ID
 // (e.g. a queued Read for a file that was already released) can never resolve to
 // a different, newer handle. `Invalid` (0) is never issued and means "no handle".
 enum class RemoteFileId : std::uint64_t {

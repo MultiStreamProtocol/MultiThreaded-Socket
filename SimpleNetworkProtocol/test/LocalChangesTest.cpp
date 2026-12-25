@@ -62,12 +62,12 @@ TEST_F(MetadataCacheTest, FilesAreCreatedWithoutTheServer)
     EXPECT_TRUE(IsMissing(InodeOf(dir), "other")) << "a new directory holds only what the client made";
     EXPECT_TRUE(file.Client().GetCachedStat(InodeOf(file)));
     EXPECT_TRUE(CreateFile(InodeOf(dir), "file").Empty()) << "the name is taken";
-    EXPECT_FALSE(tree.GetUnsyncedChanges().CanAddOther() && !tree.IsNameChanging(dir, "file"));
+    EXPECT_FALSE(tree.GetClientSession().GetUnsyncedChanges().CanAddOther() && !tree.GetClientSession().IsNameChanging(dir, "file"));
 
     const auto fileInode = file.GetServerInode();
     ReceiveMade(std::move(directory), 0, dir.GetServerInode(), Attributes(DirectoryMode, 0, 1));
     ReceiveMade(std::move(created), 0, fileInode, Attributes(FileMode, 0, 5));
-    EXPECT_FALSE(tree.IsNameChanging(dir, "file"));
+    EXPECT_FALSE(tree.GetClientSession().IsNameChanging(dir, "file"));
     EXPECT_EQ(file.GetServerInode(), fileInode);
     const auto known = file.Client().GetCachedStat(InodeOf(file));
     ASSERT_TRUE(known);
@@ -87,9 +87,9 @@ TEST_F(MetadataCacheTest, UnsureCreatesWaitForTheServer)
     EXPECT_EQ(session.Replies(), 0);
     tree.GetRoot().NoteMissing("a");
     EXPECT_TRUE(MakeDirectory(FUSE_ROOT_ID, std::string(300, 'x')).Empty());
-    tree.GetUnsyncedChanges().SetLimit(0);
+    tree.GetClientSession().GetUnsyncedChanges().SetLimit(0);
     EXPECT_TRUE(MakeDirectory(FUSE_ROOT_ID, "a").Empty()) << "synchronous";
-    tree.GetUnsyncedChanges().SetLimit(1000);
+    tree.GetClientSession().GetUnsyncedChanges().SetLimit(1000);
     EXPECT_FALSE(MakeDirectory(FUSE_ROOT_ID, "a").Empty());
 }
 
@@ -131,8 +131,8 @@ TEST_F(MetadataCacheTest, FileCreatedTwiceIsOneFile)
     ReceiveMade(std::move(created), 0, ServerInode, Attributes(FileMode, 100, 5));
     EXPECT_EQ(file->GetServerInode(), ServerInode);
     EXPECT_EQ(tree.FindLeafByServerInode(ServerInode), file);
-    ASSERT_EQ(tree.GetOpenFiles().size(), 1U);
-    EXPECT_EQ(tree.GetOpenFiles().begin()->second.serverInode, ServerInode);
+    ASSERT_EQ(tree.GetClientSession().GetOpenFiles().size(), 1U);
+    EXPECT_EQ(tree.GetClientSession().GetOpenFiles().begin()->second.serverInode, ServerInode);
     EXPECT_EQ(file->GetSize(), 100U);
     EXPECT_FALSE(file->Client().GetCachedStat(InodeOf(*file))) << "asked again";
     EXPECT_EQ(file->Client().GetFailedWrites(), 0U);
@@ -156,7 +156,7 @@ TEST_F(MetadataCacheTest, RenameWithoutTheServer)
     EXPECT_TRUE(IsMissing(FUSE_ROOT_ID, "old"));
     ReceiveRenamed(std::move(change), 0);
     EXPECT_EQ(root.FindChild("new"), file);
-    EXPECT_FALSE(tree.IsNameChanging(root, "new"));
+    EXPECT_FALSE(tree.GetClientSession().IsNameChanging(root, "new"));
 
     AddKnown("other", std::filesystem::file_type::regular, Attributes(FileMode, 20, 1));
     EXPECT_TRUE(Rename(FUSE_ROOT_ID, "new", FUSE_ROOT_ID, "other", RENAME_NOREPLACE).Empty()) << "the server refuses it";

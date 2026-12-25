@@ -563,7 +563,7 @@ void Leaf::NoteListed(off_t offset, off_t next, std::uint64_t changes)
 bool Leaf::IsFresh(std::chrono::steady_clock::time_point received) const noexcept
 {
     return _tree == nullptr
-        || (received > _tree->GetMetadataInvalidatedAt() && std::chrono::steady_clock::now() - received < _tree->GetMetadataLifetime());
+        || (received > _tree->GetClientSession().GetMetadataInvalidatedAt() && std::chrono::steady_clock::now() - received < _tree->GetMetadataLifetime());
 }
 
 void Leaf::SetChildrenKnown(bool known) noexcept

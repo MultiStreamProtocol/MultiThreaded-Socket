@@ -139,7 +139,7 @@ TEST(DelayedWriteTest, WriterWaitsAtTheLimit)
 {
     RunWithSlowServer("delayed_limit", 36500, [](SlowServer& setup) {
         constexpr size_t Part = 16UL * 1024;
-        setup.tree.GetUnsyncedChanges().SetLimit(4 * Part);
+        setup.tree.GetClientSession().GetUnsyncedChanges().SetLimit(4 * Part);
         const std::string text = Pattern(10 * Part, 2);
         const int file = OpenNew(setup.mount / "file");
         bool result = Check(file >= 0, "create");
@@ -200,7 +200,7 @@ TEST(DelayedWriteTest, ChangesArriveAfterTheUnmount)
         const int file = OpenNew(setup.mount / "file");
         std::filesystem::create_directory(setup.mount / "d");
         bool result = Check(file >= 0 && CreateWith(setup.mount / "d" / "gone", "x"), "create");
-        auto& unsynced = setup.tree.GetUnsyncedChanges();
+        auto& unsynced = setup.tree.GetClientSession().GetUnsyncedChanges();
         result = Check(unsynced.WaitUntilSynced(5s), "nothing is left before") && result;
 
         setup.link.Hold();
@@ -629,7 +629,7 @@ TEST(DelayedWriteTest, FsyncFailsWhenTheServerIsSilent)
         const int file = OpenNew(setup.mount / "file");
         bool result = Check(file >= 0, "create");
         // Above KeepAliveInterval: an idle server is not a silent one.
-        setup.tree.SetServerTimeout(5s);
+        setup.tree.GetClientSession().SetServerTimeout(5s);
         std::this_thread::sleep_for(6s);
         result = Check(fsync(file) == 0, "fsync after a pause") && result;
 

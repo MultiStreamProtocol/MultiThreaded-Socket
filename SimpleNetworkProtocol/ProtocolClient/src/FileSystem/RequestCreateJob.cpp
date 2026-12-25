@@ -35,18 +35,18 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
              << " mode: " << _params.mode;
 
     const timespec now = LocalChanges::Now();
-    const auto remoteFile = GetTree() != nullptr ? GetTree()->NewClientFileId() : FileSystem::RemoteFileId::Invalid;
+    const auto remoteFile = GetTree() != nullptr ? GetTree()->GetClientSession().NewClientFileId() : FileSystem::RemoteFileId::Invalid;
     std::uint64_t newInode = 0;
     fuse_req_t request = _request;
     constexpr mode_t PermissionBits = 07777;
     auto* const parent = LocalChanges::ToLeaf(GetTree(), _parent);
     // What had the name before may still have it on the server.
-    const bool nameIsFree = parent != nullptr && !GetTree()->IsNameChanging(*parent, _name);
+    const bool nameIsFree = parent != nullptr && !GetTree()->GetClientSession().IsNameChanging(*parent, _name);
     const auto entry = LocalChanges::Create(GetTree(), _parent, { .name = _name, .mode = S_IFREG | (_params.mode & PermissionBits), .uid = _params.uid, .gid = _params.gid }, now, GetChange()); // NOLINT(bugprone-signed-bitwise)
     if (entry) {
         const auto& leaf = *GetChange().leaf;
         newInode = leaf.GetServerInode();
-        GetTree()->NoteFileOpened(remoteFile, { .serverInode = newInode, .flags = _fileInfo.flags, .directory = false, .request = GetRequestId() });
+        GetTree()->GetClientSession().NoteFileOpened(remoteFile, { .serverInode = newInode, .flags = _fileInfo.flags, .directory = false, .request = GetRequestId() });
         request = nullptr;
         GetContext().Need(*GetChange().parent);
         GetContext().createdInode = newInode;
@@ -54,7 +54,7 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
     } else {
         // A new entry changes the directory's times.
         InvalidateAttributes(GetTree(), _parent);
-        newInode = GetTree() != nullptr ? GetTree()->NewClientInode() : 0;
+        newInode = GetTree() != nullptr ? GetTree()->GetClientSession().NewClientInode() : 0;
     }
 
     if (entry && nameIsFree) {
@@ -78,7 +78,7 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
     LogRequest(writer);
 
     if (entry) {
-        _fileInfo.fh = reinterpret_cast<std::uint64_t>(GetTree()->NewFileHandle(remoteFile, 0)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        _fileInfo.fh = reinterpret_cast<std::uint64_t>(GetTree()->GetClientSession().NewFileHandle(remoteFile, 0)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
         TRACER() << "created on the client" << " request: " << _request;
         WhenSafe([waiting = std::exchange(_request, nullptr), reply = *entry, fileInfo = _fileInfo] {
             FUSE_ASSERT_REPLY(fuse_reply_create(FUSE_UNTRACK(waiting), &reply, &fileInfo));

@@ -66,7 +66,7 @@ timespec LocalChanges::Now()
 
 bool LocalChanges::CanChange(const FileTree* tree, const Leaf* directory)
 {
-    if (tree == nullptr || directory == nullptr || !tree->GetServerIdentity() || !tree->GetUnsyncedChanges().CanAddOther()) {
+    if (tree == nullptr || directory == nullptr || !tree->GetClientSession().GetServerIdentity() || !tree->GetClientSession().GetUnsyncedChanges().CanAddOther()) {
         return false;
     }
     return directory->GetParent() == nullptr || (!directory->IsDetached() && directory->HasServerInode() && directory->HasServerLookups());
@@ -77,7 +77,7 @@ bool LocalChanges::CanSetAttributes(const FileTree* tree, const Leaf& leaf, cons
     if (!CanChange(tree, &leaf) || leaf.GetParent() == nullptr) {
         return false;
     }
-    const auto& server = tree->GetServerIdentity();
+    const auto& server = tree->GetClientSession().GetServerIdentity();
     return server && (server->uid == 0 || server->uid == known.st_uid);
 }
 
@@ -93,7 +93,7 @@ std::optional<fuse_entry_param> LocalChanges::Create(FileTree* tree, fuse_ino_t 
         return std::nullopt;
     }
     // In a set-group-ID directory the new file gets another group and mode.
-    const auto& identity = tree->GetServerIdentity();
+    const auto& identity = tree->GetClientSession().GetServerIdentity();
     if (!identity) {
         return std::nullopt;
     }
@@ -107,7 +107,7 @@ std::optional<fuse_entry_param> LocalChanges::Create(FileTree* tree, fuse_ino_t 
         return std::nullopt;
     }
 
-    Leaf& leaf = parent->AddOrReplaceChild(std::filesystem::path(entry.name), ToFileType(ToFileKind(entry.mode)), 0, tree->NewClientInode());
+    Leaf& leaf = parent->AddOrReplaceChild(std::filesystem::path(entry.name), ToFileType(ToFileKind(entry.mode)), 0, tree->GetClientSession().NewClientInode());
     // The server takes one when it creates the file.
     leaf.AddServerLookup();
 
@@ -182,24 +182,24 @@ std::shared_ptr<Leaf> LocalChanges::FindChangeable(Leaf& directory, const std::s
 
 void LocalChanges::Begin(FileTree& tree, LocalChange& change)
 {
-    tree.GetUnsyncedChanges().AddOther();
-    change.changes = tree.NextChange();
+    tree.GetClientSession().GetUnsyncedChanges().AddOther();
+    change.changes = tree.GetClientSession().NextChange();
     if (change.parent != nullptr) {
-        tree.NoteNameChanging(*change.parent, change.name);
+        tree.GetClientSession().NoteNameChanging(*change.parent, change.name);
     }
     if (change.newParent != nullptr) {
-        tree.NoteNameChanging(*change.newParent, change.newName);
+        tree.GetClientSession().NoteNameChanging(*change.newParent, change.newName);
     }
 }
 
 void LocalChanges::End(FileTree& tree, const LocalChange& change)
 {
-    tree.GetUnsyncedChanges().OtherAnswered();
+    tree.GetClientSession().GetUnsyncedChanges().OtherAnswered();
     if (change.parent != nullptr) {
-        tree.NoteNameChanged(*change.parent, change.name);
+        tree.GetClientSession().NoteNameChanged(*change.parent, change.name);
     }
     if (change.newParent != nullptr) {
-        tree.NoteNameChanged(*change.newParent, change.newName);
+        tree.GetClientSession().NoteNameChanged(*change.newParent, change.newName);
     }
 }
 

@@ -147,7 +147,7 @@ TEST_F(MetadataCacheTest, FsyncTakesItsOwnChangesAlong)
     };
     using Needed = std::vector<std::uint64_t>;
     EXPECT_EQ(Sync(log, file), std::nullopt) << "the server knows nothing of the client yet";
-    tree.GetRequestOrder().NoteDone(log.GetLastId());
+    tree.GetClientSession().GetRequestOrder().NoteDone(log.GetLastId());
 
     const auto own = write(file);
     EXPECT_EQ(Sync(log, file), std::nullopt) << "there is nothing to overtake";
@@ -247,7 +247,7 @@ TEST_F(MetadataCacheTest, UnsyncedWritesAreLostWithTheServersSystem)
 TEST_F(MetadataCacheTest, SynchronousWriteGetsTheError)
 {
     const auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
-    tree.GetUnsyncedChanges().SetLimit(0);
+    tree.GetClientSession().GetUnsyncedChanges().SetLimit(0);
     ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, 0, FastTransport::Test::MakeWriteData(10))));
     scheduler.RunCacheTreeJobs(tree);
     EXPECT_EQ(session.Replies(), 0);
@@ -295,7 +295,7 @@ TEST_F(MetadataCacheTest, OneFlushSendsTheTimesOfEveryFile)
     EXPECT_EQ(type, MessageType::RequestSetTimes);
     EXPECT_EQ(count, static_cast<std::size_t>(Files));
     EXPECT_EQ(std::ranges::count_if(files, [](const Leaf* leaf) { return leaf->Client().HasPendingTimes(); }), 0);
-    EXPECT_FALSE(tree.HasPendingTimes());
+    EXPECT_FALSE(tree.GetClientSession().HasPendingTimes());
     for (const auto* leaf : files) {
         leaf->ReleaseRef();
     }
@@ -392,7 +392,7 @@ TEST_F(MetadataCacheTest, CloseDoesNotWaitForTheServer)
     EXPECT_EQ(session.Replies(), 2);
 
     MessageWriter message(UDPQueue::CreateBuffers(2));
-    message << static_cast<fuse_req_t>(nullptr) << 0 << tree.NewFileHandle(RemoteFileId::Invalid, 0);
+    message << static_cast<fuse_req_t>(nullptr) << 0 << tree.GetClientSession().NewFileHandle(RemoteFileId::Invalid, 0);
     Receive(FastTransport::TaskQueue::ResponseReleaseInJob {}, message);
     EXPECT_EQ(session.Replies(), 2);
 }

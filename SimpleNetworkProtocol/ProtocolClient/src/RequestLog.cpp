@@ -141,7 +141,7 @@ bool RequestLog::Hurry(std::span<const std::uint64_t> needed)
 
 void RequestLog::DropDone(std::uint64_t done)
 {
-    // The files opened by them are among the open files (FileTree::OpenFile).
+    // The files opened by them are among the open files (ClientSession::OpenFile).
     DropSilent(_silentOvertaking, done + 1);
     DropSilent(_silent, done + 1);
     for (auto& [requestId, request] : _requests) {

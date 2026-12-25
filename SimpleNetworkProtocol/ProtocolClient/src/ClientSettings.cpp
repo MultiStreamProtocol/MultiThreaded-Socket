@@ -105,8 +105,8 @@ void ClientSettings::Apply(FileSystem::FileTree& tree) const
     tree.SetMetadataLifetime(cacheLifetime);
     tree.GetCache().SetDataLifetime(cacheLifetime);
     tree.GetCache().SetDiskLimit(cacheSize);
-    tree.GetUnsyncedChanges().SetLimit(maxUnsynced);
-    tree.SetServerTimeout(serverTimeout);
+    tree.GetClientSession().GetUnsyncedChanges().SetLimit(maxUnsynced);
+    tree.GetClientSession().SetServerTimeout(serverTimeout);
 }
 
 std::size_t ClientSettings::GetSendPackets() const

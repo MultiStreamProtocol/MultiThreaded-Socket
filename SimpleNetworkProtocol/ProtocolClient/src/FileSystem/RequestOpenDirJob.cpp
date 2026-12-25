@@ -31,7 +31,7 @@ FuseNetworkJob::Message RequestOpenDirJob::ExecuteMain(std::stop_token /*stop*/,
     NoteUsed(_inode);
 
     if (GetTree() != nullptr) {
-        GetTree()->NoteOpenSent(_request, 0, ToServerInode(_inode));
+        GetTree()->GetClientSession().NoteOpenSent(_request, 0, ToServerInode(_inode));
     }
     OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
     writer << MessageType::RequestOpenDir;

@@ -51,7 +51,7 @@ protected:
         EXPECT_TRUE(Send(std::move(job)));
         return job.Overtakes(); // NOLINT(bugprone-use-after-move,hicpp-invalid-access-moved): Send leaves it
     }
-    void AnswerAll() { tree.GetRequestOrder().NoteDone(last); }
+    void AnswerAll() { tree.GetClientSession().GetRequestOrder().NoteDone(last); }
     bool LookupOvertakes(fuse_ino_t parent, const std::string& name) { return Overtakes(RequestLookupJob(session.NewRequest(), parent, std::string(name))); }
     bool GetAttrOvertakes(Leaf& leaf)
     {

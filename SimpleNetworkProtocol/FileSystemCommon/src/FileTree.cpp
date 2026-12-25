@@ -33,6 +33,7 @@ FileTree::FileTree(std::filesystem::path&& name, std::filesystem::path&& cacheFo
     // In a file, so there is nothing in it and nothing can be created there.
     , _goneDirectory(std::make_shared<Leaf>(std::filesystem::path("/proc/self/stat/gone"), std::filesystem::file_type::directory, 0, nullptr))
     , _root(std::make_shared<Leaf>(std::move(name), std::filesystem::file_type::directory, 0, nullptr))
+    , _session(std::make_unique<ClientSession>())
 {
     _goneDirectory->SetTree(this);
     _root->SetTree(this);
@@ -70,7 +71,7 @@ FileTree::FileTree(FileTree&& that) noexcept
     , _goneDirectory(std::move(that._goneDirectory))
     , _root(std::move(that._root))
     , _detachedLeaves(std::move(that._detachedLeaves))
-    , _fileHandles(std::move(that._fileHandles))
+    , _session(std::move(that._session))
 {
     if (_server != nullptr) {
         _server->SetTree(*this);
@@ -91,6 +92,8 @@ FileTree& FileTree::operator=(FileTree&& that) noexcept
     if (this == &that) {
         return *this;
     }
+    // First: it may hold the last references to Leaves of the old tree.
+    _session = std::move(that._session);
     _serverInodeIndex = std::move(that._serverInodeIndex);
     _root = std::move(that._root);
     _cache = std::move(that._cache);
@@ -98,15 +101,11 @@ FileTree& FileTree::operator=(FileTree&& that) noexcept
     _leavesByUse = std::move(that._leavesByUse);
     _trackedLeaves = that._trackedLeaves.load();
     _serverForgets = std::move(that._serverForgets);
-    _sentRequests = std::move(that._sentRequests);
-    _openFiles = std::move(that._openFiles);
-    _serverBoot = std::move(that._serverBoot);
     _server = std::move(that._server);
     if (_server != nullptr) {
         _server->SetTree(*this);
     }
     _detachedLeaves = std::move(that._detachedLeaves);
-    _fileHandles = std::move(that._fileHandles);
     // Swapped: Leaves this tree had until now may still have it for a parent.
     std::swap(_goneDirectory, that._goneDirectory);
     if (_goneDirectory != nullptr) {
@@ -144,40 +143,10 @@ FileTree::~FileTree()
     }
 }
 
-bool FileTree::NoteServerBoot(std::string&& boot)
-{
-    const std::string last = std::exchange(_serverBoot, std::move(boot));
-    return !last.empty() && last != _serverBoot;
-}
-
 void FileTree::DropServerForgets()
 {
     _serverForgets.clear();
     _moreToDrop = _moreUnusedLeaves;
-}
-
-std::uint64_t FileTree::FirstClientInode()
-{
-    constexpr std::uint64_t ClientInodeBit = 1ULL << 63U;
-    constexpr std::uint64_t Epochs = 1ULL << 31U;
-    return ClientInodeBit | (std::random_device {}() % Epochs) << 32U | 1U;
-}
-
-void FileTree::ReplaceServerInode(Leaf& leaf, std::uint64_t serverInode)
-{
-    for (auto& [remoteFile, file] : _openFiles) {
-        if (file.serverInode == leaf.GetServerInode()) {
-            file.serverInode = serverInode;
-        }
-    }
-    leaf.SetServerInode(serverInode);
-}
-
-void FileTree::NoteNameChanged(const Leaf& directory, const std::string& name)
-{
-    if (const auto changing = _changingNames.find({ &directory, name }); changing != _changingNames.end() && --changing->second == 0) {
-        _changingNames.erase(changing);
-    }
 }
 
 void FileTree::SetRoot(std::shared_ptr<Leaf> root) noexcept
@@ -290,72 +259,12 @@ void FileTree::ForgetDetached(const Leaf& leaf)
     _detachedLeaves.erase(&leaf);
 }
 
-FileHandle* FileTree::NewFileHandle(RemoteFileId remoteFile, std::uint64_t failedWritesSeen)
-{
-    auto handle = std::make_unique<FileHandle>(FileHandle { .localFile = {}, .remoteFile = remoteFile, .failedWritesSeen = failedWritesSeen });
-    auto* const key = handle.get();
-    _fileHandles.emplace(key, std::move(handle));
-    return key;
-}
-
-void FileTree::DeleteFileHandle(const FileHandle* handle)
-{
-    _fileHandles.erase(handle);
-}
-
 void FileTree::CancelAllPendingJobs()
 {
     LOGGER() << "Cancelling pending jobs for all leaves";
     if (_root != nullptr) {
         _root->CancelAllPendingJobs();
     }
-}
-
-void FileTree::AddPendingTimes(const std::shared_ptr<Leaf>& leaf)
-{
-    _pendingTimes.push_back(leaf);
-    _hasPendingTimes.store(true, std::memory_order_relaxed);
-}
-
-std::vector<std::shared_ptr<Leaf>> FileTree::TakePendingTimes()
-{
-    std::vector<std::shared_ptr<Leaf>> leaves;
-    leaves.reserve(_pendingTimes.size());
-    for (const auto& weak : _pendingTimes) {
-        if (auto leaf = weak.lock(); leaf != nullptr && leaf->Client().HasPendingTimes()) {
-            leaves.push_back(std::move(leaf));
-        }
-    }
-    _pendingTimes.clear();
-    _hasPendingTimes.store(false, std::memory_order_relaxed);
-    return leaves;
-}
-
-void FileTree::NoteRequestSent(fuse_req_t request)
-{
-    NoteSetAttrSent(request, std::nullopt, false);
-}
-
-void FileTree::NoteOpenSent(fuse_req_t request, std::uint64_t failedWrites, std::uint64_t serverInode)
-{
-    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = std::nullopt, .setsMtime = false, .failedWrites = failedWrites, .offset = -1, .serverInode = serverInode, .done = NotOvertaking });
-}
-
-void FileTree::NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime)
-{
-    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = truncate, .setsMtime = setsMtime, .failedWrites = 0, .offset = -1, .serverInode = 0, .done = NotOvertaking });
-}
-
-void FileTree::InvalidateMetadata() noexcept
-{
-    _allChangedAt = NextChange();
-    _metadataInvalidatedAt = std::chrono::steady_clock::now();
-}
-
-FileTree::SentRequest FileTree::TakeSentRequest(fuse_req_t request)
-{
-    const auto node = _sentRequests.extract(request);
-    return node.empty() ? SentRequest {} : node.mapped();
 }
 
 double FileTree::GetKernelTimeout() const noexcept
