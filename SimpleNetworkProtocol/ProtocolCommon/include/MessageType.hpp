@@ -64,6 +64,12 @@ enum class MessageType {
     RequestReclaimRename = 49,
     // The client begins a session: the ID its requests are counted under.
     RequestHello = 50,
+    // getxattr(2), or listxattr(2) without a name.
+    RequestGetXattr = 51,
+    ResponseGetXattr = 52,
+    // setxattr(2) and removexattr(2).
+    RequestSetXattr = 53,
+    ResponseSetXattr = 54,
 };
 
 // So many requests may be done ahead of their order at a time: those an fsync

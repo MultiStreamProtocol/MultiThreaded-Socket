@@ -44,6 +44,10 @@ private:
     static void FuseFlush(fuse_req_t request, fuse_ino_t inode, fuse_file_info* fileInfo);
     static void FuseFsync(fuse_req_t request, fuse_ino_t inode, int dataOnly, fuse_file_info* fileInfo);
     static void FuseFsyncDir(fuse_req_t request, fuse_ino_t inode, int dataOnly, fuse_file_info* fileInfo);
+    static void FuseSetxattr(fuse_req_t request, fuse_ino_t inode, const char* name, const char* value, size_t size, int flags);
+    static void FuseGetxattr(fuse_req_t request, fuse_ino_t inode, const char* name, size_t size);
+    static void FuseListxattr(fuse_req_t request, fuse_ino_t inode, size_t size);
+    static void FuseRemovexattr(fuse_req_t request, fuse_ino_t inode, const char* name);
     static void ScheduleFsync(fuse_req_t request, fuse_ino_t inode, bool dataOnly, fuse_file_info* fileInfo);
     static void FuseCopyFileRange(fuse_req_t request, fuse_ino_t inodeIn, off_t offsetIn, fuse_file_info* fileInfoIn,
         fuse_ino_t inodeOut, off_t offsetOut, fuse_file_info* fileInfoOut, size_t length, int flags);

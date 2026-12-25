@@ -25,6 +25,7 @@
 #include "RequestForgetMultiJob.hpp"
 #include "RequestFsyncJob.hpp"
 #include "RequestGetAttrJob.hpp"
+#include "RequestGetXattrJob.hpp"
 #include "RequestLookupJob.hpp"
 #include "RequestMknodJob.hpp"
 #include "RequestOpenDirJob.hpp"
@@ -35,9 +36,11 @@
 #include "RequestReleaseJob.hpp"
 #include "RequestRenameJob.hpp"
 #include "RequestSetAttrJob.hpp"
+#include "RequestSetXattrJob.hpp"
 #include "RequestUnlinkJob.hpp"
 #include "RequestWriteJob.hpp"
 #include "SendPool.hpp"
+#include "Xattr.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[RemoteFileSystem] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -80,6 +83,10 @@ RemoteFileSystem::RemoteFileSystem(std::string_view mountPoint, std::string_view
     _flush = &RemoteFileSystem::FuseFlush;
     _fsync = &RemoteFileSystem::FuseFsync;
     _fsyncDir = &RemoteFileSystem::FuseFsyncDir;
+    _setxattr = &RemoteFileSystem::FuseSetxattr;
+    _getxattr = &RemoteFileSystem::FuseGetxattr;
+    _listxattr = &RemoteFileSystem::FuseListxattr;
+    _removexattr = &RemoteFileSystem::FuseRemovexattr;
 }
 
 void RemoteFileSystem::FlushTimes()
@@ -398,6 +405,67 @@ void RemoteFileSystem::FuseFsyncDir(fuse_req_t request, fuse_ino_t inode, int da
              << " inode: " << inode;
 
     ScheduleFsync(request, inode, dataOnly != 0, fileInfo);
+}
+
+void RemoteFileSystem::FuseSetxattr(fuse_req_t request, fuse_ino_t inode, const char* name, const char* value, size_t size, int flags)
+{
+    FUSE_TRACK(request, "setxattr");
+    TRACER() << "[setxattr]"
+             << " request: " << request
+             << " inode: " << inode
+             << " name: " << name
+             << " size: " << size;
+
+    if (!IsServedXattr(name)) {
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EOPNOTSUPP));
+        return;
+    }
+    scheduler->Schedule(std::make_unique<RequestSetXattrJob>(request, inode, name, std::string(value, size), flags));
+}
+
+void RemoteFileSystem::FuseGetxattr(fuse_req_t request, fuse_ino_t inode, const char* name, size_t size)
+{
+    FUSE_TRACK(request, "getxattr");
+    TRACER() << "[getxattr]"
+             << " request: " << request
+             << " inode: " << inode
+             << " name: " << name
+             << " size: " << size;
+
+    // The kernel asks for security.capability before each write: that must not
+    // wait for the main queue, let alone the server.
+    if (!IsServedXattr(name)) {
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EOPNOTSUPP));
+        return;
+    }
+    scheduler->Schedule(std::make_unique<RequestGetXattrJob>(request, inode, name, size, false));
+}
+
+void RemoteFileSystem::FuseListxattr(fuse_req_t request, fuse_ino_t inode, size_t size)
+{
+    FUSE_TRACK(request, "listxattr");
+    TRACER() << "[listxattr]"
+             << " request: " << request
+             << " inode: " << inode
+             << " size: " << size;
+
+    const bool isRoot = fuse_req_ctx(request)->uid == 0;
+    scheduler->Schedule(std::make_unique<RequestGetXattrJob>(request, inode, std::string(), size, isRoot));
+}
+
+void RemoteFileSystem::FuseRemovexattr(fuse_req_t request, fuse_ino_t inode, const char* name)
+{
+    FUSE_TRACK(request, "removexattr");
+    TRACER() << "[removexattr]"
+             << " request: " << request
+             << " inode: " << inode
+             << " name: " << name;
+
+    if (!IsServedXattr(name)) {
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EOPNOTSUPP));
+        return;
+    }
+    scheduler->Schedule(std::make_unique<RequestSetXattrJob>(request, inode, name, std::nullopt, 0));
 }
 
 void RemoteFileSystem::ScheduleFsync(fuse_req_t request, fuse_ino_t inode, bool dataOnly, fuse_file_info* fileInfo)

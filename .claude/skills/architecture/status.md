@@ -261,7 +261,13 @@ and no packets are created while running.
 
 - An open with `O_TRUNC` takes two requests, the open and a setattr: `FuseInit` turns
   `FUSE_CAP_ATOMIC_O_TRUNC` off, because the open does not truncate.
-- No symlink, readlink, link, xattr or statfs. `copy_file_range` returns ENOSYS,
+- Extended attributes: `user.*` and `trusted.*` only. The client refuses `system.*` and
+  `security.*` itself: nobody would act on an ACL or a capability. Values are not cached,
+  and a change waits for the server; that a file has none comes with a listing
+  (`NoXattrsFlag`). The kernel asks for `security.capability` before each write, about
+  10 us per call; `FUSE_CAP_HANDLE_KILLPRIV_V2` would end that, but then the server has to
+  drop the set-user-ID bits.
+- No symlink, readlink, link or statfs. `copy_file_range` returns ENOSYS,
   so copies go through the client.
 - The server acts as its own user; the caller's uid and gid are used only for
   new files.

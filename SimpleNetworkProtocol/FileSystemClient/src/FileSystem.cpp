@@ -77,9 +77,6 @@ FileSystem::FileSystem(std::string_view mountpoint, std::string_view mountOption
         .write_buf = FuseWriteBuf,
         .forget_multi = FuseForgetmulti,
         .copy_file_range = FuseCopyFileRange,
-        /*.setxattr = FuseSetxattr,
-        .getxattr = FuseGetxattr,
-        .removexattr = FuseRemovexattr,*/
     }
     , _tree(FileTree::GetTestFileTree())
     , _mountpoint(mountpoint)
@@ -132,6 +129,10 @@ void FileSystem::Init()
         /* .readdir = *_readDir.target<void (*)(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)>(), */
         .releasedir = *_releaseDir.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
         .fsyncdir = Target(_fsyncDir),
+        .setxattr = Target(_setxattr),
+        .getxattr = Target(_getxattr),
+        .listxattr = Target(_listxattr),
+        .removexattr = Target(_removexattr),
         .create = Target(_create),
         .write_buf = *_writeBuf.target<void (*)(fuse_req_t, fuse_ino_t, fuse_bufvec*, off_t, fuse_file_info*)>(),
         .forget_multi = *_forgetMulti.target<void (*)(fuse_req_t, size_t, fuse_forget_data*)>(),

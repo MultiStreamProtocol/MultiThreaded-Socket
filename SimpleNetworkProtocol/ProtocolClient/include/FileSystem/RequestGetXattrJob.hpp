@@ -1,0 +1,27 @@
+#pragma once
+
+#include <cstddef>
+#include <fuse3/fuse_lowlevel.h>
+#include <string>
+
+#include "FuseNetworkJob.hpp"
+
+namespace FastTransport::TaskQueue {
+using Writer = Protocol::MessageWriter;
+
+// getxattr(2), or listxattr(2) if the name is empty.
+class RequestGetXattrJob : public FuseNetworkJob {
+public:
+    // `size`: of the application's buffer; 0 asks only how large it has to be.
+    // `listTrusted`: the list may name trusted.* attributes.
+    RequestGetXattrJob(fuse_req_t request, fuse_ino_t inode, std::string name, std::size_t size, bool listTrusted);
+    Message ExecuteMain(std::stop_token stop, Writer& writer) override;
+
+private:
+    fuse_req_t _request;
+    fuse_ino_t _inode;
+    std::string _name;
+    std::size_t _size;
+    bool _listTrusted;
+};
+} // namespace FastTransport::TaskQueue
