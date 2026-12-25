@@ -106,8 +106,8 @@ TEST(ClientSettingsTest, ApplySetsTheTree)
     FastTransport::FileSystem::FileTree tree("/tmp/test_client_settings", "/tmp/test_client_settings/cache");
     Parse({ "--cache-lifetime=5m", "--cache-size=1M" }).Apply(tree);
     EXPECT_EQ(tree.GetMetadataLifetime(), 5min);
-    EXPECT_EQ(tree.GetDataLifetime(), 5min);
-    EXPECT_FALSE(tree.NeedsDiskEviction());
+    EXPECT_EQ(tree.GetCache().GetDataLifetime(), 5min);
+    EXPECT_FALSE(tree.GetCache().NeedsDiskEviction());
 }
 
 #endif // __linux__

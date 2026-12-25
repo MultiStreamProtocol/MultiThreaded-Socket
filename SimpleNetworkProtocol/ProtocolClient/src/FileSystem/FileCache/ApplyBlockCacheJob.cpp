@@ -57,7 +57,7 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
         return;
     }
 
-    auto freePackets = tree.AddData(_inode, _offset + _skipped, readed, std::move(_data));
+    auto freePackets = tree.GetCache().AddData(leaf, _offset + _skipped, readed, std::move(_data));
 
     if (_request != nullptr) {
         auto bufView = tree.GetData(_inode, _offset, replySize);
@@ -73,7 +73,7 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
         for (size_t i = 0; i < std::min(*stale, pendingJobs.size()); ++i) {
             pendingJobs[i]->ExecuteNow(tree);
         }
-        freePackets.splice(tree.DropBlock(_inode, blockIndex));
+        freePackets.splice(tree.GetCache().DropBlock(leaf, blockIndex));
         pendingJobs.erase(pendingJobs.begin(), pendingJobs.begin() + static_cast<std::ptrdiff_t>(std::min(*stale, pendingJobs.size())));
     }
     // The server's file ends in this block, before the size the client knows:
@@ -88,7 +88,7 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
         }
     }
 
-    EvictCacheJob::Run(scheduler, tree, EvictCacheJob::Store::Memory, FileTree::ShardForInode(_inode));
+    EvictCacheJob::Run(scheduler, tree, EvictCacheJob::Store::Memory, FileSystem::CacheIndex::ShardForInode(_inode));
 
     if (!freePackets.empty()) {
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));

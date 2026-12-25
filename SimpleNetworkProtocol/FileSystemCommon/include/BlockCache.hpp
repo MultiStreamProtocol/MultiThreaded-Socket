@@ -270,7 +270,7 @@ private:
     std::size_t _widenFrom = MinReadAhead;
     // Ranges replaced by newer data while a reply still pointed into them. Out
     // of _data, so never read or evicted; their packets go back to the pool
-    // (through AddData's return value or FileTree::GetFreeData) once the pins
+    // (through AddData's return value or CacheIndex::GetFreeData) once the pins
     // are released.
     std::vector<std::shared_ptr<FileCache::Range>> _retiredRanges;
 

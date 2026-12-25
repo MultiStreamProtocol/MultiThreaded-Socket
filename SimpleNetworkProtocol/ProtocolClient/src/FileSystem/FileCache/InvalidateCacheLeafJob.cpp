@@ -26,7 +26,7 @@ void InvalidateCacheLeafJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::s
     // so RemoveChild on _mainQueue dropping the parent's shared_ptr in the
     // meantime cannot free us. Touch only the data-cache state which is
     // shard-affine on this cacheTreeQueue worker.
-    auto freePackets = tree.InvalidateData(_clientInode);
+    auto freePackets = tree.GetCache().InvalidateData(GetLeaf(_clientInode, tree));
     if (!freePackets.empty()) {
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
     }

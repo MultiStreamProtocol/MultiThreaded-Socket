@@ -15,13 +15,13 @@ namespace FastTransport::TaskQueue {
 EvictCacheJob::EvictCacheJob(Store store, std::size_t shard)
     : _store(store)
     , _shard(shard)
-    , _inode(FileTree::InodeOfShard(shard))
+    , _inode(FileSystem::CacheIndex::InodeOfShard(shard))
 {
 }
 
 void EvictCacheJob::Run(ITaskScheduler& scheduler, FileTree& tree, Store store, std::size_t shard)
 {
-    if (store == Store::Memory ? tree.NeedsEviction() : tree.NeedsDiskEviction()) {
+    if (store == Store::Memory ? tree.GetCache().NeedsEviction() : tree.GetCache().NeedsDiskEviction()) {
         EvictCacheJob(store, shard).ExecuteCachedTree(scheduler, {}, tree);
     }
 }
@@ -29,8 +29,8 @@ void EvictCacheJob::Run(ITaskScheduler& scheduler, FileTree& tree, Store store, 
 void EvictCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& tree)
 {
     ZoneScopedN("EvictCacheJob::ExecuteCachedTree");
-    while (_store == Store::Memory ? tree.NeedsEviction() : tree.NeedsDiskEviction()) {
-        const auto oldest = tree.GetOldestShard(_store, _skipped);
+    while (_store == Store::Memory ? tree.GetCache().NeedsEviction() : tree.GetCache().NeedsDiskEviction()) {
+        const auto oldest = tree.GetCache().GetOldestShard(_store, _skipped);
         if (!oldest) {
             return;
         }
@@ -52,9 +52,9 @@ void EvictCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_token
 bool EvictCacheJob::FreeOne(ITaskScheduler& scheduler, FileTree& tree) const
 {
     if (_store == Store::Disk) {
-        return tree.FreeDiskBlock(_shard);
+        return tree.GetCache().FreeDiskBlock(_shard);
     }
-    auto [inode, offset, size, data, leaf, eviction] = tree.GetFreeData(_shard);
+    auto [inode, offset, size, data, leaf, eviction] = tree.GetCache().GetFreeData(_shard);
     if (data.empty()) {
         return false;
     }

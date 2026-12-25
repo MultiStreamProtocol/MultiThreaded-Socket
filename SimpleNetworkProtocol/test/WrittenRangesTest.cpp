@@ -41,6 +41,7 @@
 namespace {
 
 using FastTransport::FileSystem::ByteRanges;
+using FastTransport::FileSystem::CacheIndex;
 using FastTransport::FileSystem::FileTree;
 using FastTransport::FileSystem::Leaf;
 using FastTransport::FileSystem::PieceStatus;
@@ -158,13 +159,13 @@ protected:
         requests.emplace_back([this, offset, data, end] {
             server.resize(std::max(server.size(), end));
             server.replace(static_cast<std::size_t>(offset), data.size(), data);
-            answers.emplace_back([this, offset, data] { (void)tree.FinishWrite(inode, offset, data.size(), false, leaf->GetSize()); });
+            answers.emplace_back([this, offset, data] { (void)tree.GetCache().FinishWrite(*leaf, offset, data.size(), false, leaf->GetSize()); });
         });
     }
     void Truncate(std::size_t size)
     {
         expected.resize(size);
-        (void)tree.TruncateData(inode, size);
+        (void)tree.GetCache().TruncateData(*leaf, size);
         requests.emplace_back([this, size] { server.resize(size); });
     }
     bool Fetch(std::size_t block)
@@ -198,7 +199,7 @@ protected:
     }
     void MoveOneBlockToDisk()
     {
-        auto [evicted, offset, size, data, owner, eviction] = tree.GetFreeData(FileTree::ShardForInode(inode));
+        auto [evicted, offset, size, data, owner, eviction] = tree.GetCache().GetFreeData(CacheIndex::ShardForInode(inode));
         if (!data.empty()) {
             scheduler.Schedule(std::make_unique<FastTransport::FileCache::WriteFileCacheJob>(evicted, size, offset, std::move(data), std::move(owner), eviction));
         }
@@ -226,7 +227,7 @@ protected:
         }
         std::string read;
         leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(read));
-        (void)tree.InvalidateData(inode);
+        (void)tree.GetCache().InvalidateData(*leaf);
         scheduler.RunAll(tree);
         EXPECT_EQ(read, "again");
         EXPECT_TRUE(Fetch(0));
@@ -392,7 +393,7 @@ TEST_F(WrittenRangesTest, ReadAfterAWriteDoesNotGetTheOldBlock)
     leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(before));
     Write(10, "own");
     leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(after));
-    (void)tree.InvalidateData(inode);
+    (void)tree.GetCache().InvalidateData(*leaf);
     Drain();
     EXPECT_EQ(before, "now");
     EXPECT_EQ(after, "again");
@@ -451,12 +452,12 @@ TEST_F(WrittenRangesTest, EvictedBlockThatIsFetchedAgain)
     ASSERT_TRUE(Fetch(0));
     Drain();
     MoveOneBlockToDisk();
-    (void)tree.InvalidateData(inode);
+    (void)tree.GetCache().InvalidateData(*leaf);
     ASSERT_TRUE(Fetch(0));
     Serve();
     scheduler.RunAll(tree);
     Write(10, "newer");
-    (void)tree.FreeDiskBlock(FileTree::ShardForInode(inode));
+    (void)tree.GetCache().FreeDiskBlock(CacheIndex::ShardForInode(inode));
     Write(500, "other");
     Answer();
     const auto has = Has(0, 100);
@@ -522,7 +523,7 @@ TEST_F(WrittenRangesTest, BlockEvictedTwice)
     for (const auto* text : { "older", "newer" }) {
         server.replace(10, 5, text); // by another client
         expected = server;
-        (void)tree.InvalidateData(inode);
+        (void)tree.GetCache().InvalidateData(*leaf);
         ASSERT_TRUE(Fetch(0));
         Serve();
         Answer();
@@ -563,10 +564,10 @@ TEST_F(WrittenRangesTest, FreedAndRefusedBytesAreNotRead)
     Start("");
     Write(0, "written");
     Drain();
-    EXPECT_TRUE(tree.FreeDiskBlock(FileTree::ShardForInode(inode)));
+    EXPECT_TRUE(tree.GetCache().FreeDiskBlock(CacheIndex::ShardForInode(inode)));
     EXPECT_FALSE(leaf->Blocks().IsOnDisk(0, 7));
     Write(0, "written");
-    (void)tree.FinishWrite(inode, 0, 7, true, 7);
+    (void)tree.GetCache().FinishWrite(*leaf, 0, 7, true, 7);
     EXPECT_FALSE(leaf->Blocks().IsOnDisk(0, 7));
 }
 
@@ -616,9 +617,9 @@ TEST_F(WrittenRangesTest, CachedBytesAreAlwaysRight)
             if (const auto kind = upTo(8); kind == 0) {
                 Truncate(upTo(MaxSize));
             } else if (kind == 1) {
-                (void)tree.InvalidateData(inode);
+                (void)tree.GetCache().InvalidateData(*leaf);
             } else if (kind == 2) {
-                (void)tree.FreeDiskBlock(FileTree::ShardForInode(inode));
+                (void)tree.GetCache().FreeDiskBlock(CacheIndex::ShardForInode(inode));
             } else {
                 // Nothing on its way: blocks in memory, and maybe one leaving it.
                 Drain();

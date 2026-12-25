@@ -8,7 +8,7 @@
 namespace FastTransport::TaskQueue {
 
 // Drops the cached data of one shard's files that were not used for
-// FileTree::GetDataLifetime. ClientTaskScheduler runs it now and then.
+// CacheIndex::GetDataLifetime. ClientTaskScheduler runs it now and then.
 class DropUnusedCacheJob : public CacheTreeJob {
 public:
     explicit DropUnusedCacheJob(std::size_t shard);

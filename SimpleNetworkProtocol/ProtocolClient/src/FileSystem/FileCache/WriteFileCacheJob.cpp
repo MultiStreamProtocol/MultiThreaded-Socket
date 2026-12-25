@@ -46,9 +46,9 @@ void WriteFileCacheJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, 
         // Dropped or written meanwhile: these bytes are old, and newer ones may
         // be in the file already.
         if (blocks.BeginStore(blockIndex, _eviction)) {
-            if (auto file = fileTree.GetFileCache().GetFile(fileTree.GetCacheFolder() / blocks.GetCachePath()); file != nullptr) {
+            if (auto file = fileTree.GetCache().OpenCacheFile(blocks); file != nullptr) {
                 // Also if the write fails: a part of it may be there.
-                fileTree.NoteBlockOnDisk(leaf, blockIndex);
+                fileTree.GetCache().NoteBlockOnDisk(leaf, blockIndex);
                 scheduler.ScheduleDiskJob(std::make_unique<StoreBlockJob>(leaf.shared_from_this(), _inode, std::move(file), _size, _offset, std::move(_data), _eviction));
                 return;
             }

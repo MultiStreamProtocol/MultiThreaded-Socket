@@ -90,44 +90,42 @@ TEST(LeafCacheTest, GetFirstBlockIndexReturnsMinimum)
 TEST(FileTreeCacheTest, NeedsEvictionFalseInitially)
 {
     const FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
-    EXPECT_FALSE(tree.NeedsEviction());
+    EXPECT_FALSE(tree.GetCache().NeedsEviction());
 }
 
 TEST(FileTreeCacheTest, NeedsEvictionFalseUnderLimit)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 100LL * 1024 * 1024);
-    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
     // 90 packets << MaxCachePackets (10000)
     auto data = MakePackets(90, 0);
-    tree.AddData(inode, 0, 90 * 1400UL, std::move(data));
+    tree.GetCache().AddData(file, 0, 90 * 1400UL, std::move(data));
 
-    EXPECT_FALSE(tree.NeedsEviction());
+    EXPECT_FALSE(tree.GetCache().NeedsEviction());
 }
 
 TEST(FileTreeCacheTest, NeedsEvictionTrueOverLimit)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 200LL * Leaf::BlockSize);
-    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
     // 120 blocks × 90 packets = 10800 > MaxCachePackets (10000)
     constexpr size_t PacketsPerBlock = 90;
     constexpr size_t BlockDataSize = PacketsPerBlock * 1400;
     for (int block = 0; block < 120; block++) {
         auto data = MakePackets(PacketsPerBlock, 0);
-        tree.AddData(inode, static_cast<off_t>(block) * Leaf::BlockSize, BlockDataSize, std::move(data));
+        tree.GetCache().AddData(file, static_cast<off_t>(block) * Leaf::BlockSize, BlockDataSize, std::move(data));
     }
 
-    EXPECT_TRUE(tree.NeedsEviction());
+    EXPECT_TRUE(tree.GetCache().NeedsEviction());
 }
 
 TEST(FileTreeCacheTest, GetFreeDataEmptyWhenNoCachedData)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
-    for (size_t shard = 0; shard < FileTree::ShardCount; ++shard) {
-        const auto freeData = tree.GetFreeData(shard);
+    for (size_t shard = 0; shard < CacheIndex::ShardCount; ++shard) {
+        const auto freeData = tree.GetCache().GetFreeData(shard);
         EXPECT_EQ(freeData.data.size(), 0);
     }
 }
@@ -142,18 +140,18 @@ TEST(FileTreeCacheTest, GetFreeDataDecrementsUntilUnderLimit)
     constexpr size_t BlockDataSize = PacketsPerBlock * 1400;
     for (int block = 0; block < 120; block++) {
         auto data = MakePackets(PacketsPerBlock, 0);
-        tree.AddData(inode, static_cast<off_t>(block) * Leaf::BlockSize, BlockDataSize, std::move(data));
+        tree.GetCache().AddData(file, static_cast<off_t>(block) * Leaf::BlockSize, BlockDataSize, std::move(data));
     }
-    ASSERT_TRUE(tree.NeedsEviction());
+    ASSERT_TRUE(tree.GetCache().NeedsEviction());
 
-    while (tree.NeedsEviction()) {
-        const auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
+    while (tree.GetCache().NeedsEviction()) {
+        const auto freeData = tree.GetCache().GetFreeData(CacheIndex::ShardForInode(inode));
         if (freeData.data.empty()) {
             break;
         }
     }
 
-    EXPECT_FALSE(tree.NeedsEviction());
+    EXPECT_FALSE(tree.GetCache().NeedsEviction());
 }
 
 // Dropping a file's cache (the server reported a change, or the client wrote
@@ -171,16 +169,16 @@ TEST(FileTreeCacheTest, InvalidateDataReturnsPacketsAndUncounts)
     constexpr size_t Blocks = 120;
     for (size_t block = 0; block < Blocks; block++) {
         auto data = MakePackets(PacketsPerBlock, 0);
-        tree.AddData(inode, static_cast<off_t>(block) * Leaf::BlockSize, PacketsPerBlock * 1400, std::move(data));
+        tree.GetCache().AddData(file, static_cast<off_t>(block) * Leaf::BlockSize, PacketsPerBlock * 1400, std::move(data));
     }
-    ASSERT_TRUE(tree.NeedsEviction());
+    ASSERT_TRUE(tree.GetCache().NeedsEviction());
 
-    const auto freePackets = tree.InvalidateData(inode);
+    const auto freePackets = tree.GetCache().InvalidateData(file);
 
     EXPECT_EQ(freePackets.size(), PacketsPerBlock * Blocks);
-    EXPECT_FALSE(tree.NeedsEviction());
+    EXPECT_FALSE(tree.GetCache().NeedsEviction());
     EXPECT_EQ(file.Blocks().GetFirstBlockIndex(), SIZE_MAX);
-    EXPECT_EQ(tree.GetFreeData(FileTree::ShardForInode(inode)).data.size(), 0);
+    EXPECT_EQ(tree.GetCache().GetFreeData(CacheIndex::ShardForInode(inode)).data.size(), 0);
 }
 
 // A file deleted while its data is cached: eviction used to take the Leaf from
@@ -192,17 +190,17 @@ TEST(FileTreeCacheTest, DeletedLeafPacketsComeBackWithoutTouchingIt)
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
-    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 1));
+    tree.GetCache().AddData(file, 0, 10 * 1400UL, MakePackets(10, 1));
 
     tree.GetRoot().RemoveChild("file"); // last owner: the Leaf is destroyed
 
-    const auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
+    const auto freeData = tree.GetCache().GetFreeData(CacheIndex::ShardForInode(inode));
     EXPECT_EQ(freeData.data.size(), 10);
     EXPECT_EQ(freeData.size, 0);
     EXPECT_EQ(freeData.leaf, nullptr);
 
-    EXPECT_EQ(tree.GetFreeData(FileTree::ShardForInode(inode)).data.size(), 0);
-    EXPECT_FALSE(tree.NeedsEviction());
+    EXPECT_EQ(tree.GetCache().GetFreeData(CacheIndex::ShardForInode(inode)).data.size(), 0);
+    EXPECT_FALSE(tree.GetCache().NeedsEviction());
 }
 
 TEST(FileTreeCacheTest, ResizeDataReturnsPacketsAndSetsSize)
@@ -211,13 +209,13 @@ TEST(FileTreeCacheTest, ResizeDataReturnsPacketsAndSetsSize)
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
-    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 1));
+    tree.GetCache().AddData(file, 0, 10 * 1400UL, MakePackets(10, 1));
 
-    const auto freePackets = tree.ResizeData(inode, 5);
+    const auto freePackets = tree.GetCache().ResizeData(file, 5);
 
     EXPECT_EQ(freePackets.size(), 10);
     EXPECT_EQ(file.GetSize(), 5);
-    EXPECT_EQ(tree.GetFreeData(FileTree::ShardForInode(inode)).data.size(), 0);
+    EXPECT_EQ(tree.GetCache().GetFreeData(CacheIndex::ShardForInode(inode)).data.size(), 0);
 }
 
 namespace {
@@ -238,7 +236,7 @@ namespace {
     std::string BytesOnDisk(const FileTree& tree, Leaf& file, off_t offset, std::size_t size)
     {
         std::string bytes(size, '\0');
-        std::ifstream stream(tree.GetCacheFolder() / file.Blocks().GetCachePath(), std::ios::binary);
+        std::ifstream stream(tree.GetCache().GetCacheFolder() / file.Blocks().GetCachePath(), std::ios::binary);
         stream.seekg(offset);
         stream.read(bytes.data(), static_cast<std::streamsize>(size));
         return bytes;
@@ -262,17 +260,17 @@ TEST(FileTreeCacheTest, WriteKeepsTheRestOfTheBlock)
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
-    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 'a'));
-    tree.AddData(inode, 2 * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 'b'));
+    tree.GetCache().AddData(file, 0, 10 * 1400UL, MakePackets(10, 'a'));
+    tree.GetCache().AddData(file, 2 * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 'b'));
 
     // Across a packet boundary in block 0.
     const std::string written = "written across packets";
-    EXPECT_EQ(tree.ApplyWriteToCache(inode, 1390, Parts(written)).size(), 10) << "the block is in the cache file now";
+    EXPECT_EQ(tree.GetCache().ApplyWriteToCache(file, 1390, Parts(written)).size(), 10) << "the block is in the cache file now";
     const std::string expected = std::string(1390, 'a') + written + std::string((10 * 1400) - 1390 - written.size(), 'a');
     EXPECT_TRUE(file.Blocks().IsOnDisk(0, expected.size()));
     EXPECT_EQ(BytesOnDisk(tree, file, 0, expected.size()), expected);
 
-    EXPECT_EQ(tree.FinishWrite(inode, 1390, written.size(), false, 3LL * Leaf::BlockSize).size(), 0);
+    EXPECT_EQ(tree.GetCache().FinishWrite(file, 1390, written.size(), false, 3LL * Leaf::BlockSize).size(), 0);
     EXPECT_TRUE(file.Blocks().IsOnDisk(0, expected.size()));
     EXPECT_EQ(file.Blocks().GetStatus(2), PieceStatus::InCache);
     EXPECT_EQ(CachedBytes(tree, inode, 2 * Leaf::BlockSize, 5), "bbbbb");
@@ -285,16 +283,16 @@ TEST(FileTreeCacheTest, WriteDropsABlockItCannotUpdate)
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
-    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 'a'));
-    tree.AddData(inode, 2 * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 'b'));
+    tree.GetCache().AddData(file, 0, 10 * 1400UL, MakePackets(10, 'a'));
+    tree.GetCache().AddData(file, 2 * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 'b'));
 
     // Past the cached bytes of block 2: the block goes, block 0 stays.
     const std::string written(100, 'x');
-    EXPECT_EQ(tree.ApplyWriteToCache(inode, (2 * Leaf::BlockSize) + (4L * 1400) - 50, Parts(written)).size(), 4);
+    EXPECT_EQ(tree.GetCache().ApplyWriteToCache(file, (2 * Leaf::BlockSize) + (4L * 1400) - 50, Parts(written)).size(), 4);
     EXPECT_EQ(file.Blocks().GetStatus(2), PieceStatus::NotFound);
     EXPECT_EQ(file.Blocks().GetStatus(0), PieceStatus::InCache);
     // Block 0 is still counted for eviction.
-    EXPECT_EQ(tree.GetFreeData(FileTree::ShardForInode(inode)).data.size(), 10);
+    EXPECT_EQ(tree.GetCache().GetFreeData(CacheIndex::ShardForInode(inode)).data.size(), 10);
 }
 
 TEST(FileTreeCacheTest, FailedWriteDropsWhatItCached)
@@ -302,13 +300,12 @@ TEST(FileTreeCacheTest, FailedWriteDropsWhatItCached)
     std::filesystem::create_directories("/tmp/test_cache_tree/cache");
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
-    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
-    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 'a'));
+    tree.GetCache().AddData(file, 0, 10 * 1400UL, MakePackets(10, 'a'));
     const std::string written = "lost";
-    EXPECT_EQ(tree.ApplyWriteToCache(inode, 100, Parts(written)).size(), 10);
+    EXPECT_EQ(tree.GetCache().ApplyWriteToCache(file, 100, Parts(written)).size(), 10);
 
-    EXPECT_EQ(tree.FinishWrite(inode, 100, written.size(), true, 3LL * Leaf::BlockSize).size(), 0);
+    EXPECT_EQ(tree.GetCache().FinishWrite(file, 100, written.size(), true, 3LL * Leaf::BlockSize).size(), 0);
     EXPECT_FALSE(file.Blocks().IsOnDisk(0, 1));
     EXPECT_EQ(file.Blocks().GetStatus(0), PieceStatus::NotFound);
     EXPECT_EQ(file.GetSize(), 3LL * Leaf::BlockSize);
@@ -322,40 +319,39 @@ TEST(FileTreeCacheTest, ReplaceRangeDropsOnlyTheBlocksWithIt)
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 4LL * Leaf::BlockSize);
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
     for (const off_t block : { 0, 1, 2 }) {
-        tree.AddData(inode, block * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 'a'));
+        tree.GetCache().AddData(file, block * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 'a'));
     }
 
     // The last byte is that before block 2.
-    EXPECT_EQ(tree.ReplaceRange(inode, Leaf::BlockSize + 10, Leaf::BlockSize - 10, 4LL * Leaf::BlockSize).size(), 4);
+    EXPECT_EQ(tree.GetCache().ReplaceRange(file, Leaf::BlockSize + 10, Leaf::BlockSize - 10, 4LL * Leaf::BlockSize).size(), 4);
     const auto& status = file.Blocks();
     EXPECT_EQ(status.GetStatus(0), PieceStatus::InCache);
     EXPECT_EQ(status.GetStatus(1), PieceStatus::NotFound);
     EXPECT_EQ(status.GetStatus(2), PieceStatus::InCache);
 
-    EXPECT_EQ(tree.ReplaceRange(inode, 0, 0, 4LL * Leaf::BlockSize).size(), 0) << "nothing was copied";
+    EXPECT_EQ(tree.GetCache().ReplaceRange(file, 0, 0, 4LL * Leaf::BlockSize).size(), 0) << "nothing was copied";
     EXPECT_EQ(file.Blocks().GetStatus(0), PieceStatus::InCache);
     // A block at a time: what is left is still counted for eviction.
-    EXPECT_EQ(tree.GetFreeData(FileTree::ShardForInode(inode)).data.size(), 4);
-    EXPECT_EQ(tree.GetFreeData(FileTree::ShardForInode(inode)).data.size(), 4);
+    EXPECT_EQ(tree.GetCache().GetFreeData(CacheIndex::ShardForInode(inode)).data.size(), 4);
+    EXPECT_EQ(tree.GetCache().GetFreeData(CacheIndex::ShardForInode(inode)).data.size(), 4);
 }
 
 TEST(FileTreeCacheTest, ResizeDataKeepsTheBlocksBeforeTheNewEnd)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
-    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
-    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 1));
-    tree.AddData(inode, 2 * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 2));
+    tree.GetCache().AddData(file, 0, 10 * 1400UL, MakePackets(10, 1));
+    tree.GetCache().AddData(file, 2 * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 2));
 
     // Truncate into block 1: blocks 1 and 2 go, block 0 stays.
-    auto freePackets = tree.ResizeData(inode, Leaf::BlockSize + 5);
+    auto freePackets = tree.GetCache().ResizeData(file, Leaf::BlockSize + 5);
     EXPECT_EQ(freePackets.size(), 4);
     EXPECT_EQ(file.Blocks().GetStatus(0), PieceStatus::InCache);
     EXPECT_EQ(file.GetSize(), Leaf::BlockSize + 5);
 
     // Extend past the old piece count: the status covers the new blocks.
-    freePackets = tree.ResizeData(inode, 6LL * Leaf::BlockSize);
+    freePackets = tree.GetCache().ResizeData(file, 6LL * Leaf::BlockSize);
     EXPECT_EQ(freePackets.size(), 0);
     EXPECT_EQ(file.Blocks().GetStatus(6), PieceStatus::NotFound);
     EXPECT_EQ(file.Blocks().GetStatus(0), PieceStatus::InCache);
@@ -368,16 +364,15 @@ TEST(FileTreeCacheTest, TruncateDataMarksTheCutBlocksZero)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 10LL * Leaf::BlockSize);
-    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
     const auto& status = file.Blocks();
 
-    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 'a'));
-    tree.AddData(inode, 2 * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 'b'));
-    tree.AddData(inode, 5 * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 'c'));
+    tree.GetCache().AddData(file, 0, 10 * 1400UL, MakePackets(10, 'a'));
+    tree.GetCache().AddData(file, 2 * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 'b'));
+    tree.GetCache().AddData(file, 5 * Leaf::BlockSize, 4 * 1400UL, MakePackets(4, 'c'));
 
     // Into block 2: its bytes before the end are not all cached, so it is
     // fetched again; the blocks after it are zeros; block 0 stays.
-    EXPECT_EQ(tree.TruncateData(inode, (2 * Leaf::BlockSize) + 5).size(), 8);
+    EXPECT_EQ(tree.GetCache().TruncateData(file, (2 * Leaf::BlockSize) + 5).size(), 8);
     EXPECT_EQ(status.GetStatus(0), PieceStatus::InCache);
     EXPECT_EQ(status.GetStatus(2), PieceStatus::NotFound);
     for (std::size_t index = 3; index <= 9; ++index) {
@@ -385,7 +380,7 @@ TEST(FileTreeCacheTest, TruncateDataMarksTheCutBlocksZero)
     }
 
     // Growing again: everything past the old end is zero as well.
-    EXPECT_TRUE(tree.TruncateData(inode, (12 * Leaf::BlockSize) + 7).empty());
+    EXPECT_TRUE(tree.GetCache().TruncateData(file, (12 * Leaf::BlockSize) + 7).empty());
     EXPECT_EQ(file.GetSize(), (12 * Leaf::BlockSize) + 7);
     EXPECT_EQ(status.GetStatus(2), PieceStatus::NotFound);
     for (std::size_t index = 3; index <= 12; ++index) {
@@ -394,8 +389,8 @@ TEST(FileTreeCacheTest, TruncateDataMarksTheCutBlocksZero)
 
     // A size the server reports (Resize) may come from another client's
     // writes: nothing becomes Zero, and the Zero blocks it spans are dropped.
-    EXPECT_TRUE(tree.ResizeData(inode, 4 * Leaf::BlockSize).empty());
-    EXPECT_TRUE(tree.ResizeData(inode, 14 * Leaf::BlockSize).empty());
+    EXPECT_TRUE(tree.GetCache().ResizeData(file, 4 * Leaf::BlockSize).empty());
+    EXPECT_TRUE(tree.GetCache().ResizeData(file, 14 * Leaf::BlockSize).empty());
     EXPECT_EQ(status.GetStatus(3), PieceStatus::Zero);
     for (std::size_t index = 4; index <= 14; ++index) {
         EXPECT_EQ(status.GetStatus(index), PieceStatus::NotFound) << index;
@@ -408,14 +403,13 @@ TEST(FileTreeCacheTest, TruncateDataDoesNotZeroBlocksInFlightOrBeingWritten)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 10LL * Leaf::BlockSize);
-    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
     const auto& status = file.Blocks();
 
     EXPECT_TRUE(file.Blocks().SetInFlight(5));
     const std::string written(100, 'x');
-    EXPECT_TRUE(tree.ApplyWriteToCache(inode, 6 * Leaf::BlockSize, Parts(written)).empty());
+    EXPECT_TRUE(tree.GetCache().ApplyWriteToCache(file, 6 * Leaf::BlockSize, Parts(written)).empty());
 
-    EXPECT_TRUE(tree.TruncateData(inode, Leaf::BlockSize).empty());
+    EXPECT_TRUE(tree.GetCache().TruncateData(file, Leaf::BlockSize).empty());
     EXPECT_EQ(status.GetStatus(4), PieceStatus::Zero);
     // Until its reply arrives and is thrown away.
     EXPECT_EQ(status.GetStatus(5), PieceStatus::InFlight);
@@ -425,7 +419,7 @@ TEST(FileTreeCacheTest, TruncateDataDoesNotZeroBlocksInFlightOrBeingWritten)
     EXPECT_EQ(status.GetStatus(7), PieceStatus::Zero);
 
     // A write to a Zero block makes it an ordinary block, fetched when read.
-    EXPECT_TRUE(tree.ApplyWriteToCache(inode, 7 * Leaf::BlockSize, Parts(written)).empty());
+    EXPECT_TRUE(tree.GetCache().ApplyWriteToCache(file, 7 * Leaf::BlockSize, Parts(written)).empty());
     EXPECT_EQ(status.GetStatus(7), PieceStatus::NotFound);
 }
 
@@ -436,17 +430,16 @@ TEST(FileTreeCacheTest, EvictedBlockDroppedMeanwhileDoesNotGoOnDisk)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3LL * Leaf::BlockSize);
-    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
-    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 'a'));
+    tree.GetCache().AddData(file, 0, 10 * 1400UL, MakePackets(10, 'a'));
     auto evicted = file.Blocks().ExtractBlock(0);
     EXPECT_EQ(evicted.data.size(), 10);
     EXPECT_TRUE(file.Blocks().FinishEviction(0, evicted.eviction));
 
-    tree.AddData(inode, 0, 10 * 1400UL, MakePackets(10, 'a'));
+    tree.GetCache().AddData(file, 0, 10 * 1400UL, MakePackets(10, 'a'));
     evicted = file.Blocks().ExtractBlock(0);
     EXPECT_EQ(evicted.data.size(), 10);
-    EXPECT_TRUE(tree.TruncateData(inode, 0).empty());
+    EXPECT_TRUE(tree.GetCache().TruncateData(file, 0).empty());
     EXPECT_FALSE(file.Blocks().FinishEviction(0, evicted.eviction));
 }
 
@@ -457,12 +450,12 @@ TEST(FileTreeCacheTest, GetFreeDataSetsStatusNotFound)
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
     auto data = MakePackets(1, 0);
-    tree.AddData(inode, 0, 1400, std::move(data));
+    tree.GetCache().AddData(file, 0, 1400, std::move(data));
 
     const auto& blocks = file.Blocks();
     EXPECT_EQ(blocks.GetStatus(0), PieceStatus::InCache);
 
-    tree.GetFreeData(FileTree::ShardForInode(inode));
+    tree.GetCache().GetFreeData(CacheIndex::ShardForInode(inode));
 
     EXPECT_EQ(blocks.GetStatus(0), PieceStatus::NotFound);
 }
@@ -476,9 +469,9 @@ TEST(FileTreeCacheTest, GetFreeDataSetsCorrectSizeForFullBlock)
     // Enough 1400-byte packets to cover the whole block; the last one only partly.
     constexpr size_t Packets = (Leaf::BlockSize + 1399) / 1400;
     auto data = MakePackets(Packets, 0);
-    tree.AddData(inode, 0, static_cast<size_t>(Leaf::BlockSize), std::move(data));
+    tree.GetCache().AddData(file, 0, static_cast<size_t>(Leaf::BlockSize), std::move(data));
 
-    const auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
+    const auto freeData = tree.GetCache().GetFreeData(CacheIndex::ShardForInode(inode));
     ASSERT_GT(freeData.data.size(), 0);
     EXPECT_EQ(freeData.offset, 0);
     EXPECT_EQ(freeData.size, static_cast<size_t>(Leaf::BlockSize));
@@ -496,9 +489,9 @@ TEST(FileTreeCacheTest, GetFreeDataDoesNotWritePartialBlock)
 
     // Half a block.
     auto data = MakePackets(50, 0);
-    tree.AddData(inode, 0, 50ULL * 1400, std::move(data));
+    tree.GetCache().AddData(file, 0, 50ULL * 1400, std::move(data));
 
-    const auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
+    const auto freeData = tree.GetCache().GetFreeData(CacheIndex::ShardForInode(inode));
     EXPECT_EQ(freeData.data.size(), 50U);
     EXPECT_EQ(freeData.size, 0U);
     EXPECT_EQ(file.Blocks().GetStatus(0), PieceStatus::NotFound);
@@ -515,9 +508,9 @@ TEST(FileTreeCacheTest, GetFreeDataSetsCorrectSizeForLastBlock)
     // Add one packet to block 1 (last/partial block)
     auto data = MakePackets(1, 0);
     const off_t lastBlockOffset = Leaf::BlockSize;
-    tree.AddData(inode, lastBlockOffset, LastBlockBytes, std::move(data));
+    tree.GetCache().AddData(file, lastBlockOffset, LastBlockBytes, std::move(data));
 
-    const auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
+    const auto freeData = tree.GetCache().GetFreeData(CacheIndex::ShardForInode(inode));
     ASSERT_GT(freeData.data.size(), 0);
     EXPECT_EQ(freeData.size, LastBlockBytes);
 }
@@ -530,13 +523,13 @@ TEST(FileTreeCacheTest, GetFreeDataEvictsOldestBlock)
 
     // Add data to blocks 0 and 2
     auto data0 = MakePackets(1, 0);
-    tree.AddData(inode, 0, 1400, std::move(data0));
+    tree.GetCache().AddData(file, 0, 1400, std::move(data0));
 
     auto data2 = MakePackets(1, 0);
-    tree.AddData(inode, 2 * Leaf::BlockSize, 1400, std::move(data2));
+    tree.GetCache().AddData(file, 2 * Leaf::BlockSize, 1400, std::move(data2));
 
     // GetFreeData should evict block 0 (smallest index)
-    const auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
+    const auto freeData = tree.GetCache().GetFreeData(CacheIndex::ShardForInode(inode));
     ASSERT_GT(freeData.data.size(), 0);
     EXPECT_EQ(freeData.offset, 0);
 
@@ -558,23 +551,23 @@ TEST(FileTreeCacheTest, EvictionReturnsRetiredPacketsAfterPinRelease)
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 10ULL * 1400);
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
-    const size_t shard = FileTree::ShardForInode(inode);
+    const size_t shard = CacheIndex::ShardForInode(inode);
 
     size_t added = 0;
     size_t returned = 0;
 
     added += 1;
-    returned += tree.AddData(inode, 0, 700, MakePackets(1, 'a')).size(); // short read at the old EOF
+    returned += tree.GetCache().AddData(file, 0, 700, MakePackets(1, 'a')).size(); // short read at the old EOF
     {
         const auto view = tree.GetData(inode, 0, 700); // pinned, as by a pending reply
         ASSERT_EQ(view.spans.size(), 1U);
 
         added += 2;
-        returned += tree.AddData(inode, 0, 2UL * 1400, MakePackets(2, 'b')).size(); // the file grew: retires 'a'
+        returned += tree.GetCache().AddData(file, 0, 2UL * 1400, MakePackets(2, 'b')).size(); // the file grew: retires 'a'
     } // pin released; no further AddData on this file
 
     for (int i = 0; i < 10; ++i) {
-        const auto freeData = tree.GetFreeData(shard);
+        const auto freeData = tree.GetCache().GetFreeData(shard);
         if (freeData.data.empty()) {
             break;
         }
@@ -654,10 +647,10 @@ TEST(FileTreeCacheTest, NotificationsMakeNoBlockCache)
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 10);
     const auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 
-    EXPECT_TRUE(tree.ResizeData(inode, 100).empty());
-    EXPECT_TRUE(tree.ReplaceRange(inode, 0, 50, 200).empty());
-    EXPECT_TRUE(tree.DropBlock(inode, 0).empty());
-    EXPECT_TRUE(tree.InvalidateData(inode).empty());
+    EXPECT_TRUE(tree.GetCache().ResizeData(file, 100).empty());
+    EXPECT_TRUE(tree.GetCache().ReplaceRange(file, 0, 50, 200).empty());
+    EXPECT_TRUE(tree.GetCache().DropBlock(file, 0).empty());
+    EXPECT_TRUE(tree.GetCache().InvalidateData(file).empty());
     EXPECT_FALSE(tree.GetData(inode, 0, 10).HasData());
     EXPECT_EQ(file.GetSize(), 200U);
     EXPECT_EQ(file.FindBlocks(), nullptr);
@@ -716,21 +709,22 @@ TEST(LeafCacheTest, AddDataTakesOnlyBlocks)
 // sees it.
 TEST(FileCacheTest, InvalidatingTheRootTouchesNoOtherShard)
 {
+    using FastTransport::FileSystem::CacheIndex;
     using FastTransport::FileSystem::FileTree;
     using FastTransport::FileSystem::Leaf;
     FileTree tree("/tmp/test_root_shard", "/tmp/test_root_shard_cache");
     const auto inodeOf = [](const Leaf& leaf) { return reinterpret_cast<std::uint64_t>(&leaf); }; // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    const auto shard = FileTree::ShardForInode(inodeOf(tree.GetRoot()));
+    const auto shard = CacheIndex::ShardForInode(inodeOf(tree.GetRoot()));
     Leaf* sameShard = nullptr;
     for (int number = 0; sameShard == nullptr; ++number) {
         auto& leaf = tree.GetRoot().AddChild(std::to_string(number), std::filesystem::file_type::regular, 0);
-        if (FileTree::ShardForInode(inodeOf(leaf)) == shard) {
+        if (CacheIndex::ShardForInode(inodeOf(leaf)) == shard) {
             sameShard = &leaf;
         }
     }
     {
-        const std::jthread owner([&] { tree.NoteBlockOnDisk(*sameShard, 0); });
-        const std::jthread notified([&] { EXPECT_TRUE(tree.InvalidateData(FastTransport::FileSystem::RootInode).empty()); });
+        const std::jthread owner([&] { tree.GetCache().NoteBlockOnDisk(*sameShard, 0); });
+        const std::jthread notified([&] { EXPECT_TRUE(tree.GetCache().InvalidateData(tree.GetRoot()).empty()); });
     }
-    EXPECT_TRUE(tree.InvalidateData(inodeOf(*sameShard)).empty());
+    EXPECT_TRUE(tree.GetCache().InvalidateData(*sameShard).empty());
 }
