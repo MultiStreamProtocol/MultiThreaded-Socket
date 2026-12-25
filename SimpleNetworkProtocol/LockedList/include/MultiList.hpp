@@ -6,10 +6,16 @@
 #include <iterator>
 #include <list>
 #include <ranges>
+#include <utility>
+
+#include "NodeAllocator.hpp"
 
 namespace FastTransport::Containers {
 template <class T>
 class MultiList : std::ranges::view_interface<MultiList<T>> {
+    using List = std::list<T, NodeAllocator<T>>;
+    using Lists = std::list<List, NodeAllocator<List>>;
+
 public:
     using value_type = T;
     class Iterator {
@@ -29,7 +35,7 @@ public:
         Iterator& operator=(Iterator&& that) noexcept = default; // NOLINT(fuchsia-overloaded-operator) */
         ~Iterator() = default;
         explicit Iterator(MultiList<T>* container);
-        Iterator(MultiList<T>* container, const std::list<std::list<T>>::iterator& it1);
+        Iterator(MultiList<T>* container, const Lists::iterator& it1);
 
         Iterator& operator++(); // NOLINT(fuchsia-overloaded-operator)
         const Iterator operator++(int); // NOLINT(fuchsia-overloaded-operator)
@@ -44,8 +50,8 @@ public:
     private:
         const MultiList<T>* _container = nullptr;
 
-        std::list<std::list<T>>::iterator _it1 {};
-        std::list<T>::iterator _it2 {};
+        Lists::iterator _it1 {};
+        List::iterator _it2 {};
     };
 
     class ConstIterator {
@@ -60,7 +66,7 @@ public:
 
         ConstIterator() = default;
         explicit ConstIterator(const MultiList<T>* container);
-        ConstIterator(const MultiList<T>* container, const std::list<std::list<T>>::const_iterator& it1);
+        ConstIterator(const MultiList<T>* container, const Lists::const_iterator& it1);
 
         ConstIterator& operator++(); // NOLINT(fuchsia-overloaded-operator)
         const ConstIterator operator++(int); // NOLINT(fuchsia-overloaded-operator)
@@ -75,8 +81,8 @@ public:
     private:
         const MultiList<T>* _container = nullptr;
 
-        std::list<std::list<T>>::const_iterator _it1 {};
-        std::list<T>::const_iterator _it2 {};
+        Lists::const_iterator _it1 {};
+        List::const_iterator _it2 {};
     };
 
     MultiList() = default;
@@ -108,12 +114,12 @@ public:
     void swap(MultiList& that) noexcept;
 
 private:
-    std::list<std::list<T>> _lists {};
+    Lists _lists {};
     size_t _size = 0;
 
     static constexpr int Size = 10;
 
-    size_t SpliceInternalList(std::list<T>& list, std::list<T>::const_iterator begin, std::list<T>::const_iterator end);
+    size_t SpliceInternalList(List& list, List::const_iterator begin, List::const_iterator end);
 };
 
 template <class T>
@@ -127,7 +133,7 @@ MultiList<T>::Iterator::Iterator(MultiList<T>* container)
 }
 
 template <class T>
-MultiList<T>::Iterator::Iterator(MultiList* container, const std::list<std::list<T>>::iterator& it1)
+MultiList<T>::Iterator::Iterator(MultiList* container, const Lists::iterator& it1)
     : _container(container)
     , _it1(it1)
     , _it2()
@@ -141,7 +147,7 @@ MultiList<T>::Iterator& MultiList<T>::Iterator::operator++() // NOLINT(fuchsia-o
     if (_it2 == _it1->end()) {
         _it1++;
         if (_it1 == _container->_lists.end()) {
-            const typename std::list<T>::iterator defaultIterator {};
+            const typename List::iterator defaultIterator {};
             _it2 = defaultIterator;
         } else {
             _it2 = _it1->begin();
@@ -158,7 +164,7 @@ const MultiList<T>::Iterator MultiList<T>::Iterator::operator++(int) // NOLINT(f
     if (_it2 == _it1->end()) {
         _it1++;
         if (_it1 == _container->_lists.end()) {
-            const typename std::list<T>::iterator defaultIterator {};
+            const typename List::iterator defaultIterator {};
             _it2 = defaultIterator;
         } else {
             _it2 = _it1->begin();
@@ -249,7 +255,7 @@ MultiList<T>::ConstIterator::ConstIterator(const MultiList* container)
 }
 
 template <class T>
-MultiList<T>::ConstIterator::ConstIterator(const MultiList* container, const std::list<std::list<T>>::const_iterator& it1)
+MultiList<T>::ConstIterator::ConstIterator(const MultiList* container, const Lists::const_iterator& it1)
     : _container(container)
     , _it1(it1)
     , _it2()
@@ -263,7 +269,7 @@ MultiList<T>::ConstIterator& MultiList<T>::ConstIterator::operator++() // NOLINT
     if (_it2 == _it1->end()) {
         _it1++;
         if (_it1 == _container->_lists.end()) {
-            const typename std::list<T>::iterator defaultIterator {};
+            const typename List::iterator defaultIterator {};
             _it2 = defaultIterator;
         } else {
             _it2 = _it1->begin();
@@ -426,9 +432,9 @@ void MultiList<T>::splice(MultiList<T>&& that) // NOLINT(cppcoreguidelines-rvalu
 }
 
 template <class T>
-size_t MultiList<T>::SpliceInternalList(std::list<T>& list, std::list<T>::const_iterator begin, std::list<T>::const_iterator end)
+size_t MultiList<T>::SpliceInternalList(List& list, List::const_iterator begin, List::const_iterator end)
 {
-    std::list<T> items;
+    List items;
     items.splice(items.end(), list, begin, end);
     assert(!items.empty());
     const size_t count = items.size();

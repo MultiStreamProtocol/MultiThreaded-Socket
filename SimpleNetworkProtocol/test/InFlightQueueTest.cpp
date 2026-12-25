@@ -1,0 +1,191 @@
+#include "InFlightQueue.hpp"
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <deque>
+#include <iterator>
+#include <memory>
+#include <random>
+#include <set>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include "ConnectionContext.hpp"
+#include "HeaderTypes.hpp"
+#include "IPacket.hpp"
+#include "OutgoingPacket.hpp"
+#include "Packet.hpp"
+
+namespace {
+
+using namespace std::chrono_literals;
+using FastTransport::Protocol::ConnectionContext;
+using FastTransport::Protocol::InFlightQueue;
+using FastTransport::Protocol::IPacket;
+using FastTransport::Protocol::OutgoingPacket;
+using FastTransport::Protocol::Packet;
+using FastTransport::Protocol::SeqNumberType;
+using Clock = std::chrono::steady_clock;
+using Numbers = std::vector<SeqNumberType>;
+
+OutgoingPacket MakePacket(SeqNumberType number, bool needAck)
+{
+    auto packet = std::make_unique<Packet>(1500);
+    packet->SetSeqNumber(number);
+    return { std::move(packet), needAck };
+}
+
+// NOLINTNEXTLINE(readability-identifier-length)
+OutgoingPacket::List MakePackets(SeqNumberType first, SeqNumberType last)
+{
+    OutgoingPacket::List packets;
+    for (SeqNumberType number = first; number <= last; ++number) {
+        packets.push_back(MakePacket(number, true));
+    }
+    return packets;
+}
+
+Numbers GetNumbers(const IPacket::List& packets)
+{
+    Numbers numbers;
+    for (const auto& packet : packets) {
+        numbers.push_back(packet->GetSeqNumber());
+    }
+    std::ranges::sort(numbers);
+    return numbers;
+}
+
+class InFlightQueueTest : public testing::Test {
+protected:
+    // The packets leave; they come back later (Return).
+    OutgoingPacket::List Send(OutgoingPacket::List&& packets) { return SendBefore(0s, std::move(packets)); }
+    OutgoingPacket::List SendBefore(Clock::duration age, OutgoingPacket::List&& packets)
+    {
+        queue.OnSend(packets);
+        for (auto& packet : packets) {
+            packet.SetSendTime(Clock::now() - age);
+        }
+        return std::move(packets);
+    }
+    // Returns those that are free at once.
+    Numbers Return(OutgoingPacket::List&& packets) { return GetNumbers(queue.AddQueue(std::move(packets)).second); }
+    Numbers Ack(Numbers numbers)
+    {
+        queue.AddAcks(numbers);
+        return GetNumbers(queue.ProcessAcks());
+    }
+    Numbers AckAllUpTo(SeqNumberType last)
+    {
+        queue.SetLastAck(last);
+        return GetNumbers(queue.ProcessAcks());
+    }
+
+    InFlightQueue queue { std::make_shared<ConnectionContext>() }; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
+};
+
+} // namespace
+
+TEST_F(InFlightQueueTest, AcknowledgedPacketsAreFree)
+{
+    EXPECT_EQ(Return(Send(MakePackets(1, 6))), Numbers {});
+    EXPECT_EQ(Ack({ 5, 3 }), (Numbers { 3, 5 }));
+    EXPECT_EQ(Ack({ 5 }), Numbers {}) << "told twice";
+    EXPECT_EQ(AckAllUpTo(4), (Numbers { 1, 2, 4 }));
+    EXPECT_EQ(GetNumbers(queue.GetAllPackets()), Numbers { 6 });
+    EXPECT_EQ(GetNumbers(queue.GetAllPackets()), Numbers {});
+}
+
+// The answer may be faster than the thread that sent the packet.
+TEST_F(InFlightQueueTest, AckBeforeThePacketIsBack)
+{
+    auto packets = Send(MakePackets(1, 4));
+    EXPECT_EQ(Ack({ 3 }), Numbers {});
+    EXPECT_EQ(AckAllUpTo(1), Numbers {});
+    EXPECT_EQ(Return(std::move(packets)), (Numbers { 1, 3 }));
+    EXPECT_EQ(Ack({ 2, 4 }), (Numbers { 2, 4 }));
+}
+
+TEST_F(InFlightQueueTest, ServicePacketsAreFreeAtOnce)
+{
+    OutgoingPacket::List packets;
+    packets.push_back(MakePacket(7000, false));
+    const auto [service, data] = queue.AddQueue(std::move(packets));
+    EXPECT_EQ(GetNumbers(service), Numbers { 7000 });
+    EXPECT_TRUE(data.empty());
+}
+
+// The first one comes after all, while the second is still to be sent.
+TEST_F(InFlightQueueTest, AckOfALostPacketFreesItsRepetition)
+{
+    EXPECT_EQ(Return(SendBefore(10s, MakePackets(1, 1))), Numbers {});
+    EXPECT_EQ(Return(Send(MakePackets(2, 2))), Numbers {});
+    EXPECT_EQ(Ack({ 2 }), Numbers { 2 });
+    auto lost = queue.CheckTimeouts();
+    ASSERT_EQ(lost.size(), 1U);
+    EXPECT_TRUE(queue.CheckTimeouts().empty());
+    EXPECT_EQ(Ack({ 1 }), Numbers {});
+    EXPECT_EQ(Return(Send(std::move(lost))), Numbers { 1 });
+}
+
+// Numbers nobody has sent: they must not take memory, nor count later.
+TEST_F(InFlightQueueTest, AcksOfPacketsNotSentAreIgnored)
+{
+    EXPECT_EQ(Ack({ 1, 3, 4000000000U }), Numbers {});
+    EXPECT_EQ(Return(Send(MakePackets(1, 3))), Numbers {});
+    EXPECT_EQ(Ack({ 0, 4000000000U }), Numbers {});
+    EXPECT_EQ(Ack({ 1, 2, 3 }), (Numbers { 1, 2, 3 }));
+}
+
+// Each packet leaves the queue once, and only if it was acknowledged or is lost.
+TEST_F(InFlightQueueTest, NoPacketIsLostOrFreedTooEarly)
+{
+    std::mt19937 random(7 + testing::UnitTest::GetInstance()->random_seed()); // NOLINT(cert-msc32-c,cert-msc51-cpp,bugprone-random-generator-seed)
+    constexpr SeqNumberType Count = 60000;
+    std::set<SeqNumberType> waiting; // sent and not acknowledged
+    std::set<SeqNumberType> acked;
+    std::set<SeqNumberType> freed;
+    std::deque<OutgoingPacket::List> inUdp;
+    SeqNumberType sent = 0;
+    const auto free = [&](const Numbers& numbers) {
+        for (const auto number : numbers) {
+            ASSERT_TRUE(acked.contains(number)) << number;
+            ASSERT_TRUE(freed.insert(number).second) << number;
+        }
+    };
+    const auto acknowledge = [&](SeqNumberType number) {
+        waiting.erase(number);
+        acked.insert(number);
+    };
+    while (freed.size() < Count) {
+        if (const auto count = std::min<SeqNumberType>(Count - sent, random() % 400); count > 0 && waiting.size() < 5000) {
+            for (SeqNumberType number = sent + 1; number <= sent + count; ++number) {
+                waiting.insert(number);
+            }
+            // Some are old, so they are lost when a later one arrives.
+            inUdp.push_back(SendBefore(random() % 4 == 0 ? 10s : 0s, MakePackets(sent + 1, sent + count)));
+            sent += count;
+        }
+        if (!inUdp.empty() && random() % 3 != 0) {
+            free(Return(std::move(inUdp.front())));
+            inUdp.pop_front();
+        }
+        Numbers acks;
+        std::ranges::copy_if(waiting, std::back_inserter(acks), [&](SeqNumberType /*number*/) { return random() % 8 == 0; });
+        std::ranges::for_each(acks, acknowledge);
+        if (sent == Count && waiting.size() < 100) {
+            const Numbers rest(waiting.begin(), waiting.end());
+            std::ranges::for_each(rest, acknowledge);
+        }
+        std::ranges::shuffle(acks, random);
+        queue.SetLastAck(waiting.empty() ? sent : *waiting.begin() - 1);
+        free(Ack(std::move(acks)));
+        if (auto lost = queue.CheckTimeouts(); !lost.empty()) {
+            inUdp.push_back(Send(std::move(lost)));
+        }
+        ASSERT_FALSE(HasFatalFailure());
+    }
+    EXPECT_TRUE(queue.GetAllPackets().empty());
+}

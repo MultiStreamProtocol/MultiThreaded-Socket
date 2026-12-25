@@ -3,17 +3,15 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
-#include <list>
 #include <memory>
 #include <span>
-#include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include "HeaderTypes.hpp"
 #include "IInFlightQueue.hpp"
 #include "IPacket.hpp"
 #include "OutgoingPacket.hpp"
-#include "Sample.hpp"
 #include "SpeedController.hpp"
 #include "SpinLock.hpp"
 
@@ -21,6 +19,8 @@ namespace FastTransport::Protocol {
 
 class ConnectionContext;
 
+// The packets that were sent and not acknowledged yet. The acks come on the receive
+// thread (SetLastAck, AddAcks); the rest is for the send thread only.
 class InFlightQueue final : public IInFlightQueue {
 public:
     explicit InFlightQueue(const std::shared_ptr<ConnectionContext>& context);
@@ -37,10 +37,32 @@ public:
 private:
     using clock = std::chrono::steady_clock;
 
+    // A place for each number from _begin to _end, in a ring: without a packet if that
+    // was acknowledged, waits to be sent again, or has not come back from the UDPQueue.
+    struct Places {
+        std::vector<OutgoingPacket> packets;
+        // The ack was here before the packet came back.
+        std::vector<char> acked;
+    } __attribute__((aligned(64)));
+    static constexpr std::size_t MinPlaces = 1024; // a power of two, as all sizes
+
+    [[nodiscard]] std::size_t GetPlace(SeqNumberType number) const noexcept { return number & (_places.packets.size() - 1); }
+    // The place is empty then.
+    [[nodiscard]] IPacket::Ptr Acknowledge(OutgoingPacket& packet, clock::time_point now);
+    void GrowUpTo(SeqNumberType end);
+
     Thread::SpinLock _receivedAcksMutex;
-    std::unordered_set<SeqNumberType> _receivedAcks;
+    std::vector<SeqNumberType> _receivedAcks;
+    // Its memory is used again.
+    std::vector<SeqNumberType> _acks;
     SpeedController _speedController;
-    std::list<Sample> _samples;
+
+    Places _places;
+    // All before it are acknowledged.
+    SeqNumberType _begin = 1;
+    // After the last one sent.
+    SeqNumberType _end = 1;
+    std::size_t _count = 0;
 
     std::atomic<SeqNumberType> _lastAckNumber { 0 };
 };
