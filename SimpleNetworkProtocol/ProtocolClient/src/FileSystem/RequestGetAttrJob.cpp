@@ -33,8 +33,10 @@ FuseNetworkJob::Message RequestGetAttrJob::ExecuteMain(std::stop_token /*stop*/,
 
     // The attributes the client keeps stay current: the client drops them
     // when it changes the file on the server, and so does a notification of
-    // a change made by someone else.
-    if (const auto* leaf = ToClientLeaf(_inode); leaf != nullptr) {
+    // a change made by someone else. The root's too: if the kernel checks the
+    // permissions (default_permissions), it asks for them on the way to any file,
+    // and that must not wait for the server.
+    if (const auto* leaf = LocalChanges::ToLeaf(GetTree(), _inode); leaf != nullptr) {
         if (const auto reply = leaf->GetCachedStat(_inode); reply) {
             TRACER() << "Reply from the client cache"
                      << " request: " << _request;

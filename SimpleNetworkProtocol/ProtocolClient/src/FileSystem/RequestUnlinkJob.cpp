@@ -66,7 +66,7 @@ FuseNetworkJob::Message RequestUnlinkJob::ExecuteMain(std::stop_token /*stop*/, 
     } else {
         // The directory's times and links change, and the links of the file.
         NoteChildUnlinked(_parent, _name);
-        InvalidateAttributes(_parent);
+        InvalidateAttributes(GetTree(), _parent);
     }
 
     KeepNamesOrder(parent, request == nullptr);

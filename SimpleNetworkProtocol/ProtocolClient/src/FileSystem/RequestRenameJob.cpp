@@ -65,8 +65,8 @@ FuseNetworkJob::Message RequestRenameJob::ExecuteMain(std::stop_token /*stop*/, 
     } else {
         NoteChildUnlinked(_names.newParent, _names.newName);
     }
-    InvalidateAttributes(_names.parent);
-    InvalidateAttributes(_names.newParent);
+    InvalidateAttributes(GetTree(), _names.parent);
+    InvalidateAttributes(GetTree(), _names.newParent);
 
     WriteRequest(writer, _request);
     return {};

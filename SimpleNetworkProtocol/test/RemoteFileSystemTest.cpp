@@ -3476,6 +3476,36 @@ TEST(ServerRestartTest, WorkGoesOn)
     } });
 }
 
+// The kernel forgets attributes after a second. For the root it then asked the
+// server, and with default_permissions (always, if root mounts) it does so on the
+// way to any file: nothing in the mount answered any more.
+TEST(ServerRestartTest, KnownFilesDoNotNeedTheServer)
+{
+    RunWithRestartableServer("server_away", 47800, { [](RestartSetup& setup) {
+        const auto& mount = setup.mount;
+        std::filesystem::create_directory(mount / "dir");
+        const int file = OpenNew(mount / "dir" / "file");
+        struct stat attributes {};
+        bool result = Check(file >= 0 && WriteAll(file, "0123456789", 0) && fsync(file) == 0 && stat(mount.c_str(), &attributes) == 0, "before");
+        std::this_thread::sleep_for(500ms); // notifications about our own changes
+        // The listing tells which names are free.
+        const auto listed = std::distance(std::filesystem::directory_iterator(mount), std::filesystem::directory_iterator {});
+        result = Check(listed == 1 && stat(mount.c_str(), &attributes) == 0 && stat((mount / "dir" / "file").c_str(), &attributes) == 0, "all is known") && result;
+        setup.remote.Stop();
+        std::this_thread::sleep_for(1500ms);
+        auto root = std::async(std::launch::async, [&] { struct stat now {}; return stat(mount.c_str(), &now) == 0; });
+        auto known = std::async(std::launch::async, [&] { return SameContent(ReadWhole(mount / "dir" / "file"), "0123456789", "a known file"); });
+        auto made = std::async(std::launch::async, [&] { return mkdir((mount / "new").c_str(), 0755) == 0; });
+        result = Check(Finishes(root, 5s) && root.get(), "the root") && result;
+        result = Check(Finishes(known, 5s) && known.get(), "read") && result;
+        result = Check(Finishes(made, 5s) && made.get(), "mkdir") && result;
+        setup.remote.Start();
+        result = Check(fsync(file) == 0 && std::filesystem::exists(setup.server / "new"), "after the start") && result;
+        close(file);
+        return result;
+    } });
+}
+
 // The server did everything, but its answers were lost, and then it was
 // started anew: doing it again must not make an error of it.
 TEST(ServerRestartTest, WhatWasDoneIsNotDoneTwice)

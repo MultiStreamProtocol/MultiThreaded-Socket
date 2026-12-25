@@ -8,11 +8,12 @@
 #include "FileSystem.hpp"
 #include "FileTree.hpp"
 #include "Leaf.hpp"
+#include "LocalChanges.hpp"
 
 namespace FastTransport::TaskQueue {
 
-// The client Leaf a FUSE inode names (its address), or nullptr for the root,
-// whose attributes the client always asks the server for. Main queue only.
+// The client Leaf a FUSE inode names (its address), or nullptr for the root: only
+// the tree knows that (LocalChanges::ToLeaf). Main queue only.
 inline FileSystem::Leaf* ToClientLeaf(fuse_ino_t inode)
 {
     if (inode == FUSE_ROOT_ID) {
@@ -30,10 +31,10 @@ inline void NoteUsed(fuse_ino_t inode)
 }
 
 // The client is about to change the file on the server: the attributes it
-// keeps go stale, so the next getattr asks the server.
-inline void InvalidateAttributes(fuse_ino_t inode)
+// keeps go stale, so the next getattr asks the server. `tree` may be null in tests.
+inline void InvalidateAttributes(FileSystem::FileTree* tree, fuse_ino_t inode)
 {
-    if (auto* leaf = ToClientLeaf(inode); leaf != nullptr) {
+    if (auto* leaf = LocalChanges::ToLeaf(tree, inode); leaf != nullptr) {
         leaf->InvalidateAttributes();
     }
 }

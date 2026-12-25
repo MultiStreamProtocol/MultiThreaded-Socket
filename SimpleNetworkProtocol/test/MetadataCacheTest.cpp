@@ -638,6 +638,25 @@ TEST_F(MetadataCacheTest, ExpiredAttributesAreAskedFromTheServer)
     EXPECT_TRUE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(file), RemoteFileId::Invalid)));
 }
 
+// Regression: the root's were always asked from the server. With default_permissions
+// the kernel needs them for any path, so without the server nothing worked.
+TEST_F(MetadataCacheTest, AttributesOfTheRootAreKept)
+{
+    const auto asks = [this] { return Send(RequestGetAttrJob(session.NewRequest(), FUSE_ROOT_ID, RemoteFileId::Invalid)); };
+    auto known = Attributes(DirectoryMode, 0, 1);
+    EXPECT_TRUE(asks());
+    tree.GetRoot().UpdateAttributes(known);
+    EXPECT_FALSE(asks());
+    EXPECT_GE(session.Replies(), 1);
+
+    // The client changes the directory, and does not know how it will look.
+    EXPECT_TRUE(Send(RequestMknodJob(session.NewRequest(), FUSE_ROOT_ID, "fifo", { .mode = S_IFIFO | 0600, .rdev = 0, .uid = Caller, .gid = Caller }))); // NOLINT(hicpp-signed-bitwise)
+    EXPECT_TRUE(asks());
+    tree.GetRoot().UpdateAttributes(known);
+    EXPECT_TRUE(Send(RequestUnlinkJob(session.NewRequest(), FUSE_ROOT_ID, "fifo", false)));
+    EXPECT_TRUE(asks());
+}
+
 // The kernel's times are answered from the cached attributes too: with
 // expired ones they go to the server.
 TEST_F(MetadataCacheTest, TimesOfAFileWithExpiredAttributesGoToTheServer)
