@@ -28,7 +28,7 @@ enum class MessageType {
     ResponseReadDirPlus = 28,
     NotifyInvalInode = 29,
     NotifyInvalEntry = 30,
-    // mkdir and mknod.
+    // mkdir, mknod and symlink.
     RequestMknod = 31,
     RequestCreate = 32,
     ResponseCreate = 33,
@@ -70,6 +70,8 @@ enum class MessageType {
     // setxattr(2) and removexattr(2).
     RequestSetXattr = 53,
     ResponseSetXattr = 54,
+    RequestReadlink = 55,
+    ResponseReadlink = 56,
 };
 
 // So many requests may be done ahead of their order at a time: those an fsync

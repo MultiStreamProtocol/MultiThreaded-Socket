@@ -82,7 +82,7 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
 
         struct stat stbuf {};
         const auto path = child->second->GetFullPath();
-        if (stat(path.c_str(), &stbuf) != 0 && errno == ENOENT) {
+        if (lstat(path.c_str(), &stbuf) != 0 && errno == ENOENT) {
             // Deleted while nobody watched. It keeps its place in the tree, so
             // the offsets of the listing do not shift; a lookup drops it.
             continue;

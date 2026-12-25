@@ -7,6 +7,7 @@
 #include <system_error>
 #include <utility>
 
+#include "FileKind.hpp"
 #include "FileSystem/SendNotifyInvalAllJob.hpp"
 #include "FileSystem/SendNotifyInvalEntryJob.hpp"
 #include "FileSystem/SendNotifyInvalInodeJob.hpp"
@@ -108,14 +109,14 @@ void ProcessInotifyEventJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskSche
         }
         TRACER() << "Created: " << _event.path;
         std::error_code errCode;
-        const auto fileType = _event.isDir ? std::filesystem::file_type::directory : std::filesystem::file_type::regular;
-        const std::uintmax_t size = _event.isDir ? 0 : std::filesystem::file_size(_event.path, errCode);
+        const auto fileType = std::filesystem::symlink_status(_event.path, errCode).type();
+        const std::uintmax_t size = fileType == std::filesystem::file_type::regular ? std::filesystem::file_size(_event.path, errCode) : 0;
         const std::uintmax_t resolvedSize = errCode ? 0 : size;
         FileSystem::Leaf& newLeaf = parentLeaf->AddChild(std::filesystem::path(_event.name), fileType, resolvedSize);
         const std::uint64_t newServerInode = fileTree.IssueServerInode(newLeaf);
         const std::uint64_t parentServerInode = WireInode(fileTree, *parentLeaf);
         scheduler.Schedule(std::make_unique<SendNotifyInvalEntryJob>(
-            _event.type, parentServerInode, _event.name.string(), newServerInode, resolvedSize, _event.isDir));
+            _event.type, parentServerInode, _event.name.string(), newServerInode, resolvedSize, ToFileKind(fileType)));
         scheduler.Schedule(std::make_unique<SendNotifyInvalInodeJob>(parentServerInode));
         break;
     }
@@ -134,7 +135,7 @@ void ProcessInotifyEventJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskSche
         auto nameStr = _event.name.string();
         parentLeaf->RemoveChild(nameStr);
         scheduler.Schedule(std::make_unique<SendNotifyInvalEntryJob>(
-            _event.type, parentServerInode, std::move(nameStr), 0, 0, false));
+            _event.type, parentServerInode, std::move(nameStr), 0, 0, FileKind::Regular));
         scheduler.Schedule(std::make_unique<SendNotifyInvalInodeJob>(parentServerInode));
         break;
     }

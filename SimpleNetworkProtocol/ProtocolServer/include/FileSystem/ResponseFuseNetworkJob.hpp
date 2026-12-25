@@ -74,6 +74,13 @@ protected:
     // The path to reach the file by. For an unlinked file that is one of its
     // open handles, a link in /proc: valid until the next job.
     static std::filesystem::path GetFilePath(const Leaf& leaf);
+    // The server leaves the links in the export to the client: following one
+    // here would show its target under another name, and could leave the export.
+    // GetFilePath is a link itself for an open file without a name, and the
+    // root may be one.
+    static bool FollowsLinks(const Leaf& leaf);
+    // Returns -1 and sets errno, like stat(2).
+    static int Stat(const Leaf& leaf, struct stat& stbuf);
     // Gives a new file the exact mode bits (the server's umask must not apply)
     // and, when the server runs as root, the caller's owner. The client tells the
     // application `mtime` before the server has the file.

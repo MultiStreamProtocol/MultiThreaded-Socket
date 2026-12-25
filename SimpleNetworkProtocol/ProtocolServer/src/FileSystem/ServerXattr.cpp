@@ -31,7 +31,7 @@ bool HasNoXattrs(const std::filesystem::path& path)
 {
     // Called for each entry of a listing. With more names the client asks.
     std::array<char, 1024> names; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-    const ssize_t size = listxattr(path.c_str(), names.data(), names.size());
+    const ssize_t size = llistxattr(path.c_str(), names.data(), names.size());
     if (size < 0) {
         return errno == EOPNOTSUPP;
     }

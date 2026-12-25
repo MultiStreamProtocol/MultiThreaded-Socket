@@ -41,7 +41,7 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
     // only the access mode matters here. Writes come at explicit offsets, so
     // O_APPEND is not used either (the kernel computes the append offset).
     auto file = std::make_unique<FileSystem::NativeFile>(leaf.GetFullPath());
-    file->Open(fileInfo.flags & O_ACCMODE); // NOLINT(bugprone-signed-bitwise)
+    file->Open((fileInfo.flags & O_ACCMODE) | O_NOFOLLOW); // NOLINT(bugprone-signed-bitwise)
     const int error = file->IsOpened() ? 0 : errno;
 
     if (!clientWaits) {

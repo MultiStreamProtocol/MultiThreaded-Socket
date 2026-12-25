@@ -40,17 +40,16 @@ namespace {
         return { .tv_sec = 0, .tv_nsec = UTIME_OMIT };
     }
 
-    // Applies the attributes in `toSet`. throughHandle: `path` is a link to
-    // the open file (GetFilePath). Returns 0 or the errno of the first
+    // Applies the attributes in `toSet`. followsLinks: see FollowsLinks. Returns 0 or the errno of the first
     // change that failed.
-    int ApplyAttributes(const std::filesystem::path& path, bool throughHandle, const Attributes& attr)
+    int ApplyAttributes(const std::filesystem::path& path, bool followsLinks, const Attributes& attr)
     {
         const int toSet = attr.toSet;
         // chown first: it may clear the set-user-ID bits that chmod sets.
         if ((toSet & (FUSE_SET_ATTR_UID | FUSE_SET_ATTR_GID)) != 0) { // NOLINT(bugprone-signed-bitwise)
             const uid_t uid = (toSet & FUSE_SET_ATTR_UID) != 0 ? attr.uid : static_cast<uid_t>(-1); // NOLINT(bugprone-signed-bitwise)
             const gid_t gid = (toSet & FUSE_SET_ATTR_GID) != 0 ? attr.gid : static_cast<gid_t>(-1); // NOLINT(bugprone-signed-bitwise)
-            if ((throughHandle ? chown(path.c_str(), uid, gid) : lchown(path.c_str(), uid, gid)) != 0) {
+            if ((followsLinks ? chown(path.c_str(), uid, gid) : lchown(path.c_str(), uid, gid)) != 0) {
                 return errno;
             }
         }
@@ -65,7 +64,7 @@ namespace {
                 TimeToSet(toSet, FUSE_SET_ATTR_ATIME, FUSE_SET_ATTR_ATIME_NOW, attr.atime),
                 TimeToSet(toSet, FUSE_SET_ATTR_MTIME, FUSE_SET_ATTR_MTIME_NOW, attr.mtime),
             };
-            if (utimensat(AT_FDCWD, path.c_str(), times.data(), 0) != 0) {
+            if (utimensat(AT_FDCWD, path.c_str(), times.data(), followsLinks ? 0 : AT_SYMLINK_NOFOLLOW) != 0) {
                 return errno;
             }
         }
@@ -107,12 +106,12 @@ ResponseFuseNetworkJob::Message ResponseSetAttrJob::ExecuteResponse(std::stop_to
     writer << MessageType::ResponseGetAttr;
     writer << request;
 
-    int error = IsDone() ? GetDoneResult() : SetResult(ApplyAttributes(path, leaf.IsDetached(), attr));
+    int error = IsDone() ? GetDoneResult() : SetResult(ApplyAttributes(path, FollowsLinks(leaf), attr));
     if (!leaf.IsDetached() && !IsDone()) {
         fileTree.GetOwnChanges().Add(path);
     }
     struct stat stbuf {};
-    if (error == 0 && stat(path.c_str(), &stbuf) != 0) {
+    if (error == 0 && Stat(leaf, stbuf) != 0) {
         error = errno;
     }
     writer << error;

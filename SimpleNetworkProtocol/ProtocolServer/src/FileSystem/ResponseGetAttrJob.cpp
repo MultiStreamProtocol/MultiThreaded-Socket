@@ -45,7 +45,7 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
     if (handleOwner != nullptr && handleOwner->openError == 0) {
         error = handleOwner->file2->Stat(stbuf) == 0 ? 0 : errno;
     } else {
-        error = stat(GetFilePath(GetLeaf(inode, fileTree)).c_str(), &stbuf) == 0 ? 0 : errno;
+        error = Stat(GetLeaf(inode, fileTree), stbuf) == 0 ? 0 : errno;
     }
 
     writer << error;

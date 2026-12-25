@@ -103,7 +103,7 @@ ResponseFuseNetworkJob::Leaf* ResponseFuseNetworkJob::WriteEntry(Writer& writer,
 
     const std::filesystem::path path = parent.GetFullPath() / name;
     struct stat stbuf {};
-    if (stat(path.c_str(), &stbuf) != 0) {
+    if (lstat(path.c_str(), &stbuf) != 0) {
         const int error = errno;
         if (error == ENOENT) {
             parent.RemoveChild(name);
@@ -123,7 +123,7 @@ ResponseFuseNetworkJob::Leaf* ResponseFuseNetworkJob::WriteEntry(Writer& writer,
 
     leaf.AddRef();
     // Read again what may have changed before the watch began.
-    if (tree.WatchDirectory(leaf) && stat(path.c_str(), &stbuf) != 0) {
+    if (tree.WatchDirectory(leaf) && lstat(path.c_str(), &stbuf) != 0) {
         writer << errno;
         tree.ReleaseReferences(leaf, 1);
         return nullptr;
@@ -141,7 +141,7 @@ ResponseFuseNetworkJob::Leaf* ResponseFuseNetworkJob::WriteEntry(Writer& writer,
 void ResponseFuseNetworkJob::WriteKnownEntry(Writer& writer, Leaf& leaf)
 {
     struct stat stbuf {};
-    if (stat(GetFilePath(leaf).c_str(), &stbuf) != 0) {
+    if (Stat(leaf, stbuf) != 0) {
         writer << errno;
         return;
     }
@@ -155,7 +155,7 @@ void ResponseFuseNetworkJob::WriteAttributes(Writer& writer, std::uint64_t inode
     writer << stbuf.st_mode;
     writer << stbuf.st_nlink;
     // The size on disk: the Leaf keeps the size it was created with.
-    writer << (S_ISREG(stbuf.st_mode) ? static_cast<std::uintmax_t>(stbuf.st_size) : 0); // NOLINT(bugprone-signed-bitwise)
+    writer << (S_ISREG(stbuf.st_mode) || S_ISLNK(stbuf.st_mode) ? static_cast<std::uintmax_t>(stbuf.st_size) : 0); // NOLINT(bugprone-signed-bitwise)
     writer << stbuf.st_uid;
     writer << stbuf.st_gid;
     writer << stbuf.st_mtim;
@@ -174,10 +174,22 @@ std::filesystem::path ResponseFuseNetworkJob::GetFilePath(const Leaf& leaf)
     return leaf.GetFullPath();
 }
 
+bool ResponseFuseNetworkJob::FollowsLinks(const Leaf& leaf)
+{
+    return leaf.IsDetached() || leaf.GetParent() == nullptr;
+}
+
+int ResponseFuseNetworkJob::Stat(const Leaf& leaf, struct stat& stbuf)
+{
+    const auto path = GetFilePath(leaf);
+    return FollowsLinks(leaf) ? stat(path.c_str(), &stbuf) : lstat(path.c_str(), &stbuf);
+}
+
 void ResponseFuseNetworkJob::SetCreatorAttributes(const std::filesystem::path& path, mode_t mode, uid_t uid, gid_t gid, const timespec& mtime)
 {
     constexpr mode_t PermissionBits = 07777;
-    if (chmod(path.c_str(), mode & PermissionBits) != 0) {
+    // A symbolic link has no mode of its own: chmod would change its target.
+    if (!S_ISLNK(mode) && chmod(path.c_str(), mode & PermissionBits) != 0) { // NOLINT(bugprone-signed-bitwise)
         LOGGER() << "[ResponseFuseNetworkJob] " << "chmod " << path << " failed, errno: " << errno;
     }
     if (geteuid() == 0 && lchown(path.c_str(), uid, gid) != 0) {

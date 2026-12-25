@@ -267,8 +267,12 @@ and no packets are created while running.
   (`NoXattrsFlag`). The kernel asks for `security.capability` before each write, about
   10 us per call; `FUSE_CAP_HANDLE_KILLPRIV_V2` would end that, but then the server has to
   drop the set-user-ID bits.
-- No symlink, readlink, link or statfs. `copy_file_range` returns ENOSYS,
-  so copies go through the client.
+- Symbolic links: the server never follows one (`ResponseFuseNetworkJob::FollowsLinks`),
+  the kernel of the client does. The target is kept as long as the attributes
+  (`Leaf::GetLinkTarget`), but a listing does not bring it: `ls -l` waits for a round trip
+  per link it has not seen yet.
+- No link (hard links) or statfs. `copy_file_range` returns ENOSYS, so copies go
+  through the client.
 - The server acts as its own user; the caller's uid and gid are used only for
   new files.
 - Locks work only inside one client.

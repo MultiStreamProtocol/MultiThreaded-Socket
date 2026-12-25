@@ -104,7 +104,7 @@ bool RequestRenameJob::RenameLocally()
     // What is replaced must be known: a directory may have entries.
     const bool canReplace = replaced == nullptr
         ? newParent->IsKnownMissing(_names.newName)
-        : _flags == 0U && replaced != leaf && replaced->GetType() == std::filesystem::file_type::regular;
+        : _flags == 0U && replaced != leaf && replaced->GetType() != std::filesystem::file_type::directory;
     if (leaf == nullptr || !canReplace) {
         return false;
     }

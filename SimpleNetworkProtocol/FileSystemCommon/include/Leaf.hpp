@@ -342,6 +342,10 @@ public:
     // queue; HasNoXattrs is for any thread.
     void SetNoXattrs(bool none) noexcept;
     [[nodiscard]] bool HasNoXattrs() const noexcept;
+    // Where a symbolic link leads; main queue only. Kept and dropped like that.
+    void SetLinkTarget(std::string target);
+    // nullptr if the client has to ask.
+    [[nodiscard]] const std::string* GetLinkTarget() const noexcept;
     // Whether the file changed after a request was sent, `changes` being
     // FileTree::SentRequest::changes: the reply may predate the change.
     [[nodiscard]] bool ChangedSince(std::uint64_t changes) const noexcept;
@@ -514,6 +518,9 @@ private:
     std::chrono::steady_clock::time_point _attributesReceived;
     // The default value: it may have some.
     std::atomic<std::chrono::steady_clock::time_point> _noXattrsReceived;
+    // Empty: not known.
+    std::string _linkTarget;
+    std::chrono::steady_clock::time_point _linkTargetReceived;
     // FileTree::NextChange of the last known change of the file.
     std::uint64_t _changedAt = 0;
     std::uint64_t _lastRequest = 0;

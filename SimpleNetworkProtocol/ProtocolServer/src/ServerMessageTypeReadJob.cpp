@@ -19,6 +19,7 @@
 #include "FileSystem/ResponseReadDirJob.hpp"
 #include "FileSystem/ResponseReadDirPlusJob.hpp"
 #include "FileSystem/ResponseReadFileJob.hpp"
+#include "FileSystem/ResponseReadlinkJob.hpp"
 #include "FileSystem/ResponseReclaimLeavesJob.hpp"
 #include "FileSystem/ResponseReleaseDirJob.hpp"
 #include "FileSystem/ResponseReleaseJob.hpp"
@@ -142,6 +143,12 @@ bool ServerMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     }
     case MessageType::RequestGetXattr: {
         auto job = std::make_unique<ResponseGetXattrJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestReadlink: {
+        auto job = std::make_unique<ResponseReadlinkJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

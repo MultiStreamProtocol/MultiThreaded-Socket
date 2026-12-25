@@ -93,7 +93,7 @@ void JournalReplay::SendContext(const JournalContext& context, const Send& send)
                 writer << place->inode;
                 writer << place->parent;
                 writer << std::uint64_t { 1 }; // lookups: the server forgets the client in the end
-                writer << static_cast<std::uint8_t>(place->directory ? 1 : 0);
+                writer << place->kind;
                 writer << place->name;
             }
         });

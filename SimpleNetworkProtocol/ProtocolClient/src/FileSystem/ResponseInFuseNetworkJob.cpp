@@ -12,6 +12,7 @@
 
 #include "ClientLeaf.hpp"
 #include "FileCache/ResizeLeafCacheJob.hpp"
+#include "FileKind.hpp"
 #include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
 #include "IClientTaskScheduler.hpp"
@@ -153,7 +154,7 @@ int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_req_t request, 
     entry.attr_timeout = fileTree.GetKernelTimeout();
     entry.entry_timeout = fileTree.GetKernelTimeout();
 
-    const std::filesystem::file_type type = S_ISDIR(entry.attr.st_mode) ? std::filesystem::file_type::directory : std::filesystem::file_type::regular; // NOLINT(bugprone-signed-bitwise)
+    const std::filesystem::file_type type = ToFileType(ToFileKind(entry.attr.st_mode));
     const uintmax_t size = entry.attr.st_size;
 
     const auto parentLeaf = parentId == FUSE_ROOT_ID

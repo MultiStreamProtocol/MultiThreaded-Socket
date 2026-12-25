@@ -8,13 +8,39 @@
 #include <string>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <system_error>
+#include <unistd.h>
 
+#include "FileKind.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseMknodJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
+
+namespace {
+    int Make(const std::filesystem::path& path, mode_t mode, dev_t rdev, const std::string& linkTarget)
+    {
+        switch (ToFileKind(mode)) {
+        case FileKind::Directory:
+            return mkdir(path.c_str(), mode);
+        case FileKind::Symlink:
+            return symlink(linkTarget.c_str(), path.c_str());
+        case FileKind::Regular:
+            break;
+        }
+        return mknod(path.c_str(), mode, rdev);
+    }
+
+    // Whether what is there is what the client wants to make.
+    bool IsSame(const std::filesystem::path& path, mode_t mode, const std::string& linkTarget)
+    {
+        std::error_code ignored;
+        const auto kind = ToFileKind(std::filesystem::symlink_status(path, ignored).type());
+        return kind == ToFileKind(mode) && (kind != FileKind::Symlink || std::filesystem::read_symlink(path, ignored) == linkTarget);
+    }
+} // namespace
 
 ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_token /*stop*/, Writer& writer, FileTree& fileTree)
 {
@@ -39,6 +65,8 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
     timespec mtime {};
     reader >> newInode;
     reader >> mtime;
+    std::string linkTarget;
+    reader >> linkTarget;
 
     TRACER() << "Execute"
              << " request: " << request
@@ -68,14 +96,12 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
         return {};
     }
 
-    const int result = S_ISDIR(mode) ? mkdir(path.c_str(), mode) : mknod(path.c_str(), mode, rdev); // NOLINT(bugprone-signed-bitwise)
+    const int result = Make(path, mode, rdev, linkTarget);
     if (result != 0) {
         const int error = errno;
-        std::error_code ignored;
-        const bool sameType = std::filesystem::is_directory(path, ignored) == S_ISDIR(mode); // NOLINT(bugprone-signed-bitwise)
         // The last run of the server may have done it, or someone else was
         // faster than a client that did not wait: both see one entry.
-        if (error != EEXIST || !sameType || (!MayBeDone() && request != nullptr)) {
+        if (error != EEXIST || !IsSame(path, mode, linkTarget) || (!MayBeDone() && request != nullptr)) {
             writer << SetResult(error);
             return {};
         }

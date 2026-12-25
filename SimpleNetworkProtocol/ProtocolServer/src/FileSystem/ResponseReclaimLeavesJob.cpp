@@ -12,6 +12,7 @@
 #include <system_error>
 #include <utility>
 
+#include "FileKind.hpp"
 #include "FileTree.hpp"
 #include "Inode.hpp"
 #include "Leaf.hpp"
@@ -32,20 +33,19 @@ ResponseFuseNetworkJob::Message ResponseReclaimLeavesJob::ExecuteResponse(std::s
         std::uint64_t inode = 0;
         std::uint64_t parentId = 0;
         std::uint64_t lookups = 0;
-        std::uint8_t directory = 0;
+        auto kind = FileKind::Regular;
         std::string name;
         reader >> inode;
         reader >> parentId;
         reader >> lookups;
-        reader >> directory;
+        reader >> kind;
         reader >> name;
         const auto parent = parentId == FileSystem::RootInode ? fileTree.GetRoot().shared_from_this() : fileTree.FindLeafByServerInode(parentId);
         if (parent == nullptr) {
             continue;
         }
-        const auto type = directory != 0 ? std::filesystem::file_type::directory : std::filesystem::file_type::regular;
         parent->RemoveChild(name);
-        auto& leaf = parent->AddChild(std::filesystem::path(std::move(name)), type, 0);
+        auto& leaf = parent->AddChild(std::filesystem::path(std::move(name)), ToFileType(kind), 0);
         fileTree.ReclaimServerInode(leaf, inode);
         for (std::uint64_t lookup = 0; lookup < lookups; ++lookup) {
             leaf.AddRef();
@@ -103,7 +103,7 @@ ResponseFuseNetworkJob::Message ResponseReclaimFilesJob::ExecuteResponse(std::st
 
         const Leaf& leaf = GetLeaf(inode, fileTree);
         auto file = std::make_unique<FileSystem::NativeFile>(leaf.GetFullPath());
-        file->Open(directory != 0 ? O_RDONLY | O_DIRECTORY : flags & O_ACCMODE); // NOLINT(bugprone-signed-bitwise)
+        file->Open(directory != 0 ? O_RDONLY | O_DIRECTORY : (flags & O_ACCMODE) | O_NOFOLLOW); // NOLINT(bugprone-signed-bitwise)
         const int error = file->IsOpened() ? 0 : errno;
         if (error != 0) {
             LOGGER() << "[ResponseReclaimFilesJob] " << "a file the client holds open cannot be opened again: " << leaf.GetFullPath() << " error: " << error;

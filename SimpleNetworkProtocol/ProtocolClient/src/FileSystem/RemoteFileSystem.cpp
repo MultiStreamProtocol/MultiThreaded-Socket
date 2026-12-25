@@ -32,6 +32,7 @@
 #include "RequestOpenJob.hpp"
 #include "RequestReadDirJob.hpp"
 #include "RequestReadDirPlusJob.hpp"
+#include "RequestReadlinkJob.hpp"
 #include "RequestReleaseDirJob.hpp"
 #include "RequestReleaseJob.hpp"
 #include "RequestRenameJob.hpp"
@@ -76,6 +77,8 @@ RemoteFileSystem::RemoteFileSystem(std::string_view mountPoint, std::string_view
     _setattr = &RemoteFileSystem::FuseSetattr;
     _mknod = &RemoteFileSystem::FuseMknod;
     _mkdir = &RemoteFileSystem::FuseMkdir;
+    _symlink = &RemoteFileSystem::FuseSymlink;
+    _readlink = &RemoteFileSystem::FuseReadlink;
     _unlink = &RemoteFileSystem::FuseUnlink;
     _rmdir = &RemoteFileSystem::FuseRmdir;
     _rename = &RemoteFileSystem::FuseRename;
@@ -268,7 +271,7 @@ void RemoteFileSystem::FuseMknod(fuse_req_t request, fuse_ino_t parent, const ch
 
     const fuse_ctx* const context = fuse_req_ctx(request);
     scheduler->Schedule(std::make_unique<RequestMknodJob>(request, parent, name,
-        RequestMknodJob::Params { .mode = mode, .rdev = rdev, .uid = context->uid, .gid = context->gid }));
+        RequestMknodJob::Params { .mode = mode, .rdev = rdev, .uid = context->uid, .gid = context->gid }, std::string()));
 }
 
 void RemoteFileSystem::FuseMkdir(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode)
@@ -282,7 +285,32 @@ void RemoteFileSystem::FuseMkdir(fuse_req_t request, fuse_ino_t parent, const ch
 
     const fuse_ctx* const context = fuse_req_ctx(request);
     scheduler->Schedule(std::make_unique<RequestMknodJob>(request, parent, name,
-        RequestMknodJob::Params { .mode = mode | S_IFDIR, .rdev = 0, .uid = context->uid, .gid = context->gid })); // NOLINT(bugprone-signed-bitwise)
+        RequestMknodJob::Params { .mode = mode | S_IFDIR, .rdev = 0, .uid = context->uid, .gid = context->gid }, std::string())); // NOLINT(bugprone-signed-bitwise)
+}
+
+void RemoteFileSystem::FuseSymlink(fuse_req_t request, const char* target, fuse_ino_t parent, const char* name)
+{
+    FUSE_TRACK(request, "symlink");
+    TRACER() << "[symlink]"
+             << " request: " << request
+             << " parent: " << parent
+             << " name: " << name
+             << " target: " << target;
+
+    constexpr mode_t LinkMode = S_IFLNK | 0777; // NOLINT(bugprone-signed-bitwise)
+    const fuse_ctx* const context = fuse_req_ctx(request);
+    scheduler->Schedule(std::make_unique<RequestMknodJob>(request, parent, name,
+        RequestMknodJob::Params { .mode = LinkMode, .rdev = 0, .uid = context->uid, .gid = context->gid }, target));
+}
+
+void RemoteFileSystem::FuseReadlink(fuse_req_t request, fuse_ino_t inode)
+{
+    FUSE_TRACK(request, "readlink");
+    TRACER() << "[readlink]"
+             << " request: " << request
+             << " inode: " << inode;
+
+    scheduler->Schedule(std::make_unique<RequestReadlinkJob>(request, inode));
 }
 
 void RemoteFileSystem::FuseUnlink(fuse_req_t request, fuse_ino_t parent, const char* name)

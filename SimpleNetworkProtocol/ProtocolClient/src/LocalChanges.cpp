@@ -10,6 +10,7 @@
 #include <string>
 #include <sys/stat.h>
 
+#include "FileKind.hpp"
 #include "FileTree.hpp"
 #include "FuseNotifier.hpp"
 #include "Inode.hpp"
@@ -85,7 +86,8 @@ std::optional<fuse_entry_param> LocalChanges::Create(FileTree* tree, fuse_ino_t 
         return std::nullopt;
     }
     const bool directory = S_ISDIR(entry.mode); // NOLINT(bugprone-signed-bitwise)
-    if (!directory && !S_ISREG(entry.mode)) { // NOLINT(bugprone-signed-bitwise)
+    const bool link = S_ISLNK(entry.mode); // NOLINT(bugprone-signed-bitwise)
+    if (!directory && !link && !S_ISREG(entry.mode)) { // NOLINT(bugprone-signed-bitwise)
         return std::nullopt;
     }
     // In a set-group-ID directory the new file gets another group and mode.
@@ -103,8 +105,7 @@ std::optional<fuse_entry_param> LocalChanges::Create(FileTree* tree, fuse_ino_t 
         return std::nullopt;
     }
 
-    const auto type = directory ? std::filesystem::file_type::directory : std::filesystem::file_type::regular;
-    Leaf& leaf = parent->AddOrReplaceChild(std::filesystem::path(entry.name), type, 0, tree->NewClientInode());
+    Leaf& leaf = parent->AddOrReplaceChild(std::filesystem::path(entry.name), ToFileType(ToFileKind(entry.mode)), 0, tree->NewClientInode());
     // The server takes one when it creates the file.
     leaf.AddServerLookup();
 
@@ -113,6 +114,7 @@ std::optional<fuse_entry_param> LocalChanges::Create(FileTree* tree, fuse_ino_t 
     reply.attr.st_ino = reply.ino;
     reply.attr.st_mode = entry.mode;
     reply.attr.st_nlink = directory && server.rootLinks != 1 ? 2 : 1;
+    reply.attr.st_size = static_cast<off_t>(entry.linkTarget.size());
     reply.attr.st_uid = server.uid == 0 ? entry.uid : server.uid;
     reply.attr.st_gid = server.uid == 0 ? entry.gid : server.gid;
     reply.attr.st_atim = now;
@@ -122,6 +124,9 @@ std::optional<fuse_entry_param> LocalChanges::Create(FileTree* tree, fuse_ino_t 
     reply.entry_timeout = reply.attr_timeout;
     leaf.SetAttributesLocally(reply.attr);
     leaf.SetNoXattrs(true);
+    if (link) {
+        leaf.SetLinkTarget(entry.linkTarget);
+    }
     if (directory) {
         leaf.SetChildrenKnown(true);
     }
