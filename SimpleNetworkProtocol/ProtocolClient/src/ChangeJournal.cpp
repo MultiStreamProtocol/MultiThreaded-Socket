@@ -105,7 +105,7 @@ namespace {
         for (const auto& place : context.places) {
             encoder.Put(place.inode);
             encoder.Put(place.parent);
-            encoder.Put(static_cast<std::uint8_t>(place.directory ? 1 : 0));
+            encoder.Put(place.kind);
             encoder.Put(static_cast<std::uint32_t>(place.name.size()));
             encoder.PutBytes(place.name.data(), place.name.size());
         }
@@ -128,7 +128,7 @@ namespace {
             JournalContext::Place place {};
             place.inode = decoder.Get<std::uint64_t>();
             place.parent = decoder.Get<std::uint64_t>();
-            place.directory = decoder.Get<std::uint8_t>() != 0;
+            place.kind = decoder.Get<FileKind>();
             place.name = decoder.GetString(decoder.Get<std::uint32_t>());
             context.places.push_back(std::move(place));
         }
@@ -226,7 +226,7 @@ void JournalContext::Need(const FileSystem::Leaf& leaf)
         }
         places.push_back({ .inode = current->GetServerInode(),
             .parent = parent->GetParent() == nullptr ? FileSystem::RootInode : parent->GetServerInode(),
-            .directory = current->GetType() == std::filesystem::file_type::directory,
+            .kind = ToFileKind(current->GetType()),
             .name = current->GetName().native() });
     }
     std::reverse(places.begin() + begin, places.end());

@@ -18,7 +18,7 @@
 struct stat;
 
 namespace FastTransport::FileSystem {
-class FileSystem {
+class FileSystem { // NOLINT(clang-analyzer-optin.performance.Padding): the operations stay together
     using FilePtr = std::unique_ptr<File>;
 
 public:
@@ -74,6 +74,8 @@ protected:
     std::function<void(fuse_req_t, fuse_ino_t, struct stat*, int, fuse_file_info*)> _setattr;
     std::function<void(fuse_req_t, fuse_ino_t, const char*, mode_t, dev_t)> _mknod;
     std::function<void(fuse_req_t, fuse_ino_t, const char*, mode_t)> _mkdir;
+    std::function<void(fuse_req_t, const char*, fuse_ino_t, const char*)> _symlink;
+    std::function<void(fuse_req_t, fuse_ino_t)> _readlink;
     std::function<void(fuse_req_t, fuse_ino_t, const char*)> _unlink;
     std::function<void(fuse_req_t, fuse_ino_t, const char*)> _rmdir;
     std::function<void(fuse_req_t, fuse_ino_t, const char*, fuse_ino_t, const char*, unsigned int)> _rename;

@@ -59,6 +59,7 @@
 #include "FileSystem/RequestOpenJob.hpp"
 #include "FileSystem/RequestReadDirPlusJob.hpp"
 #include "FileSystem/RequestReadFileJob.hpp"
+#include "FileSystem/RequestReadlinkJob.hpp"
 #include "FileSystem/RequestReleaseDirJob.hpp"
 #include "FileSystem/RequestReleaseJob.hpp"
 #include "FileSystem/RequestRenameJob.hpp"
@@ -72,6 +73,7 @@
 #include "FileSystem/ResponseOpenInJob.hpp"
 #include "FileSystem/ResponseReadDirPlusInJob.hpp"
 #include "FileSystem/ResponseReadFileInJob.hpp"
+#include "FileSystem/ResponseReadlinkInJob.hpp"
 #include "FileSystem/ResponseReleaseInJob.hpp"
 #include "FileSystem/ResponseRenameInJob.hpp"
 #include "FileSystem/ResponseWriteInJob.hpp"
@@ -520,7 +522,7 @@ protected:
     }
     LocalChange MakeDirectory(fuse_ino_t parent, const std::string& name)
     {
-        return Change(RequestMknodJob(session.NewRequest(), parent, std::string(name), { .mode = DirectoryMode, .rdev = 0, .uid = Caller, .gid = Caller }));
+        return Change(RequestMknodJob(session.NewRequest(), parent, std::string(name), { .mode = DirectoryMode, .rdev = 0, .uid = Caller, .gid = Caller }, std::string()));
     }
     LocalChange CreateFile(fuse_ino_t parent, const std::string& name)
     {
@@ -679,6 +681,40 @@ TEST_F(MetadataCacheTest, ListedFileWithoutXattrsIsNotAskedAbout)
     EXPECT_TRUE(asks("user.a"));
 }
 
+TEST_F(MetadataCacheTest, TargetOfALinkIsKept)
+{
+    using FastTransport::TaskQueue::RequestReadlinkJob;
+    using FastTransport::TaskQueue::ResponseReadlinkInJob;
+    auto attributes = Attributes(S_IFLNK | 0777, 6, 1); // NOLINT(hicpp-signed-bitwise)
+    auto& link = AddKnown("link", std::filesystem::file_type::symlink, attributes);
+    const auto asks = [&] { return Send(RequestReadlinkJob(session.NewRequest(), InodeOf(link))); };
+    const auto learn = [&] {
+        auto* const request = session.NewRequest();
+        EXPECT_TRUE(Send(RequestReadlinkJob(request, InodeOf(link))));
+        MessageWriter message(UDPQueue::CreateBuffers(2));
+        message << request << InodeOf(link) << 0 << std::string("target");
+        Receive(ResponseReadlinkInJob {}, message);
+        EXPECT_GE(session.Replies(), 1);
+    };
+    learn();
+    EXPECT_FALSE(asks());
+
+    link.UpdateAttributes(attributes);
+    EXPECT_FALSE(asks()) << "the same link";
+    attributes.st_mtim.tv_sec = 2;
+    link.UpdateAttributes(attributes);
+    EXPECT_TRUE(asks()) << "another link has the name";
+
+    learn();
+    link.InvalidateAttributes();
+    EXPECT_TRUE(asks());
+
+    link.UpdateAttributes(attributes);
+    learn();
+    tree.SetMetadataLifetime(0ms);
+    EXPECT_TRUE(asks());
+}
+
 // Regression: the root's were always asked from the server. With default_permissions
 // the kernel needs them for any path, so without the server nothing worked.
 TEST_F(MetadataCacheTest, AttributesOfTheRootAreKept)
@@ -691,7 +727,7 @@ TEST_F(MetadataCacheTest, AttributesOfTheRootAreKept)
     EXPECT_GE(session.Replies(), 1);
 
     // The client changes the directory, and does not know how it will look.
-    EXPECT_TRUE(Send(RequestMknodJob(session.NewRequest(), FUSE_ROOT_ID, "fifo", { .mode = S_IFIFO | 0600, .rdev = 0, .uid = Caller, .gid = Caller }))); // NOLINT(hicpp-signed-bitwise)
+    EXPECT_TRUE(Send(RequestMknodJob(session.NewRequest(), FUSE_ROOT_ID, "fifo", { .mode = S_IFIFO | 0600, .rdev = 0, .uid = Caller, .gid = Caller }, std::string()))); // NOLINT(hicpp-signed-bitwise)
     EXPECT_TRUE(asks());
     tree.GetRoot().UpdateAttributes(known);
     EXPECT_TRUE(Send(RequestUnlinkJob(session.NewRequest(), FUSE_ROOT_ID, "fifo", false)));
@@ -1971,7 +2007,7 @@ TEST_F(RequestOrderJobsTest, LookupsWaitForChangesOfTheName)
     EXPECT_FALSE(ReadOvertakes(AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1))));
     AnswerAll();
 
-    RequestMknodJob make(session.NewRequest(), FUSE_ROOT_ID, "dir", { .mode = DirectoryMode, .rdev = 0, .uid = Caller, .gid = Caller });
+    RequestMknodJob make(session.NewRequest(), FUSE_ROOT_ID, "dir", { .mode = DirectoryMode, .rdev = 0, .uid = Caller, .gid = Caller }, std::string());
     EXPECT_FALSE(Overtakes(std::move(make)));
     auto directory = tree.GetRoot().FindChild("dir");
     ASSERT_NE(directory, nullptr);

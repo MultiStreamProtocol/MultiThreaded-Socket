@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 
 #include "FileCache/PinnedFuseBufVec.hpp"
+#include "FileKind.hpp"
 #include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
 #include "ITaskScheduler.hpp"
@@ -47,9 +48,7 @@ fuse_ino_t ResolveClientInode(std::string_view name, fuse_ino_t parentInode, Fas
     // readdirplus calls and invalidate previously handed-out references. If
     // the server Leaf changed (file deleted and recreated), a new client Leaf
     // is created; see Leaf::AddOrReplaceChild.
-    const auto type = (S_ISDIR(entry.entry_out.attr.mode) != 0)
-        ? std::filesystem::file_type::directory
-        : std::filesystem::file_type::regular;
+    const auto type = FastTransport::TaskQueue::ToFileType(FastTransport::TaskQueue::ToFileKind(static_cast<mode_t>(entry.entry_out.attr.mode)));
     auto& child = parentLeaf.AddOrReplaceChild(
         std::filesystem::path(name), type, entry.entry_out.attr.size, entry.entry_out.nodeid);
     // Each direntplus entry given to the kernel increments its nlookup; track

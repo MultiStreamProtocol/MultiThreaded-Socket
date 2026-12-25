@@ -204,10 +204,10 @@ TEST_F(ChangeJournalTest, UnansweredChangesOutliveTheProcess)
     ASSERT_EQ(record.context.places.size(), 2U);
     EXPECT_EQ(record.context.places[0].inode, 10U);
     EXPECT_EQ(record.context.places[0].parent, RootInode);
-    EXPECT_TRUE(record.context.places[0].directory);
+    EXPECT_EQ(record.context.places[0].kind, FastTransport::TaskQueue::FileKind::Directory);
     EXPECT_EQ(record.context.places[1].parent, 10U);
     EXPECT_EQ(record.context.places[1].name, "file");
-    EXPECT_FALSE(record.context.places[1].directory);
+    EXPECT_EQ(record.context.places[1].kind, FastTransport::TaskQueue::FileKind::Regular);
     EXPECT_EQ(record.context.file, File);
     EXPECT_EQ(record.context.fileInode, 11U);
     EXPECT_EQ(record.context.renamedName, "old");
@@ -464,7 +464,7 @@ TEST(JournalReplayTest, OnlyWhatIsMissingIsSent)
     std::vector<ChangeJournal::Record> records;
     for (std::uint64_t request = 1; request <= 4; ++request) {
         records.push_back(MakeRecord(request, MessageType::RequestWrite));
-        records.back().context.places = { { .inode = 10, .parent = RootInode, .directory = false, .name = "file" } };
+        records.back().context.places = { { .inode = 10, .parent = RootInode, .kind = FastTransport::TaskQueue::FileKind::Regular, .name = "file" } };
         records.back().context.file = File;
         records.back().context.fileInode = 10;
     }
@@ -494,7 +494,7 @@ TEST(JournalReplayTest, NewFileIsNotReclaimed)
     create.context.createdInode = 10;
     create.context.createdFile = File;
     auto write = MakeRecord(2, MessageType::RequestWrite);
-    write.context.places = { { .inode = 10, .parent = RootInode, .directory = false, .name = "file" } };
+    write.context.places = { { .inode = 10, .parent = RootInode, .kind = FastTransport::TaskQueue::FileKind::Regular, .name = "file" } };
     write.context.file = File;
     const auto unfinished = MakeUnfinished({ create, write });
     Server all;
@@ -515,7 +515,7 @@ TEST(JournalReplayTest, RenameTheClientDidNotKnowOf)
     rename.context.renamedName = "old";
     rename.context.renameWaits = true;
     auto write = MakeRecord(2, MessageType::RequestWrite);
-    write.context.places = { { .inode = 10, .parent = RootInode, .directory = false, .name = "old" } };
+    write.context.places = { { .inode = 10, .parent = RootInode, .kind = FastTransport::TaskQueue::FileKind::Regular, .name = "old" } };
     const std::vector reclaimed { MessageType::RequestReclaimLeaves, MessageType::RequestReclaimRename, MessageType::RequestWrite };
     Server server;
     EXPECT_FALSE(JournalReplay(MakeUnfinished({ rename, write })).Continue(1, 1, server.GetSend()));

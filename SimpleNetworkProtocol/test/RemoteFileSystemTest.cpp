@@ -4064,3 +4064,98 @@ TEST(XattrTest, WhatWasDoneIsNotDoneTwice)
         return Check(GetXattr(one, "user.new") == "new", "get") && result;
     } });
 }
+
+namespace {
+
+std::string LinkTarget(const std::filesystem::path& path)
+{
+    std::error_code error;
+    const auto target = std::filesystem::read_symlink(path, error);
+    return error ? "error " + std::to_string(error.value()) : target.native();
+}
+
+} // namespace
+
+TEST(SymlinkTest, CreateReadRemove) // NOLINT(readability-function-cognitive-complexity)
+{
+    RunWithRestartableServer("symlink", 48100, { [](RestartSetup& setup) { // NOLINT(readability-function-cognitive-complexity)
+        const auto& mount = setup.mount;
+        const auto& server = setup.server;
+        std::filesystem::create_directory(server / "dir");
+        std::ofstream(server / "dir" / "file") << "content";
+        bool result = Check(symlink("dir/file", (mount / "link").c_str()) == 0, "symlink");
+        result = Check(symlink("dir", (mount / "way").c_str()) == 0, "to a directory") && result;
+        result = Check(symlink("nowhere", (mount / "broken").c_str()) == 0, "to nothing") && result;
+        result = Check(symlink("x", (mount / "link").c_str()) == -1 && errno == EEXIST, "the name is taken") && result;
+
+        struct stat status {};
+        result = Check(lstat((mount / "link").c_str(), &status) == 0 && S_ISLNK(status.st_mode) && status.st_size == 8, "lstat") && result; // NOLINT(hicpp-signed-bitwise)
+        result = Check(LinkTarget(mount / "link") == "dir/file" && LinkTarget(mount / "broken") == "nowhere", "readlink") && result;
+        result = Check(ReadWhole(mount / "link") == "content" && ReadWhole(mount / "way" / "file") == "content", "read through the links") && result;
+        result = Check(stat((mount / "broken").c_str(), &status) == -1 && errno == ENOENT, "a broken link") && result;
+        result = Check(WaitFor([&] { return LinkTarget(server / "link") == "dir/file" && LinkTarget(server / "broken") == "nowhere"; }), "on the server") && result;
+
+        // The times and the owner are the link's own.
+        struct stat before {};
+        result = Check(stat((server / "dir" / "file").c_str(), &before) == 0, "the target before") && result;
+        const std::array<timespec, 2> times { timespec { .tv_sec = 1000, .tv_nsec = 0 }, timespec { .tv_sec = 2000, .tv_nsec = 0 } };
+        result = Check(utimensat(AT_FDCWD, (mount / "link").c_str(), times.data(), AT_SYMLINK_NOFOLLOW) == 0, "utimensat") && result;
+        result = Check(WaitFor([&] { return lstat((server / "link").c_str(), &status) == 0 && status.st_mtim.tv_sec == 2000; }), "the times of the link") && result;
+        result = Check(stat((server / "dir" / "file").c_str(), &status) == 0 && status.st_mtim.tv_sec == before.st_mtim.tv_sec && status.st_mode == before.st_mode, "not of the target") && result;
+
+        result = Check(rename((mount / "broken").c_str(), (mount / "link").c_str()) == 0 && LinkTarget(mount / "link") == "nowhere", "rename over a link") && result;
+        result = Check(unlink((mount / "way").c_str()) == 0, "unlink") && result;
+        result = Check(WaitFor([&] { return LinkTarget(server / "link") == "nowhere" && !std::filesystem::is_symlink(server / "way"); }), "the server has that") && result;
+        return Check(std::filesystem::exists(server / "dir" / "file"), "the target stays") && result;
+    } });
+}
+
+// Regression: the server followed the links in the export. A link was shown as
+// its target, also one outside of the export, and a broken one not at all.
+TEST(SymlinkTest, LinksOfTheServerAreNotFollowed)
+{
+    const std::filesystem::path outside = "/tmp/symlink_outside";
+    std::ofstream(outside) << "secret";
+    RunWithRestartableServer("symlink_server", 48400, { [&](RestartSetup& setup) {
+        const auto& mount = setup.mount;
+        std::filesystem::create_symlink(outside, setup.server / "out");
+        std::filesystem::create_symlink("nowhere", setup.server / "broken");
+        std::filesystem::create_directory(setup.server / "dir");
+        std::filesystem::create_symlink("..", setup.server / "dir" / "up");
+        std::set<std::string> links;
+        for (const auto& entry : std::filesystem::directory_iterator(mount)) {
+            if (entry.is_symlink()) {
+                links.insert(entry.path().filename());
+            }
+        }
+        bool result = Check(links == std::set<std::string> { "broken", "out" }, "the listing");
+        result = Check(LinkTarget(mount / "out") == outside && LinkTarget(mount / "dir" / "up") == "..", "readlink") && result;
+
+        // Another link takes the name.
+        std::filesystem::create_symlink("elsewhere", setup.server / "new");
+        std::filesystem::rename(setup.server / "new", setup.server / "broken");
+        return Check(WaitFor([&] { return LinkTarget(mount / "broken") == "elsewhere"; }), "the client notices") && result;
+    } });
+    std::filesystem::remove(outside);
+}
+
+// Made while the server is away; and known ones need no server.
+TEST(SymlinkTest, WithoutTheServer)
+{
+    RunWithRestartableServer("symlink_away", 48700, { [](RestartSetup& setup) {
+        const auto& mount = setup.mount;
+        const auto known = [&] { return LinkTarget(mount / "known") == "target"; };
+        std::filesystem::create_symlink("target", setup.server / "known");
+        // The notifications about it are over then.
+        std::this_thread::sleep_for(500ms);
+        bool result = Check(known() && !std::filesystem::exists(mount / "new"), "before");
+        setup.remote.Stop();
+        auto made = std::async(std::launch::async, [&] { return symlink("dir/none", (mount / "new").c_str()) == 0 && LinkTarget(mount / "new") == "dir/none"; });
+        result = Check(Finishes(made, 5s) && made.get(), "symlink") && result;
+        auto read = std::async(std::launch::async, known);
+        result = Check(Finishes(read, 5s) && read.get(), "readlink") && result;
+        setup.remote.Start();
+        result = Check(WaitFor([&] { return LinkTarget(setup.server / "new") == "dir/none"; }), "the server gets it") && result;
+        return Check(known() && LinkTarget(mount / "new") == "dir/none", "after the restart") && result;
+    } });
+}

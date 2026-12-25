@@ -502,7 +502,9 @@ void FileTree::Scan(const std::filesystem::path& directoryPath, Leaf& root) // N
 
         for (; itt != std::filesystem::directory_iterator(); itt++) {
             const std::filesystem::path& path = itt->path();
-            if (std::filesystem::is_regular_file(path)) {
+            if (itt->is_symlink()) {
+                root.AddChild(path.filename(), std::filesystem::file_type::symlink, 0);
+            } else if (std::filesystem::is_regular_file(path)) {
                 root.AddChild(path.filename(), std::filesystem::file_type::regular, std::filesystem::file_size(path));
 
             } else if (std::filesystem::is_directory(path)) {

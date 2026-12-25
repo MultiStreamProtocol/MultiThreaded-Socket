@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -331,11 +332,15 @@ void Leaf::Rescan()
                 continue;
             }
 
-            if (std::filesystem::is_regular_file(path)) {
+            // A link is an entry of its own, wherever it leads.
+            const auto type = itt->symlink_status().type();
+            if (type == std::filesystem::file_type::symlink) {
+                AddChild(path.filename(), type, 0);
+            } else if (type == std::filesystem::file_type::regular) {
                 const uintmax_t size = std::filesystem::file_size(path);
                 AddChild(path.filename(), std::filesystem::file_type::regular, size);
 
-            } else if (std::filesystem::is_directory(path)) {
+            } else if (type == std::filesystem::file_type::directory) {
                 AddChild(path.filename(), std::filesystem::file_type::directory, 0);
             }
         }
@@ -1062,6 +1067,10 @@ void Leaf::CancelAllPendingJobs()
 void Leaf::UpdateAttributes(struct stat& attr)
 {
     ShowPendingTimes(attr);
+    if (!_linkTarget.empty() && (!_attributes || std::tie(_attributes->mtime.tv_sec, _attributes->mtime.tv_nsec) != std::tie(attr.st_mtim.tv_sec, attr.st_mtim.tv_nsec))) {
+        // Another link may have taken the name while nobody watched.
+        _linkTarget.clear();
+    }
     _attributes = FileAttributes {
         .mode = attr.st_mode,
         .size = attr.st_size,
@@ -1097,6 +1106,7 @@ void Leaf::InvalidateAttributes() noexcept
 {
     _attributes.reset();
     SetNoXattrs(false);
+    _linkTarget.clear();
     if (_tree != nullptr) {
         _changedAt = _tree->NextChange();
     }
@@ -1111,6 +1121,17 @@ bool Leaf::HasNoXattrs() const noexcept
 {
     const auto received = _noXattrsReceived.load();
     return received != std::chrono::steady_clock::time_point {} && IsFresh(received);
+}
+
+void Leaf::SetLinkTarget(std::string target)
+{
+    _linkTarget = std::move(target);
+    _linkTargetReceived = std::chrono::steady_clock::now();
+}
+
+const std::string* Leaf::GetLinkTarget() const noexcept
+{
+    return !_linkTarget.empty() && IsFresh(_linkTargetReceived) ? &_linkTarget : nullptr;
 }
 
 void Leaf::NoteOpened(const std::shared_ptr<RemoteFileHandle>& handle) const

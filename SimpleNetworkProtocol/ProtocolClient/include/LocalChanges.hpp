@@ -39,8 +39,10 @@ public:
         mode_t mode;
         uid_t uid;
         gid_t gid;
-    } __attribute__((aligned(64)));
-    // Creates a file or a directory in the client's tree. nullopt if the server
+        // Of a symbolic link.
+        std::string linkTarget;
+    } __attribute__((aligned(128)));
+    // Creates a file, a directory or a symbolic link in the client's tree. nullopt if the server
     // has to: the name may be taken, or the client does not know what the new
     // file will look like. Otherwise `change` holds the Leaf, and the
     // reply takes the kernel's reference to it.

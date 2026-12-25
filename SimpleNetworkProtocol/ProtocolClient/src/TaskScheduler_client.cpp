@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "ChangeJournal.hpp"
+#include "FileKind.hpp"
 #include "FileSystem/DropUnusedMetadataJob.hpp"
 #include "FileSystem/FileCache/DropUnusedCacheJob.hpp"
 #include "FileSystem/FlushTimesJob.hpp"
@@ -371,7 +372,7 @@ void ClientTaskScheduler::SendReclaimedLeaves(const std::stop_token& stop, std::
                 writer << leaf->GetServerInode();
                 writer << LocalChanges::WireInode(*place.directory);
                 writer << leaf->GetServerLookups();
-                writer << static_cast<std::uint8_t>(leaf->GetType() == std::filesystem::file_type::directory ? 1 : 0);
+                writer << ToFileKind(leaf->GetType());
                 writer << place.name;
             }
         });

@@ -9,7 +9,7 @@
 namespace FastTransport::TaskQueue {
 using Writer = Protocol::MessageWriter;
 
-// mkdir (mode has S_IFDIR) and mknod. The server replies with a
+// mkdir (mode has S_IFDIR), symlink (S_IFLNK) and mknod. The server replies with a
 // ResponseLookup message for the new entry.
 class RequestMknodJob : public FuseNetworkJob {
 public:
@@ -20,7 +20,9 @@ public:
         gid_t gid;
     } __attribute__((aligned(32)));
 
-    RequestMknodJob(fuse_req_t request, fuse_ino_t parent, std::string&& name, const Params& params);
+    // `linkTarget`: of a symbolic link, else empty.
+    RequestMknodJob(fuse_req_t request, fuse_ino_t parent, std::string&& name, const Params& params, std::string linkTarget);
+    [[nodiscard]] std::size_t GetWriterPacketsNeeded() const override;
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:
@@ -28,5 +30,6 @@ private:
     fuse_ino_t _parent;
     std::string _name;
     Params _params;
+    std::string _linkTarget;
 };
 } // namespace FastTransport::TaskQueue

@@ -27,7 +27,7 @@ namespace {
     int CreateFile(const std::filesystem::path& path, int flags, mode_t mode, bool& created)
     {
         constexpr mode_t PermissionBits = 07777;
-        const int openFlags = O_CREAT | O_RDONLY | O_CLOEXEC | (flags & O_TRUNC); // NOLINT(hicpp-signed-bitwise)
+        const int openFlags = O_CREAT | O_RDONLY | O_CLOEXEC | O_NOFOLLOW | (flags & O_TRUNC); // NOLINT(hicpp-signed-bitwise)
         created = true;
         int file = open(path.c_str(), openFlags | O_EXCL, mode & PermissionBits); // NOLINT(hicpp-signed-bitwise, hicpp-vararg, cppcoreguidelines-pro-type-vararg)
         if (file < 0 && errno == EEXIST && (flags & O_EXCL) == 0) { // NOLINT(hicpp-signed-bitwise)
@@ -116,7 +116,7 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
     auto file = std::make_unique<FileSystem::NativeFile>(path);
     if (error == 0) {
         // Before the mode is set: it may forbid what this open may do.
-        file->Open(fileInfo.flags & O_ACCMODE); // NOLINT(hicpp-signed-bitwise)
+        file->Open((fileInfo.flags & O_ACCMODE) | O_NOFOLLOW); // NOLINT(hicpp-signed-bitwise)
         error = file->IsOpened() ? 0 : errno;
         if (created || MayBeDone()) {
             SetCreatorAttributes(path, mode, uid, gid, mtime);

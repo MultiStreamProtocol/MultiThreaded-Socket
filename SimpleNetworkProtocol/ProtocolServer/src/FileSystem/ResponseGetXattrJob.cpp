@@ -23,7 +23,7 @@ namespace FastTransport::TaskQueue {
 
 namespace {
     // Returns 0 or an errno.
-    int Read(const std::filesystem::path& path, const std::string& name, bool listTrusted, std::string& value)
+    int Read(const std::filesystem::path& path, bool followsLinks, const std::string& name, bool listTrusted, std::string& value)
     {
         const bool list = name.empty();
         if (!list && !IsServedXattr(name)) {
@@ -31,7 +31,9 @@ namespace {
         }
         static_assert(XATTR_LIST_MAX <= XATTR_SIZE_MAX);
         value.resize(XATTR_SIZE_MAX);
-        const ssize_t size = list ? listxattr(path.c_str(), value.data(), value.size()) : getxattr(path.c_str(), name.c_str(), value.data(), value.size());
+        const ssize_t size = list
+            ? (followsLinks ? listxattr : llistxattr)(path.c_str(), value.data(), value.size())
+            : (followsLinks ? getxattr : lgetxattr)(path.c_str(), name.c_str(), value.data(), value.size());
         if (size < 0) {
             return errno;
         }
@@ -63,7 +65,8 @@ ResponseFuseNetworkJob::Message ResponseGetXattrJob::ExecuteResponse(std::stop_t
              << " name: " << name;
 
     std::string value;
-    int error = Read(GetFilePath(GetLeaf(inode, fileTree)), name, listTrusted != 0, value);
+    const Leaf& leaf = GetLeaf(inode, fileTree);
+    int error = Read(GetFilePath(leaf), FollowsLinks(leaf), name, listTrusted != 0, value);
     if (error == 0 && size != 0 && value.size() > size) {
         error = ERANGE;
     }

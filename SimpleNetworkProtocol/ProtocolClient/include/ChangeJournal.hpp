@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "FileKind.hpp"
 #include "RemoteFileHandle.hpp"
 #include "SharedPackets.hpp"
 
@@ -32,7 +33,7 @@ struct JournalContext {
     struct Place {
         std::uint64_t inode;
         std::uint64_t parent;
-        bool directory;
+        FileKind kind;
         std::string name;
     } __attribute__((aligned(64)));
     // NOLINTBEGIN(misc-non-private-member-variables-in-classes)

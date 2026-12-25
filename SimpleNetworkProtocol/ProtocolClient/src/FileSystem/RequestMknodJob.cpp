@@ -16,13 +16,20 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestMknodJob::RequestMknodJob(fuse_req_t request, fuse_ino_t parent, std::string&& name, const Params& params)
+RequestMknodJob::RequestMknodJob(fuse_req_t request, fuse_ino_t parent, std::string&& name, const Params& params, std::string linkTarget)
     : _request(request)
     , _parent(parent)
     , _name(std::move(name))
     , _params(params)
+    , _linkTarget(std::move(linkTarget))
 {
     TRACER() << "Create";
+}
+
+std::size_t RequestMknodJob::GetWriterPacketsNeeded() const
+{
+    constexpr std::size_t Fixed = 256;
+    return ((Fixed + _name.size() + _linkTarget.size()) / Protocol::MaxPayloadSize) + 1;
 }
 
 FuseNetworkJob::Message RequestMknodJob::ExecuteMain(std::stop_token /*stop*/, Writer& writer)
@@ -36,7 +43,7 @@ FuseNetworkJob::Message RequestMknodJob::ExecuteMain(std::stop_token /*stop*/, W
     const timespec now = LocalChanges::Now();
     std::uint64_t newInode = 0;
     fuse_req_t request = _request;
-    const auto entry = LocalChanges::Create(GetTree(), _parent, { .name = _name, .mode = _params.mode, .uid = _params.uid, .gid = _params.gid }, now, GetChange());
+    const auto entry = LocalChanges::Create(GetTree(), _parent, { .name = _name, .mode = _params.mode, .uid = _params.uid, .gid = _params.gid, .linkTarget = _linkTarget }, now, GetChange());
     if (entry) {
         newInode = GetChange().leaf->GetServerInode();
         request = nullptr;
@@ -59,6 +66,7 @@ FuseNetworkJob::Message RequestMknodJob::ExecuteMain(std::stop_token /*stop*/, W
     writer << _params.gid;
     writer << newInode;
     writer << now;
+    writer << _linkTarget;
     LogRequest(writer);
 
     if (entry) {
