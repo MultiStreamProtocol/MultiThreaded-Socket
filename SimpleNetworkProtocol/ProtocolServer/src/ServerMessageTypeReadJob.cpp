@@ -10,6 +10,7 @@
 #include "FileSystem/ResponseForgetMultiJob.hpp"
 #include "FileSystem/ResponseFsyncJob.hpp"
 #include "FileSystem/ResponseGetAttrJob.hpp"
+#include "FileSystem/ResponseGetXattrJob.hpp"
 #include "FileSystem/ResponseHelloJob.hpp"
 #include "FileSystem/ResponseLookupJob.hpp"
 #include "FileSystem/ResponseMknodJob.hpp"
@@ -24,6 +25,7 @@
 #include "FileSystem/ResponseRenameJob.hpp"
 #include "FileSystem/ResponseSetAttrJob.hpp"
 #include "FileSystem/ResponseSetTimesJob.hpp"
+#include "FileSystem/ResponseSetXattrJob.hpp"
 #include "FileSystem/ResponseUnlinkJob.hpp"
 #include "FileSystem/ResponseWriteJob.hpp"
 
@@ -134,6 +136,18 @@ bool ServerMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     }
     case MessageType::RequestSetTimes: {
         auto job = std::make_unique<ResponseSetTimesJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestGetXattr: {
+        auto job = std::make_unique<ResponseGetXattrJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestSetXattr: {
+        auto job = std::make_unique<ResponseSetXattrJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

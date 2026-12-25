@@ -110,6 +110,8 @@ bool ResponseInFuseNetworkJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTr
     const bool existed = attr.st_ino != leaf.GetServerInode();
     if (existed) {
         fileTree.ReplaceServerInode(leaf, attr.st_ino);
+        // It is a file someone else made.
+        leaf.SetNoXattrs(false);
     }
     if (!leaf.HasWritesInFlight()) {
         leaf.SetServerMtime(attr.st_mtim);

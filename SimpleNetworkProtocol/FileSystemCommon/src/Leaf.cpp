@@ -1096,9 +1096,21 @@ void Leaf::ShowOwnChanges(struct stat& attr) const noexcept
 void Leaf::InvalidateAttributes() noexcept
 {
     _attributes.reset();
+    SetNoXattrs(false);
     if (_tree != nullptr) {
         _changedAt = _tree->NextChange();
     }
+}
+
+void Leaf::SetNoXattrs(bool none) noexcept
+{
+    _noXattrsReceived = none ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
+}
+
+bool Leaf::HasNoXattrs() const noexcept
+{
+    const auto received = _noXattrsReceived.load();
+    return received != std::chrono::steady_clock::time_point {} && IsFresh(received);
 }
 
 void Leaf::NoteOpened(const std::shared_ptr<RemoteFileHandle>& handle) const

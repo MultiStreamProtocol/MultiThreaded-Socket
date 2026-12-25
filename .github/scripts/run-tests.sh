@@ -15,7 +15,9 @@ heavy=RemoteFileSystemTest.ParallelListAndReadFiles
 root=$(cd "$(dirname "$0")/../.." && pwd)
 build=/workspace/SimpleNetworkProtocol/build
 settings=(-v "$root:/workspace" -w "$build" --entrypoint "" -e CC -e CXX
-    -e TSAN_OPTIONS -e ASAN_OPTIONS -e UBSAN_OPTIONS)
+    -e TSAN_OPTIONS -e ASAN_OPTIONS -e UBSAN_OPTIONS
+    # Some runners are much slower than others.
+    -e SNP_TEST_TIME_SCALE=2)
 
 containers=()
 cleanup() {

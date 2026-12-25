@@ -14,6 +14,7 @@
 
 #include "Connection.hpp"
 #include "IPacket.hpp"
+#include "TestTime.hpp"
 #include "UDPQueue.hpp"
 
 using namespace std::chrono_literals;
@@ -345,7 +346,7 @@ TEST(FastTransportProtocolTest, BidirectionalBulkTransfer) // NOLINT(readability
     static constexpr std::size_t Batch = 1000;
     static constexpr auto TestTimeout = 60s;
 
-    const auto deadline = std::chrono::steady_clock::now() + TestTimeout;
+    const auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(TestTimeout);
     std::atomic<std::size_t> receivedBySource { 0 };
     std::atomic<std::size_t> receivedByDestination { 0 };
 

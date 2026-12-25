@@ -81,6 +81,10 @@ protected:
     std::function<void(fuse_req_t, fuse_ino_t, fuse_file_info*)> _flush;
     std::function<void(fuse_req_t, fuse_ino_t, int, fuse_file_info*)> _fsync;
     std::function<void(fuse_req_t, fuse_ino_t, int, fuse_file_info*)> _fsyncDir;
+    std::function<void(fuse_req_t, fuse_ino_t, const char*, const char*, size_t, int)> _setxattr;
+    std::function<void(fuse_req_t, fuse_ino_t, const char*, size_t)> _getxattr;
+    std::function<void(fuse_req_t, fuse_ino_t, size_t)> _listxattr;
+    std::function<void(fuse_req_t, fuse_ino_t, const char*)> _removexattr;
     std::function<void(fuse_req_t, fuse_ino_t, off_t, fuse_file_info*, fuse_ino_t, off_t, fuse_file_info*, size_t, int)> _copyFileRange = &FileSystem::FuseCopyFileRange;
     // NOLINTEND
 

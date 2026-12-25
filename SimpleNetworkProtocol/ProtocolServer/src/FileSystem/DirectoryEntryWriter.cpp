@@ -63,7 +63,7 @@ namespace {
         }
     }
 
-    void WriteDirentPlus(char* buf, std::string_view name, const struct stat* stbuf, std::uint64_t off)
+    void WriteDirentPlus(char* buf, std::string_view name, const struct stat* stbuf, std::uint64_t off, std::uint32_t flags)
     {
         const std::size_t namelen = name.size();
         const std::size_t entlen = DirentPlusHeaderSize + namelen;
@@ -92,7 +92,7 @@ namespace {
             entry.entry_out.attr.gid = stbuf->st_gid;
             entry.entry_out.attr.rdev = static_cast<std::uint32_t>(stbuf->st_rdev);
             entry.entry_out.attr.blksize = static_cast<std::uint32_t>(stbuf->st_blksize);
-            entry.entry_out.attr.flags = 0;
+            entry.entry_out.attr.flags = flags;
         }
         entry.dirent.ino = stbuf != nullptr ? static_cast<std::uint64_t>(stbuf->st_ino) : 0;
         entry.dirent.off = off;
@@ -136,7 +136,7 @@ size_t DirectoryEntryWriter::GetEntryPlusSize(std::string_view name)
     return DirentPlusSize(name.size());
 }
 
-size_t DirectoryEntryWriter::AddDirectoryEntryPlus(std::string_view name, const struct stat* stbuf, off_t off)
+size_t DirectoryEntryWriter::AddDirectoryEntryPlus(std::string_view name, const struct stat* stbuf, off_t off, std::uint32_t flags)
 {
     assert(name.size() <= NAME_MAX);
     const std::size_t entlen_padded = DirentPlusSize(name.size());
@@ -148,7 +148,7 @@ size_t DirectoryEntryWriter::AddDirectoryEntryPlus(std::string_view name, const 
     }
 
     auto* buf = reinterpret_cast<char*>(GetPacket().GetPayload().subspan(_offset).data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    WriteDirentPlus(buf, name, stbuf, static_cast<std::uint64_t>(off));
+    WriteDirentPlus(buf, name, stbuf, static_cast<std::uint64_t>(off), flags);
     _offset += entlen_padded;
     return entlen_padded;
 }

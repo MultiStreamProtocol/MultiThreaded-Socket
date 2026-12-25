@@ -337,6 +337,11 @@ public:
     // The file changed on the server: the kept attributes may be stale, and so
     // are replies to requests sent before now (ChangedSince).
     void InvalidateAttributes() noexcept;
+    // The server said whether the file has extended attributes the client may see.
+    // Kept as long as the attributes are, and dropped with them. Set on the main
+    // queue; HasNoXattrs is for any thread.
+    void SetNoXattrs(bool none) noexcept;
+    [[nodiscard]] bool HasNoXattrs() const noexcept;
     // Whether the file changed after a request was sent, `changes` being
     // FileTree::SentRequest::changes: the reply may predate the change.
     [[nodiscard]] bool ChangedSince(std::uint64_t changes) const noexcept;
@@ -507,6 +512,8 @@ private:
     std::unordered_map<size_t, std::vector<std::unique_ptr<IPendingJob>>> _pendingJobs;
     std::optional<FileAttributes> _attributes;
     std::chrono::steady_clock::time_point _attributesReceived;
+    // The default value: it may have some.
+    std::atomic<std::chrono::steady_clock::time_point> _noXattrsReceived;
     // FileTree::NextChange of the last known change of the file.
     std::uint64_t _changedAt = 0;
     std::uint64_t _lastRequest = 0;
