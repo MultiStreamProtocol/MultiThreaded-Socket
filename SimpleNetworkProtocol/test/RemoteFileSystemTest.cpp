@@ -1,5 +1,6 @@
 #include "FuseRequestTracker.hpp"
 #include "TestPacketBuffers.hpp"
+#include "TestTime.hpp"
 #include "UdpProxy.hpp"
 #include <gtest/gtest.h>
 
@@ -629,7 +630,7 @@ TEST(RemoteFileSystemTest, ReadFileOverNetwork) // NOLINT(readability-function-c
         filesystem.reset();
     });
 
-    auto deadline = std::chrono::steady_clock::now() + 300s;
+    auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(300s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -695,7 +696,7 @@ TEST(RemoteFileSystemTest, ReadFileRandomAccess) // NOLINT(readability-function-
         filesystem.reset();
     });
 
-    auto deadline = std::chrono::steady_clock::now() + 300s;
+    auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(300s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -773,7 +774,7 @@ TEST(RemoteFileSystemTest, ParallelListAndReadFiles) // NOLINT(readability-funct
         std::optional<bool> fileAResult;
         std::optional<bool> fileBResult;
         std::optional<bool> fileRootResult;
-        const auto testDeadline = std::chrono::steady_clock::now() + TestTimeout;
+        const auto testDeadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(TestTimeout);
         while (std::chrono::steady_clock::now() < testDeadline) {
             if (!listResult) {
                 listResult = procList.tryJoin();
@@ -874,7 +875,7 @@ TEST(RemoteFileSystemTest, ParallelListAndReadFiles) // NOLINT(readability-funct
     });
 
     // Longer than TestTimeout: this one ends the session under the children.
-    auto deadline = std::chrono::steady_clock::now() + 360s;
+    auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(360s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -1004,7 +1005,7 @@ TEST(RemoteFileSystemTest, NotifyInvalEntryOnFileCreate) // NOLINT(readability-f
             });
     });
 
-    auto deadline = std::chrono::steady_clock::now() + 30s;
+    auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(30s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -1071,7 +1072,7 @@ TEST(RemoteFileSystemTest, NotifyInvalEntryOnFileDelete) // NOLINT(readability-f
             });
     });
 
-    auto deadline = std::chrono::steady_clock::now() + 30s;
+    auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(30s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -1158,7 +1159,7 @@ TEST(RemoteFileSystemTest, NotifyInvalInodeOnFileModify) // NOLINT(readability-f
             });
     });
 
-    auto deadline = std::chrono::steady_clock::now() + 30s;
+    auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(30s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -1302,7 +1303,7 @@ TEST(RemoteFileSystemTest, LeafLifetimeRaceUnderChurn)
             });
     });
 
-    const auto deadline = std::chrono::steady_clock::now() + 60s;
+    const auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(60s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -1435,7 +1436,7 @@ TEST(RemoteFileSystemTest, ReadReleaseRaceUnderChurn)
             });
     });
 
-    const auto deadline = std::chrono::steady_clock::now() + 120s;
+    const auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(120s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -1532,7 +1533,7 @@ TEST(RemoteFileSystemTest, OpenForWriteWritesServerFile)
             });
     });
 
-    const auto deadline = std::chrono::steady_clock::now() + 60s;
+    const auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(60s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -1665,7 +1666,7 @@ TEST(RemoteFileSystemTest, MetadataOperationsReachServer)
             });
     });
 
-    const auto deadline = std::chrono::steady_clock::now() + 60s;
+    const auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(60s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -1795,7 +1796,7 @@ TEST(RemoteFileSystemTest, WritesReachServer)
             });
     });
 
-    const auto deadline = std::chrono::steady_clock::now() + 60s;
+    const auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(60s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -1896,7 +1897,7 @@ TEST(RemoteFileSystemTest, RenameReachesServer)
             });
     });
 
-    const auto deadline = std::chrono::steady_clock::now() + 60s;
+    const auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(60s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -1998,7 +1999,7 @@ TEST(RemoteFileSystemTest, NameCacheFollowsServerChanges)
             });
     });
 
-    auto deadline = std::chrono::steady_clock::now() + 30s;
+    auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(30s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -2131,7 +2132,7 @@ TEST(RemoteFileSystemTest, CachedAttributesFollowChanges)
             });
     });
 
-    auto deadline = std::chrono::steady_clock::now() + 30s;
+    auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(30s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -2216,7 +2217,7 @@ TEST(RemoteFileSystemTest, TruncateReadsZeros)
             });
     });
 
-    auto deadline = std::chrono::steady_clock::now() + 30s;
+    auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(30s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -2316,7 +2317,7 @@ TEST(RemoteFileSystemTest, KnownDirectoryAnswersLocally)
             });
     });
 
-    auto deadline = std::chrono::steady_clock::now() + 30s;
+    auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(30s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -2414,7 +2415,7 @@ TEST(RemoteFileSystemTest, ChangesInUsedDirectoriesAreSeen)
             });
     });
 
-    auto deadline = std::chrono::steady_clock::now() + 30s;
+    auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(30s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -2478,7 +2479,7 @@ TEST(RemoteFileSystemTest, UnusedDataIsDropped)
             });
     });
 
-    auto deadline = std::chrono::steady_clock::now() + 30s;
+    auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(30s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -2552,7 +2553,7 @@ TEST(RemoteFileSystemTest, UnusedMetadataIsDropped)
             });
     });
 
-    auto deadline = std::chrono::steady_clock::now() + 30s;
+    auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(30s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -2610,7 +2611,7 @@ void RunWithSlowServer(const std::string& name, uint16_t clientPort, const std::
             });
     });
 
-    const auto deadline = std::chrono::steady_clock::now() + 60s;
+    const auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(60s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(50ms);
     }
@@ -3404,7 +3405,7 @@ void RunWithRestartableServer(const std::string& name, uint16_t clientPort, cons
             filesystem.reset();
             EXPECT_TRUE(hasCrashed || fileTree.GetOpenFiles().empty()) << "handles that were closed would be opened again";
         });
-        const auto deadline = std::chrono::steady_clock::now() + 45s;
+        const auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(45s);
         while (!done && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(20ms);
         }
