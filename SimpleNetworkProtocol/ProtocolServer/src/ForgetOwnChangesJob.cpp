@@ -16,7 +16,7 @@ ForgetOwnChangesJob::ForgetOwnChangesJob(std::uint64_t sequence, FileSystem::Fil
 
 void ForgetOwnChangesJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskScheduler& /*scheduler*/)
 {
-    _fileTree.get().GetOwnChanges().ForgetUpTo(_sequence);
+    _fileTree.get().GetServerFiles().GetOwnChanges().ForgetUpTo(_sequence);
 }
 
 } // namespace FastTransport::TaskQueue

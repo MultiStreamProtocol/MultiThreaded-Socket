@@ -198,7 +198,7 @@ void Leaf::Detach()
             _tree->NoteDetached(current->_selfPin);
         }
         _tree->StopTracking(*current);
-        _tree->ForgetFileId(*current);
+        _tree->GetServerFiles().ForgetFileId(*current);
         for (auto child = current->children.begin(); child != current->children.end();) {
             if (child->second->DropName(*current, child->first)) {
                 child->second->Client().InvalidateAttributes();
@@ -420,7 +420,7 @@ void Leaf::ReleaseRef(uint64_t nlookup) const
     assert(prev >= nlookup);
     if (prev == nlookup) {
         if (_tree != nullptr) {
-            _tree->UnwatchDirectory(*this);
+            _tree->GetServerFiles().UnwatchDirectory(*this);
             if (_detached) {
                 _tree->ForgetDetached(*this);
             }

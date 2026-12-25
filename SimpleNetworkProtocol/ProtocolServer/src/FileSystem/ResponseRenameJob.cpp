@@ -47,7 +47,7 @@ ResponseFuseNetworkJob::Message ResponseRenameJob::ExecuteResponse(std::stop_tok
     Leaf& parent = GetLeaf(parentId, fileTree);
     Leaf& newParent = GetLeaf(newParentId, fileTree);
     // The kernel keeps the new name.
-    fileTree.WatchDirectory(newParent);
+    fileTree.GetServerFiles().WatchDirectory(newParent);
     const std::filesystem::path path = parent.GetFullPath() / name;
     const std::filesystem::path newPath = newParent.GetFullPath() / newName;
 
@@ -68,8 +68,8 @@ ResponseFuseNetworkJob::Message ResponseRenameJob::ExecuteResponse(std::stop_tok
         }
         SetResult(error);
         if (error == 0) {
-            fileTree.GetOwnChanges().Add(path);
-            fileTree.GetOwnChanges().Add(newPath);
+            fileTree.GetServerFiles().GetOwnChanges().Add(path);
+            fileTree.GetServerFiles().GetOwnChanges().Add(newPath);
         }
     }
     // One that was done before is in the tree under its new name already

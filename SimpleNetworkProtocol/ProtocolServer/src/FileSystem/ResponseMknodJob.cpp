@@ -82,7 +82,7 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
     writer << name;
 
     if (IsDone()) {
-        const auto known = request == nullptr ? fileTree.FindIssuedLeaf(newInode) : nullptr;
+        const auto known = request == nullptr ? fileTree.GetServerFiles().FindIssuedLeaf(newInode) : nullptr;
         if (const int error = GetDoneResult(); error != 0) {
             writer << error;
         } else if (known != nullptr) {
@@ -114,7 +114,7 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
         SetCreatorAttributes(path, mode, uid, gid, mtime);
     }
     // After the last change to the file: see OwnChanges.
-    fileTree.GetOwnChanges().Add(path);
+    fileTree.GetServerFiles().GetOwnChanges().Add(path);
     WriteEntry(writer, parent, name, created, newInode);
 
     return {};

@@ -20,10 +20,8 @@
 #include "CacheIndex.hpp"
 #include "FileCache/BufferView.hpp"
 #include "FileHandle.hpp"
-#include "IDirectoryWatcher.hpp"
-#include "OwnChanges.hpp"
-#include "RemoteFileHandleRegistry.hpp"
 #include "RequestOrder.hpp"
+#include "ServerFiles.hpp"
 #include "UnsyncedChanges.hpp"
 
 namespace FastTransport::FileSystem {
@@ -53,6 +51,8 @@ public:
     // The data of its files on the client.
     [[nodiscard]] CacheIndex& GetCache() noexcept { return *_cache; }
     [[nodiscard]] const CacheIndex& GetCache() const noexcept { return *_cache; }
+    // What the server knows of its files and of the client. Unused on the client.
+    [[nodiscard]] ServerFiles& GetServerFiles() noexcept { return *_server; }
 
     static FileTree GetTestFileTree();
 
@@ -90,33 +90,6 @@ public:
     // Any thread: DropUnusedLeaves or TakeServerForgets left something.
     [[nodiscard]] bool HasMoreToDrop() const noexcept { return _moreToDrop; }
     [[nodiscard]] std::size_t ServerForgetCount() const noexcept { return _serverForgets.size(); }
-    // Server: releases references of the client. Without any left the Leaf
-    // leaves the tree, and then its parents. May destroy it.
-    void ReleaseReferences(Leaf& leaf, std::uint64_t nlookup);
-    // Server: the directory's listing is closed (Leaf::NoteListing).
-    static void DropUnreferencedChildren(Leaf& directory);
-
-    // Per-FileTree registry that owns server-side RemoteFileHandles via
-    // shared_ptr. Unused on the client side (client never opens server-side
-    // file handles). Kept here rather than on the scheduler because file
-    // handles are filesystem-level state — peers of the inode index.
-    // Held through unique_ptr so that moving a FileTree carries the open
-    // handles along (the registry itself is pinned: it owns a mutex).
-    RemoteFileHandleRegistry& GetRemoteFileHandleRegistry() noexcept { return *_remoteFileHandleRegistry; }
-
-    // Server only: see OwnChanges.
-    OwnChanges& GetOwnChanges() noexcept { return *_ownChanges; }
-
-    // Server: set before the first request.
-    void SetDirectoryWatcher(std::shared_ptr<IDirectoryWatcher> watcher) noexcept { _directoryWatcher = std::move(watcher); }
-    // The client is about to learn something about `leaf` or its entries: if
-    // it is a directory, watches it until the client forgets it. Call before
-    // reading what is sent, so no change falls in between. Returns whether
-    // the watch is new.
-    bool WatchDirectory(const Leaf& leaf);
-    // The client has forgotten `leaf`.
-    void UnwatchDirectory(const Leaf& leaf);
-
     // Returns nullptr if the inode is unknown OR if the corresponding Leaf has
     // already been destroyed (the index holds weak_ptrs, so a stale entry that
     // somehow outlived the Leaf surfaces cleanly as expired weak_ptr instead
@@ -247,7 +220,7 @@ public:
     void SetServerIdentity(const ServerIdentity& identity) noexcept { _serverIdentity = identity; }
     [[nodiscard]] const std::optional<ServerIdentity>& GetServerIdentity() const noexcept { return _serverIdentity; }
     // Client, main queue: the server inode of a file it creates without waiting
-    // for the server. Apart from the server's (IssueServerInode) and from
+    // for the server. Apart from the server's (ServerFiles::IssueServerInode) and from
     // those of another run of the client.
     [[nodiscard]] std::uint64_t NewClientInode() noexcept { return _nextClientInode++; }
     // Client, main queue: the server calls the new file by another ID, because
@@ -261,32 +234,9 @@ public:
     // Client, main queue: a server started anew has no lookups to forget.
     void DropServerForgets();
 
-    // Server, main queue: the ID the client knows the Leaf by. Never used
-    // again, also not by the next run of the server.
-    std::uint64_t IssueServerInode(Leaf& leaf);
-    // Server, main queue: what `status` says is at `name`, as lstat did just now.
-    // Another name of a file the tree knows gets its Leaf. `replace`: whatever the
-    // tree has there is gone.
-    Leaf& BindEntry(Leaf& parent, const std::string& name, const struct stat& status, std::filesystem::file_type type, bool replace);
-    // Server, main queue: so that BindEntry finds the Leaf.
-    void NoteFileId(Leaf& leaf, const struct stat& status);
-    void ForgetFileId(Leaf& leaf);
-    // Server, main queue: takes over the ID the client had from the last run.
-    void ReclaimServerInode(Leaf& leaf, std::uint64_t serverInode);
-    // Server, main queue: the client calls the Leaf by another ID too.
-    void AddServerInodeAlias(Leaf& leaf, std::uint64_t serverInode);
-    // Server, main queue: the Leaf with this ID, also when its file is unlinked
-    // and the client still refers to it.
-    [[nodiscard]] std::shared_ptr<Leaf> FindIssuedLeaf(std::uint64_t serverInode) const;
-    // Server, main queue: stands for a file whose ID nobody knows, such as one
-    // unlinked before the server was started anew. Its path does not exist.
-    Leaf& GetStaleLeaf();
     // The parent of the Leaves that outlived theirs. Not nullptr, which only the
     // root has. Nothing can be opened or created by its path.
     [[nodiscard]] Leaf* GetGoneDirectory() const noexcept { return _goneDirectory.get(); }
-    // Server, main queue: another client begins. Closes the files and forgets
-    // the Leaves of the last one.
-    void ForgetClient();
     void NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime);
     void NoteOpenSent(fuse_req_t request, std::uint64_t failedWrites, std::uint64_t serverInode);
     // Called by every reply to a noted request, errors included.
@@ -310,15 +260,10 @@ private:
     std::uint64_t _nextClientInode = FirstClientInode();
     static std::uint64_t FirstClientInode();
     std::map<std::pair<const Leaf*, std::string>, int> _changingNames;
-    std::uint64_t _nextServerInode = 0;
-    // Server: _serverInodeIndex loses a Leaf when its file is unlinked.
-    std::unordered_map<std::uint64_t, std::weak_ptr<Leaf>> _issuedLeaves;
-    std::size_t _issuedLeavesToSweep = MinIssuedLeavesToSweep;
-    static constexpr std::size_t MinIssuedLeavesToSweep = 1000;
-    std::unique_ptr<OwnChanges> _ownChanges { std::make_unique<OwnChanges>() };
     // Before _root, so that it outlives the Leaves: ~Leaf gives it the packets and
     // deletes its cache file.
     std::unique_ptr<CacheIndex> _cache;
+    std::unique_ptr<ServerFiles> _server;
 
     // _serverInodeIndex must outlive _root: when ~FileTree destroys _root,
     // the cascading Leaf destructors (RemoveChild paths) still need a live
@@ -328,14 +273,8 @@ private:
     // Holds weak_ptrs so a stale entry surfaces as expired-weak_ptr (clean
     // nullptr from FindLeafByServerInode) rather than a dangling raw pointer.
     std::unordered_map<std::uint64_t, std::weak_ptr<Leaf>> _serverInodeIndex;
-    // Server: the files in the tree by device and inode (NoteFileId). Before
-    // _root for the same reason.
-    std::map<std::pair<dev_t, ino_t>, std::weak_ptr<Leaf>> _files;
-    // The Leaf in the tree that still is this file.
-    [[nodiscard]] std::shared_ptr<Leaf> FindFile(const std::pair<dev_t, ino_t>& fileId, std::filesystem::file_type type) const;
     LeafPtr _goneDirectory; // before the Leaves: they get it as they go
     LeafPtr _root;
-    LeafPtr _staleLeaf;
     std::unordered_map<const Leaf*, LeafPtr> _detachedLeaves;
     std::unordered_map<const FileHandle*, std::unique_ptr<FileHandle>> _fileHandles;
 
@@ -345,8 +284,6 @@ private:
     bool _moreUnusedLeaves = false;
     RequestOrder _requestOrder;
     std::unique_ptr<UnsyncedChanges> _unsyncedChanges { std::make_unique<UnsyncedChanges>() };
-    std::shared_ptr<IDirectoryWatcher> _directoryWatcher;
-    std::unique_ptr<RemoteFileHandleRegistry> _remoteFileHandleRegistry { std::make_unique<RemoteFileHandleRegistry>() };
 
     void Scan(const std::filesystem::path& directoryPath, Leaf& root);
 };

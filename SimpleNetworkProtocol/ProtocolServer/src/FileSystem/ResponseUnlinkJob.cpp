@@ -53,7 +53,7 @@ ResponseFuseNetworkJob::Message ResponseUnlinkJob::ExecuteResponse(std::stop_tok
     }
     // If the client did not wait, it has told this server what is there now.
     if (error == 0 && (!IsDone() || request != nullptr)) {
-        fileTree.GetOwnChanges().Add(path);
+        fileTree.GetServerFiles().GetOwnChanges().Add(path);
         // The Leaf stays alive while the client still references it; the
         // client's forget releases it (see Leaf).
         parent.RemoveChild(name);

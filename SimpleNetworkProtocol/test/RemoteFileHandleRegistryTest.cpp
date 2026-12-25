@@ -107,22 +107,22 @@ TEST(RemoteFileHandleRegistryTest, FileTreeMoveConstructKeepsHandles)
 {
     FileTree source("/tmp/test", "/tmp/test/cache");
     const auto handle = MakeHandle();
-    const auto handleId = source.GetRemoteFileHandleRegistry().Register(handle);
+    const auto handleId = source.GetServerFiles().GetRemoteFileHandleRegistry().Register(handle);
 
     FileTree moved(std::move(source));
-    EXPECT_EQ(moved.GetRemoteFileHandleRegistry().Acquire(handleId), handle);
-    EXPECT_EQ(moved.GetRemoteFileHandleRegistry().Take(handleId), handle);
+    EXPECT_EQ(moved.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(handleId), handle);
+    EXPECT_EQ(moved.GetServerFiles().GetRemoteFileHandleRegistry().Take(handleId), handle);
 }
 
 TEST(RemoteFileHandleRegistryTest, FileTreeMoveAssignKeepsHandles)
 {
     FileTree source("/tmp/test", "/tmp/test/cache");
     const auto handle = MakeHandle();
-    const auto handleId = source.GetRemoteFileHandleRegistry().Register(handle);
+    const auto handleId = source.GetServerFiles().GetRemoteFileHandleRegistry().Register(handle);
 
     FileTree target("/tmp/other", "/tmp/other/cache");
     target = std::move(source);
-    EXPECT_EQ(target.GetRemoteFileHandleRegistry().Acquire(handleId), handle);
+    EXPECT_EQ(target.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(handleId), handle);
 }
 
 // A Read that was queued for file A before A was released must not read file
@@ -135,7 +135,7 @@ TEST(RemoteFileHandleRegistryTest, StaleReadAfterReleaseGetsEbadf)
     const auto pathB = dir.WriteFile("b.bin", std::string(4096, 'B'));
 
     FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
-    auto& registry = tree.GetRemoteFileHandleRegistry();
+    auto& registry = tree.GetServerFiles().GetRemoteFileHandleRegistry();
 
     const auto idA = registry.Register(OpenHandle(pathA));
     registry.Take(idA).reset(); // Release of A
@@ -186,7 +186,7 @@ TEST(RemoteFileHandleRegistryTest, DuplicateReleaseRepliesEbadf)
     leaf.AddRef(); // one ref per Release (each Release drops one)
     leaf.AddRef();
 
-    const auto handleId = tree.GetRemoteFileHandleRegistry().Register(OpenHandle(path));
+    const auto handleId = tree.GetServerFiles().GetRemoteFileHandleRegistry().Register(OpenHandle(path));
     const auto* clientHandle = reinterpret_cast<const FileHandle*>(0x1234); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
     const auto first = RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), handleId, clientHandle);
@@ -209,7 +209,7 @@ TEST(RemoteFileHandleRegistryTest, DuplicateReleaseDirRepliesEbadf)
     leaf.AddRef();
     leaf.AddRef();
 
-    const auto handleId = tree.GetRemoteFileHandleRegistry().Register(OpenHandle(dir.Path() / "sub"));
+    const auto handleId = tree.GetServerFiles().GetRemoteFileHandleRegistry().Register(OpenHandle(dir.Path() / "sub"));
     const auto* clientHandle = reinterpret_cast<const FileHandle*>(0x5678); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
     const auto first = RunRelease<FastTransport::TaskQueue::ResponseReleaseDirJob>(tree, InodeOf(leaf), handleId, clientHandle);
@@ -237,7 +237,7 @@ struct ReadReply {
 ReadReply RunBlockRead(const std::filesystem::path& root, const std::filesystem::path& path, std::size_t writerPackets)
 {
     FileTree tree(std::filesystem::path(root), root / "cache");
-    auto& registry = tree.GetRemoteFileHandleRegistry();
+    auto& registry = tree.GetServerFiles().GetRemoteFileHandleRegistry();
     const auto handleId = registry.Register(OpenHandle(path));
 
     MessageWriter request(MakeFreePackets(4));

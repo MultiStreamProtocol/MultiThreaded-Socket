@@ -62,7 +62,7 @@ ResponseFuseNetworkJob::Message ResponseLinkJob::ExecuteResponse(std::stop_token
     struct stat file {};
     const bool known = Stat(leaf, file) == 0;
     if (known) {
-        fileTree.NoteFileId(leaf, file);
+        fileTree.GetServerFiles().NoteFileId(leaf, file);
     }
     if (linkat(AT_FDCWD, GetFilePath(leaf).c_str(), AT_FDCWD, path.c_str(), FollowsLinks(leaf) ? AT_SYMLINK_FOLLOW : 0) != 0) {
         const int error = errno;
@@ -82,8 +82,8 @@ ResponseFuseNetworkJob::Message ResponseLinkJob::ExecuteResponse(std::stop_token
             return {};
         }
     }
-    fileTree.GetOwnChanges().Add(path);
-    if (!leaf.IsDetached() && &leaf != &fileTree.GetStaleLeaf()) {
+    fileTree.GetServerFiles().GetOwnChanges().Add(path);
+    if (!leaf.IsDetached() && &leaf != &fileTree.GetServerFiles().GetStaleLeaf()) {
         parent.AddLink(name, leaf.shared_from_this());
         if (!known) {
             leaf.PreferName(parent, name);

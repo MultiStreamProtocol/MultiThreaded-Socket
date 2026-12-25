@@ -12,6 +12,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <utility>
 
 #include "FileHandle.hpp"
 #include "FileSystem/ResponseGetAttrJob.hpp"
@@ -81,11 +82,11 @@ TEST(RemoteFileHandleRegistryTest, OnlyAWritersReleaseIsAnOwnChange)
 
     RunOpen(tree, leaf, O_RDONLY, ClientFile);
     EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile, &handle).error, 0);
-    EXPECT_FALSE(tree.GetOwnChanges().IsOwnChange(path));
+    EXPECT_FALSE(tree.GetServerFiles().GetOwnChanges().IsOwnChange(path));
 
     RunOpen(tree, leaf, O_WRONLY, ClientFile);
     EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile, &handle).error, 0);
-    EXPECT_TRUE(tree.GetOwnChanges().IsOwnChange(path)) << "its close raises IN_CLOSE_WRITE";
+    EXPECT_TRUE(tree.GetServerFiles().GetOwnChanges().IsOwnChange(path)) << "its close raises IN_CLOSE_WRITE";
 }
 
 // Regression: the server asked the file that was not opened, and stopped at an
@@ -264,20 +265,43 @@ TEST(RemoteFileHandleRegistryTest, UnlinkedFileKeepsItsInode)
     std::uint64_t inode = 0;
     ASSERT_EQ(RunLookup(tree, FastTransport::FileSystem::RootInode, "file", inode), 0);
     tree.GetRoot().RemoveChild("file");
-    const std::weak_ptr<Leaf> leaf = tree.FindIssuedLeaf(inode);
+    const std::weak_ptr<Leaf> leaf = tree.GetServerFiles().FindIssuedLeaf(inode);
     ASSERT_FALSE(leaf.expired());
-    tree.ReleaseReferences(*leaf.lock(), 1);
+    tree.GetServerFiles().ReleaseReferences(*leaf.lock(), 1);
     EXPECT_TRUE(leaf.expired());
-    EXPECT_EQ(tree.FindIssuedLeaf(inode), nullptr);
+    EXPECT_EQ(tree.GetServerFiles().FindIssuedLeaf(inode), nullptr);
 
     // Another client begins instead of the forget.
     (void)dir.WriteFile("file", "data");
     ASSERT_EQ(RunLookup(tree, FastTransport::FileSystem::RootInode, "file", inode), 0);
     tree.GetRoot().RemoveChild("file");
-    const std::weak_ptr<Leaf> second = tree.FindIssuedLeaf(inode);
+    const std::weak_ptr<Leaf> second = tree.GetServerFiles().FindIssuedLeaf(inode);
     ASSERT_FALSE(second.expired());
-    tree.ForgetClient();
+    tree.GetServerFiles().ForgetClient();
     EXPECT_TRUE(second.expired());
+}
+
+// A moved tree knows the files and their IDs as before.
+TEST(RemoteFileHandleRegistryTest, MovedTreeKeepsTheIssuedInodes)
+{
+    const TempDir dir;
+    (void)dir.WriteFile("file", "data");
+    FileTree source(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    std::uint64_t inode = 0;
+    ASSERT_EQ(RunLookup(source, FastTransport::FileSystem::RootInode, "file", inode), 0);
+    (void)source.GetServerFiles().GetStaleLeaf();
+
+    FileTree moved(std::move(source));
+    const auto leaf = moved.GetServerFiles().FindIssuedLeaf(inode);
+    ASSERT_NE(leaf, nullptr);
+    EXPECT_EQ(moved.GetServerFiles().GetStaleLeaf().GetTree(), &moved);
+
+    // Found by device and inode, too.
+    std::filesystem::create_hard_link(dir.Path() / "file", dir.Path() / "other");
+    std::uint64_t other = 0;
+    ASSERT_EQ(RunLookup(moved, FastTransport::FileSystem::RootInode, "other", other), 0);
+    EXPECT_EQ(other, inode);
+    leaf->ReleaseRef(2);
 }
 
 // Requests about a file nobody knows fail, each in its own way.
@@ -330,10 +354,10 @@ TEST(RemoteFileHandleRegistryTest, NewServerTakesOverFilesAndHandles)
 
     // Another client: nothing is left of this one.
     ReclaimFile(tree, ClientFile, OldFile, O_RDWR, false);
-    tree.ForgetClient();
+    tree.GetServerFiles().ForgetClient();
     EXPECT_EQ(leaf->GetNlookup(), 0U);
     EXPECT_TRUE(tree.GetRoot().GetChildren().empty());
-    EXPECT_EQ(tree.GetRemoteFileHandleRegistry().Acquire(ClientFile), nullptr);
+    EXPECT_EQ(tree.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(ClientFile), nullptr);
 }
 
 #endif // __linux__

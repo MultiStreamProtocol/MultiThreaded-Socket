@@ -101,13 +101,13 @@ TEST(OwnChangesTest, OwnChangeIsNotSentBackToTheClient)
     RecordingScheduler scheduler;
     const WatchEvent created { .path = file, .name = "file", .type = WatchEventType::Created, .isDir = false };
 
-    tree.GetOwnChanges().Add(file);
+    tree.GetServerFiles().GetOwnChanges().Add(file);
     ProcessInotifyEventJob(created, tree).ExecuteMainRead(std::stop_token(), scheduler);
     EXPECT_TRUE(scheduler.jobs.empty());
     EXPECT_EQ(tree.GetRoot().FindChild("file"), nullptr) << "the request handler, not the echo, updates the tree";
 
     // Once the watcher has read its queue, the same event is someone else's.
-    tree.GetOwnChanges().ForgetUpTo(tree.GetOwnChanges().StartPass());
+    tree.GetServerFiles().GetOwnChanges().ForgetUpTo(tree.GetServerFiles().GetOwnChanges().StartPass());
     ProcessInotifyEventJob(created, tree).ExecuteMainRead(std::stop_token(), scheduler);
     EXPECT_FALSE(scheduler.jobs.empty());
     EXPECT_NE(tree.GetRoot().FindChild("file"), nullptr);

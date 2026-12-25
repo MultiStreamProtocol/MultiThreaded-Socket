@@ -107,7 +107,7 @@ protected:
         std::filesystem::create_directories(root / "dir" / "sub");
         std::filesystem::create_directories(root / "other");
         std::ofstream(root / "dir" / "file") << "data";
-        tree.SetDirectoryWatcher(watcher);
+        tree.GetServerFiles().SetDirectoryWatcher(watcher);
     }
     void TearDown() override { std::filesystem::remove_all(root); }
 

@@ -50,7 +50,7 @@ ResponseFuseNetworkJob::Message ResponseSetTimesJob::ExecuteResponse(std::stop_t
         if (utimensat(AT_FDCWD, path.c_str(), times.data(), AT_SYMLINK_NOFOLLOW) != 0) {
             LOGGER() << "[ResponseSetTimesJob] " << "utimensat failed: " << path << " error: " << errno;
         }
-        fileTree.GetOwnChanges().Add(path);
+        fileTree.GetServerFiles().GetOwnChanges().Add(path);
     }
 
     return {};

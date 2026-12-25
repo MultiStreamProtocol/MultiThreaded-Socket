@@ -46,7 +46,7 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
 
     if (!clientWaits) {
         const auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file), error);
-        if (!fileTree.GetRemoteFileHandleRegistry().RegisterAs(remoteFile, handle)) {
+        if (!fileTree.GetServerFiles().GetRemoteFileHandleRegistry().RegisterAs(remoteFile, handle)) {
             LOGGER() << "[ResponseOpenJob] " << "the client sent a wrong ID for a file: " << remoteFile;
             return {};
         }
@@ -78,7 +78,7 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
     // wire. See RemoteFileHandleRegistry.hpp for the hazards this avoids.
     auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file));
     leaf.NoteOpened(handle);
-    writer << fileTree.GetRemoteFileHandleRegistry().Register(std::move(handle));
+    writer << fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Register(std::move(handle));
 
     return {};
 }

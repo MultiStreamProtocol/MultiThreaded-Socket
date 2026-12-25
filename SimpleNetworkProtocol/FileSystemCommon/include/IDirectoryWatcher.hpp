@@ -5,7 +5,7 @@
 namespace FastTransport::FileSystem {
 
 // Server: reports changes made in directories behind the client's back. Only
-// the directories the client uses are watched (FileTree::WatchDirectory).
+// the directories the client uses are watched (ServerFiles::WatchDirectory).
 // Called on the main queue.
 class IDirectoryWatcher {
 public:

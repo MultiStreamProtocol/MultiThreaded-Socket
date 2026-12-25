@@ -77,7 +77,7 @@ ResponseFuseNetworkJob::Message ResponseReclaimLeavesJob::ExecuteResponse(std::s
         }
         parent->RemoveChild(name);
         auto& leaf = parent->AddChild(std::filesystem::path(std::move(name)), ToFileType(kind), 0);
-        fileTree.ReclaimServerInode(leaf, inode);
+        fileTree.GetServerFiles().ReclaimServerInode(leaf, inode);
         for (std::uint64_t lookup = 0; lookup < lookups; ++lookup) {
             leaf.AddRef();
         }
@@ -142,7 +142,7 @@ ResponseFuseNetworkJob::Message ResponseReclaimFilesJob::ExecuteResponse(std::st
         auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file), error);
         // The release of the handle drops both.
         leaf.AddRef();
-        if (&leaf == &fileTree.GetStaleLeaf()) {
+        if (&leaf == &fileTree.GetServerFiles().GetStaleLeaf()) {
             // Released without a trace.
         } else if (directory != 0) {
             GetLeaf(inode, fileTree).NoteListing(1);
@@ -150,7 +150,7 @@ ResponseFuseNetworkJob::Message ResponseReclaimFilesJob::ExecuteResponse(std::st
         if (error == 0) {
             leaf.NoteOpened(handle);
         }
-        fileTree.GetRemoteFileHandleRegistry().Reclaim(remoteFile, std::move(handle));
+        fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Reclaim(remoteFile, std::move(handle));
     }
     return {};
 }

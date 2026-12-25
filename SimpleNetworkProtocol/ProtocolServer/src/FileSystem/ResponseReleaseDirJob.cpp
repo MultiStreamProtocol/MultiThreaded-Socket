@@ -35,16 +35,16 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
     int error = 0;
 
     auto& leaf = GetLeaf(inode, fileTree);
-    if (&leaf != &fileTree.GetStaleLeaf()) {
+    if (&leaf != &fileTree.GetServerFiles().GetStaleLeaf()) {
         leaf.NoteListing(-1);
-        FileTree::DropUnreferencedChildren(leaf);
+        FileSystem::ServerFiles::DropUnreferencedChildren(leaf);
     }
-    fileTree.ReleaseReferences(leaf, 1);
+    fileTree.GetServerFiles().ReleaseReferences(leaf, 1);
 
     // Take the registry's owning shared_ptr. A duplicate or stale
     // ReleaseDir (ID already taken, or never issued) gets nullptr back and
     // must not touch the handle: reply EBADF instead.
-    const auto owner = fileTree.GetRemoteFileHandleRegistry().Take(remoteFile);
+    const auto owner = fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Take(remoteFile);
 
     if (inode == FUSE_ROOT_ID) {
         writer << error;

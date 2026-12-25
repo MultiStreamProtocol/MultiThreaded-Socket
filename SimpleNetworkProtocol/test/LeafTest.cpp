@@ -463,7 +463,7 @@ TEST(LeafTest, LeafOutlivesItsRemovedDirectory)
 
     FastTransport::FileSystem::FileTree moved(std::move(tree));
     EXPECT_NE(looked.GetFullPath(), held->GetFullPath());
-    moved.ReleaseReferences(const_cast<Leaf&>(looked), 1); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+    moved.GetServerFiles().ReleaseReferences(const_cast<Leaf&>(looked), 1); // NOLINT(cppcoreguidelines-pro-type-const-cast)
 }
 
 // Regression: what came into a removed directory was tracked like the rest of

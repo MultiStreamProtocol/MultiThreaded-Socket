@@ -58,7 +58,7 @@ public:
     void Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>&& job) override;
 
 protected:
-    // By the ID GetINode gave. FileTree::GetStaleLeaf if there is none.
+    // By the ID GetINode gave. ServerFiles::GetStaleLeaf if there is none.
     Leaf& GetLeaf(std::uint64_t inode, FileTree& fileTree);
     std::uint64_t GetINode(Leaf& leaf);
     // Writes the tail of a ResponseLookup/ResponseCreate message for `name` in

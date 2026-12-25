@@ -80,24 +80,24 @@ ResponseFuseNetworkJob::Leaf& ResponseFuseNetworkJob::GetLeaf(std::uint64_t inod
         return fileTree.GetRoot();
     }
     // The tree holds it, or the client's references do.
-    if (const auto leaf = fileTree.FindIssuedLeaf(inode); leaf != nullptr) {
+    if (const auto leaf = fileTree.GetServerFiles().FindIssuedLeaf(inode); leaf != nullptr) {
         return *leaf;
     }
     // Not told to a client yet.
     const auto leaf = fileTree.FindLeafByServerInode(inode);
-    return leaf != nullptr ? *leaf : fileTree.GetStaleLeaf();
+    return leaf != nullptr ? *leaf : fileTree.GetServerFiles().GetStaleLeaf();
 }
 
 std::uint64_t ResponseFuseNetworkJob::GetINode(Leaf& leaf)
 {
-    return leaf.GetTree()->IssueServerInode(leaf);
+    return leaf.GetTree()->GetServerFiles().IssueServerInode(leaf);
 }
 
 ResponseFuseNetworkJob::Leaf* ResponseFuseNetworkJob::WriteEntry(Writer& writer, Leaf& parent, const std::string& name, bool replace, std::uint64_t newInode)
 {
     FileTree& tree = *parent.GetTree();
     // The client keeps what it is told about the name, missing or not.
-    tree.WatchDirectory(parent);
+    tree.GetServerFiles().WatchDirectory(parent);
 
     const std::filesystem::path path = parent.GetFullPath() / name;
     struct stat stbuf {};
@@ -110,20 +110,20 @@ ResponseFuseNetworkJob::Leaf* ResponseFuseNetworkJob::WriteEntry(Writer& writer,
         return nullptr;
     }
 
-    Leaf& leaf = tree.BindEntry(parent, name, stbuf, FileTypeFromMode(stbuf.st_mode), replace);
+    Leaf& leaf = tree.GetServerFiles().BindEntry(parent, name, stbuf, FileTypeFromMode(stbuf.st_mode), replace);
 
     leaf.AddRef();
     // Read again what may have changed before the watch began.
-    if (tree.WatchDirectory(leaf) && lstat(path.c_str(), &stbuf) != 0) {
+    if (tree.GetServerFiles().WatchDirectory(leaf) && lstat(path.c_str(), &stbuf) != 0) {
         writer << errno;
-        tree.ReleaseReferences(leaf, 1);
+        tree.GetServerFiles().ReleaseReferences(leaf, 1);
         return nullptr;
     }
     if (newInode != 0 && !leaf.HasServerInode()) {
-        tree.ReclaimServerInode(leaf, newInode);
+        tree.GetServerFiles().ReclaimServerInode(leaf, newInode);
     } else if (newInode != 0 && leaf.GetServerInode() != newInode) {
         // Someone else created it first, and the client heard of it by another ID.
-        tree.AddServerInodeAlias(leaf, newInode);
+        tree.GetServerFiles().AddServerInodeAlias(leaf, newInode);
     }
     WriteAttributes(writer, GetINode(leaf), stbuf);
     return &leaf;
