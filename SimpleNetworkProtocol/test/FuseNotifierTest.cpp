@@ -38,7 +38,7 @@ struct stat Attributes(fuse_ino_t inode)
 {
     struct stat attr {};
     attr.st_ino = inode;
-    attr.st_mode = inode == FUSE_ROOT_ID ? S_IFDIR | 0755 : S_IFREG | 0444; // NOLINT(hicpp-signed-bitwise)
+    attr.st_mode = inode == FUSE_ROOT_ID ? S_IFDIR | 0755 : S_IFREG | 0444; // NOLINT(bugprone-signed-bitwise)
     attr.st_nlink = 1;
     return attr;
 }
@@ -107,7 +107,7 @@ TEST(FuseNotifierTest, KernelAsksAgainForNamesAndAttributes)
     fuse_opt_free_args(&args);
     ASSERT_NE(session, nullptr);
     ASSERT_EQ(fuse_session_mount(session, MountPoint), 0);
-    std::jthread loop([session]() { fuse_session_loop(session); });
+    std::jthread loop([session] { fuse_session_loop(session); });
 
     const std::string file = std::string(MountPoint) + "/file";
     const std::string missing = std::string(MountPoint) + "/missing";

@@ -39,7 +39,7 @@ TEST(MemoryTest, MemoryAllocator)
     auto memoryLogger = std::make_unique<MemoryLogger>(std::pmr::new_delete_resource());
     PoolAllocator allocator(memoryLogger.get());
 
-    std::jthread thread1([&allocator]() {
+    std::jthread thread1([&allocator] {
         void* address = allocator.allocate(100);
         allocator.deallocate(address, 100);
     });
@@ -47,7 +47,7 @@ TEST(MemoryTest, MemoryAllocator)
     thread1.join();
     EXPECT_TRUE(memoryLogger->GetAllocatedSize() == 100);
 
-    std::jthread thread2([&allocator]() {
+    std::jthread thread2([&allocator] {
         void* address = allocator.allocate(100);
         allocator.deallocate(address, 100);
     });
@@ -59,7 +59,7 @@ TEST(MemoryTest, MemoryAllocator)
 TEST(MemoryTest, PoolList)
 {
     auto memoryLogger = std::make_unique<MemoryLogger>(std::pmr::new_delete_resource());
-    std::jthread thread([&memoryLogger]() {
+    std::jthread thread([&memoryLogger] {
         PoolAllocator allocator(memoryLogger.get());
 
         std::pmr::list<int> list(&allocator);
@@ -68,7 +68,7 @@ TEST(MemoryTest, PoolList)
             list.push_back(i);
         }
 
-        auto allocatedSize = memoryLogger->GetAllocatedSize();
+        const auto allocatedSize = memoryLogger->GetAllocatedSize();
 
         for (int i = 0; i < 100; i++) {
             list.pop_back();

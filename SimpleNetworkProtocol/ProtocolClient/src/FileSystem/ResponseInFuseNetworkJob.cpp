@@ -121,7 +121,7 @@ bool ResponseInFuseNetworkJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTr
         attr.st_ino = GetINode(leaf);
         leaf.UpdateAttributes(attr);
     }
-    if (S_ISREG(attr.st_mode) && std::cmp_not_equal(attr.st_size, 0) && existed) { // NOLINT(hicpp-signed-bitwise)
+    if (S_ISREG(attr.st_mode) && std::cmp_not_equal(attr.st_size, 0) && existed) { // NOLINT(bugprone-signed-bitwise)
         // Someone else was faster: their data stays where the client wrote none.
         LOGGER() << "[ResponseInFuseNetworkJob] " << "conflict: created by the client and by someone else: " << name;
         leaf.NoteForeignChange();
@@ -196,7 +196,7 @@ void ResponseInFuseNetworkJob::NoteMissing(FileTree& fileTree)
 ResponseInFuseNetworkJob::DataChange ResponseInFuseNetworkJob::CheckData(Leaf& leaf, const struct stat& attr)
 {
     // A write on its way brings the size and the mtime itself.
-    if (!S_ISREG(attr.st_mode) || leaf.HasWritesInFlight()) { // NOLINT(hicpp-signed-bitwise)
+    if (!S_ISREG(attr.st_mode) || leaf.HasWritesInFlight()) { // NOLINT(bugprone-signed-bitwise)
         return DataChange::None;
     }
     if (leaf.NoteServerMtime(attr.st_mtim)) {

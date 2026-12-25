@@ -39,7 +39,7 @@ namespace {
             return node;
         }
         for (const auto& part : rel) {
-            auto child = node->FindChild(part.string());
+            const auto child = node->FindChild(part.string());
             if (child == nullptr) {
                 return nullptr;
             }

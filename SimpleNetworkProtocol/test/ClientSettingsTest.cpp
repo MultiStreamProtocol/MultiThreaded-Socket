@@ -72,9 +72,26 @@ TEST(ClientSettingsTest, PacketsForUnsyncedWrites)
 
 TEST(ClientSettingsTest, MistakesAreRefused)
 {
-    for (const char* option : { "--cache-lifetime=", "--cache-lifetime=30", "--cache-lifetime=0s", "--cache-lifetime=-5m", "--cache-lifetime=5x", "--cache-lifetime=5mm",
-             "--cache-lifetime=99999999999999999h", "--cache-size=", "--cache-size=G", "--cache-size=-1G", "--cache-size=1.5G", "--cache-size=10", "--cache-size=0G",
-             "--cache-size=99999999999T", "--cache-size", "--max-unsynced=0", "--server-timeout=9s", "--cache-sise=1G" }) {
+    for (const char* option : {
+             "--cache-lifetime=",
+             "--cache-lifetime=30",
+             "--cache-lifetime=0s",
+             "--cache-lifetime=-5m",
+             "--cache-lifetime=5x",
+             "--cache-lifetime=5mm",
+             "--cache-lifetime=99999999999999999h",
+             "--cache-size=",
+             "--cache-size=G",
+             "--cache-size=-1G",
+             "--cache-size=1.5G",
+             "--cache-size=10",
+             "--cache-size=0G",
+             "--cache-size=99999999999T",
+             "--cache-size",
+             "--max-unsynced=0",
+             "--server-timeout=9s",
+             "--cache-sise=1G",
+         }) {
         EXPECT_THROW(Parse({ option }), std::invalid_argument) << option;
     }
     EXPECT_THROW(Parse({ "fsname=snp", "extra" }), std::invalid_argument);

@@ -8,7 +8,7 @@ on:
 
 jobs:
     test-gcc-job:
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
             - name: Checkout
@@ -44,11 +44,11 @@ jobs:
                   --entrypoint "" \
                   -v ${{ github.workspace }}:/workspace \
                   -w /workspace \
-                  ghcr.io/drlk/clang-tidy-image:v16 \
+                  ghcr.io/multistreamprotocol/clang-tidy-image:v17 \
                   bash -c "cd SimpleNetworkProtocol/build && CC=gcc CXX=g++ cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug .. && cmake --build . -- -j\$(nproc) && TSAN_OPTIONS='halt_on_error=0:exitcode=66' UBSAN_OPTIONS='halt_on_error=0:print_stacktrace=1:exitcode=66' ./SimpleNetworkProtocolTest"
 
     test-asan-gcc-job:
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
             - name: Checkout
@@ -84,13 +84,13 @@ jobs:
                   --entrypoint "" \
                   -v ${{ github.workspace }}:/workspace \
                   -w /workspace \
-                  ghcr.io/drlk/clang-tidy-image:v16 \
+                  ghcr.io/multistreamprotocol/clang-tidy-image:v17 \
                   bash -c "cd SimpleNetworkProtocol/build && CC=gcc CXX=g++ cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug -DENABLE_TSAN=OFF -DENABLE_ASAN=ON .. && cmake --build . -- -j\$(nproc) && ASAN_OPTIONS='halt_on_error=0:abort_on_error=0:exitcode=66' UBSAN_OPTIONS='halt_on_error=0:print_stacktrace=1:exitcode=66' ./SimpleNetworkProtocolTest"
 
     # xfstests on the FUSE filesystem (SimpleNetworkProtocol/xfstests). Fails only on
     # failures missing from expected-failures.list, so known gaps do not break it.
     xfstests-job:
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
             - name: Checkout
@@ -118,7 +118,7 @@ jobs:
 
             # run.sh builds the server and client itself (RelWithDebInfo, no sanitizers).
             - name: Run xfstests (basic.list)
-              run: BASE_IMAGE=ghcr.io/drlk/clang-tidy-image:v16 SimpleNetworkProtocol/xfstests/run.sh
+              run: BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v17 SimpleNetworkProtocol/xfstests/run.sh
 
             - name: Upload xfstests results
               if: always()

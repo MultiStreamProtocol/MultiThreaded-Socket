@@ -5,11 +5,11 @@ on:
 
 jobs:
     clang-format-job:
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         permissions:
             contents: write
         container:
-            image: ghcr.io/drlk/clang-tidy-image:v16
+            image: ghcr.io/multistreamprotocol/clang-tidy-image:v17
             credentials:
                 username: drlk
                 password: ${{ secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
@@ -47,7 +47,7 @@ jobs:
 
     clang-tidy-job:
         needs: clang-format-job
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         # Each job checks its part of the files.
         strategy:
             fail-fast: false
@@ -57,7 +57,7 @@ jobs:
             SHARD: ${{ matrix.shard }}
             SHARDS: 3
         container:
-            image: ghcr.io/drlk/clang-tidy-image:v16
+            image: ghcr.io/multistreamprotocol/clang-tidy-image:v17
             credentials:
                 username: drlk
                 password: ${{ secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
@@ -87,7 +87,7 @@ jobs:
 
     test-job:
         needs: clang-format-job
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
             - name: Checkout
@@ -120,11 +120,11 @@ jobs:
                 CXX: clang++
                 TSAN_OPTIONS: halt_on_error=0:exitcode=66
                 UBSAN_OPTIONS: halt_on_error=0:print_stacktrace=1:exitcode=66
-              run: .github/scripts/run-tests.sh ghcr.io/drlk/clang-tidy-image:v16
+              run: .github/scripts/run-tests.sh ghcr.io/multistreamprotocol/clang-tidy-image:v17
 
     test-asan-job:
         needs: clang-format-job
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
             - name: Checkout
@@ -157,11 +157,11 @@ jobs:
                 CXX: clang++
                 ASAN_OPTIONS: halt_on_error=0:abort_on_error=0:exitcode=66
                 UBSAN_OPTIONS: halt_on_error=0:print_stacktrace=1:exitcode=66
-              run: .github/scripts/run-tests.sh ghcr.io/drlk/clang-tidy-image:v16 -DENABLE_TSAN=OFF -DENABLE_ASAN=ON
+              run: .github/scripts/run-tests.sh ghcr.io/multistreamprotocol/clang-tidy-image:v17 -DENABLE_TSAN=OFF -DENABLE_ASAN=ON
 
     test-gcc-job:
         needs: clang-format-job
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
             - name: Checkout
@@ -194,11 +194,11 @@ jobs:
                 CXX: g++
                 TSAN_OPTIONS: halt_on_error=0:exitcode=66
                 UBSAN_OPTIONS: halt_on_error=0:print_stacktrace=1:exitcode=66
-              run: .github/scripts/run-tests.sh ghcr.io/drlk/clang-tidy-image:v16
+              run: .github/scripts/run-tests.sh ghcr.io/multistreamprotocol/clang-tidy-image:v17
 
     test-asan-gcc-job:
         needs: clang-format-job
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
             - name: Checkout
@@ -231,4 +231,4 @@ jobs:
                 CXX: g++
                 ASAN_OPTIONS: halt_on_error=0:abort_on_error=0:exitcode=66
                 UBSAN_OPTIONS: halt_on_error=0:print_stacktrace=1:exitcode=66
-              run: .github/scripts/run-tests.sh ghcr.io/drlk/clang-tidy-image:v16 -DENABLE_TSAN=OFF -DENABLE_ASAN=ON
+              run: .github/scripts/run-tests.sh ghcr.io/multistreamprotocol/clang-tidy-image:v17 -DENABLE_TSAN=OFF -DENABLE_ASAN=ON

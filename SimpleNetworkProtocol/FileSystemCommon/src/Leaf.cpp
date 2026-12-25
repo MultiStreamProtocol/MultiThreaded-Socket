@@ -61,11 +61,11 @@ Leaf::~Leaf()
 
 Leaf& Leaf::AddChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size)
 {
-    auto leaf = std::make_shared<Leaf>(std::move(name), type, size, this);
+    const auto leaf = std::make_shared<Leaf>(std::move(name), type, size, this);
     leaf->_tree = _tree;
     auto [insertedLeaf, result] = children.insert({ leaf->GetName().native(), leaf });
     _missing.erase(insertedLeaf->first);
-    auto& childPtr = insertedLeaf->second;
+    const auto& childPtr = insertedLeaf->second;
     Leaf& child = *childPtr;
     if (_tree != nullptr && result) {
         _tree->RegisterLeaf(child.GetServerInode(), childPtr);
@@ -80,13 +80,13 @@ Leaf& Leaf::AddChild(std::shared_ptr<Leaf> leaf)
 {
     auto [insertedLeaf, result] = children.insert({ leaf->GetName().native(), std::move(leaf) });
     _missing.erase(insertedLeaf->first);
-    auto& rootPtr = insertedLeaf->second;
+    const auto& rootPtr = insertedLeaf->second;
     Leaf& child = *rootPtr;
     if (_tree != nullptr && result) {
         // Walk the freshly-spliced subtree, fix up _tree, and register every node.
         std::vector<std::shared_ptr<Leaf>> queue { rootPtr };
         while (!queue.empty()) {
-            auto current = std::move(queue.back());
+            const auto current = std::move(queue.back());
             queue.pop_back();
             current->_tree = _tree;
             _tree->RegisterLeaf(current->GetServerInode(), current);
@@ -105,7 +105,7 @@ Leaf& Leaf::AddChild(std::shared_ptr<Leaf> leaf)
 
 void Leaf::RemoveChild(const std::string& name)
 {
-    auto entry = children.find(name);
+    const auto entry = children.find(name);
     if (entry == children.end()) {
         return;
     }
@@ -146,7 +146,7 @@ std::shared_ptr<Leaf> Leaf::MoveChild(const std::string& name, Leaf& newParent, 
     if (&newParent == this && name == newName) {
         return FindChild(name);
     }
-    auto entry = children.find(name);
+    const auto entry = children.find(name);
     if (entry == children.end()) {
         // Not loaded here, but the old target is gone on disk all the same.
         newParent.RemoveChild(newName);
@@ -195,7 +195,7 @@ std::pair<std::shared_ptr<Leaf>, std::shared_ptr<Leaf>> Leaf::ExchangeChildren(c
 Leaf& Leaf::AddOrReplaceChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size, std::uint64_t serverInode)
 {
     const std::string key = name.native();
-    auto existing = children.find(key);
+    const auto existing = children.find(key);
     if (existing != children.end()) {
         Leaf& child = *existing->second;
         if (child._serverInode == serverInode || child._serverInode == 0) {
@@ -357,7 +357,7 @@ const std::map<std::string, std::shared_ptr<Leaf>>& Leaf::GetChildren() const
 
 std::optional<std::reference_wrapper<const Leaf>> Leaf::Find(const std::string& name) const
 {
-    auto file = children.find(name);
+    const auto file = children.find(name);
     if (file != children.end()) {
         return std::cref(*file->second);
     }
@@ -367,7 +367,7 @@ std::optional<std::reference_wrapper<const Leaf>> Leaf::Find(const std::string& 
 
 std::shared_ptr<Leaf> Leaf::FindChild(const std::string& name)
 {
-    auto file = children.find(name);
+    const auto file = children.find(name);
     if (file == children.end()) {
         return nullptr;
     }
@@ -377,7 +377,7 @@ std::shared_ptr<Leaf> Leaf::FindChild(const std::string& name)
 std::filesystem::path Leaf::GetFullPath() const
 {
     std::filesystem::path path = GetName();
-    for (auto* leaf = _parent; leaf != nullptr; leaf = leaf->_parent) {
+    for (const auto* leaf = _parent; leaf != nullptr; leaf = leaf->_parent) {
         path = leaf->GetName() / path;
     }
     return path;
@@ -420,7 +420,7 @@ Leaf::Data Leaf::TakeReleasedRetiredPackets()
 
 Leaf::Data Leaf::AddRange(off_t offset, size_t size, Data&& data)
 {
-    auto block = _data.find(offset / BlockSize);
+    const auto block = _data.find(offset / BlockSize);
     if (block == _data.end()) {
         std::set<std::shared_ptr<FileCache::Range>, FileCache::RangePtrLess> blocks;
         blocks.insert(std::make_shared<FileCache::Range>(offset, size, std::move(data)));
@@ -440,7 +440,7 @@ Leaf::Data Leaf::AddRange(off_t offset, size_t size, Data&& data)
         Data replaced;
         bool canPrepend = true;
         if (oldData != blocks.begin()) {
-            auto prevIt = std::prev(oldData);
+            const auto prevIt = std::prev(oldData);
             auto& prevRange = **prevIt;
             if (prevRange.GetOffset() + prevRange.GetSize() == offset) {
                 prevRange.GetPackets().splice(std::move(data));
@@ -475,7 +475,7 @@ Leaf::Data Leaf::AddRange(off_t offset, size_t size, Data&& data)
     if (oldData == blocks.begin()) {
         blocks.insert(std::make_shared<FileCache::Range>(offset, size, std::move(data)));
         if (!(*oldData)->IsPinned() && (*oldData)->GetOffset() >= offset && (*oldData)->GetOffset() + (*oldData)->GetSize() <= offset + size) {
-            auto removedNode = blocks.extract(oldData);
+            const auto removedNode = blocks.extract(oldData);
             return std::move(removedNode.value()->GetPackets());
         }
         return {};
@@ -529,7 +529,7 @@ Leaf::Data Leaf::AddRange(off_t offset, size_t size, Data&& data)
 Leaf::ExtractedBlock Leaf::ExtractBlock(size_t index)
 {
     Leaf::Data extractedData;
-    auto block = _data.find(index);
+    const auto block = _data.find(index);
 
     if (block == _data.end()) {
         return { .offset = 0, .contiguousSize = 0, .data = {}, .eviction = 0 };
@@ -538,7 +538,7 @@ Leaf::ExtractedBlock Leaf::ExtractBlock(size_t index)
     _piecesStatus->SetStatus(index, PieceStatus::NotFound);
     _evicting[index] = ++_lastEviction;
 
-    auto& ranges = block->second;
+    const auto& ranges = block->second;
 
     const off_t offset = (*ranges.begin())->GetOffset();
     off_t end = offset;
@@ -590,7 +590,7 @@ FileCache::BufferView Leaf::GetData(off_t offset, size_t size) const
     size_t readed = std::min(size, _size - static_cast<size_t>(offset));
 
     while (readed > 0) {
-        auto block = _data.find(offset / BlockSize);
+        const auto block = _data.find(offset / BlockSize);
         if (block == _data.end()) {
             return { .spans = std::move(spans), .pin = FileCache::RangePin(std::move(pinnedRanges)) };
         }
@@ -695,7 +695,7 @@ void Leaf::AddPendingJob(size_t blockIndex, std::unique_ptr<IPendingJob> job)
 
 std::vector<std::unique_ptr<IPendingJob>> Leaf::TakePendingJobs(size_t blockIndex)
 {
-    auto iter = _pendingJobs.find(blockIndex);
+    const auto iter = _pendingJobs.find(blockIndex);
     if (iter == _pendingJobs.end()) {
         return {};
     }
@@ -959,7 +959,7 @@ Leaf::Data Leaf::FinishWrite(off_t offset, std::size_t length, bool failed, std:
         const auto first = static_cast<std::size_t>(offset / BlockSize);
         const auto last = static_cast<std::size_t>((offset + static_cast<off_t>(length) - 1) / BlockSize);
         for (std::size_t index = first; index <= last; ++index) {
-            if (auto pending = _pendingWrites.find(index); pending != _pendingWrites.end() && --pending->second == 0) {
+            if (const auto pending = _pendingWrites.find(index); pending != _pendingWrites.end() && --pending->second == 0) {
                 _pendingWrites.erase(pending);
             }
         }
@@ -1001,7 +1001,7 @@ Leaf::Data Leaf::DropBlocks(std::size_t first, std::size_t last)
 {
     Data freePackets;
     for (std::size_t index = first; index <= last && index < _piecesStatus->Size(); ++index) {
-        if (auto block = _data.find(index); block != _data.end()) {
+        if (const auto block = _data.find(index); block != _data.end()) {
             for (const auto& range : block->second) {
                 freePackets.splice(DropRange(range));
             }
@@ -1097,7 +1097,7 @@ void Leaf::ShowPendingTimes(struct stat& attr) const noexcept
 void Leaf::ShowOwnChanges(struct stat& attr) const noexcept
 {
     ShowPendingTimes(attr);
-    if (S_ISREG(attr.st_mode)) { // NOLINT(hicpp-signed-bitwise)
+    if (S_ISREG(attr.st_mode)) { // NOLINT(bugprone-signed-bitwise)
         attr.st_size = static_cast<off_t>(_localSize.value_or(attr.st_size));
     }
 }
@@ -1173,7 +1173,7 @@ void Leaf::NoteWriteSent(std::uintmax_t end, const timespec& now)
 {
     ++_writesInFlight;
     NoteSizeSent(std::max<std::uintmax_t>(_localSize.value_or(_size), end));
-    constexpr mode_t ClearedByWrite = S_ISUID | S_ISGID; // NOLINT(hicpp-signed-bitwise)
+    constexpr mode_t ClearedByWrite = S_ISUID | S_ISGID; // NOLINT(bugprone-signed-bitwise)
     if (_attributes && (_attributes->mode & ClearedByWrite) != 0) {
         InvalidateAttributes();
     } else {
@@ -1359,7 +1359,7 @@ std::optional<struct stat> Leaf::GetCachedStat(std::uint64_t inode) const
     reply.st_uid = _attributes->uid;
     reply.st_gid = _attributes->gid;
     // Writes and truncates keep the Leaf's size current, on its shard.
-    reply.st_size = S_ISREG(_attributes->mode) ? static_cast<off_t>(_localSize.value_or(GetSize())) : _attributes->size; // NOLINT(hicpp-signed-bitwise)
+    reply.st_size = S_ISREG(_attributes->mode) ? static_cast<off_t>(_localSize.value_or(GetSize())) : _attributes->size; // NOLINT(bugprone-signed-bitwise)
     reply.st_atim = _attributes->atime;
     reply.st_mtim = _attributes->mtime;
     reply.st_ctim = _attributes->ctime;

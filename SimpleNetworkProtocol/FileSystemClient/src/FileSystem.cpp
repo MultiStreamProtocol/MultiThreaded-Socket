@@ -182,12 +182,12 @@ void FileSystem::Start(std::stop_token stop)
     _fuseThread = std::jthread([this, stop = std::move(stop)](std::stop_token threadStop) {
         fuse_daemonize(1);
 
-        const std::stop_callback onStop(stop, [this]() {
+        const std::stop_callback onStop(stop, [this] {
             LOGGER() << "[FileSystem] Stop requested, exiting FUSE session";
             FUSE_DUMP_PENDING();
             fuse_session_exit(_session);
         });
-        const std::stop_callback onThreadStop(threadStop, [this]() { fuse_session_exit(_session); });
+        const std::stop_callback onThreadStop(threadStop, [this] { fuse_session_exit(_session); });
 
         struct fuse_loop_config* config = fuse_loop_cfg_create();
         fuse_loop_cfg_set_clone_fd(config, 1);
@@ -434,7 +434,7 @@ void FileSystem::FuseOpen(fuse_req_t req, fuse_ino_t inode, fuse_file_info* file
         fuse_reply_err(req, EACCES);
     }*/
 
-    const int file = open(path.c_str(), fileInfo->flags & ~O_NOFOLLOW); // NOLINT(hicpp-signed-bitwise, hicpp-vararg, cppcoreguidelines-pro-type-vararg)
+    const int file = open(path.c_str(), fileInfo->flags & ~O_NOFOLLOW); // NOLINT(bugprone-signed-bitwise, hicpp-vararg, cppcoreguidelines-pro-type-vararg)
     if (file == -1) {
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(req), errno));
         return;
@@ -510,7 +510,7 @@ void FileSystem::FuseOpendir(fuse_req_t req, fuse_ino_t inode, fuse_file_info* f
     auto path = leaf.GetFullPath();
     leaf.AddRef();
 
-    const int file = open(path.c_str(), fileInfo->flags & ~O_NOFOLLOW); // NOLINT(hicpp-signed-bitwise, hicpp-vararg, cppcoreguidelines-pro-type-vararg)
+    const int file = open(path.c_str(), fileInfo->flags & ~O_NOFOLLOW); // NOLINT(bugprone-signed-bitwise, hicpp-vararg, cppcoreguidelines-pro-type-vararg)
     if (file == -1) {
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(req), errno));
         return;

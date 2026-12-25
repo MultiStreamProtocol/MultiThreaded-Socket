@@ -155,10 +155,10 @@ void FillAttr(fuse_ino_t inode, struct stat& attr)
     attr = {};
     attr.st_ino = inode;
     if (inode == RootInode) {
-        attr.st_mode = S_IFDIR | 0755; // NOLINT(hicpp-signed-bitwise)
+        attr.st_mode = S_IFDIR | 0755; // NOLINT(bugprone-signed-bitwise)
         attr.st_nlink = 2;
     } else {
-        attr.st_mode = S_IFREG | 0444; // NOLINT(hicpp-signed-bitwise)
+        attr.st_mode = S_IFREG | 0444; // NOLINT(bugprone-signed-bitwise)
         attr.st_nlink = 1;
         attr.st_size = ClientFileSize;
     }
@@ -185,7 +185,7 @@ void GetAttr(fuse_req_t request, fuse_ino_t inode, fuse_file_info* /*fileInfo*/)
     fuse_reply_attr(request, &attr, 60);
 }
 
-void Open(fuse_req_t request, fuse_ino_t /*inode*/, fuse_file_info* fileInfo)
+void Open(fuse_req_t request, fuse_ino_t /*inode*/, fuse_file_info* fileInfo) // NOLINT(misc-const-correctness): the type of a FUSE callback
 {
     fuse_reply_open(request, fileInfo);
 }
@@ -244,7 +244,7 @@ TEST(FuseReadShrunkFileTest, ReadAcrossServerEofReturnsBytesBeforeIt)
     fuse_opt_free_args(&args);
     ASSERT_NE(session, nullptr);
     ASSERT_EQ(fuse_session_mount(session, MountPoint), 0);
-    std::jthread loop([session]() { fuse_session_loop(session); });
+    std::jthread loop([session] { fuse_session_loop(session); });
 
     const std::string path = std::string(MountPoint) + "/" + FileName;
     const int fileDescriptor = open(path.c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg)

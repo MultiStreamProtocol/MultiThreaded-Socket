@@ -10,9 +10,9 @@ on:
 jobs:
     # The job that will use the container image you just pushed to ghcr.io
     clang-tidy-job:
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         container:
-            image: ghcr.io/drlk/clang-tidy-image:v16
+            image: ghcr.io/multistreamprotocol/clang-tidy-image:v17
             credentials:
                username: drlk
                password: ${{  secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}

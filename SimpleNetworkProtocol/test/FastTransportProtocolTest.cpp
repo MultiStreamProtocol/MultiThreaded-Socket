@@ -96,9 +96,9 @@ TEST(FastTransportProtocolTest, ConnectDestinationFirst) // NOLINT(readability-f
     std::jthread sendThread2(std::move(sendTask2));
 
     static constexpr auto TestTimeout = 10s;
-    auto start = std::chrono::steady_clock::now();
+    const auto start = std::chrono::steady_clock::now();
 
-    auto running = [&recvReady, &sendReady1, &sendReady2] {
+    const auto running = [&recvReady, &sendReady1, &sendReady2] {
         return recvReady.wait_for(100ms) != std::future_status::ready || sendReady2.wait_for(100ms) != std::future_status::ready || sendReady1.wait_for(100ms) != std::future_status::ready;
     };
 
@@ -129,7 +129,7 @@ TEST(FastTransportProtocolTest, ConnectSourceFirst)
 
         const IConnection::Ptr srcConnection = src.Connect(dstAddr);
 
-        auto start = std::chrono::steady_clock::now();
+        const auto start = std::chrono::steady_clock::now();
         while (!srcConnection->IsConnected() && !stop.stop_requested()) {
             if (std::chrono::steady_clock::now() - start > TestTimeout) {
                 EXPECT_TRUE(false) << "Timeout waiting - sendThread";
@@ -148,7 +148,7 @@ TEST(FastTransportProtocolTest, ConnectSourceFirst)
             throw std::runtime_error("Accept return nullptr");
         }
 
-        auto start = std::chrono::steady_clock::now();
+        const auto start = std::chrono::steady_clock::now();
         while (!stop.stop_requested() && sendThread.joinable()) {
             if (std::chrono::steady_clock::now() - start > TestTimeout) {
                 EXPECT_TRUE(false) << "Timeout waiting - recvThread";
@@ -203,7 +203,7 @@ TEST(FastTransportProtocolTest, PayloadTest)
 
             pong = srcConnection->Recv(stop, std::move(pong));
             if (!pong.empty()) {
-                auto payload = pong.front()->GetPayload();
+                const auto payload = pong.front()->GetPayload();
                 EXPECT_TRUE(std::ranges::equal(data, payload));
                 break;
             }
@@ -224,7 +224,7 @@ TEST(FastTransportProtocolTest, PayloadTest)
         }
 
         auto ping = UDPQueue::CreateBuffers(1);
-        auto start = std::chrono::steady_clock::now();
+        const auto start = std::chrono::steady_clock::now();
         while (!stop.stop_requested()) {
             if (std::chrono::steady_clock::now() - start > TestTimeout) {
                 EXPECT_TRUE(false) << "Timeout waiting - recvThread";
@@ -236,7 +236,7 @@ TEST(FastTransportProtocolTest, PayloadTest)
                 const auto& payload = ping.front()->GetPayload();
                 EXPECT_TRUE(std::ranges::equal(data, payload));
 
-                auto pong = UDPQueue::CreateBuffers(1);
+                const auto pong = UDPQueue::CreateBuffers(1);
                 ping.front()->SetPayload(payload);
                 ping = dstConnection->Send2(stop, std::move(ping));
 
@@ -246,7 +246,7 @@ TEST(FastTransportProtocolTest, PayloadTest)
             std::this_thread::sleep_for(100ms);
         }
 
-        auto status = ready.wait_for(TestTimeout);
+        const auto status = ready.wait_for(TestTimeout);
 
         EXPECT_TRUE(status == std::future_status::ready);
     });
@@ -353,7 +353,7 @@ TEST(FastTransportProtocolTest, BidirectionalBulkTransfer) // NOLINT(readability
     // Both sides are done when each has all the packets of the other. A side
     // must keep its connection until then: its own packets may still need a
     // retransmit.
-    auto bothDone = [&]() { return receivedBySource >= PacketsPerSide && receivedByDestination >= PacketsPerSide; };
+    auto bothDone = [&] { return receivedBySource >= PacketsPerSide && receivedByDestination >= PacketsPerSide; };
 
     // Sends PacketsPerSide packets and, on another thread, receives until the
     // other side's PacketsPerSide arrived.

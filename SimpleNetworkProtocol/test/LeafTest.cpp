@@ -428,9 +428,9 @@ TEST(LeafTest, LeafAddIntersectionDataTest3)
     Protocol::IPacket::List data1 = GetTestData(PacketSize, Value1);
     root.AddData(OffsetEighthBlock, PacketSize, std::move(data1));
 
-    auto result1 = root.GetData(0, 2 * PacketSize);
+    const auto result1 = root.GetData(0, 2 * PacketSize);
     size_t size = 0;
-    for (auto& span : result1.spans) {
+    for (const auto& span : result1.spans) {
         size += span.size; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
     }
 
@@ -453,7 +453,7 @@ TEST(LeafTest, LeafAddIntersectionDataTest4)
 
     auto result1 = root.GetData(0, 2 * PacketSize);
     size_t size = 0;
-    for (auto& span : result1.spans) {
+    for (const auto& span : result1.spans) {
         size += span.size; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
     }
 
@@ -484,9 +484,9 @@ TEST(LeafTest, LeafGetData2MBTest)
     auto data = GetTestData(PacketSize, Value1);
     root.AddData(OffsetQuarterBlock, PacketSize, std::move(data));
 
-    auto result1 = root.GetData(OffsetQuarterBlock, 2 * PacketSize);
+    const auto result1 = root.GetData(OffsetQuarterBlock, 2 * PacketSize);
     size_t size = 0;
-    for (auto& span : result1.spans) {
+    for (const auto& span : result1.spans) {
         size += span.size; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
     }
 
@@ -494,11 +494,11 @@ TEST(LeafTest, LeafGetData2MBTest)
 
     constexpr char Value0 = 0;
     Protocol::IPacket::List data1 = GetTestData(PacketSize, Value0);
-    auto freePackets = root.AddData(0, PacketSize, std::move(data1));
+    const auto freePackets = root.AddData(0, PacketSize, std::move(data1));
 
     auto result2 = root.GetData(0, 2 * PacketSize);
     size = 0;
-    for (auto& span : result2.spans) {
+    for (const auto& span : result2.spans) {
         size += span.size; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
     }
 
@@ -516,7 +516,7 @@ TEST(LeafTest, LeafGetData2MBTest)
 
     auto result3 = root.GetData(OffsetQuarterBlock - 1, 2 * PacketSize);
     size = 0;
-    for (auto& span : result3.spans) {
+    for (const auto& span : result3.spans) {
         size += span.size; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
     }
 
@@ -530,7 +530,7 @@ TEST(LeafTest, LeafGetData2MBTest)
                                //
     auto result4 = root.GetData(OffsetQuarterBlock + 1, 2 * PacketSize);
     size = 0;
-    for (auto& span : result4.spans) {
+    for (const auto& span : result4.spans) {
         size += span.size; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
     }
 
@@ -629,7 +629,7 @@ TEST(LeafTest, MoveChildKeepsLeafAndReplacesTarget)
     const Leaf& file = dirA.AddChild("f", std::filesystem::file_type::regular, 5);
     dirB.AddChild("g", std::filesystem::file_type::regular, 7);
 
-    auto moved = dirA.MoveChild("f", dirB, "g");
+    const auto moved = dirA.MoveChild("f", dirB, "g");
 
     EXPECT_EQ(moved.get(), &file);
     EXPECT_FALSE(dirA.Find("f").has_value());

@@ -44,7 +44,7 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
     // Take the registry's owning shared_ptr. A duplicate or stale
     // ReleaseDir (ID already taken, or never issued) gets nullptr back and
     // must not touch the handle: reply EBADF instead.
-    auto owner = fileTree.GetRemoteFileHandleRegistry().Take(remoteFile);
+    const auto owner = fileTree.GetRemoteFileHandleRegistry().Take(remoteFile);
 
     if (inode == FUSE_ROOT_ID) {
         writer << error;

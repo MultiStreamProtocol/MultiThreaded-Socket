@@ -51,7 +51,7 @@ TEST(ConnectionReader, Payload)
 {
     const std::stop_source stopSource;
     const std::stop_token stop = stopSource.get_token();
-    auto connection = std::make_shared<MockConnection>();
+    const auto connection = std::make_shared<MockConnection>();
     {
         std::array<std::byte, 1000> testData {};
         EXPECT_CALL(*connection, Recv(testing::_, testing::_))
@@ -145,7 +145,7 @@ TEST(ConnectionReaderIntegrated, ReadTrivial)
         LOGGER() << "Write ccc: " << ccc;
         output.Flush();
 
-        auto status = ready.wait_for(TestTimeout);
+        const auto status = ready.wait_for(TestTimeout);
 
         EXPECT_TRUE(status == std::future_status::ready);
     });

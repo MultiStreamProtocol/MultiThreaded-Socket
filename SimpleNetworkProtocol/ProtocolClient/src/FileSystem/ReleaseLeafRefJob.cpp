@@ -14,7 +14,7 @@ ReleaseLeafRefJob::ReleaseLeafRefJob(fuse_ino_t clientInode, std::uint64_t nlook
 
 ResponseInFuseNetworkJob::Message ReleaseLeafRefJob::ExecuteResponse(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& fileTree)
 {
-    auto& leaf = GetLeaf(_clientInode, fileTree);
+    const auto& leaf = GetLeaf(_clientInode, fileTree);
     leaf.ReleaseRef(_nlookup);
     return {};
 }

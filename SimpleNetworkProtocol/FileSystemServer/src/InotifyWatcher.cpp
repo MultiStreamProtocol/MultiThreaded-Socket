@@ -125,7 +125,7 @@ std::vector<int> InotifyWatcher::WatchesBelow(const std::filesystem::path& direc
 
 void InotifyWatcher::NoteMovedFrom(std::uint32_t cookie, const std::filesystem::path& from)
 {
-    auto displaced = _displaced.extract(from);
+    const auto displaced = _displaced.extract(from);
     _moves[cookie] = { .from = from, .watches = displaced.empty() ? WatchesBelow(from) : std::move(displaced.mapped()) };
 }
 

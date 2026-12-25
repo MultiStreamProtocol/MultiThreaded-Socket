@@ -191,7 +191,7 @@ FuseReadFileJob::~FuseReadFileJob() // NOLINT(bugprone-exception-escape)
 void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, FileTree& tree, TaskQueue::ITaskScheduler& scheduler)
 {
     ZoneScopedN("FuseReadFileJob::FetchBlock");
-    auto makePendingJob = [&] {
+    const auto makePendingJob = [&] {
         return std::make_unique<FuseReadFilePendingJob>(
             std::exchange(_request, nullptr), _inode, _size, _offset, _remoteFile, blockIndex, &leaf, &scheduler);
     };
@@ -258,7 +258,7 @@ bool FuseReadFileJob::ReplyZeros(FileSystem::Leaf& leaf, FileTree& tree, TaskQue
     if (view.TotalSize() == dataSize) {
         TRACER() << "data and zeros past a truncate"
                  << " request: " << _request;
-        auto reply = WithZeros(std::move(view), _size - dataSize, zerosFirst);
+        const auto reply = WithZeros(std::move(view), _size - dataSize, zerosFirst);
         FUSE_ASSERT_REPLY(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), reply.get()));
         return true;
     }
@@ -439,7 +439,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
     const size_t blockIndex = static_cast<size_t>(_offset) / static_cast<size_t>(Leaf::BlockSize);
     TriggerPrefetch(leaf, blockIndex, tree, scheduler);
 
-    auto pinned = buildPinnedBufVec(std::move(buffer));
+    const auto pinned = buildPinnedBufVec(std::move(buffer));
     FUSE_ASSERT_REPLY(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), pinned.get()));
 }
 

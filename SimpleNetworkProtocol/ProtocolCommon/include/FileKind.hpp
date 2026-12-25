@@ -28,10 +28,10 @@ inline FileKind ToFileKind(std::filesystem::file_type type) noexcept
 
 inline FileKind ToFileKind(mode_t mode) noexcept
 {
-    if (S_ISDIR(mode)) { // NOLINT(hicpp-signed-bitwise)
+    if (S_ISDIR(mode)) { // NOLINT(bugprone-signed-bitwise)
         return FileKind::Directory;
     }
-    return S_ISLNK(mode) ? FileKind::Symlink : FileKind::Regular; // NOLINT(hicpp-signed-bitwise)
+    return S_ISLNK(mode) ? FileKind::Symlink : FileKind::Regular; // NOLINT(bugprone-signed-bitwise)
 }
 
 inline std::filesystem::file_type ToFileType(FileKind kind) noexcept

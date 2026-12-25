@@ -103,7 +103,7 @@ ResponseFuseNetworkJob::Message ResponseReclaimFilesJob::ExecuteResponse(std::st
 
         const Leaf& leaf = GetLeaf(inode, fileTree);
         auto file = std::make_unique<FileSystem::NativeFile>(leaf.GetFullPath());
-        file->Open(directory != 0 ? O_RDONLY | O_DIRECTORY : (flags & O_ACCMODE) | O_NOFOLLOW); // NOLINT(hicpp-signed-bitwise)
+        file->Open(directory != 0 ? O_RDONLY | O_DIRECTORY : (flags & O_ACCMODE) | O_NOFOLLOW); // NOLINT(bugprone-signed-bitwise)
         const int error = file->IsOpened() ? 0 : errno;
         if (error != 0) {
             LOGGER() << "[ResponseReclaimFilesJob] " << "a file the client holds open cannot be opened again: " << leaf.GetFullPath() << " error: " << error;

@@ -44,7 +44,7 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     writer << MessageType::ResponseWrite;
     writer << writeId;
 
-    auto handleOwner = fileTree.GetRemoteFileHandleRegistry().Acquire(remoteFile);
+    const auto handleOwner = fileTree.GetRemoteFileHandleRegistry().Acquire(remoteFile);
     const auto* file = handleOwner != nullptr ? dynamic_cast<const FileSystem::NativeFile*>(handleOwner->file2.get()) : nullptr;
     if (file == nullptr) {
         TRACER() << "unknown handle " << remoteFile << ", replying EBADF";

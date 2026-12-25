@@ -29,7 +29,7 @@ namespace {
     // sends them before close, on fsync and on its writeback timer, most of
     // all setattr requests. utimensat(2) and touch also set the access time
     // or ask for the current time, and stay synchronous.
-    constexpr int KernelTimes = FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_CTIME; // NOLINT(hicpp-signed-bitwise)
+    constexpr int KernelTimes = FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_CTIME; // NOLINT(bugprone-signed-bitwise)
 } // namespace
 
 RequestSetAttrJob::RequestSetAttrJob(fuse_req_t request, fuse_ino_t inode, const struct stat& attr, int toSet, FileSystem::RemoteFileId remoteFile, ITaskScheduler* scheduler)
@@ -58,12 +58,12 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
         }
         // Times set on the client before go with this request.
         const FileSystem::PendingTimes pending = leaf.TakePendingTimes();
-        if (pending.hasAtime && (_toSet & (FUSE_SET_ATTR_ATIME | FUSE_SET_ATTR_ATIME_NOW)) == 0) { // NOLINT(hicpp-signed-bitwise)
-            _toSet |= FUSE_SET_ATTR_ATIME; // NOLINT(hicpp-signed-bitwise)
+        if (pending.hasAtime && (_toSet & (FUSE_SET_ATTR_ATIME | FUSE_SET_ATTR_ATIME_NOW)) == 0) { // NOLINT(bugprone-signed-bitwise)
+            _toSet |= FUSE_SET_ATTR_ATIME; // NOLINT(bugprone-signed-bitwise)
             _attr.st_atim = pending.atime;
         }
-        if (pending.hasMtime && (_toSet & (FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_MTIME_NOW)) == 0) { // NOLINT(hicpp-signed-bitwise)
-            _toSet |= FUSE_SET_ATTR_MTIME; // NOLINT(hicpp-signed-bitwise)
+        if (pending.hasMtime && (_toSet & (FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_MTIME_NOW)) == 0) { // NOLINT(bugprone-signed-bitwise)
+            _toSet |= FUSE_SET_ATTR_MTIME; // NOLINT(bugprone-signed-bitwise)
             _attr.st_mtim = pending.mtime;
         }
         SetLocally(leaf);
@@ -71,10 +71,10 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
 
     // The reply takes a new size of the file for this truncate's result
     // (Leaf::Truncate), if it is one.
-    const bool truncates = (_toSet & FUSE_SET_ATTR_SIZE) != 0; // NOLINT(hicpp-signed-bitwise)
+    const bool truncates = (_toSet & FUSE_SET_ATTR_SIZE) != 0; // NOLINT(bugprone-signed-bitwise)
     if (!_localReply) {
         NoteSetAttrSent(_request, truncates ? std::optional(static_cast<std::uintmax_t>(_attr.st_size)) : std::nullopt,
-            truncates || (_toSet & (FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_MTIME_NOW)) != 0); // NOLINT(hicpp-signed-bitwise)
+            truncates || (_toSet & (FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_MTIME_NOW)) != 0); // NOLINT(bugprone-signed-bitwise)
     }
     auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode);
     if (leaf != nullptr && leaf->GetType() == std::filesystem::file_type::regular) {
@@ -83,8 +83,8 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
         KeepOrder(leaf);
     }
     // Whether the server may reach what is in a directory depends on these.
-    constexpr int Access = FUSE_SET_ATTR_MODE | FUSE_SET_ATTR_UID | FUSE_SET_ATTR_GID; // NOLINT(hicpp-signed-bitwise)
-    if (leaf != nullptr && (_toSet & Access) != 0 && leaf->GetType() == std::filesystem::file_type::directory) { // NOLINT(hicpp-signed-bitwise)
+    constexpr int Access = FUSE_SET_ATTR_MODE | FUSE_SET_ATTR_UID | FUSE_SET_ATTR_GID; // NOLINT(bugprone-signed-bitwise)
+    if (leaf != nullptr && (_toSet & Access) != 0 && leaf->GetType() == std::filesystem::file_type::directory) { // NOLINT(bugprone-signed-bitwise)
         GetTree()->GetRequestOrder().NoteBarrier(GetRequestId());
     }
     writer << MessageType::RequestSetAttr;
@@ -109,7 +109,7 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
 
 void RequestSetAttrJob::SetLocally(FileSystem::Leaf& leaf)
 {
-    // NOLINTBEGIN(hicpp-signed-bitwise)
+    // NOLINTBEGIN(bugprone-signed-bitwise)
     auto attr = leaf.GetCachedStat(_inode);
     const bool truncates = (_toSet & FUSE_SET_ATTR_SIZE) != 0;
     if (!attr || !LocalChanges::CanSetAttributes(GetTree(), leaf, *attr) || (truncates && (_scheduler == nullptr || !S_ISREG(attr->st_mode)))) {
@@ -154,7 +154,7 @@ void RequestSetAttrJob::SetLocally(FileSystem::Leaf& leaf)
         attr->st_size = _attr.st_size;
         leaf.NoteTruncateSent(static_cast<std::uintmax_t>(_attr.st_size));
     }
-    // NOLINTEND(hicpp-signed-bitwise)
+    // NOLINTEND(bugprone-signed-bitwise)
     attr->st_ctim = now;
     leaf.SetAttributesLocally(*attr);
 
@@ -172,7 +172,7 @@ void RequestSetAttrJob::SetLocally(FileSystem::Leaf& leaf)
 
 void RequestSetAttrJob::ReplyLocally(const LocalReply& local)
 {
-    auto reply = [stbuf = local.attr, timeout = GetTree()->GetKernelTimeout()](fuse_req_t request) { return fuse_reply_attr(request, &stbuf, timeout); };
+    const auto reply = [stbuf = local.attr, timeout = GetTree()->GetKernelTimeout()](fuse_req_t request) { return fuse_reply_attr(request, &stbuf, timeout); };
     if (local.leaf != nullptr) {
         // The kernel must not read the old data after the reply.
         auto replyWhenSafe = [gate = GetGate(), reply](fuse_req_t request) {
@@ -191,7 +191,7 @@ bool RequestSetAttrJob::SetTimesLocally(FileSystem::Leaf& leaf)
         return false;
     }
     const auto known = leaf.GetCachedStat(_inode);
-    if (!known || !S_ISREG(known->st_mode)) { // NOLINT(hicpp-signed-bitwise)
+    if (!known || !S_ISREG(known->st_mode)) { // NOLINT(bugprone-signed-bitwise)
         return false;
     }
 

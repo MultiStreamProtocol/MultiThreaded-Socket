@@ -52,7 +52,7 @@ private:
 TEST(EvictLeafBlockJobTest, ZeroSizeDoesNotMarkBlockOnDisk)
 {
     const auto path = std::filesystem::temp_directory_path() / ("evict_leaf_block_job_test_" + std::to_string(::getpid()) + ".bin");
-    auto file = std::make_shared<NativeFile>(path);
+    const auto file = std::make_shared<NativeFile>(path);
     file->Create();
     ASSERT_TRUE(file->IsOpened());
 

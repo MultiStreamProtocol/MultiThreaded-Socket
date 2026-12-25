@@ -112,7 +112,7 @@ public:
     // must follow.
     std::optional<Taken> Take(const std::stop_token& stop, std::uint64_t requestId)
     {
-        if (auto held = _held.extract(requestId); !held.empty()) {
+        if (const auto held = _held.extract(requestId); !held.empty()) {
             return Prepare(stop, held.mapped());
         }
         {
