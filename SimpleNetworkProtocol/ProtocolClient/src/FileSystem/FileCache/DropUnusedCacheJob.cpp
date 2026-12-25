@@ -15,10 +15,8 @@ namespace FastTransport::TaskQueue {
 
 DropUnusedCacheJob::DropUnusedCacheJob(std::size_t shard)
     : _shard(shard)
+    , _inode(FileTree::InodeOfShard(shard))
 {
-    while (FileTree::ShardForInode(_inode) != shard) {
-        ++_inode;
-    }
 }
 
 void DropUnusedCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& tree)

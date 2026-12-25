@@ -13,6 +13,8 @@
 #include "NativeFile.hpp"
 #include "PieceStatus.hpp"
 #include "PiecesStatus.hpp"
+#include "StoreBlockJob.hpp"
+#include "StoredBlockCacheJob.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[WriteFileCacheJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -43,21 +45,17 @@ void WriteFileCacheJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, 
         const auto blockIndex = static_cast<size_t>(_offset / Leaf::BlockSize);
         // Dropped or written meanwhile: these bytes are old, and newer ones may
         // be in the file already.
-        const bool current = leaf.FinishEviction(blockIndex, _eviction);
-        const FileSystem::NativeFile::Ptr file = !current ? nullptr : fileTree.GetFileCache().GetFile(fileTree.GetCacheFolder() / leaf.GetCachePath());
-        if (file != nullptr) {
-            // Also after a failed write: a part of it may be there.
-            fileTree.NoteBlockOnDisk(leaf, blockIndex);
+        if (leaf.BeginStore(blockIndex, _eviction)) {
+            if (auto file = fileTree.GetFileCache().GetFile(fileTree.GetCacheFolder() / leaf.GetCachePath()); file != nullptr) {
+                // Also if the write fails: a part of it may be there.
+                fileTree.NoteBlockOnDisk(leaf, blockIndex);
+                scheduler.ScheduleDiskJob(std::make_unique<StoreBlockJob>(leaf.shared_from_this(), _inode, std::move(file), _size, _offset, std::move(_data), _eviction));
+                return;
+            }
+            LOGGER() << "[WriteFileCacheJob] " << "cache file cannot be opened, inode=" << _inode << " errno=" << errno;
+            (void)leaf.FinishStore(blockIndex, _eviction);
         }
-        if (file != nullptr && file->Write(_data, _size, _offset)) {
-            leaf.GetPiecesStatus()->SetStatus(blockIndex, FileSystem::PieceStatus::OnDisk);
-        } else if (current) {
-            // Leave the block NotFound: it is fetched again instead of served from a bad cache file.
-            LOGGER() << "[WriteFileCacheJob] " << "cache write failed, inode=" << _inode << " offset=" << _offset << " errno=" << errno;
-        }
-    }
-    const std::size_t shard = FileTree::ShardForInode(_inode);
-    while (fileTree.NeedsDiskEviction() && fileTree.FreeDiskBlock(shard)) {
+        StoredBlockCacheJob::RunWaiting(leaf, blockIndex);
     }
     scheduler.ScheduleReadNetworkJob(std::make_unique<TaskQueue::FreeRecvPacketsJob>(std::move(_data)));
 }

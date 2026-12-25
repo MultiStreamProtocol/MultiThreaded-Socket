@@ -7,6 +7,9 @@
 #include "IPacket.hpp"
 
 namespace FastTransport::FileCache {
+// Moves a block that left the memory to the Leaf's cache file. A disk thread
+// writes it (StoreBlockJob); then the block is OnDisk, and the reads that waited
+// for it go on (StoredBlockCacheJob).
 class WriteFileCacheJob : public TaskQueue::CacheTreeJob {
 public:
     using Message = Protocol::IPacket::List;

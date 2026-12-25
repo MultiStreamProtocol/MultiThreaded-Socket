@@ -3,10 +3,12 @@
 #ifdef __linux__
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -18,6 +20,8 @@
 #include <vector>
 
 #include "CacheTreeJob.hpp"
+#include "DiskJob.hpp"
+#include "FileCache/EvictCacheJob.hpp"
 #include "FileCache/FileCache.hpp"
 #include "FileCache/WriteFileCacheJob.hpp"
 #include "FileTree.hpp"
@@ -41,13 +45,14 @@ using FastTransport::FileSystem::PieceStatus;
 using FastTransport::FileSystem::FileCache::FileCache;
 using FastTransport::Protocol::IPacket;
 using FastTransport::Protocol::Packet;
+using FastTransport::TaskQueue::EvictCacheJob;
 
 constexpr std::size_t PacketSize = 1300;
 constexpr auto BlockSize = static_cast<std::size_t>(Leaf::BlockSize);
 constexpr std::size_t PacketsPerBlock = BlockSize / PacketSize;
 
 // NOLINTBEGIN(cppcoreguidelines-rvalue-reference-param-not-moved)
-class NullScheduler : public FastTransport::TaskQueue::IClientTaskScheduler { // NOLINT(fuchsia-multiple-inheritance,misc-multiple-inheritance)
+class CacheScheduler : public FastTransport::TaskQueue::IClientTaskScheduler { // NOLINT(fuchsia-multiple-inheritance,misc-multiple-inheritance)
 public:
     void Schedule(std::unique_ptr<FastTransport::TaskQueue::Job>&& /*job*/) override { }
     void Wait(std::stop_token /*stop*/) override { }
@@ -55,12 +60,24 @@ public:
     void ScheduleMainReadJob(std::unique_ptr<FastTransport::TaskQueue::MainReadJob>&& /*job*/) override { }
     void ScheduleWriteNetworkJob(std::unique_ptr<FastTransport::TaskQueue::WriteNetworkJob>&& /*job*/) override { }
     void ScheduleReadNetworkJob(std::unique_ptr<FastTransport::TaskQueue::ReadNetworkJob>&& /*job*/) override { }
-    void ScheduleDiskJob(std::unique_ptr<FastTransport::TaskQueue::DiskJob>&& /*job*/) override { }
-    void ScheduleCacheTreeJob(std::unique_ptr<FastTransport::TaskQueue::CacheTreeJob>&& /*job*/) override { }
+    void ScheduleDiskJob(std::unique_ptr<FastTransport::TaskQueue::DiskJob>&& job) override { (void)job->ExecuteDisk(*this, {}); }
+    void ScheduleCacheTreeJob(std::unique_ptr<FastTransport::TaskQueue::CacheTreeJob>&& job) override { _jobs.push_back(std::move(job)); }
     void ReturnFreeDiskPackets(IPacket::List&& /*packets*/) override { }
     void ScheduleFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::FuseNetworkJob>&& /*job*/) override { }
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
     void ScheduleFlushTimes() override { }
+
+    void RunAll(FileTree& tree)
+    {
+        while (!_jobs.empty()) {
+            const auto job = std::move(_jobs.front());
+            _jobs.pop_front();
+            job->ExecuteCachedTree(*this, {}, tree);
+        }
+    }
+
+private:
+    std::deque<std::unique_ptr<FastTransport::TaskQueue::CacheTreeJob>> _jobs;
 };
 // NOLINTEND(cppcoreguidelines-rvalue-reference-param-not-moved)
 
@@ -90,6 +107,17 @@ protected:
         }
     }
 
+    // A file that another thread takes care of.
+    Leaf& AddFileOfOtherShard(std::size_t blocks)
+    {
+        while (true) {
+            auto& leaf = tree.GetRoot().AddChild("file" + std::to_string(files++), std::filesystem::file_type::regular, blocks * BlockSize);
+            if (FileTree::ShardForInode(InodeOf(leaf)) != shard) {
+                return leaf;
+            }
+        }
+    }
+
     void PutInMemory(const Leaf& leaf, std::size_t block)
     {
         IPacket::List data;
@@ -108,6 +136,7 @@ protected:
         auto evicted = tree.GetFreeData(shard);
         const auto inode = evicted.inode;
         WriteFileCacheJob(evicted.inode, evicted.size, evicted.offset, std::move(evicted.data), std::move(evicted.leaf), evicted.eviction).ExecuteCachedTree(scheduler, {}, tree);
+        scheduler.RunAll(tree);
         return inode;
     }
     void PutOnDisk(const Leaf& leaf, std::size_t block)
@@ -132,7 +161,7 @@ protected:
     // NOLINTBEGIN(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
     std::filesystem::path folder = "/tmp/cache_limit_test";
     FileTree tree { "/tmp/cache_limit_root", std::filesystem::path(folder) };
-    NullScheduler scheduler;
+    CacheScheduler scheduler;
     std::size_t shard = 0;
     int files = 0;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
@@ -157,6 +186,82 @@ TEST_F(CacheLimitTest, LeastRecentlyUsedFileLeavesMemoryFirst)
     for (const auto index : order) {
         EXPECT_EQ(EvictToDisk(), InodeOf(*leaves[index])) << index;
     }
+}
+
+// Regression: an inode is an address, and all of them went to one of the threads.
+TEST_F(CacheLimitTest, FilesAreSpreadOverTheThreads)
+{
+    constexpr int Files = 400;
+    std::array<int, FileTree::ShardCount> count {};
+    for (int i = 0; i < Files; ++i) {
+        const auto& leaf = tree.GetRoot().AddChild("spread" + std::to_string(i), std::filesystem::file_type::regular, 1);
+        ++count.at(FileTree::ShardForInode(InodeOf(leaf)));
+    }
+    for (const int files : count) {
+        EXPECT_GT(files, Files / static_cast<int>(FileTree::ShardCount) / 3);
+    }
+}
+
+// The memory is full of an old file of another thread: that one goes, not the
+// block that has just come.
+TEST_F(CacheLimitTest, OldFileOfAnotherThreadLeavesMemoryFirst)
+{
+    constexpr std::size_t Blocks = (FileTree::MaxCachePackets / PacketsPerBlock) + 1;
+    auto& old = AddFile(Blocks);
+    for (std::size_t block = 0; block < Blocks; ++block) {
+        PutInMemory(old, block);
+    }
+    tree.NoteDataUsed(InodeOf(old), start);
+    auto& fresh = AddFileOfOtherShard(1);
+    PutInMemory(fresh, 0);
+    tree.NoteDataUsed(InodeOf(fresh), start + 1s);
+    ASSERT_TRUE(tree.NeedsEviction());
+
+    EvictCacheJob::Run(scheduler, tree, EvictCacheJob::Store::Memory, FileTree::ShardForInode(InodeOf(fresh)));
+    scheduler.RunAll(tree);
+    EXPECT_FALSE(tree.NeedsEviction());
+    EXPECT_EQ(Status(fresh, 0), PieceStatus::InCache);
+    EXPECT_EQ(Status(old, 0), PieceStatus::OnDisk);
+    EXPECT_EQ(Status(old, Blocks - 1), PieceStatus::InCache);
+}
+
+// All of the older file is being read: the other one has to go, and the job ends.
+TEST_F(CacheLimitTest, FileInUseOfAnotherThreadIsSkipped)
+{
+    constexpr std::size_t Blocks = (FileTree::MaxCachePackets / PacketsPerBlock) + 1;
+    auto& old = AddFile(1);
+    PutInMemory(old, 0);
+    tree.NoteDataUsed(InodeOf(old), start);
+    const auto pin = old.GetData(0, 1);
+    auto& fresh = AddFileOfOtherShard(Blocks);
+    for (std::size_t block = 0; block < Blocks; ++block) {
+        PutInMemory(fresh, block);
+    }
+    tree.NoteDataUsed(InodeOf(fresh), start + 1s);
+
+    EvictCacheJob::Run(scheduler, tree, EvictCacheJob::Store::Memory, FileTree::ShardForInode(InodeOf(fresh)));
+    scheduler.RunAll(tree);
+    EXPECT_FALSE(tree.NeedsEviction());
+    EXPECT_EQ(Status(old, 0), PieceStatus::InCache);
+    EXPECT_EQ(Status(fresh, 0), PieceStatus::OnDisk);
+}
+
+TEST_F(CacheLimitTest, OldFileOfAnotherThreadLeavesTheDiskFirst)
+{
+    tree.SetDiskLimit(2 * BlockSize);
+    auto& old = AddFile(2);
+    PutOnDisk(old, 0);
+    PutOnDisk(old, 1);
+    tree.NoteDataUsed(InodeOf(old), start);
+    auto& fresh = AddFileOfOtherShard(1);
+    PutInMemory(fresh, 0);
+    tree.NoteDataUsed(InodeOf(fresh), start + 1s);
+    shard = FileTree::ShardForInode(InodeOf(fresh));
+    EXPECT_EQ(EvictToDisk(), InodeOf(fresh));
+    EXPECT_EQ(Status(fresh, 0), PieceStatus::OnDisk);
+    EXPECT_EQ(Status(old, 0), PieceStatus::NotFound);
+    EXPECT_EQ(Status(old, 1), PieceStatus::OnDisk);
+    EXPECT_EQ(tree.GetDiskUsage(), 2 * BlockSize);
 }
 
 TEST_F(CacheLimitTest, FileInUseDoesNotStopEviction)

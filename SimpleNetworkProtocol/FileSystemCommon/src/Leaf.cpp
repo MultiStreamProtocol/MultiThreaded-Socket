@@ -653,6 +653,27 @@ bool Leaf::FinishEviction(size_t index, std::uint64_t eviction)
     return true;
 }
 
+bool Leaf::BeginStore(size_t index, std::uint64_t eviction)
+{
+    if (_storing.contains(index)) {
+        // An older copy.
+        (void)FinishEviction(index, eviction);
+        return false;
+    }
+    const auto last = _evicting.find(index);
+    if (last == _evicting.end() || last->second != eviction) {
+        return false;
+    }
+    _storing.insert(index);
+    return true;
+}
+
+bool Leaf::FinishStore(size_t index, std::uint64_t eviction)
+{
+    _storing.erase(index);
+    return FinishEviction(index, eviction);
+}
+
 size_t Leaf::GetFirstBlockIndex() const
 {
     if (_data.empty()) {
@@ -762,11 +783,8 @@ std::optional<std::size_t> Leaf::TakeStaleFetch(std::size_t blockIndex)
 
 bool Leaf::SetInFlight(size_t blockIndex)
 {
-    if (_piecesStatus->GetStatus(blockIndex) == PieceStatus::NotFound) {
+    if (_piecesStatus->GetStatus(blockIndex) == PieceStatus::NotFound && !_evicting.contains(blockIndex)) {
         _piecesStatus->SetStatus(blockIndex, PieceStatus::InFlight);
-        // A copy still on its way to the cache file would make the block OnDisk,
-        // and the client would forget that an answer is coming.
-        _evicting.erase(blockIndex);
         if (++_fetches == 1) {
             _fetchPin = shared_from_this();
         }
@@ -921,7 +939,7 @@ Leaf::Data Leaf::MoveToDisk(std::size_t index)
     }
     const auto begin = static_cast<off_t>(index) * BlockSize;
     off_t end = begin;
-    if (const auto file = OpenCacheFile(); file != nullptr) {
+    if (const auto file = _storing.contains(index) ? nullptr : OpenCacheFile(); file != nullptr) {
         _tree->NoteBlockOnDisk(*this, index);
         for (const auto& range : block->second) {
             if (range->GetOffset() != end || !file->Write(range->GetPackets(), range->GetSize(), range->GetOffset())) {
@@ -939,7 +957,7 @@ bool Leaf::WriteToDisk(std::size_t index, off_t offset, const Protocol::PayloadP
 {
     // The older bytes on their way to the cache file must not follow these.
     _evicting.erase(index);
-    const auto file = OpenCacheFile();
+    const auto file = _storing.contains(index) ? nullptr : OpenCacheFile();
     if (file == nullptr) {
         return false;
     }
@@ -1010,7 +1028,7 @@ bool Leaf::IsOnDisk(off_t offset, std::size_t size) const
 std::pair<Leaf::Merge, off_t> Leaf::MergeBlock(std::size_t blockIndex, off_t offset, std::size_t size, Data& data)
 {
     const auto written = _written.find(blockIndex);
-    const auto file = OpenCacheFile();
+    const auto file = _storing.contains(blockIndex) ? nullptr : OpenCacheFile();
     if (written == _written.end() || file == nullptr) {
         (void)DropBlocks(blockIndex, blockIndex);
         return { Merge::FetchAgain, 0 };
@@ -1493,7 +1511,7 @@ std::optional<std::size_t> Leaf::GetFirstFreeableDiskBlock()
             }
         }
     }
-    const auto block = std::ranges::find_if(_diskBlocks, [&](std::size_t index) { return !beingRead.contains(index); });
+    const auto block = std::ranges::find_if(_diskBlocks, [&](std::size_t index) { return !beingRead.contains(index) && !_storing.contains(index); });
     return block == _diskBlocks.end() ? std::nullopt : std::optional(*block);
 }
 
@@ -1531,6 +1549,10 @@ void Leaf::RemoveCacheFile()
     std::error_code errCode;
     std::filesystem::remove(path, errCode);
     _hasCacheFile = false;
+    for (const auto index : _storing) {
+        // It goes to the deleted file.
+        _evicting.erase(index);
+    }
     _tree->NoteCacheFileRemoved(_diskBlocks.size());
     while (!_diskBlocks.empty()) {
         RemoveDiskBlock(*_diskBlocks.begin());

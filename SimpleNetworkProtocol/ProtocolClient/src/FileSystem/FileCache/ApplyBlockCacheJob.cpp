@@ -5,6 +5,7 @@
 #include <memory>
 #include <utility>
 
+#include "EvictCacheJob.hpp"
 #include "FileCache/FuseReplyBufVec.hpp"
 #include "FileCache/PinnedFuseBufVec.hpp"
 #include "FileTree.hpp"
@@ -13,7 +14,6 @@
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
-#include "WriteFileCacheJob.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ApplyBlockCacheJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -87,15 +87,7 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
         }
     }
 
-    const size_t shardIdx = FileSystem::FileTree::ShardForInode(_inode);
-    while (tree.NeedsEviction()) {
-        auto [evictInode, evictOffset, evictSize, evictData, evictLeaf, eviction] = tree.GetFreeData(shardIdx);
-        if (evictData.empty()) {
-            break;
-        }
-        scheduler.Schedule(std::make_unique<FileCache::WriteFileCacheJob>(
-            evictInode, evictSize, evictOffset, std::move(evictData), std::move(evictLeaf), eviction));
-    }
+    EvictCacheJob::Run(scheduler, tree, EvictCacheJob::Store::Memory, FileTree::ShardForInode(_inode));
 
     if (!freePackets.empty()) {
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
