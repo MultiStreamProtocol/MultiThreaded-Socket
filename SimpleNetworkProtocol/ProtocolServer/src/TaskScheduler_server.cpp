@@ -36,7 +36,7 @@ ServerTaskScheduler::ServerTaskScheduler(IConnection& connection, FileTree& file
             }
         });
     })
-    , _progress(fileTree.GetCacheFolder() / "progress")
+    , _progress(fileTree.GetCache().GetCacheFolder() / "progress")
 {
 }
 

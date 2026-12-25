@@ -200,7 +200,7 @@ void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, File
     if (blocks.GetStatus(blockIndex) == FileSystem::PieceStatus::InCache) {
         TRACER() << "FetchBlock: blockIndex=" << blockIndex << " is short"
                  << " _offset=" << _offset << " _size=" << _size;
-        if (auto freePackets = tree.DropBlock(_inode, blockIndex); !freePackets.empty()) {
+        if (auto freePackets = tree.GetCache().DropBlock(leaf, blockIndex); !freePackets.empty()) {
             scheduler.ScheduleReadNetworkJob(std::make_unique<TaskQueue::FreeRecvPacketsJob>(std::move(freePackets)));
         }
     }
@@ -284,7 +284,7 @@ void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex,
         return;
     }
     const size_t ahead = blocks.GetReadAhead();
-    for (size_t i = 1; i <= ahead && tree.GetFetches() < FileTree::MaxFetches; i++) {
+    for (size_t i = 1; i <= ahead && tree.GetCache().GetFetches() < FileSystem::CacheIndex::MaxFetches; i++) {
         const size_t prefetchBlockIndex = blockIndex + i;
         const auto prefetchOffset = static_cast<off_t>(prefetchBlockIndex * static_cast<size_t>(Leaf::BlockSize));
         if (static_cast<size_t>(prefetchOffset) >= leaf.GetSize()) {
@@ -301,7 +301,7 @@ void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex,
 // block is marked NotFound so it is fetched from the server instead.
 FileSystem::NativeFile::Ptr FuseReadFileJob::OpenCacheFile(FileSystem::Leaf& leaf, size_t blockIndex, FileTree& tree)
 {
-    auto file = tree.GetFileCache().GetFile(tree.GetCacheFolder() / leaf.Blocks().GetCachePath());
+    auto file = tree.GetCache().OpenCacheFile(leaf.Blocks());
     if (file == nullptr) {
         LOGGER() << "[FuseReadFileJob] " << "cache file cannot be opened, errno=" << errno << ", fetching block " << blockIndex << " again";
         (void)leaf.Blocks().DropBlocks(blockIndex, blockIndex); // nothing of it is in memory
@@ -340,7 +340,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
     }
     auto& blocks = leaf.Blocks();
     _sequential = !_runsAgain && blocks.NoteRead(_offset, _size);
-    tree.NoteDataUsed(_inode, std::chrono::steady_clock::now());
+    tree.GetCache().NoteDataUsed(leaf, std::chrono::steady_clock::now());
 
     if (ReplyZeros(leaf, tree, scheduler)) {
         return;

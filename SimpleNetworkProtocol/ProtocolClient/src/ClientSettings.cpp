@@ -103,8 +103,8 @@ ClientSettings ClientSettings::Parse(std::span<const char* const> args)
 void ClientSettings::Apply(FileSystem::FileTree& tree) const
 {
     tree.SetMetadataLifetime(cacheLifetime);
-    tree.SetDataLifetime(cacheLifetime);
-    tree.SetDiskLimit(cacheSize);
+    tree.GetCache().SetDataLifetime(cacheLifetime);
+    tree.GetCache().SetDiskLimit(cacheSize);
     tree.GetUnsyncedChanges().SetLimit(maxUnsynced);
     tree.SetServerTimeout(serverTimeout);
 }

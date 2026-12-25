@@ -46,7 +46,9 @@ Leaf::~Leaf()
         _blocks->RemoveCacheFile();
         Data freePackets = _blocks->InvalidateDataCache();
         freePackets.splice(_blocks->TakeReleasedRetiredPackets());
-        _tree->ReturnOrphanPackets(std::move(freePackets));
+        if (!freePackets.empty()) {
+            _tree->GetCache().ReturnOrphanPackets(std::move(freePackets));
+        }
     }
 }
 

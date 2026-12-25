@@ -27,7 +27,7 @@ ApplyWriteToCacheJob::ApplyWriteToCacheJob(std::shared_ptr<FileSystem::Leaf> lea
 
 void ApplyWriteToCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& tree)
 {
-    auto freePackets = tree.ApplyWriteToCache(_clientInode, _offset, _data->GetData());
+    auto freePackets = tree.GetCache().ApplyWriteToCache(GetLeaf(_clientInode, tree), _offset, _data->GetData());
     if (!freePackets.empty()) {
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
     }
@@ -36,7 +36,7 @@ void ApplyWriteToCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::sto
     if (_reply) {
         _reply(0);
     }
-    EvictCacheJob::Run(scheduler, tree, EvictCacheJob::Store::Disk, FileTree::ShardForInode(_clientInode));
+    EvictCacheJob::Run(scheduler, tree, EvictCacheJob::Store::Disk, FileSystem::CacheIndex::ShardForInode(_clientInode));
 }
 
 } // namespace FastTransport::TaskQueue

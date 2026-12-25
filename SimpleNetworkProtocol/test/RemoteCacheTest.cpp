@@ -287,12 +287,12 @@ bool UnusedDataBody(FastTransport::FileSystem::FileTree& tree, const char* mount
 {
     const auto file = std::filesystem::path(mountPoint) / "file";
     bool result = SameContent(ReadWhole(file), "data", "read");
-    result = result && Check(tree.GetCachedPackets() > 0, "the data is cached");
-    tree.SetDataLifetime(1s);
-    for (int i = 0; i < 100 && tree.GetCachedPackets() > 0; ++i) {
+    result = result && Check(tree.GetCache().GetCachedPackets() > 0, "the data is cached");
+    tree.GetCache().SetDataLifetime(1s);
+    for (int i = 0; i < 100 && tree.GetCache().GetCachedPackets() > 0; ++i) {
         std::this_thread::sleep_for(100ms);
     }
-    result = result && Check(tree.GetCachedPackets() == 0, "unused data is dropped");
+    result = result && Check(tree.GetCache().GetCachedPackets() == 0, "unused data is dropped");
     result = result && SameContent(ReadWhole(file), "data", "read again");
     std::this_thread::sleep_for(500ms); // let the release/forget replies drain before unmount
     return result;
@@ -358,7 +358,7 @@ bool UnusedMetadataBody(FastTransport::FileSystem::FileTree& tree, const char* m
     result = result && Check(cwd >= 0, "open cwd") && Check(tree.GetTrackedLeaves() == 5, "a, b, c, file, cwd are known");
 
     tree.SetMetadataLifetime(1s);
-    tree.SetDataLifetime(1s);
+    tree.GetCache().SetDataLifetime(1s);
     for (int i = 0; i < 100 && tree.GetTrackedLeaves() != 1; ++i) {
         std::this_thread::sleep_for(100ms);
     }

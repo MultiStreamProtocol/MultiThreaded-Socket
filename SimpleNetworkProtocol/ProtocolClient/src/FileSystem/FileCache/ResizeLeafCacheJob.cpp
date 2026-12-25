@@ -59,24 +59,27 @@ void ResizeLeafCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
 {
     ZoneScopedN("ResizeLeafCacheJob::ExecuteCachedTree");
     TRACER() << "inode: " << _clientInode << " size: " << _size;
+    auto& cache = tree.GetCache();
+    auto& leaf = GetLeaf(_clientInode, tree);
     if (_foreignChange) {
-        auto dropped = tree.InvalidateData(_clientInode);
+        const auto change = *_foreignChange;
+        auto dropped = cache.InvalidateData(leaf);
         if (!dropped.empty()) {
             scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(dropped)));
         }
-        if (_foreignChange->notifier != nullptr) {
-            _foreignChange->notifier->InvalidateInode(_clientInode);
+        if (change.notifier != nullptr) {
+            change.notifier->InvalidateInode(_clientInode);
         }
     }
-    FileSystem::FileTree::Data freePackets;
+    FileSystem::CacheIndex::Data freePackets;
     if (_written.length > 0) {
-        freePackets = tree.FinishWrite(_clientInode, _written.offset, _written.length, _written.failed, _size);
-    } else if (_replaced) {
-        freePackets = tree.ReplaceRange(_clientInode, _replaced->offset, _replaced->length, _size);
+        freePackets = cache.FinishWrite(leaf, _written.offset, _written.length, _written.failed, _size);
+    } else if (const auto replaced = _replaced) {
+        freePackets = cache.ReplaceRange(leaf, replaced->offset, replaced->length, _size);
     } else if (_ownTruncate) {
-        freePackets = tree.TruncateData(_clientInode, _size);
+        freePackets = cache.TruncateData(leaf, _size);
     } else {
-        freePackets = tree.ResizeData(_clientInode, _size);
+        freePackets = cache.ResizeData(leaf, _size);
     }
     if (!freePackets.empty()) {
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));

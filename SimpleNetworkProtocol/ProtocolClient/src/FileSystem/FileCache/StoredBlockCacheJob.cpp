@@ -30,7 +30,7 @@ void StoredBlockCacheJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler
     ZoneScopedN("StoredBlockCacheJob::ExecuteCachedTree");
     _leaf->Blocks().FinishStore(_blockIndex, _eviction, _written);
     RunWaiting(*_leaf, _blockIndex);
-    TaskQueue::EvictCacheJob::Run(scheduler, tree, TaskQueue::EvictCacheJob::Store::Disk, FileTree::ShardForInode(_inode));
+    TaskQueue::EvictCacheJob::Run(scheduler, tree, TaskQueue::EvictCacheJob::Store::Disk, FileSystem::CacheIndex::ShardForInode(_inode));
 }
 
 void StoredBlockCacheJob::RunWaiting(FileSystem::Leaf& leaf, std::size_t blockIndex)

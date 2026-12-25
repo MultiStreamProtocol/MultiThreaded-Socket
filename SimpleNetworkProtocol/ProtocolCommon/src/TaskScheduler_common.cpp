@@ -150,7 +150,7 @@ void TaskSchedulerBase::ReturnFreeDiskPackets(Protocol::IPacket::List&& packets)
 
 void TaskSchedulerBase::ScheduleCacheTreeJob(std::unique_ptr<CacheTreeJob>&& job)
 {
-    const size_t idx = FileSystem::FileTree::ShardForInode(job->GetInode());
+    const size_t idx = FileSystem::CacheIndex::ShardForInode(job->GetInode());
     _cacheTreeQueues.at(idx).Async([job = std::move(job), this](std::stop_token stop) mutable {
         ZoneScopedN("TaskScheduler::ScheduleCacheTreeJob");
         job->ExecuteCachedTree(*this, stop, _fileTree);

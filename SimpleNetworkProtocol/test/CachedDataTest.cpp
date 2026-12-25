@@ -33,6 +33,7 @@
 
 using FastTransport::FileCache::FuseReadFileJob;
 using FastTransport::FileSystem::BlockCache;
+using FastTransport::FileSystem::CacheIndex;
 using FastTransport::FileSystem::FileTree;
 using FastTransport::FileSystem::Leaf;
 using FastTransport::FileSystem::PieceStatus;
@@ -128,7 +129,7 @@ TEST_F(MetadataCacheTest, BlockFetchedBeforeAChangeIsNotKept)
 {
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
     ASSERT_TRUE(file.Blocks().SetInFlight(1));
-    EXPECT_TRUE(tree.InvalidateData(InodeOf(file)).empty());
+    EXPECT_TRUE(tree.GetCache().InvalidateData(file).empty());
     ReceiveBlock(file, 1, false);
     EXPECT_FALSE(HasBlock(file, 1));
     EXPECT_EQ(file.Blocks().GetStatus(1), PieceStatus::NotFound);
@@ -149,7 +150,7 @@ TEST_F(MetadataCacheTest, OnlyReadsFromBeforeTheChangeGetTheOldBlock)
     Waiter after;
     ASSERT_TRUE(file.Blocks().SetInFlight(1));
     file.Blocks().AddPendingJob(1, std::make_unique<WaitingRead>(before, file, 1));
-    EXPECT_TRUE(tree.InvalidateData(InodeOf(file)).empty());
+    EXPECT_TRUE(tree.GetCache().InvalidateData(file).empty());
     // One fetch of a block at a time: a second reply could not be told apart.
     EXPECT_FALSE(file.Blocks().SetInFlight(1));
     file.Blocks().AddPendingJob(1, std::make_unique<WaitingRead>(after, file, 1));
@@ -170,7 +171,7 @@ TEST_F(MetadataCacheTest, EofFromBeforeTheChangeIsAskedAgain)
     Waiter after;
     ASSERT_TRUE(file.Blocks().SetInFlight(1));
     file.Blocks().AddPendingJob(1, std::make_unique<WaitingRead>(before, file, 1));
-    EXPECT_TRUE(tree.InvalidateData(InodeOf(file)).empty());
+    EXPECT_TRUE(tree.GetCache().InvalidateData(file).empty());
     file.Blocks().AddPendingJob(1, std::make_unique<WaitingRead>(after, file, 1));
     ReceiveBlock(file, 1, true);
 
@@ -185,8 +186,8 @@ TEST_F(MetadataCacheTest, BlockFetchedBeforeAnOwnTruncateIsNotKept)
 {
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
     ASSERT_TRUE(file.Blocks().SetInFlight(2));
-    EXPECT_TRUE(tree.TruncateData(InodeOf(file), Leaf::BlockSize).empty());
-    EXPECT_TRUE(tree.TruncateData(InodeOf(file), DataSize).empty());
+    EXPECT_TRUE(tree.GetCache().TruncateData(file, Leaf::BlockSize).empty());
+    EXPECT_TRUE(tree.GetCache().TruncateData(file, DataSize).empty());
     ReceiveBlock(file, 2, false);
     EXPECT_FALSE(HasBlock(file, 2));
 }
@@ -343,15 +344,15 @@ TEST_F(MetadataCacheTest, ReadAheadStopsAtTheLimitOfFetches)
         FuseReadFileJob(session.NewRequest(), InodeOf(file), 4096, static_cast<off_t>(block) * Leaf::BlockSize, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
     };
     read(0);
-    EXPECT_EQ(tree.GetFetches(), 1 + static_cast<int>(BlockCache::MinReadAhead));
+    EXPECT_EQ(tree.GetCache().GetFetches(), 1 + static_cast<int>(BlockCache::MinReadAhead));
     for (std::size_t block = 1; block < 150; ++block) {
         read(block);
     }
     EXPECT_EQ(file.Blocks().GetReadAhead(), 4 * BlockCache::MinReadAhead);
-    EXPECT_EQ(tree.GetFetches(), FileTree::MaxFetches);
+    EXPECT_EQ(tree.GetCache().GetFetches(), CacheIndex::MaxFetches);
 
     ReceiveBlock(file, 0, false);
-    EXPECT_EQ(tree.GetFetches(), FileTree::MaxFetches - 1) << "an answered fetch makes room";
+    EXPECT_EQ(tree.GetCache().GetFetches(), CacheIndex::MaxFetches - 1) << "an answered fetch makes room";
     file.CancelAllPendingJobs();
 }
 

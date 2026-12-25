@@ -128,7 +128,7 @@ public:
     std::shared_ptr<Leaf> FindChild(const std::string& name);
 
     std::filesystem::path GetFullPath() const;
-    // The last read or write (FileTree::NoteDataUsed), or when it was cached.
+    // The last read or write (CacheIndex::NoteDataUsed), or when it was cached.
     // Read on the main queue too.
     [[nodiscard]] std::chrono::steady_clock::time_point GetLastDataUse() const noexcept { return _lastDataUse; }
     void SetLastDataUse(std::chrono::steady_clock::time_point time) noexcept { _lastDataUse = time; }

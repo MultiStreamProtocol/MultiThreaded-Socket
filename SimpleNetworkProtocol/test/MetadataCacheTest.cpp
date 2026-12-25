@@ -373,7 +373,7 @@ TEST_F(MetadataCacheTest, UseKeepsAnEntry)
     KernelForgets({ &asked, &read, &unused, &directory });
 
     (void)Send(RequestGetAttrJob(session.NewRequest(), InodeOf(asked), RemoteFileId::Invalid));
-    tree.NoteDataUsed(InodeOf(read), later - 30min);
+    tree.GetCache().NoteDataUsed(read, later - 30min);
     (void)tree.DropUnusedLeaves(later - 1min);
     EXPECT_NE(directory.FindChild("asked"), nullptr);
     EXPECT_NE(directory.FindChild("read"), nullptr);

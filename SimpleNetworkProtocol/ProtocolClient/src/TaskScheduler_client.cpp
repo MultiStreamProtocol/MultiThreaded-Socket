@@ -72,13 +72,13 @@ ClientTaskScheduler::ClientTaskScheduler(IConnection& connection, FileTree& file
             }
             // Often enough to keep data at most a tenth longer than asked.
             const auto now = std::chrono::steady_clock::now();
-            const bool dropNow = now - lastDrop >= std::min<std::chrono::steady_clock::duration>(Tree().GetDataLifetime() / 10, std::chrono::minutes(1));
+            const bool dropNow = now - lastDrop >= std::min<std::chrono::steady_clock::duration>(Tree().GetCache().GetDataLifetime() / 10, std::chrono::minutes(1));
             if (dropNow || Tree().HasMoreToDrop()) {
                 ScheduleFuseNetworkJob(std::make_unique<DropUnusedMetadataJob>(Tree()));
             }
             if (dropNow) {
                 lastDrop = now;
-                for (std::size_t shard = 0; shard < FileTree::ShardCount; ++shard) {
+                for (std::size_t shard = 0; shard < FileSystem::CacheIndex::ShardCount; ++shard) {
                     ScheduleCacheTreeJob(std::make_unique<DropUnusedCacheJob>(shard));
                 }
             }

@@ -12,7 +12,7 @@ namespace FastTransport::TaskQueue {
 // first, also those of other shards: the job goes on there.
 class EvictCacheJob : public CacheTreeJob {
 public:
-    using Store = FileSystem::FileTree::Store;
+    using Store = FileSystem::CacheIndex::Store;
 
     explicit EvictCacheJob(Store store, std::size_t shard);
     // On the thread of `shard`: begins there.
@@ -28,13 +28,13 @@ private:
 
     // The files in use change all the time: gives up instead of going round. The
     // next block that arrives begins again.
-    static constexpr int MaxMoves = 2 * static_cast<int>(FileSystem::FileTree::ShardCount);
+    static constexpr int MaxMoves = 2 * static_cast<int>(FileSystem::CacheIndex::ShardCount);
 
     Store _store;
     std::size_t _shard;
     std::uint64_t _inode;
     // They have only what is being read.
-    FileSystem::FileTree::Shards _skipped;
+    FileSystem::CacheIndex::Shards _skipped;
     int _moves = 0;
 };
 

@@ -243,7 +243,7 @@ bool BlockCache::SetInFlight(size_t blockIndex)
             _fetchPin = _leaf.shared_from_this();
         }
         if (_leaf.GetTree() != nullptr) {
-            _leaf.GetTree()->NoteFetches(1);
+            _leaf.GetTree()->GetCache().NoteFetches(1);
         }
         return true;
     }
@@ -382,7 +382,7 @@ BlockCache::Data BlockCache::KeepOnDisk(std::size_t index, std::uintmax_t end)
 
 std::shared_ptr<NativeFile> BlockCache::OpenCacheFile()
 {
-    return _leaf.GetTree() == nullptr ? nullptr : _leaf.GetTree()->GetFileCache().GetFile(_leaf.GetTree()->GetCacheFolder() / GetCachePath());
+    return _leaf.GetTree() == nullptr ? nullptr : _leaf.GetTree()->GetCache().OpenCacheFile(*this);
 }
 
 BlockCache::Data BlockCache::MoveToDisk(std::size_t index)
@@ -394,7 +394,7 @@ BlockCache::Data BlockCache::MoveToDisk(std::size_t index)
     const auto begin = static_cast<off_t>(index) * BlockSize;
     off_t end = begin;
     if (const auto file = _storing.contains(index) ? nullptr : OpenCacheFile(); file != nullptr) {
-        _leaf.GetTree()->NoteBlockOnDisk(_leaf, index);
+        _leaf.GetTree()->GetCache().NoteBlockOnDisk(_leaf, index);
         if (auto& range = *block->second; file->Write(range.GetPackets(), range.GetSize(), begin)) {
             end += static_cast<off_t>(range.GetSize());
         }
@@ -412,7 +412,7 @@ bool BlockCache::WriteToDisk(std::size_t index, off_t offset, const Protocol::Pa
     if (file == nullptr) {
         return false;
     }
-    _leaf.GetTree()->NoteBlockOnDisk(_leaf, index);
+    _leaf.GetTree()->GetCache().NoteBlockOnDisk(_leaf, index);
     if (const int error = file->Write(data, offset); error != 0) {
         LOGGER() << "[BlockCache] " << "cache write failed, file: " << _leaf.GetName() << " offset: " << offset << " error: " << error;
         return false;
@@ -492,7 +492,7 @@ std::pair<BlockCache::Merge, off_t> BlockCache::MergeBlock(std::size_t blockInde
             return { Merge::FetchAgain, 0 };
         }
     }
-    _leaf.GetTree()->NoteBlockOnDisk(_leaf, blockIndex);
+    _leaf.GetTree()->GetCache().NoteBlockOnDisk(_leaf, blockIndex);
     if (GetStatus(blockIndex) == PieceStatus::InFlight) {
         _piecesStatus.SetStatus(blockIndex, PieceStatus::NotFound);
     }
@@ -660,9 +660,9 @@ void BlockCache::RemoveCacheFile()
     if (!_hasCacheFile || _leaf.GetTree() == nullptr) {
         return;
     }
-    const auto path = _leaf.GetTree()->GetCacheFolder() / GetCachePath();
+    const auto path = _leaf.GetTree()->GetCache().GetCacheFolder() / GetCachePath();
     // Closed too: the space is freed when nobody has the file open.
-    _leaf.GetTree()->GetFileCache().Remove(path);
+    _leaf.GetTree()->GetCache().GetFileCache().Remove(path);
     std::error_code errCode;
     std::filesystem::remove(path, errCode);
     _hasCacheFile = false;
@@ -670,7 +670,7 @@ void BlockCache::RemoveCacheFile()
         // It goes to the deleted file.
         _evicting.erase(index);
     }
-    _leaf.GetTree()->NoteCacheFileRemoved(_diskBlocks.size());
+    _leaf.GetTree()->GetCache().NoteCacheFileRemoved(_diskBlocks.size());
     while (!_diskBlocks.empty()) {
         RemoveDiskBlock(*_diskBlocks.begin());
     }
@@ -681,7 +681,7 @@ std::shared_ptr<Leaf> BlockCache::FinishFetch()
     if (_fetches > 0) {
         --_fetches;
         if (_leaf.GetTree() != nullptr) {
-            _leaf.GetTree()->NoteFetches(-1);
+            _leaf.GetTree()->GetCache().NoteFetches(-1);
         }
         if (_fetches == 0) {
             return std::move(_fetchPin);
