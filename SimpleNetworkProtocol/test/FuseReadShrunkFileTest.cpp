@@ -198,7 +198,7 @@ void Read(fuse_req_t request, fuse_ino_t /*inode*/, size_t size, off_t offset, f
 
     // Answer the block fetches the read issued, as the server would.
     for (auto block = static_cast<size_t>(ServerFileSize / Leaf::BlockSize); block * Leaf::BlockSize < static_cast<size_t>(ClientFileSize); block++) {
-        if (context.leaf->GetPiecesStatus()->GetStatus(block) == PieceStatus::InFlight) {
+        if (context.leaf->Blocks().GetStatus(block) == PieceStatus::InFlight) {
             ReplyEof(context, static_cast<off_t>(block * Leaf::BlockSize));
         }
     }
@@ -228,8 +228,8 @@ TEST(FuseReadShrunkFileTest, ReadAcrossServerEofReturnsBytesBeforeIt)
     Context context;
     context.leaf = &context.tree.GetRoot().AddChild(FileName, std::filesystem::file_type::regular, ClientFileSize);
     // Block 0 is cached in full.
-    context.leaf->AddData(0, static_cast<size_t>(Leaf::BlockSize), MakePackets(static_cast<size_t>(Leaf::BlockSize) / PacketPayload));
-    ASSERT_EQ(context.leaf->GetPiecesStatus()->GetStatus(0), PieceStatus::InCache);
+    context.leaf->Blocks().AddData(0, static_cast<size_t>(Leaf::BlockSize), MakePackets(static_cast<size_t>(Leaf::BlockSize) / PacketPayload));
+    ASSERT_EQ(context.leaf->Blocks().GetStatus(0), PieceStatus::InCache);
 
     fuse_lowlevel_ops operations {};
     operations.lookup = Lookup;

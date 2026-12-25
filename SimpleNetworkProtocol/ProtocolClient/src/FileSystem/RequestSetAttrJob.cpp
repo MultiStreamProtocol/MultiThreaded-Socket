@@ -57,7 +57,7 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
             return {};
         }
         // Times set on the client before go with this request.
-        const FileSystem::PendingTimes pending = leaf.TakePendingTimes();
+        const FileSystem::PendingTimes pending = leaf.Client().TakePendingTimes();
         if (pending.hasAtime && (_toSet & (FUSE_SET_ATTR_ATIME | FUSE_SET_ATTR_ATIME_NOW)) == 0) { // NOLINT(bugprone-signed-bitwise)
             _toSet |= FUSE_SET_ATTR_ATIME; // NOLINT(bugprone-signed-bitwise)
             _attr.st_atim = pending.atime;
@@ -70,7 +70,7 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     }
 
     // The reply takes a new size of the file for this truncate's result
-    // (Leaf::Truncate), if it is one.
+    // (BlockCache::Truncate), if it is one.
     const bool truncates = (_toSet & FUSE_SET_ATTR_SIZE) != 0; // NOLINT(bugprone-signed-bitwise)
     if (!_localReply) {
         NoteSetAttrSent(_request, truncates ? std::optional(static_cast<std::uintmax_t>(_attr.st_size)) : std::nullopt,
@@ -110,7 +110,7 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
 void RequestSetAttrJob::SetLocally(FileSystem::Leaf& leaf)
 {
     // NOLINTBEGIN(bugprone-signed-bitwise)
-    auto attr = leaf.GetCachedStat(_inode);
+    auto attr = leaf.Client().GetCachedStat(_inode);
     const bool truncates = (_toSet & FUSE_SET_ATTR_SIZE) != 0;
     if (!attr || !LocalChanges::CanSetAttributes(GetTree(), leaf, *attr) || (truncates && (_scheduler == nullptr || !S_ISREG(attr->st_mode)))) {
         return;
@@ -152,11 +152,11 @@ void RequestSetAttrJob::SetLocally(FileSystem::Leaf& leaf)
     }
     if (truncates) {
         attr->st_size = _attr.st_size;
-        leaf.NoteTruncateSent(static_cast<std::uintmax_t>(_attr.st_size));
+        leaf.Client().NoteTruncateSent(static_cast<std::uintmax_t>(_attr.st_size));
     }
     // NOLINTEND(bugprone-signed-bitwise)
     attr->st_ctim = now;
-    leaf.SetAttributesLocally(*attr);
+    leaf.Client().SetAttributesLocally(*attr);
 
     auto& change = GetChange();
     change.kind = LocalChange::Kind::SetAttributes;
@@ -190,12 +190,12 @@ bool RequestSetAttrJob::SetTimesLocally(FileSystem::Leaf& leaf)
     if (_toSet != KernelTimes) {
         return false;
     }
-    const auto known = leaf.GetCachedStat(_inode);
+    const auto known = leaf.Client().GetCachedStat(_inode);
     if (!known || !S_ISREG(known->st_mode)) { // NOLINT(bugprone-signed-bitwise)
         return false;
     }
 
-    leaf.SetTimesLocally(nullptr, &_attr.st_mtim, _attr.st_ctim);
+    leaf.Client().SetTimesLocally(nullptr, &_attr.st_mtim, _attr.st_ctim);
     struct stat reply = *known;
     reply.st_mtim = _attr.st_mtim;
     reply.st_ctim = _attr.st_ctim;

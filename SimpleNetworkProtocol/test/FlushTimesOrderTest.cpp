@@ -123,14 +123,14 @@ TEST(FlushTimesOrderTest, TimesOfAnUnlinkedFileStayOnTheClient)
     const auto keep = leaf.shared_from_this();
     const timespec mtime { .tv_sec = 100, .tv_nsec = 0 };
 
-    leaf.SetTimesLocally(nullptr, &mtime, mtime);
+    leaf.Client().SetTimesLocally(nullptr, &mtime, mtime);
     EXPECT_TRUE(tree.HasPendingTimes());
     EXPECT_EQ(tree.TakePendingTimes().size(), 1U);
-    (void)leaf.TakePendingTimes();
+    (void)leaf.Client().TakePendingTimes();
 
     tree.GetRoot().RemoveChild("file");
     EXPECT_TRUE(keep->IsDetached());
-    keep->SetTimesLocally(nullptr, &mtime, mtime);
+    keep->Client().SetTimesLocally(nullptr, &mtime, mtime);
     EXPECT_FALSE(tree.HasPendingTimes());
     EXPECT_TRUE(tree.TakePendingTimes().empty());
 }

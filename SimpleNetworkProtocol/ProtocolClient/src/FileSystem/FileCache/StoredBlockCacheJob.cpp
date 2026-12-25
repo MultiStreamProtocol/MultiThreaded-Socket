@@ -28,22 +28,18 @@ StoredBlockCacheJob::StoredBlockCacheJob(std::shared_ptr<FileSystem::Leaf> leaf,
 void StoredBlockCacheJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& tree)
 {
     ZoneScopedN("StoredBlockCacheJob::ExecuteCachedTree");
-    // After a failed write the block stays NotFound: it is fetched again instead
-    // of served from a bad cache file.
-    if (_leaf->FinishStore(_blockIndex, _eviction) && _written) {
-        _leaf->GetPiecesStatus()->SetStatus(_blockIndex, FileSystem::PieceStatus::OnDisk);
-    }
+    _leaf->Blocks().FinishStore(_blockIndex, _eviction, _written);
     RunWaiting(*_leaf, _blockIndex);
     TaskQueue::EvictCacheJob::Run(scheduler, tree, TaskQueue::EvictCacheJob::Store::Disk, FileTree::ShardForInode(_inode));
 }
 
 void StoredBlockCacheJob::RunWaiting(FileSystem::Leaf& leaf, std::size_t blockIndex)
 {
-    const auto& status = *leaf.GetPiecesStatus();
-    if (blockIndex < status.Size() && status.GetStatus(blockIndex) == FileSystem::PieceStatus::InFlight) {
+    auto& blocks = leaf.Blocks();
+    if (blocks.GetStatus(blockIndex) == FileSystem::PieceStatus::InFlight) {
         return;
     }
-    for (const auto& job : leaf.TakePendingJobs(blockIndex)) {
+    for (const auto& job : blocks.TakePendingJobs(blockIndex)) {
         job->Execute();
     }
 }

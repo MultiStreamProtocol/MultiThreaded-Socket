@@ -169,7 +169,7 @@ protected:
     }
     bool Fetch(std::size_t block)
     {
-        if (!leaf->SetInFlight(block)) {
+        if (!leaf->Blocks().SetInFlight(block)) {
             return false;
         }
         requests.emplace_back([this, block] {
@@ -225,7 +225,7 @@ protected:
             scheduler.RunCacheJobs(tree);
         }
         std::string read;
-        leaf->AddPendingJob(0, std::make_unique<WaitingRead>(read));
+        leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(read));
         (void)tree.InvalidateData(inode);
         scheduler.RunAll(tree);
         EXPECT_EQ(read, "again");
@@ -237,7 +237,7 @@ protected:
     [[nodiscard]] std::string ReadDisk(off_t offset, std::size_t size) const
     {
         std::string bytes(size, '\0');
-        const int file = open((folder / leaf->GetCachePath()).c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,bugprone-signed-bitwise)
+        const int file = open((folder / leaf->Blocks().GetCachePath()).c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,bugprone-signed-bitwise)
         const ssize_t count = pread(file, bytes.data(), size, offset);
         close(file);
         bytes.resize(static_cast<std::size_t>(std::max<ssize_t>(count, 0)));
@@ -257,7 +257,7 @@ protected:
         if (bytes.size() == size) {
             return testing::AssertionSuccess();
         }
-        if (!leaf->IsOnDisk(offset, size)) {
+        if (!leaf->Blocks().IsOnDisk(offset, size)) {
             return testing::AssertionFailure() << "not cached";
         }
         return ReadDisk(offset, size) == right ? testing::AssertionSuccess() : testing::AssertionFailure() << "wrong bytes on disk";
@@ -267,7 +267,7 @@ protected:
     [[nodiscard]] testing::AssertionResult IsRight(std::size_t offset, std::size_t size, std::size_t& cached) const
     {
         size = std::min(expected.size() - offset, size);
-        if (leaf->GetPiecesStatus()->GetStatus(offset / static_cast<std::size_t>(Block)) == PieceStatus::Zero) {
+        if (leaf->Blocks().GetStatus(offset / static_cast<std::size_t>(Block)) == PieceStatus::Zero) {
             return expected[offset] == '\0' ? testing::AssertionSuccess() : testing::AssertionFailure() << "zeros at " << offset;
         }
         const auto has = Has(static_cast<off_t>(offset), size);
@@ -342,7 +342,7 @@ TEST_F(WrittenRangesTest, NewFileIsReadWithoutTheServer)
         Write(static_cast<off_t>(expected.size()), std::string(70000, static_cast<char>('a' + i)));
         ASSERT_TRUE(Has(0, expected.size())) << i;
     }
-    EXPECT_EQ(leaf->GetPiecesStatus()->GetStatus(0), PieceStatus::OnDisk);
+    EXPECT_EQ(leaf->Blocks().GetStatus(0), PieceStatus::OnDisk);
     Drain();
     EXPECT_TRUE(Has(0, expected.size())) << "the answers drop nothing";
     EXPECT_EQ(server, expected);
@@ -373,11 +373,11 @@ TEST_F(WrittenRangesTest, FetchedBlockFillsTheGaps)
     Serve();
     Write(5000, "after the server read it");
     std::string read;
-    leaf->AddPendingJob(0, std::make_unique<WaitingRead>(read));
+    leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(read));
     Drain();
     EXPECT_EQ(read, "again");
     EXPECT_TRUE(Has(0, static_cast<std::size_t>(Block)));
-    EXPECT_EQ(leaf->GetPiecesStatus()->GetStatus(0), PieceStatus::OnDisk);
+    EXPECT_EQ(leaf->Blocks().GetStatus(0), PieceStatus::OnDisk);
 }
 
 // Reads that waited before the first own write may take the old block, the
@@ -389,14 +389,14 @@ TEST_F(WrittenRangesTest, ReadAfterAWriteDoesNotGetTheOldBlock)
     Serve();
     std::string before;
     std::string after;
-    leaf->AddPendingJob(0, std::make_unique<WaitingRead>(before));
+    leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(before));
     Write(10, "own");
-    leaf->AddPendingJob(0, std::make_unique<WaitingRead>(after));
+    leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(after));
     (void)tree.InvalidateData(inode);
     Drain();
     EXPECT_EQ(before, "now");
     EXPECT_EQ(after, "again");
-    EXPECT_FALSE(leaf->IsOnDisk(0, 100));
+    EXPECT_FALSE(leaf->Blocks().IsOnDisk(0, 100));
 }
 
 // The read may not end at the old end of the file.
@@ -407,7 +407,7 @@ TEST_F(WrittenRangesTest, WritePastTheEndWhileTheBlockIsFetched)
     Serve();
     Write(300, "far");
     std::string read;
-    leaf->AddPendingJob(0, std::make_unique<WaitingRead>(read));
+    leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(read));
     Drain();
     EXPECT_EQ(read, "again");
     ASSERT_TRUE(Fetch(0)) << "the zeros between come with the next fetch";
@@ -424,7 +424,7 @@ TEST_F(WrittenRangesTest, ShrunkFileEndsTheRead)
     server.resize(200);
     ASSERT_TRUE(Fetch(0));
     std::string read;
-    leaf->AddPendingJob(0, std::make_unique<WaitingRead>(read));
+    leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(read));
     Drain();
     EXPECT_EQ(read, "end 200");
 }
@@ -440,7 +440,7 @@ TEST_F(WrittenRangesTest, EvictedBlockDoesNotOverwriteAWrite)
     Write(10, "newer");
     scheduler.RunAll(tree);
     EXPECT_TRUE(Has(10, 5));
-    EXPECT_FALSE(leaf->IsOnDisk(0, 100));
+    EXPECT_FALSE(leaf->Blocks().IsOnDisk(0, 100));
 }
 
 // Asked for again before it got to the disk: the answer is older than the
@@ -491,11 +491,11 @@ TEST_F(WrittenRangesTest, ReadWaitsForTheBlockToBeStored)
     MoveOneBlockToDisk();
     EXPECT_FALSE(Fetch(0));
     std::string before;
-    leaf->AddPendingJob(0, std::make_unique<WaitingRead>(before));
+    leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(before));
     scheduler.RunCacheJobs(tree);
     EXPECT_FALSE(Fetch(0));
     std::string during;
-    leaf->AddPendingJob(0, std::make_unique<WaitingRead>(during));
+    leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(during));
     EXPECT_EQ(before, "");
     scheduler.RunAll(tree);
     EXPECT_EQ(before, "again");
@@ -529,7 +529,7 @@ TEST_F(WrittenRangesTest, BlockEvictedTwice)
         MoveOneBlockToDisk();
     }
     scheduler.RunAll(tree);
-    EXPECT_EQ(leaf->GetPiecesStatus()->GetStatus(0), PieceStatus::OnDisk);
+    EXPECT_EQ(leaf->Blocks().GetStatus(0), PieceStatus::OnDisk);
     EXPECT_TRUE(Has(0, 100));
 }
 
@@ -542,7 +542,7 @@ TEST_F(WrittenRangesTest, TruncateKeepsWhatIsBeforeTheEnd)
     EXPECT_TRUE(Has(0, 500));
     // Not the old bytes past the end.
     Write(600, "x");
-    EXPECT_FALSE(leaf->IsOnDisk(500, 100));
+    EXPECT_FALSE(leaf->Blocks().IsOnDisk(500, 100));
     EXPECT_TRUE(Has(0, 500));
 }
 
@@ -552,7 +552,7 @@ TEST_F(WrittenRangesTest, TooManyPiecesAreForgotten)
     for (off_t offset = 0; offset < 1000; offset += 10) {
         Write(offset, "w");
     }
-    EXPECT_FALSE(leaf->IsOnDisk(0, 1));
+    EXPECT_FALSE(leaf->Blocks().IsOnDisk(0, 1));
     ASSERT_TRUE(Fetch(0));
     Drain();
     EXPECT_TRUE(Has(0, static_cast<std::size_t>(Block)));
@@ -564,10 +564,10 @@ TEST_F(WrittenRangesTest, FreedAndRefusedBytesAreNotRead)
     Write(0, "written");
     Drain();
     EXPECT_TRUE(tree.FreeDiskBlock(FileTree::ShardForInode(inode)));
-    EXPECT_FALSE(leaf->IsOnDisk(0, 7));
+    EXPECT_FALSE(leaf->Blocks().IsOnDisk(0, 7));
     Write(0, "written");
     (void)tree.FinishWrite(inode, 0, 7, true, 7);
-    EXPECT_FALSE(leaf->IsOnDisk(0, 7));
+    EXPECT_FALSE(leaf->Blocks().IsOnDisk(0, 7));
 }
 
 // Whatever happens in whatever order, bytes the cache says it has are those

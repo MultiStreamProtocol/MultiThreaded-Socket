@@ -31,7 +31,7 @@ FuseNetworkJob::Message RequestReadlinkJob::ExecuteMain(std::stop_token /*stop*/
              << " request: " << _request;
     NoteUsed(_inode);
     auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode);
-    if (const auto* const target = leaf != nullptr ? leaf->GetLinkTarget() : nullptr; target != nullptr) {
+    if (const auto* const target = leaf != nullptr ? leaf->Client().GetLinkTarget() : nullptr; target != nullptr) {
         FUSE_ASSERT_REPLY(fuse_reply_readlink(FUSE_UNTRACK(_request), target->c_str()));
         return {};
     }

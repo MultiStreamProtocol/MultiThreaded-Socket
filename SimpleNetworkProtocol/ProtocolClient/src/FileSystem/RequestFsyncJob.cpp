@@ -36,11 +36,11 @@ FuseNetworkJob::Message RequestFsyncJob::ExecuteMain(std::stop_token /*stop*/, W
     NoteUsed(_inode);
 
     if (auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode); leaf != nullptr) {
-        leaf->NoteSyncSent(_syncId);
+        leaf->Client().NoteSyncSent(_syncId);
         const bool file = leaf->GetType() == std::filesystem::file_type::regular;
-        if (file ? !HurryChanges(*leaf) : !MayOvertakeSince(leaf->GetLastRequest())) {
+        if (file ? !HurryChanges(*leaf) : !MayOvertakeSince(leaf->Client().GetLastRequest())) {
             // After everything sent before.
-            leaf->NoteRequest(GetRequestId());
+            leaf->Client().NoteRequest(GetRequestId());
         } else {
             Overtake();
         }

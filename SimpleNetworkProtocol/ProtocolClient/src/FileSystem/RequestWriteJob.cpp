@@ -54,7 +54,7 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
     // The kernel holds the inode for the whole request, so its Leaf is alive.
     auto& leaf = *ToClientLeaf(_inode);
     const timespec now = LocalChanges::Now();
-    leaf.NoteWriteSent(static_cast<std::uintmax_t>(_offset) + size, now);
+    leaf.Client().NoteWriteSent(static_cast<std::uintmax_t>(_offset) + size, now);
     FileSystem::UnsyncedChanges::Reply reply = [gate = GetGate(), request = _request, length = size](int error) {
         if (error != 0) {
             FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));

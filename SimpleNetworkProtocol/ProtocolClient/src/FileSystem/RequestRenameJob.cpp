@@ -112,15 +112,15 @@ bool RequestRenameJob::RenameLocally()
     const bool directory = leaf->GetType() == std::filesystem::file_type::directory;
     if (replaced != nullptr) {
         // Another name of it may be left.
-        replaced->InvalidateAttributes();
+        replaced->Client().InvalidateAttributes();
     }
     parent->MoveChild(_names.name, *newParent, _names.newName);
     parent->NoteMissing(_names.name);
     const timespec now = LocalChanges::Now();
-    leaf->NoteOwnChange(now, false, 0);
+    leaf->Client().NoteOwnChange(now, false, 0);
     const int links = directory && parent != newParent ? 1 : 0;
-    parent->NoteOwnChange(now, true, -links);
-    newParent->NoteOwnChange(now, true, links);
+    parent->Client().NoteOwnChange(now, true, -links);
+    newParent->Client().NoteOwnChange(now, true, links);
 
     auto& change = GetChange();
     change.kind = LocalChange::Kind::Rename;

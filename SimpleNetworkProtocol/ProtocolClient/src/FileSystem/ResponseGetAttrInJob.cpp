@@ -28,7 +28,7 @@ void ResponseGetAttrInJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTree& 
     }
     Leaf& leaf = *change.leaf;
     if (change.truncates) {
-        leaf.NoteTruncateAnswered();
+        leaf.Client().NoteTruncateAnswered();
     }
     if (error != 0) {
         // Nobody misses the attributes of a file that is gone.
@@ -36,21 +36,21 @@ void ResponseGetAttrInJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTree& 
             LocalChanges::Refuse(fileTree, change, error);
             if (change.truncates) {
                 // The next getattr brings the size.
-                leaf.NoteForeignChange();
-                UpdateData(scheduler, leaf, GetINode(leaf), leaf.GetLocalSize().value_or(leaf.GetSize()), DataChange::Foreign, nullptr, [](fuse_req_t) { return 0; });
+                leaf.Client().NoteForeignChange();
+                UpdateData(scheduler, leaf, GetINode(leaf), leaf.Client().GetLocalSize().value_or(leaf.GetSize()), DataChange::Foreign, nullptr, [](fuse_req_t) { return 0; });
             }
         }
         return;
     }
     struct stat attr {};
     ReadAttributes(attr);
-    if (!leaf.HasWritesInFlight()) {
-        leaf.SetServerMtime(attr.st_mtim);
+    if (!leaf.Client().HasWritesInFlight()) {
+        leaf.Client().SetServerMtime(attr.st_mtim);
     }
-    if (!leaf.ChangedSince(change.changes)) {
+    if (!leaf.Client().ChangedSince(change.changes)) {
         // The server's ctime, above all.
         attr.st_ino = GetINode(leaf);
-        leaf.UpdateAttributes(attr);
+        leaf.Client().UpdateAttributes(attr);
     }
 }
 
@@ -85,18 +85,18 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
     Leaf& leaf = GetLeaf(stbuf.st_ino, fileTree);
     // The file changed after the request was sent: the reply may be older.
     // It answers the request, but neither side keeps it.
-    const bool stale = leaf.ChangedSince(sent.changes);
+    const bool stale = leaf.Client().ChangedSince(sent.changes);
     const double timeout = stale ? 0.0 : 1.0;
     const bool isFile = S_ISREG(stbuf.st_mode); // NOLINT(bugprone-signed-bitwise)
     DataChange change = DataChange::None;
     if (stale) {
-        leaf.ShowOwnChanges(stbuf);
+        leaf.Client().ShowOwnChanges(stbuf);
     } else {
         if (sent.setsMtime) {
-            leaf.SetServerMtime(stbuf.st_mtim);
+            leaf.Client().SetServerMtime(stbuf.st_mtim);
         }
         change = CheckData(leaf, stbuf);
-        leaf.UpdateAttributes(stbuf);
+        leaf.Client().UpdateAttributes(stbuf);
     }
 
     // The reply to the client's own truncate: the bytes it cut off or added

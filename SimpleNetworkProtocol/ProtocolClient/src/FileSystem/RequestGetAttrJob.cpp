@@ -37,7 +37,7 @@ FuseNetworkJob::Message RequestGetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     // permissions (default_permissions), it asks for them on the way to any file,
     // and that must not wait for the server.
     if (const auto* leaf = LocalChanges::ToLeaf(GetTree(), _inode); leaf != nullptr) {
-        if (const auto reply = leaf->GetCachedStat(_inode); reply) {
+        if (const auto reply = leaf->Client().GetCachedStat(_inode); reply) {
             TRACER() << "Reply from the client cache"
                      << " request: " << _request;
             FUSE_ASSERT_REPLY(fuse_reply_attr(FUSE_UNTRACK(_request), &reply.value(), 1.0));

@@ -11,7 +11,7 @@ namespace FastTransport::FileSystem {
 //
 // All changes, and what must see them, keep the common order: recovery relies on
 // it (RequestLog). Each Leaf knows the last such request about it
-// (Leaf::GetLastRequest). A request that changes nothing may overtake the ones
+// (ClientMetadata::GetLastRequest). A request that changes nothing may overtake the ones
 // before it once the server has done that one.
 class RequestOrder {
 public:

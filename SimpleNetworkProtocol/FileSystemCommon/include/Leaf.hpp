@@ -5,7 +5,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
-#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -24,10 +23,7 @@
 #include "FileCache/BufferView.hpp"
 #include "FileCache/Range.hpp"
 #include "IDirectoryWatcher.hpp"
-#include "IPendingJob.hpp"
 #include "MultiList.hpp"
-#include "PayloadParts.hpp"
-#include "PiecesStatus.hpp"
 #include "RemoteFileHandle.hpp"
 
 namespace FastTransport::Protocol {
@@ -230,96 +226,20 @@ public:
     // dropped and _selfPin would otherwise leak on shutdown.
     void DropPinsRecursively() noexcept;
 
-    // The data of the file: see BlockCache.
-    static constexpr auto MinReadAhead = BlockCache::MinReadAhead;
-    static constexpr auto MaxReadAhead = BlockCache::MaxReadAhead;
-    using Merge = BlockCache::Merge;
-    using ExtractedBlock = BlockCache::ExtractedBlock;
-    static constexpr auto MaxKernelRead = BlockCache::MaxKernelRead;
+    // The data of the file. Made when the file is first read or written: a directory,
+    // a file nobody opened and those of the server have none. Shard's queue.
+    [[nodiscard]] BlockCache& Blocks();
+    // nullptr if there is none: for what need not make it.
+    [[nodiscard]] BlockCache* FindBlocks() noexcept { return _blocks.get(); }
+    [[nodiscard]] const BlockCache* FindBlocks() const noexcept { return _blocks.get(); }
     static constexpr auto BlockSize = BlockCache::BlockSize;
-    [[nodiscard]] Data Resize(std::uintmax_t size) { return _blocks.Resize(size); }
-    [[nodiscard]] Data Truncate(std::uintmax_t size) { return _blocks.Truncate(size); }
-    [[nodiscard]] Data ApplyWriteToCache(off_t offset, const Protocol::PayloadParts& data) { return _blocks.ApplyWriteToCache(offset, data); }
-    [[nodiscard]] Data FinishWrite(off_t offset, std::size_t length, bool failed, std::uintmax_t size) { return _blocks.FinishWrite(offset, length, failed, size); }
-    [[nodiscard]] Data ReplaceRange(off_t offset, std::size_t length, std::uintmax_t size) { return _blocks.ReplaceRange(offset, length, size); }
-    [[nodiscard]] bool HasPendingWrite(std::size_t blockIndex) const { return _blocks.HasPendingWrite(blockIndex); }
-    bool NoteRead(off_t offset, std::size_t size) { return _blocks.NoteRead(offset, size); }
-    [[nodiscard]] std::size_t GetReadAhead() const noexcept { return _blocks.GetReadAhead(); }
-    void NoteReaderWaits(std::size_t blockIndex) noexcept { _blocks.NoteReaderWaits(blockIndex); }
-    [[nodiscard]] bool IsOnDisk(off_t offset, std::size_t size) const { return _blocks.IsOnDisk(offset, size); }
-    [[nodiscard]] bool HasWrittenRanges(std::size_t blockIndex) const { return _blocks.HasWrittenRanges(blockIndex); }
-    [[nodiscard]] std::pair<Merge, off_t> MergeBlock(std::size_t blockIndex, off_t offset, std::size_t size, Data& data) { return _blocks.MergeBlock(blockIndex, offset, size, data); }
-    std::filesystem::path GetCachePath() const { return _blocks.GetCachePath(); }
-    Data AddData(off_t offset, size_t size, Data&& data) { return _blocks.AddData(offset, size, std::move(data)); }
-    FileCache::BufferView GetData(off_t offset, size_t size) const { return _blocks.GetData(offset, size); }
-    ExtractedBlock ExtractBlock(size_t index) { return _blocks.ExtractBlock(index); }
-    [[nodiscard]] bool FinishEviction(size_t index, std::uint64_t eviction) { return _blocks.FinishEviction(index, eviction); }
-    [[nodiscard]] bool BeginStore(size_t index, std::uint64_t eviction) { return _blocks.BeginStore(index, eviction); }
-    [[nodiscard]] bool FinishStore(size_t index, std::uint64_t eviction) { return _blocks.FinishStore(index, eviction); }
-    [[nodiscard]] std::shared_ptr<const void> PinDisk(off_t offset, std::size_t size) { return _blocks.PinDisk(offset, size); }
-    bool AddDiskBlock(std::size_t index) { return _blocks.AddDiskBlock(index); }
-    void RemoveDiskBlock(std::size_t index) { _blocks.RemoveDiskBlock(index); }
-    [[nodiscard]] std::size_t GetDiskBlockCount() const noexcept { return _blocks.GetDiskBlockCount(); }
-    [[nodiscard]] std::optional<std::size_t> GetFirstFreeableDiskBlock() { return _blocks.GetFirstFreeableDiskBlock(); }
-    [[nodiscard]] std::pair<off_t, off_t> GetDiskBlockHole(std::size_t index) const { return _blocks.GetDiskBlockHole(index); }
-    void RemoveCacheFile() { _blocks.RemoveCacheFile(); }
-    size_t GetFirstBlockIndex() const { return _blocks.GetFirstBlockIndex(); }
-    Data TakeReleasedRetiredPackets() { return _blocks.TakeReleasedRetiredPackets(); }
-    [[nodiscard]] Data DropBlocks(std::size_t first, std::size_t last) { return _blocks.DropBlocks(first, last); }
-    std::shared_ptr<PiecesStatus> GetPiecesStatus() { return _blocks.GetPiecesStatus(); }
-    bool SetInFlight(size_t blockIndex) { return _blocks.SetInFlight(blockIndex); }
-    [[nodiscard]] std::shared_ptr<Leaf> FinishFetch() { return _blocks.FinishFetch(); }
-    [[nodiscard]] std::optional<std::size_t> TakeStaleFetch(std::size_t blockIndex) { return _blocks.TakeStaleFetch(blockIndex); }
-    void AddPendingJob(size_t blockIndex, std::unique_ptr<IPendingJob> job) { _blocks.AddPendingJob(blockIndex, std::move(job)); }
-    std::vector<std::unique_ptr<IPendingJob>> TakePendingJobs(size_t blockIndex) { return _blocks.TakePendingJobs(blockIndex); }
-    [[nodiscard]] Data InvalidateDataCache() { return _blocks.InvalidateDataCache(); }
+    // BlockCache's, or only the new size if there is none.
+    [[nodiscard]] Data Resize(std::uintmax_t size);
+    [[nodiscard]] Data ReplaceRange(off_t offset, std::size_t length, std::uintmax_t size);
 
-    // What the client knows of it: see ClientMetadata.
-    void UpdateAttributes(struct stat& attr) { _client.UpdateAttributes(attr); }
-    void ShowPendingTimes(struct stat& attr) const noexcept { _client.ShowPendingTimes(attr); }
-    void ShowOwnChanges(struct stat& attr) const noexcept { _client.ShowOwnChanges(attr); }
-    void InvalidateAttributes() noexcept { _client.InvalidateAttributes(); }
-    void SetNoXattrs(bool none) noexcept { _client.SetNoXattrs(none); }
-    [[nodiscard]] bool HasNoXattrs() const noexcept { return _client.HasNoXattrs(); }
-    void SetLinkTarget(std::string target) { _client.SetLinkTarget(std::move(target)); }
-    [[nodiscard]] const std::string* GetLinkTarget() const noexcept { return _client.GetLinkTarget(); }
-    [[nodiscard]] bool ChangedSince(std::uint64_t changes) const noexcept { return _client.ChangedSince(changes); }
-    [[nodiscard]] bool NoteServerMtime(const timespec& mtime) noexcept { return _client.NoteServerMtime(mtime); }
-    void SetServerMtime(const timespec& mtime) noexcept { _client.SetServerMtime(mtime); }
-    void NoteMtimeSent(const timespec& mtime) noexcept { _client.NoteMtimeSent(mtime); }
-    void NoteForeignChange() noexcept { _client.NoteForeignChange(); }
-    [[nodiscard]] bool TakeKernelPagesStale() noexcept { return _client.TakeKernelPagesStale(); }
-    void NoteOpenRefused() noexcept { _client.NoteOpenRefused(); }
-    void NoteWriteSent(std::uintmax_t end, const timespec& now) { _client.NoteWriteSent(end, now); }
-    void NoteWriteAnswered(const timespec* mtime) noexcept { _client.NoteWriteAnswered(mtime); }
-    [[nodiscard]] bool HasWritesInFlight() const noexcept { return _client.HasWritesInFlight(); }
-    void NoteTruncateSent(std::uintmax_t size) { _client.NoteTruncateSent(size); }
-    void NoteTruncateAnswered() noexcept { _client.NoteTruncateAnswered(); }
-    [[nodiscard]] const std::optional<std::uintmax_t>& GetLocalSize() const noexcept { return _client.GetLocalSize(); }
-    void NoteOwnChange(const timespec& now, bool data, int links) { _client.NoteOwnChange(now, data, links); }
-    void SetAttributesLocally(struct stat& attr) { _client.SetAttributesLocally(attr); }
-    void NoteWriteFailed(int error) noexcept { _client.NoteWriteFailed(error); }
-    [[nodiscard]] std::uint64_t GetFailedWrites() const noexcept { return _client.GetFailedWrites(); }
-    void NoteRequest(std::uint64_t request) noexcept { _client.NoteRequest(request); }
-    [[nodiscard]] std::uint64_t GetLastRequest() const noexcept { return _client.GetLastRequest(); }
-    void NoteChange(std::uint64_t request) { _client.NoteChange(request); }
-    [[nodiscard]] std::deque<std::uint64_t>& GetChanges() noexcept { return _client.GetChanges(); }
-    void NoteFixedRequest(std::uint64_t request) noexcept { _client.NoteFixedRequest(request); }
-    [[nodiscard]] std::uint64_t GetLastFixedRequest() const noexcept { return _client.GetLastFixedRequest(); }
-    void NoteCreateRequest(std::uint64_t request) noexcept { _client.NoteCreateRequest(request); }
-    [[nodiscard]] std::uint64_t GetCreateRequest() const noexcept { return _client.GetCreateRequest(); }
-    void NoteNamesRequest(std::uint64_t request) noexcept { _client.NoteNamesRequest(request); }
-    [[nodiscard]] std::uint64_t GetLastNamesRequest() const noexcept { return _client.GetLastNamesRequest(); }
-    void NoteSyncSent(std::uint64_t syncId) { _client.NoteSyncSent(syncId); }
-    void NoteSynced(std::uint64_t syncId) { _client.NoteSynced(syncId); }
-    void NoteAllSynced() noexcept { _client.NoteAllSynced(); }
-    [[nodiscard]] bool HasUnsyncedWrites() const noexcept { return _client.HasUnsyncedWrites(); }
-    [[nodiscard]] int TakeWriteError(std::uint64_t& seen) const noexcept { return _client.TakeWriteError(seen); }
-    [[nodiscard]] const std::optional<FileAttributes>& GetAttributes() const noexcept { return _client.GetAttributes(); }
-    [[nodiscard]] std::optional<struct stat> GetCachedStat(std::uint64_t inode) const { return _client.GetCachedStat(inode); }
-    void SetTimesLocally(const timespec* atime, const timespec* mtime, const timespec& ctime) { _client.SetTimesLocally(atime, mtime, ctime); }
-    [[nodiscard]] bool HasPendingTimes() const noexcept { return _client.HasPendingTimes(); }
-    PendingTimes TakePendingTimes() noexcept { return _client.TakePendingTimes(); }
+    // What the client knows of it besides. Main queue.
+    [[nodiscard]] ClientMetadata& Client() noexcept { return _client; }
+    [[nodiscard]] const ClientMetadata& Client() const noexcept { return _client; }
 
 private:
     // This Leaf and what is in it left the tree, or came into a directory that
@@ -375,7 +295,7 @@ private:
     // Server: open listings (NoteListing).
     mutable int _listings = 0;
     std::atomic<std::chrono::steady_clock::time_point> _lastDataUse;
-    BlockCache _blocks;
+    std::unique_ptr<BlockCache> _blocks;
     ClientMetadata _client;
 };
 

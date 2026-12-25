@@ -94,7 +94,7 @@ TEST_F(MetadataCacheTest, ListedFileWithoutXattrsIsNotAskedAbout)
     EXPECT_GE(session.Replies(), 2);
 
     // As a notification of someone else's change does.
-    file.InvalidateAttributes();
+    file.Client().InvalidateAttributes();
     EXPECT_TRUE(asks(""));
 
     ReceiveReadDirPlus("file", attributes, NoXattrsFlag);
@@ -142,17 +142,17 @@ TEST_F(MetadataCacheTest, TargetOfALinkIsKept)
     learn();
     EXPECT_FALSE(asks());
 
-    link.UpdateAttributes(attributes);
+    link.Client().UpdateAttributes(attributes);
     EXPECT_FALSE(asks()) << "the same link";
     attributes.st_mtim.tv_sec = 2;
-    link.UpdateAttributes(attributes);
+    link.Client().UpdateAttributes(attributes);
     EXPECT_TRUE(asks()) << "another link has the name";
 
     learn();
-    link.InvalidateAttributes();
+    link.Client().InvalidateAttributes();
     EXPECT_TRUE(asks());
 
-    link.UpdateAttributes(attributes);
+    link.Client().UpdateAttributes(attributes);
     learn();
     tree.SetMetadataLifetime(0ms);
     EXPECT_TRUE(asks());
@@ -165,14 +165,14 @@ TEST_F(MetadataCacheTest, AttributesOfTheRootAreKept)
     const auto asks = [this] { return Send(RequestGetAttrJob(session.NewRequest(), FUSE_ROOT_ID, RemoteFileId::Invalid)); };
     auto known = Attributes(DirectoryMode, 0, 1);
     EXPECT_TRUE(asks());
-    tree.GetRoot().UpdateAttributes(known);
+    tree.GetRoot().Client().UpdateAttributes(known);
     EXPECT_FALSE(asks());
     EXPECT_GE(session.Replies(), 1);
 
     // The client changes the directory, and does not know how it will look.
     EXPECT_TRUE(Send(RequestMknodJob(session.NewRequest(), FUSE_ROOT_ID, "fifo", { .mode = S_IFIFO | 0600, .rdev = 0, .uid = Caller, .gid = Caller }, std::string()))); // NOLINT(bugprone-signed-bitwise)
     EXPECT_TRUE(asks());
-    tree.GetRoot().UpdateAttributes(known);
+    tree.GetRoot().Client().UpdateAttributes(known);
     EXPECT_TRUE(Send(RequestUnlinkJob(session.NewRequest(), FUSE_ROOT_ID, "fifo", false)));
     EXPECT_TRUE(asks());
 }
@@ -217,7 +217,7 @@ TEST_F(MetadataCacheTest, LookupReplyTakesTheNewSize)
 
     EXPECT_EQ(session.Replies(), 1);
     EXPECT_EQ(file.GetSize(), 5000U);
-    const auto cached = file.GetCachedStat(InodeOf(file));
+    const auto cached = file.Client().GetCachedStat(InodeOf(file));
     EXPECT_EQ(cached.value_or(Attributes(FileMode, 0, 0)).st_size, 5000);
 }
 
@@ -226,7 +226,7 @@ TEST_F(MetadataCacheTest, LookupReplyTakesTheNewSize)
 TEST_F(MetadataCacheTest, LookupReplyDoesNotUndoAWriteInFlight)
 {
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 5000, 1));
-    file.InvalidateAttributes();
+    file.Client().InvalidateAttributes();
 
     auto* const lookup = session.NewRequest();
     ASSERT_TRUE(Send(RequestLookupJob(lookup, FUSE_ROOT_ID, "file")));
@@ -252,20 +252,20 @@ TEST_F(MetadataCacheTest, ReadDirPlusTakesTheNewSize)
 TEST_F(MetadataCacheTest, GetAttrReplyFromBeforeAnOwnChangeIsNotCached)
 {
     auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
-    directory.InvalidateAttributes();
+    directory.Client().InvalidateAttributes();
 
     auto* const before = session.NewRequest();
     ASSERT_TRUE(Send(RequestGetAttrJob(before, InodeOf(directory), RemoteFileId::Invalid)));
     auto* const create = session.NewRequest();
     ASSERT_TRUE(Send(RequestCreateJob(create, InodeOf(directory), "new", fuse_file_info {}, RequestCreateJob::Params { .mode = FileMode, .uid = 0, .gid = 0 })));
     ReceiveGetAttr(before, directory, Attributes(DirectoryMode, 0, 1));
-    EXPECT_FALSE(directory.GetAttributes().has_value());
+    EXPECT_FALSE(directory.Client().GetAttributes().has_value());
 
     // A getattr sent after the change is cached.
     auto* const after = session.NewRequest();
     ASSERT_TRUE(Send(RequestGetAttrJob(after, InodeOf(directory), RemoteFileId::Invalid)));
     ReceiveGetAttr(after, directory, Attributes(DirectoryMode, 0, 2));
-    EXPECT_EQ(directory.GetCachedStat(InodeOf(directory)).value_or(Attributes(DirectoryMode, 0, 0)).st_mtim.tv_sec, 2);
+    EXPECT_EQ(directory.Client().GetCachedStat(InodeOf(directory)).value_or(Attributes(DirectoryMode, 0, 0)).st_mtim.tv_sec, 2);
 
     fuse_reply_err(FUSE_UNTRACK(create), EIO);
 }
@@ -273,14 +273,14 @@ TEST_F(MetadataCacheTest, GetAttrReplyFromBeforeAnOwnChangeIsNotCached)
 TEST_F(MetadataCacheTest, LookupReplyFromBeforeAnOwnChangeIsNotCached)
 {
     auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
-    directory.InvalidateAttributes();
+    directory.Client().InvalidateAttributes();
 
     auto* const lookup = session.NewRequest();
     ASSERT_TRUE(Send(RequestLookupJob(lookup, FUSE_ROOT_ID, "dir")));
     auto* const create = session.NewRequest();
     ASSERT_TRUE(Send(RequestCreateJob(create, InodeOf(directory), "new", fuse_file_info {}, RequestCreateJob::Params { .mode = FileMode, .uid = 0, .gid = 0 })));
     ReceiveLookup(lookup, "dir", ServerInode, Attributes(DirectoryMode, 0, 1));
-    EXPECT_FALSE(directory.GetAttributes().has_value());
+    EXPECT_FALSE(directory.Client().GetAttributes().has_value());
 
     fuse_reply_err(FUSE_UNTRACK(create), EIO);
 }
@@ -314,7 +314,7 @@ TEST_F(MetadataCacheTest, KernelForgetsAndTheClientKeeps)
     auto& file = directory.AddOrReplaceChild("file", std::filesystem::file_type::regular, DataSize, ServerInode + 1);
     file.AddServerLookup();
     AskAttributes(file, Attributes(FileMode, DataSize, 1));
-    ASSERT_TRUE(file.SetInFlight(0));
+    ASSERT_TRUE(file.Blocks().SetInFlight(0));
     ReceiveBlock(file, 0, false);
 
     EXPECT_FALSE(KernelForgets({ &file, &directory }));
@@ -426,11 +426,11 @@ TEST_F(MetadataCacheTest, LostNotificationsMakeTheClientAskAgain)
     auto& file = tree.GetRoot().AddOrReplaceChild("file", std::filesystem::file_type::regular, DataSize, ServerInode + 1);
     file.AddServerLookup();
     AskAttributes(file, Attributes(FileMode, DataSize, 1));
-    ASSERT_TRUE(file.SetInFlight(0));
+    ASSERT_TRUE(file.Blocks().SetInFlight(0));
     ReceiveBlock(file, 0, false);
     // On its way when the notification comes: may be older than the change.
     auto* const late = session.NewRequest();
-    directory.InvalidateAttributes();
+    directory.Client().InvalidateAttributes();
     ASSERT_TRUE(Send(RequestGetAttrJob(late, InodeOf(directory), RemoteFileId::Invalid)));
 
     MessageWriter message(UDPQueue::CreateBuffers(1));
@@ -438,7 +438,7 @@ TEST_F(MetadataCacheTest, LostNotificationsMakeTheClientAskAgain)
     Receive(NotifyInvalAllJob {}, message);
 
     ReceiveGetAttr(late, directory, Attributes(DirectoryMode, 0, 1));
-    EXPECT_FALSE(directory.GetCachedStat(InodeOf(directory)).has_value());
+    EXPECT_FALSE(directory.Client().GetCachedStat(InodeOf(directory)).has_value());
     EXPECT_FALSE(directory.ChildrenKnown());
     auto* const getattr = session.NewRequest();
     ASSERT_TRUE(Send(RequestGetAttrJob(getattr, InodeOf(file), RemoteFileId::Invalid)));
@@ -498,7 +498,7 @@ TEST_F(MetadataCacheTest, WholeListingMakesTheNamesKnown)
     EXPECT_FALSE(root.ChildrenKnown()) << "not from the beginning";
 
     root.NoteListed(0, 5, now());
-    root.NoteOwnChange({}, true, 0);
+    root.Client().NoteOwnChange({}, true, 0);
     root.NoteListed(5, 5, now());
     EXPECT_FALSE(root.ChildrenKnown()) << "changed meanwhile";
 }

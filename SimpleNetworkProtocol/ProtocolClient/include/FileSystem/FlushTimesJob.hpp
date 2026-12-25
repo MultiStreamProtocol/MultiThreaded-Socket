@@ -11,7 +11,7 @@ class FileTree;
 
 namespace FastTransport::TaskQueue {
 
-// Sends the file times set on the client only (Leaf::SetTimesLocally) to the
+// Sends the file times set on the client only (ClientMetadata::SetTimesLocally) to the
 // server, for all files in one RequestSetTimes message. Scheduled by a timer
 // and before the requests that must see them on the server: forget, unlink,
 // rename. Runs on the main queue, in order with those requests.

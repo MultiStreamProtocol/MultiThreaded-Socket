@@ -44,10 +44,10 @@ void NotifySessionJob::ReportLostWrites(FileTree& fileTree)
     while (!leaves.empty()) {
         Leaf* const leaf = leaves.back();
         leaves.pop_back();
-        if (leaf->HasUnsyncedWrites()) {
+        if (leaf->Client().HasUnsyncedWrites()) {
             LOGGER() << "[NotifySessionJob] " << "the server's system was started anew, writes may be lost: " << leaf->GetFullPath();
-            leaf->NoteWriteFailed(EIO);
-            leaf->NoteAllSynced();
+            leaf->Client().NoteWriteFailed(EIO);
+            leaf->Client().NoteAllSynced();
         }
         for (const auto& [name, child] : leaf->GetChildren()) {
             leaves.push_back(child.get());

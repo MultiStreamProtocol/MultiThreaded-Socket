@@ -19,7 +19,7 @@ public:
     virtual ~IPendingJob() = default;
     virtual void Execute() = 0;
     // Called instead of Execute() when the awaited block may not stay in the
-    // cache (Leaf::TakeStaleFetch): the job must take its data from `tree`
+    // cache (BlockCache::TakeStaleFetch): the job must take its data from `tree`
     // before it returns.
     virtual void ExecuteNow(FileTree& /*tree*/) { Execute(); }
     // Called instead of Execute() when the scheduler is shutting down and the

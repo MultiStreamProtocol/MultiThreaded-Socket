@@ -48,7 +48,7 @@ struct FreeData {
     // Keeps the Leaf alive until `data` is written to its cache file; null
     // when there is nothing to write.
     std::shared_ptr<Leaf> leaf;
-    std::uint64_t eviction = 0; // Leaf::FinishEviction
+    std::uint64_t eviction = 0; // BlockCache::FinishEviction
 } __attribute__((aligned(128)));
 
 class File;
@@ -82,15 +82,15 @@ public:
 
     FileCache::BufferView GetData(std::uint64_t inode, off_t offset, size_t size) const;
     FileTree::Data AddData(std::uint64_t inode, off_t offset, size_t size, Data&& data);
-    // Drops the Leaf's cached data (Leaf::InvalidateDataCache) and takes the
+    // Drops the Leaf's cached data (BlockCache::InvalidateDataCache) and takes the
     // freed packets out of the eviction counts. Returns them: the caller gives
     // them back to the receive pool. Call on the inode's cacheTreeQueue shard.
     [[nodiscard]] FileTree::Data InvalidateData(std::uint64_t inode);
     // Same, for a file that was truncated or extended to `size` (Leaf::Resize).
     [[nodiscard]] FileTree::Data ResizeData(std::uint64_t inode, std::uintmax_t size);
-    // Leaf::Truncate, same accounting.
+    // BlockCache::Truncate, same accounting.
     [[nodiscard]] FileTree::Data TruncateData(std::uint64_t inode, std::uintmax_t size);
-    // Same, for the Leaf::ApplyWriteToCache, FinishWrite, ReplaceRange and DropBlocks of the
+    // Same, for the BlockCache::ApplyWriteToCache, FinishWrite, ReplaceRange and DropBlocks of the
     // inode's Leaf.
     [[nodiscard]] FileTree::Data ApplyWriteToCache(std::uint64_t inode, off_t offset, const Protocol::PayloadParts& data);
     [[nodiscard]] FileTree::Data FinishWrite(std::uint64_t inode, off_t offset, std::size_t length, bool failed, std::uintmax_t size);
@@ -257,7 +257,7 @@ public:
     // the filesystem session (so fuse_reply_err can still be called).
     void CancelAllPendingJobs();
 
-    // Leaves with times set on the client only (Leaf::SetTimesLocally).
+    // Leaves with times set on the client only (ClientMetadata::SetTimesLocally).
     // Main queue only, but HasPendingTimes may be asked from any thread.
     void AddPendingTimes(const std::shared_ptr<Leaf>& leaf);
     // Leaves still alive whose times were not sent yet; the list is empty after.
@@ -290,7 +290,7 @@ public:
 
     // Client, main queue: what was true when a request was sent, for its
     // reply. Changes of files are numbered (NextChange); a reply to a request
-    // sent before a file's last change must not be kept (Leaf::ChangedSince).
+    // sent before a file's last change must not be kept (ClientMetadata::ChangedSince).
     static constexpr std::uint64_t NotOvertaking = std::numeric_limits<std::uint64_t>::max();
     struct SentRequest {
         // A request nobody noted is as good as sent just now.
@@ -299,7 +299,7 @@ public:
         std::optional<std::uintmax_t> truncate;
         // setattr: it changes the file's mtime.
         bool setsMtime = false;
-        // open: Leaf::GetFailedWrites.
+        // open: ClientMetadata::GetFailedWrites.
         std::uint64_t failedWrites = 0;
         // readdirplus: where the page begins.
         off_t offset = -1;

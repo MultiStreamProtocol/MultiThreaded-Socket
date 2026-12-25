@@ -119,21 +119,21 @@ bool ResponseInFuseNetworkJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTr
     if (existed) {
         fileTree.ReplaceServerInode(leaf, attr.st_ino);
         // It is a file someone else made.
-        leaf.SetNoXattrs(false);
+        leaf.Client().SetNoXattrs(false);
     }
-    if (!leaf.HasWritesInFlight()) {
-        leaf.SetServerMtime(attr.st_mtim);
+    if (!leaf.Client().HasWritesInFlight()) {
+        leaf.Client().SetServerMtime(attr.st_mtim);
     }
-    if (!leaf.ChangedSince(_change.changes)) {
+    if (!leaf.Client().ChangedSince(_change.changes)) {
         attr.st_ino = GetINode(leaf);
-        leaf.UpdateAttributes(attr);
+        leaf.Client().UpdateAttributes(attr);
     }
     if (S_ISREG(attr.st_mode) && std::cmp_not_equal(attr.st_size, 0) && existed) { // NOLINT(bugprone-signed-bitwise)
         // Someone else was faster: their data stays where the client wrote none.
         LOGGER() << "[ResponseInFuseNetworkJob] " << "conflict: created by the client and by someone else: " << name;
-        leaf.NoteForeignChange();
-        leaf.InvalidateAttributes();
-        const auto size = leaf.GetLocalSize().value_or(static_cast<std::uintmax_t>(attr.st_size));
+        leaf.Client().NoteForeignChange();
+        leaf.Client().InvalidateAttributes();
+        const auto size = leaf.Client().GetLocalSize().value_or(static_cast<std::uintmax_t>(attr.st_size));
         UpdateData(scheduler, leaf, GetINode(leaf), size, DataChange::Foreign, nullptr, [](fuse_req_t) { return 0; });
     }
     return true;
@@ -172,13 +172,13 @@ int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_req_t request, 
     }
 
     Leaf& newLeaf = parentLeaf->AddOrReplaceChild(std::filesystem::path(name), type, size, entry.attr.st_ino);
-    if (newLeaf.ChangedSince(sent.changes)) {
+    if (newLeaf.Client().ChangedSince(sent.changes)) {
         // The attributes may predate the change: nobody keeps them.
-        newLeaf.ShowOwnChanges(entry.attr);
+        newLeaf.Client().ShowOwnChanges(entry.attr);
         entry.attr_timeout = 0.0;
     } else {
         _entryChange = CheckData(newLeaf, entry.attr);
-        newLeaf.UpdateAttributes(entry.attr);
+        newLeaf.Client().UpdateAttributes(entry.attr);
     }
     entry.ino = GetINode(newLeaf);
     entry.attr.st_ino = entry.ino;
@@ -203,11 +203,11 @@ void ResponseInFuseNetworkJob::NoteMissing(FileTree& fileTree)
 ResponseInFuseNetworkJob::DataChange ResponseInFuseNetworkJob::CheckData(Leaf& leaf, const struct stat& attr)
 {
     // A write on its way brings the size and the mtime itself.
-    if (!S_ISREG(attr.st_mode) || leaf.HasWritesInFlight()) { // NOLINT(bugprone-signed-bitwise)
+    if (!S_ISREG(attr.st_mode) || leaf.Client().HasWritesInFlight()) { // NOLINT(bugprone-signed-bitwise)
         return DataChange::None;
     }
-    if (leaf.NoteServerMtime(attr.st_mtim)) {
-        leaf.NoteForeignChange();
+    if (leaf.Client().NoteServerMtime(attr.st_mtim)) {
+        leaf.Client().NoteForeignChange();
         return DataChange::Foreign;
     }
     return leaf.GetSize() != static_cast<std::uintmax_t>(attr.st_size) ? DataChange::Resized : DataChange::None;

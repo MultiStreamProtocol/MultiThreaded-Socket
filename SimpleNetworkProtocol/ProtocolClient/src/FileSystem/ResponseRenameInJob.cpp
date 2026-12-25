@@ -60,7 +60,7 @@ ResponseInFuseNetworkJob::Message ResponseRenameInJob::ExecuteResponse(ITaskSche
         // forgets it (see Leaf).
         Leaf& parent = GetLeaf(clientParent, fileTree);
         Leaf& newParent = GetLeaf(clientNewParent, fileTree);
-        // Their cached data goes with them (Leaf::GetCachePath).
+        // Their cached data goes with them (BlockCache::GetCachePath).
         if ((flags & RENAME_EXCHANGE) != 0) {
             parent.ExchangeChildren(name, newParent, newName);
         } else {

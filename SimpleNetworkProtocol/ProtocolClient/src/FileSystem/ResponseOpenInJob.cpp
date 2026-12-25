@@ -35,8 +35,8 @@ ResponseInFuseNetworkJob::Message ResponseOpenInJob::ExecuteResponse(ITaskSchedu
                  << " server inode: " << serverInode
                  << " error: " << error;
         if (const auto leaf = fileTree.FindLeafByServerInode(serverInode); leaf != nullptr) {
-            leaf->NoteOpenRefused();
-            leaf->InvalidateAttributes();
+            leaf->Client().NoteOpenRefused();
+            leaf->Client().InvalidateAttributes();
         }
         return {};
     }

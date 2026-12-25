@@ -54,7 +54,7 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
         known = parent->FindChild(_name);
         if (const auto& child = known; child != nullptr && child->HasServerInode() && child->HasServerLookups()) {
             const auto inode = static_cast<fuse_ino_t>(reinterpret_cast<std::uintptr_t>(child.get())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-            if (const auto attr = child->GetCachedStat(inode); attr) {
+            if (const auto attr = child->Client().GetCachedStat(inode); attr) {
                 TRACER() << "found, answered by the client"
                          << " request: " << _request;
                 fuse_entry_param entry {};
@@ -70,7 +70,7 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
         }
     }
 
-    if (parent != nullptr && MayOvertakeSince(parent->GetLastNamesRequest()) && !GetTree()->IsNameChanging(*parent, _name) && (known == nullptr || MayOvertakeSince(known->GetLastRequest()))) {
+    if (parent != nullptr && MayOvertakeSince(parent->Client().GetLastNamesRequest()) && !GetTree()->IsNameChanging(*parent, _name) && (known == nullptr || MayOvertakeSince(known->Client().GetLastRequest()))) {
         Overtake();
     }
     NoteRequestSent(_request);

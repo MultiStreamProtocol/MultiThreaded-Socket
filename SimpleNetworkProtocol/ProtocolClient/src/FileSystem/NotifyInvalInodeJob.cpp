@@ -24,13 +24,13 @@ ResponseInFuseNetworkJob::Message NotifyInvalInodeJob::ExecuteResponse(ITaskSche
     // The server sends the root as RootInode (see ProcessInotifyEventJob).
     auto leaf = serverInode == FileSystem::RootInode ? fileTree.GetRoot().shared_from_this() : fileTree.FindLeafByServerInode(serverInode);
     if (leaf != nullptr) {
-        if (leaf->HasWritesInFlight()) {
+        if (leaf->Client().HasWritesInFlight()) {
             // The server applies them to the changed file: in the ranges the client wrote its data
             // stays, the rest is the other's. The dropped cache is read again after that.
             LOGGER() << "[NotifyInvalInodeJob] " << "changed by someone else while the client's writes are on their way: " << leaf->GetFullPath();
         }
-        leaf->InvalidateAttributes();
-        leaf->NoteForeignChange();
+        leaf->Client().InvalidateAttributes();
+        leaf->Client().NoteForeignChange();
         // The job holds the leaf shared_ptr itself — that keeps the Leaf
         // alive across the dispatch hop to the cacheTreeQueue shard without
         // needing to touch nlookup/_selfPin (which would force them into

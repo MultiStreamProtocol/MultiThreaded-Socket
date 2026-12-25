@@ -15,10 +15,10 @@ class Leaf;
 
 namespace FastTransport::TaskQueue {
 
-// Puts the data of a write into the Leaf's block cache (Leaf::ApplyWriteToCache)
+// Puts the data of a write into the Leaf's block cache (BlockCache::ApplyWriteToCache)
 // and then confirms the write, if `reply` is set: every read that follows runs
 // after it on the Leaf's cacheTreeQueue shard. The server's answer ends the
-// write there with a ResizeLeafCacheJob (Leaf::FinishWrite).
+// write there with a ResizeLeafCacheJob (BlockCache::FinishWrite).
 class ApplyWriteToCacheJob : public CacheTreeJob {
 public:
     ApplyWriteToCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, off_t offset, Protocol::SharedPackets::Ptr data, FileSystem::UnsyncedChanges::Reply reply);

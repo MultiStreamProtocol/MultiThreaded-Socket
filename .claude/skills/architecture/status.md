@@ -273,7 +273,7 @@ and no packets are created while running.
   drop the set-user-ID bits.
 - Symbolic links: the server never follows one (`ResponseFuseNetworkJob::FollowsLinks`),
   the kernel of the client does. The target is kept as long as the attributes
-  (`Leaf::GetLinkTarget`), but a listing does not bring it: `ls -l` waits for a round trip
+  (`ClientMetadata::GetLinkTarget`), but a listing does not bring it: `ls -l` waits for a round trip
   per link it has not seen yet.
 - Hard links: a file is one `Leaf` with several names (`Leaf::GetNames`) on both sides.
   The server finds it by device and inode (`FileTree::BindEntry`), the client by the
@@ -292,7 +292,7 @@ and no packets are created while running.
 
 ## Cache consistency
 
-- A lost notification is caught by the file's mtime (`Leaf::NoteServerMtime`) when
+- A lost notification is caught by the file's mtime (`ClientMetadata::NoteServerMtime`) when
   the client next asks for attributes, at most `GetMetadataLifetime` plus the
   kernel's timeout later. After `IN_Q_OVERFLOW` the server sends `NotifyInvalAll` and
   the client asks at once. Someone else's change just before an own write is still

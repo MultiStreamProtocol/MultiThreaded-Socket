@@ -24,7 +24,7 @@ namespace FastTransport::TaskQueue {
 class ResizeLeafCacheJob : public CacheTreeJob {
 public:
     using Reply = std::function<int(fuse_req_t)>;
-    // The write this reply ends (Leaf::FinishWrite); length 0 for a plain
+    // The write this reply ends (BlockCache::FinishWrite); length 0 for a plain
     // size change (getattr, setattr).
     struct Written {
         off_t offset = 0;
@@ -34,7 +34,7 @@ public:
         FileSystem::FuseNotifier* notifier = nullptr;
     } __attribute__((aligned(32)));
 
-    // The client's own truncate to `size` (Leaf::Truncate).
+    // The client's own truncate to `size` (BlockCache::Truncate).
     struct OwnTruncate { };
 
     // The server copied other bytes into the file (Leaf::ReplaceRange).

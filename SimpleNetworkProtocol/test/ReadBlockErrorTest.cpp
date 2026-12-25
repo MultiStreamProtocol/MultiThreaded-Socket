@@ -156,17 +156,17 @@ TEST(ReadBlockErrorTest, StaleHandleErrorRetriesWaitingReadsWithAnotherHandle)
     Leaf& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3 * Leaf::BlockSize);
     constexpr size_t BlockIndex = 1;
 
-    ASSERT_TRUE(leaf.SetInFlight(BlockIndex));
+    ASSERT_TRUE(leaf.Blocks().SetInFlight(BlockIndex));
     PendingJobState state;
-    leaf.AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(state, OtherHandle));
+    leaf.Blocks().AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(state, OtherHandle));
 
     RecordingClientScheduler scheduler;
     RunReadReply(tree, leaf, BlockIndex, EBADF, scheduler);
 
-    EXPECT_EQ(leaf.GetPiecesStatus()->GetStatus(BlockIndex), PieceStatus::NotFound);
+    EXPECT_EQ(leaf.Blocks().GetStatus(BlockIndex), PieceStatus::NotFound);
     EXPECT_EQ(state.executed, 1);
     EXPECT_EQ(state.failedError, 0);
-    EXPECT_TRUE(leaf.TakePendingJobs(BlockIndex).empty());
+    EXPECT_TRUE(leaf.Blocks().TakePendingJobs(BlockIndex).empty());
 }
 
 // Any other error is not going to go away on retry: the waiting reads must be
@@ -177,17 +177,17 @@ TEST(ReadBlockErrorTest, ReadErrorFailsWaitingReads)
     Leaf& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3 * Leaf::BlockSize);
     constexpr size_t BlockIndex = 2;
 
-    ASSERT_TRUE(leaf.SetInFlight(BlockIndex));
+    ASSERT_TRUE(leaf.Blocks().SetInFlight(BlockIndex));
     PendingJobState state;
-    leaf.AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(state, FetchHandle));
+    leaf.Blocks().AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(state, FetchHandle));
 
     RecordingClientScheduler scheduler;
     RunReadReply(tree, leaf, BlockIndex, EIO, scheduler);
 
-    EXPECT_EQ(leaf.GetPiecesStatus()->GetStatus(BlockIndex), PieceStatus::NotFound);
+    EXPECT_EQ(leaf.Blocks().GetStatus(BlockIndex), PieceStatus::NotFound);
     EXPECT_EQ(state.executed, 0);
     EXPECT_EQ(state.failedError, EIO);
-    EXPECT_TRUE(leaf.TakePendingJobs(BlockIndex).empty());
+    EXPECT_TRUE(leaf.Blocks().TakePendingJobs(BlockIndex).empty());
 }
 
 // A waiting read whose handle is the one the server just refused would fetch
@@ -200,11 +200,11 @@ TEST(ReadBlockErrorTest, StaleHandleErrorFailsReadsUsingThatHandle)
     Leaf& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3 * Leaf::BlockSize);
     constexpr size_t BlockIndex = 1;
 
-    ASSERT_TRUE(leaf.SetInFlight(BlockIndex));
+    ASSERT_TRUE(leaf.Blocks().SetInFlight(BlockIndex));
     PendingJobState sameHandle;
     PendingJobState otherHandle;
-    leaf.AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(sameHandle, FetchHandle));
-    leaf.AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(otherHandle, OtherHandle));
+    leaf.Blocks().AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(sameHandle, FetchHandle));
+    leaf.Blocks().AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(otherHandle, OtherHandle));
 
     RecordingClientScheduler scheduler;
     RunReadReply(tree, leaf, BlockIndex, EBADF, scheduler);
@@ -226,18 +226,18 @@ TEST(ReadBlockErrorTest, EofReplyEndsWaitingReadsAtEof)
     Leaf& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3 * Leaf::BlockSize);
     constexpr size_t BlockIndex = 2;
 
-    ASSERT_TRUE(leaf.SetInFlight(BlockIndex));
+    ASSERT_TRUE(leaf.Blocks().SetInFlight(BlockIndex));
     PendingJobState state;
-    leaf.AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(state, FetchHandle));
+    leaf.Blocks().AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(state, FetchHandle));
 
     RecordingClientScheduler scheduler;
     RunReadReply(tree, leaf, BlockIndex, 0, scheduler);
 
-    EXPECT_EQ(leaf.GetPiecesStatus()->GetStatus(BlockIndex), PieceStatus::NotFound);
+    EXPECT_EQ(leaf.Blocks().GetStatus(BlockIndex), PieceStatus::NotFound);
     EXPECT_EQ(state.executed, 0);
     EXPECT_EQ(state.failedError, 0);
     EXPECT_EQ(state.eofOffset, static_cast<off_t>(BlockIndex * Leaf::BlockSize));
-    EXPECT_TRUE(leaf.TakePendingJobs(BlockIndex).empty());
+    EXPECT_TRUE(leaf.Blocks().TakePendingJobs(BlockIndex).empty());
 }
 
 // An open the server refused gives its error to every read through that handle.
@@ -248,11 +248,11 @@ TEST(ReadBlockErrorTest, RefusedOpenDoesNotFailReadsOfAnotherHandle)
     Leaf& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 3 * Leaf::BlockSize);
     constexpr size_t BlockIndex = 1;
 
-    ASSERT_TRUE(leaf.SetInFlight(BlockIndex));
+    ASSERT_TRUE(leaf.Blocks().SetInFlight(BlockIndex));
     PendingJobState refused;
     PendingJobState opened;
-    leaf.AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(refused, FetchHandle));
-    leaf.AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(opened, OtherHandle));
+    leaf.Blocks().AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(refused, FetchHandle));
+    leaf.Blocks().AddPendingJob(BlockIndex, std::make_unique<RecordingPendingJob>(opened, OtherHandle));
 
     RecordingClientScheduler scheduler;
     RunReadReply(tree, leaf, BlockIndex, EACCES, scheduler);

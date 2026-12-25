@@ -32,6 +32,7 @@
 #include "UDPQueue.hpp"
 
 using FastTransport::FileCache::FuseReadFileJob;
+using FastTransport::FileSystem::BlockCache;
 using FastTransport::FileSystem::FileTree;
 using FastTransport::FileSystem::Leaf;
 using FastTransport::FileSystem::PieceStatus;
@@ -63,13 +64,13 @@ TEST_F(MetadataCacheTest, RefusedTruncateDoesNotTurnLaterDataIntoZeros)
     ASSERT_TRUE(Send(RequestSetAttrJob(truncate, InodeOf(file), Attributes(FileMode, Size, 1), FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid, nullptr)));
     ReceiveGetAttrError(truncate, ENOSPC);
 
-    file.InvalidateAttributes();
+    file.Client().InvalidateAttributes();
     auto* const getattr = session.NewRequest();
     ASSERT_TRUE(Send(RequestGetAttrJob(getattr, InodeOf(file), RemoteFileId::Invalid)));
     ReceiveGetAttr(getattr, file, Attributes(FileMode, Size, 2));
 
     ASSERT_EQ(file.GetSize(), static_cast<std::uintmax_t>(Size));
-    EXPECT_NE(file.GetPiecesStatus()->GetStatus(1), PieceStatus::Zero);
+    EXPECT_NE(file.Blocks().GetStatus(1), PieceStatus::Zero);
 }
 
 // The truncate that did succeed is still recognised.
@@ -83,7 +84,7 @@ TEST_F(MetadataCacheTest, OwnTruncateIsReadAsZeros)
     ReceiveGetAttr(truncate, file, Attributes(FileMode, Size, 2));
 
     ASSERT_EQ(file.GetSize(), static_cast<std::uintmax_t>(Size));
-    EXPECT_EQ(const_cast<Leaf&>(file).GetPiecesStatus()->GetStatus(1), PieceStatus::Zero); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+    EXPECT_EQ(const_cast<Leaf&>(file).Blocks().GetStatus(1), PieceStatus::Zero); // NOLINT(cppcoreguidelines-pro-type-const-cast)
 }
 
 namespace {
@@ -126,14 +127,14 @@ private:
 TEST_F(MetadataCacheTest, BlockFetchedBeforeAChangeIsNotKept)
 {
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
-    ASSERT_TRUE(file.SetInFlight(1));
+    ASSERT_TRUE(file.Blocks().SetInFlight(1));
     EXPECT_TRUE(tree.InvalidateData(InodeOf(file)).empty());
     ReceiveBlock(file, 1, false);
     EXPECT_FALSE(HasBlock(file, 1));
-    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(1), PieceStatus::NotFound);
+    EXPECT_EQ(file.Blocks().GetStatus(1), PieceStatus::NotFound);
 
     // The next fetch is kept.
-    ASSERT_TRUE(file.SetInFlight(1));
+    ASSERT_TRUE(file.Blocks().SetInFlight(1));
     ReceiveBlock(file, 1, false);
     EXPECT_TRUE(HasBlock(file, 1));
 }
@@ -146,12 +147,12 @@ TEST_F(MetadataCacheTest, OnlyReadsFromBeforeTheChangeGetTheOldBlock)
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
     Waiter before;
     Waiter after;
-    ASSERT_TRUE(file.SetInFlight(1));
-    file.AddPendingJob(1, std::make_unique<WaitingRead>(before, file, 1));
+    ASSERT_TRUE(file.Blocks().SetInFlight(1));
+    file.Blocks().AddPendingJob(1, std::make_unique<WaitingRead>(before, file, 1));
     EXPECT_TRUE(tree.InvalidateData(InodeOf(file)).empty());
     // One fetch of a block at a time: a second reply could not be told apart.
-    EXPECT_FALSE(file.SetInFlight(1));
-    file.AddPendingJob(1, std::make_unique<WaitingRead>(after, file, 1));
+    EXPECT_FALSE(file.Blocks().SetInFlight(1));
+    file.Blocks().AddPendingJob(1, std::make_unique<WaitingRead>(after, file, 1));
     ReceiveBlock(file, 1, false);
 
     EXPECT_EQ(before.servedNow, 1);
@@ -167,10 +168,10 @@ TEST_F(MetadataCacheTest, EofFromBeforeTheChangeIsAskedAgain)
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
     Waiter before;
     Waiter after;
-    ASSERT_TRUE(file.SetInFlight(1));
-    file.AddPendingJob(1, std::make_unique<WaitingRead>(before, file, 1));
+    ASSERT_TRUE(file.Blocks().SetInFlight(1));
+    file.Blocks().AddPendingJob(1, std::make_unique<WaitingRead>(before, file, 1));
     EXPECT_TRUE(tree.InvalidateData(InodeOf(file)).empty());
-    file.AddPendingJob(1, std::make_unique<WaitingRead>(after, file, 1));
+    file.Blocks().AddPendingJob(1, std::make_unique<WaitingRead>(after, file, 1));
     ReceiveBlock(file, 1, true);
 
     EXPECT_EQ(before.eofs, 1);
@@ -183,7 +184,7 @@ TEST_F(MetadataCacheTest, EofFromBeforeTheChangeIsAskedAgain)
 TEST_F(MetadataCacheTest, BlockFetchedBeforeAnOwnTruncateIsNotKept)
 {
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
-    ASSERT_TRUE(file.SetInFlight(2));
+    ASSERT_TRUE(file.Blocks().SetInFlight(2));
     EXPECT_TRUE(tree.TruncateData(InodeOf(file), Leaf::BlockSize).empty());
     EXPECT_TRUE(tree.TruncateData(InodeOf(file), DataSize).empty());
     ReceiveBlock(file, 2, false);
@@ -196,7 +197,7 @@ TEST_F(MetadataCacheTest, NewMtimeDropsTheData)
 {
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
     const auto fetch = [&] {
-        ASSERT_TRUE(file.SetInFlight(0));
+        ASSERT_TRUE(file.Blocks().SetInFlight(0));
         ReceiveBlock(file, 0, false);
         ASSERT_TRUE(HasBlock(file, 0));
     };
@@ -209,7 +210,7 @@ TEST_F(MetadataCacheTest, NewMtimeDropsTheData)
     EXPECT_FALSE(HasBlock(file, 0)) << "getattr";
 
     fetch();
-    file.InvalidateAttributes();
+    file.Client().InvalidateAttributes();
     auto* const lookup = session.NewRequest();
     ASSERT_TRUE(Send(RequestLookupJob(lookup, FUSE_ROOT_ID, "file")));
     ReceiveLookup(lookup, "file", ServerInode, Attributes(FileMode, DataSize, 3));
@@ -225,7 +226,7 @@ TEST_F(MetadataCacheTest, OwnChangesOfTheMtimeKeepTheData)
 {
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
     AskAttributes(file, Attributes(FileMode, DataSize, 1));
-    ASSERT_TRUE(file.SetInFlight(0));
+    ASSERT_TRUE(file.Blocks().SetInFlight(0));
     ReceiveBlock(file, 0, false);
 
     // write
@@ -249,7 +250,7 @@ TEST_F(MetadataCacheTest, OwnChangesOfTheMtimeKeepTheData)
 
     // the times of the writeback cache
     const timespec mtime { .tv_sec = 9, .tv_nsec = 1 };
-    file.SetTimesLocally(nullptr, &mtime, mtime);
+    file.Client().SetTimesLocally(nullptr, &mtime, mtime);
     ASSERT_TRUE(Send(FlushTimesJob(tree)));
     auto flushed = Attributes(FileMode, DataSize, 9);
     flushed.st_mtim.tv_nsec = 1;
@@ -263,10 +264,10 @@ TEST_F(MetadataCacheTest, OldMtimeAfterAnOwnWriteKeepsTheData)
 {
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
     AskAttributes(file, Attributes(FileMode, DataSize, 1));
-    ASSERT_TRUE(file.SetInFlight(0));
+    ASSERT_TRUE(file.Blocks().SetInFlight(0));
     ReceiveBlock(file, 0, false);
 
-    file.InvalidateAttributes();
+    file.Client().InvalidateAttributes();
     auto* const getattr = session.NewRequest();
     ASSERT_TRUE(Send(RequestGetAttrJob(getattr, InodeOf(file), RemoteFileId::Invalid)));
     constexpr std::size_t Length = 100;
@@ -323,8 +324,8 @@ TEST_F(MetadataCacheTest, DeletedFileLivesUntilItsBlocksArrive)
 {
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
     const std::weak_ptr<Leaf> alive = file.weak_from_this();
-    ASSERT_TRUE(file.SetInFlight(0));
-    ASSERT_TRUE(file.SetInFlight(1));
+    ASSERT_TRUE(file.Blocks().SetInFlight(0));
+    ASSERT_TRUE(file.Blocks().SetInFlight(1));
     tree.GetRoot().RemoveChild("file");
     KernelForgets({ &file });
     ASSERT_FALSE(alive.expired());
@@ -342,11 +343,11 @@ TEST_F(MetadataCacheTest, ReadAheadStopsAtTheLimitOfFetches)
         FuseReadFileJob(session.NewRequest(), InodeOf(file), 4096, static_cast<off_t>(block) * Leaf::BlockSize, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
     };
     read(0);
-    EXPECT_EQ(tree.GetFetches(), 1 + static_cast<int>(Leaf::MinReadAhead));
+    EXPECT_EQ(tree.GetFetches(), 1 + static_cast<int>(BlockCache::MinReadAhead));
     for (std::size_t block = 1; block < 150; ++block) {
         read(block);
     }
-    EXPECT_EQ(file.GetReadAhead(), 4 * Leaf::MinReadAhead);
+    EXPECT_EQ(file.Blocks().GetReadAhead(), 4 * BlockCache::MinReadAhead);
     EXPECT_EQ(tree.GetFetches(), FileTree::MaxFetches);
 
     ReceiveBlock(file, 0, false);

@@ -23,7 +23,6 @@ Leaf::Leaf(std::filesystem::path&& name, std::filesystem::file_type type, uintma
     , _type(type)
     , _size(size)
     , _parent(parent)
-    , _blocks(*this, _size)
     , _client(*this)
 {
 }
@@ -43,10 +42,12 @@ Leaf::~Leaf()
     if (_tree == nullptr) {
         return;
     }
-    RemoveCacheFile();
-    Data freePackets = InvalidateDataCache();
-    freePackets.splice(TakeReleasedRetiredPackets());
-    _tree->ReturnOrphanPackets(std::move(freePackets));
+    if (_blocks != nullptr) {
+        _blocks->RemoveCacheFile();
+        Data freePackets = _blocks->InvalidateDataCache();
+        freePackets.splice(_blocks->TakeReleasedRetiredPackets());
+        _tree->ReturnOrphanPackets(std::move(freePackets));
+    }
 }
 
 Leaf& Leaf::AddChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size)
@@ -100,7 +101,7 @@ void Leaf::RemoveChild(const std::string& name)
         return;
     }
     // One link less, if the file is still in use.
-    entry->second->InvalidateAttributes();
+    entry->second->Client().InvalidateAttributes();
     // Before erasing, so no stale pointers remain in the index.
     if (!entry->second->DropName(*this, name)) {
         entry->second->Detach();
@@ -173,7 +174,7 @@ void Leaf::DetachChild(const std::string& name)
 {
     const auto entry = children.find(name);
     if (entry->second->DropName(*this, name)) {
-        entry->second->InvalidateAttributes();
+        entry->second->Client().InvalidateAttributes();
         children.erase(entry);
     } else {
         entry->second->Detach();
@@ -198,7 +199,7 @@ void Leaf::Detach()
         _tree->ForgetFileId(*current);
         for (auto child = current->children.begin(); child != current->children.end();) {
             if (child->second->DropName(*current, child->first)) {
-                child->second->InvalidateAttributes();
+                child->second->Client().InvalidateAttributes();
                 child = current->children.erase(child);
             } else {
                 queue.push_back(child->second.get());
@@ -319,6 +320,32 @@ std::filesystem::file_type Leaf::GetType() const
     return _type;
 }
 
+BlockCache& Leaf::Blocks()
+{
+    if (_blocks == nullptr) {
+        _blocks = std::make_unique<BlockCache>(*this, _size);
+    }
+    return *_blocks;
+}
+
+Leaf::Data Leaf::Resize(std::uintmax_t size)
+{
+    if (_blocks != nullptr) {
+        return _blocks->Resize(size);
+    }
+    _size = size;
+    return {};
+}
+
+Leaf::Data Leaf::ReplaceRange(off_t offset, std::size_t length, std::uintmax_t size)
+{
+    if (_blocks != nullptr) {
+        return _blocks->ReplaceRange(offset, length, size);
+    }
+    _size = size;
+    return {};
+}
+
 std::uintmax_t Leaf::GetSize() const
 {
     return _size;
@@ -369,7 +396,9 @@ void Leaf::DropPinsRecursively() noexcept
             }
         }
         current->_selfPin.reset();
-        current->_blocks.DropFetchPin(); // the parent holds it
+        if (current->_blocks != nullptr) {
+            current->_blocks->DropFetchPin(); // the parent holds it
+        }
         for (auto& [name, child] : current->children) {
             queue.push_back(child.get());
         }
@@ -468,7 +497,9 @@ void Leaf::CancelAllPendingJobs()
     while (!queue.empty()) {
         Leaf* current = queue.back();
         queue.pop_back();
-        current->_blocks.CancelPendingJobs();
+        if (current->_blocks != nullptr) {
+            current->_blocks->CancelPendingJobs();
+        }
         for (auto& [name, child] : current->children) {
             queue.push_back(child.get());
         }
@@ -517,7 +548,7 @@ void Leaf::NoteListed(off_t offset, off_t next, std::uint64_t changes)
         return;
     }
     // Something that left the directory meanwhile moves the rest of the listing.
-    if (ChangedSince(_listedSince)) {
+    if (_client.ChangedSince(_listedSince)) {
         _listedUpTo = -1;
         return;
     }

@@ -14,7 +14,7 @@ class WriteFileCacheJob : public TaskQueue::CacheTreeJob {
 public:
     using Message = Protocol::IPacket::List;
 
-    // `eviction` is the block's (Leaf::FinishEviction). `leaf` keeps the Leaf alive until the block is written; needed when size != 0.
+    // `eviction` is the block's (BlockCache::FinishEviction). `leaf` keeps the Leaf alive until the block is written; needed when size != 0.
     WriteFileCacheJob(std::uint64_t inode, size_t size, off_t offset, Message&& data, std::shared_ptr<FileSystem::Leaf> leaf, std::uint64_t eviction);
     void ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, std::stop_token stop, FileTree& fileTree) override;
 

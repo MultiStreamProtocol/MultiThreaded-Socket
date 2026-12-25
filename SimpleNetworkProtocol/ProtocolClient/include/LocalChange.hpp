@@ -31,7 +31,7 @@ struct LocalChange {
     std::shared_ptr<FileSystem::Leaf> replaced;
     // SetAttributes: with a new size.
     bool truncates = false;
-    // FileTree::NextChange when it was made, for Leaf::ChangedSince.
+    // FileTree::NextChange when it was made, for ClientMetadata::ChangedSince.
     std::uint64_t changes = 0;
     // NOLINTEND(misc-non-private-member-variables-in-classes)
 

@@ -8,6 +8,7 @@
 #include <fstream>
 #include <memory>
 #include <sstream>
+#include <string>
 
 #include "ByteStream.hpp"
 #include "FileTree.hpp"
@@ -16,6 +17,7 @@
 
 namespace {
 
+using FastTransport::FileSystem::BlockCache;
 using FastTransport::FileSystem::Leaf;
 
 std::shared_ptr<Leaf> GetTestLeaf()
@@ -110,39 +112,39 @@ TEST(LeafTest, LeafGetDataTest)
         byte = std::byte(value++);
     }
 
-    constexpr size_t PacketNumber = 200;
+    constexpr size_t PacketNumber = 90;
     for (uint i = 0; i < PacketNumber; i++) {
         auto packet = std::make_unique<Protocol::Packet>(1500);
         packet->SetPayload(buffer);
         data.push_back(std::move(packet));
     }
 
-    root.AddData(0, PacketNumber * PacketSize, std::move(data));
+    root.Blocks().AddData(0, PacketNumber * PacketSize, std::move(data));
 
-    auto buffer2 = root.GetData(0, 1400);
+    auto buffer2 = root.Blocks().GetData(0, 1400);
     EXPECT_EQ(buffer2.spans.size(), 1U);
     std::span<const std::byte> span(buffer2.spans[0].data, buffer2.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(buffer.begin(), buffer.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
                                                                                   // j
                                                                                   //
-    auto buffer3 = root.GetData(1, 1399);
+    auto buffer3 = root.Blocks().GetData(1, 1399);
     EXPECT_EQ(buffer3.spans.size(), 1U);
     span = std::span<const std::byte>(buffer3.spans[0].data, buffer3.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(std::next(buffer.begin()), buffer.end()));
     //
-    auto buffer4 = root.GetData(0, 1399);
+    auto buffer4 = root.Blocks().GetData(0, 1399);
     EXPECT_EQ(buffer4.spans.size(), 1U);
     span = std::span<const std::byte>(buffer4.spans[0].data, buffer4.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(buffer.begin(), std::prev(buffer.end())));
     //
-    auto buffer5 = root.GetData(1, 2798);
+    auto buffer5 = root.Blocks().GetData(1, 2798);
     EXPECT_EQ(buffer5.spans.size(), 2U);
     span = std::span<const std::byte>(buffer5.spans[0].data, buffer5.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(std::next(buffer.begin()), buffer.end()));
     span = std::span<const std::byte>(buffer5.spans[1].data, buffer5.spans[1].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(buffer.begin(), std::prev(buffer.end())));
     //
-    auto buffer6 = root.GetData(1401, 2798);
+    auto buffer6 = root.Blocks().GetData(1401, 2798);
     EXPECT_EQ(buffer6.spans.size(), 2U);
     span = std::span<const std::byte>(buffer6.spans[0].data, buffer6.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(std::next(buffer.begin()), buffer.end()));
@@ -150,397 +152,29 @@ TEST(LeafTest, LeafGetDataTest)
     EXPECT_THAT(span, ::testing::ElementsAreArray(buffer.begin(), std::prev(buffer.end())));
 }
 
-TEST(LeafTest, LeafAddDataTest)
+// A read that runs from one block into the next, and one that comes to a block
+// that is not there or ends early.
+TEST(LeafTest, ReadAcrossBlocks)
 {
-    Leaf root("test", std::filesystem::file_type::regular, 1024L * 1024, nullptr);
-
-    Protocol::IPacket::List data;
-    constexpr size_t PacketSize = 1400;
-    std::array<std::byte, PacketSize> buffer0 {};
-    for (auto& byte : buffer0) {
-        byte = std::byte(0);
-    }
-    auto packet0 = std::make_unique<Protocol::Packet>(1500);
-    packet0->SetPayload(buffer0);
-    data.push_back(std::move(packet0));
-
-    root.AddData(0, PacketSize, std::move(data));
-
-    Protocol::IPacket::List data2;
-    std::array<std::byte, PacketSize> buffer1 {};
-    for (auto& byte : buffer1) {
-        byte = std::byte(1);
-    }
-    auto packet1 = std::make_unique<Protocol::Packet>(1500);
-    packet1->SetPayload(buffer1);
-    data2.push_back(std::move(packet1));
-
-    root.AddData(1400, PacketSize, std::move(data2));
-
-    auto result1 = root.GetData(0, 2800);
-
-    EXPECT_EQ(result1.spans.size(), 2U);
-    auto span = std::span<const std::byte>(result1.spans[0].data, result1.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer0.begin(), buffer0.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    span = std::span<const std::byte>(result1.spans[1].data, result1.spans[1].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer1.begin(), buffer1.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-}
-
-TEST(LeafTest, LeafAddDifferentRangeDataTest)
-{
-    Leaf root("test", std::filesystem::file_type::regular, 1024L * 1024, nullptr);
-
-    Protocol::IPacket::List data;
-    constexpr size_t PacketSize = 1400;
-    std::array<std::byte, PacketSize> buffer0 {};
-    for (auto& byte : buffer0) {
-        byte = std::byte(0);
-    }
-    auto packet0 = std::make_unique<Protocol::Packet>(1500);
-    packet0->SetPayload(buffer0);
-    data.push_back(std::move(packet0));
-
-    root.AddData(0, PacketSize, std::move(data));
-
-    auto result1 = root.GetData(0, 1400);
-
-    EXPECT_EQ(result1.spans.size(), 1U);
-    auto span = std::span<const std::byte>(result1.spans[0].data, result1.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer0.begin(), buffer0.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-
-    Protocol::IPacket::List data2;
-    std::array<std::byte, PacketSize> buffer1 {};
-    for (auto& byte : buffer1) {
-        byte = std::byte(1);
-    }
-    auto packet1 = std::make_unique<Protocol::Packet>(1500);
-    packet1->SetPayload(buffer1);
-    data2.push_back(std::move(packet1));
-
-    root.AddData(1400, PacketSize, std::move(data2));
-
-    result1 = root.GetData(0, 1400);
-
-    EXPECT_EQ(result1.spans.size(), 1U);
-    span = std::span<const std::byte>(result1.spans[0].data, result1.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer0.begin(), buffer0.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-
-    result1 = root.GetData(1400, 1400);
-    span = std::span<const std::byte>(result1.spans[0].data, result1.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer1.begin(), buffer1.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-}
-
-TEST(LeafTest, LeafAddDifferentRangeDataTest2)
-{
-    Leaf root("test", std::filesystem::file_type::regular, 1024L * 1024, nullptr);
-    Protocol::IPacket::List data;
-    constexpr size_t PacketSize = 1400;
-
-    Protocol::IPacket::List data2;
-    std::array<std::byte, PacketSize> buffer1 {};
-    for (auto& byte : buffer1) {
-        byte = std::byte(1);
-    }
-    auto packet1 = std::make_unique<Protocol::Packet>(1500);
-    packet1->SetPayload(buffer1);
-    data2.push_back(std::move(packet1));
-
-    root.AddData(1400, PacketSize, std::move(data2));
-
-    std::array<std::byte, PacketSize> buffer0 {};
-    for (auto& byte : buffer0) {
-        byte = std::byte(0);
-    }
-    auto packet0 = std::make_unique<Protocol::Packet>(1500);
-    packet0->SetPayload(buffer0);
-    data.push_back(std::move(packet0));
-
-    root.AddData(0, PacketSize, std::move(data));
-
-    auto result1 = root.GetData(0, 1400);
-
-    EXPECT_EQ(result1.spans.size(), 1U);
-    auto span = std::span<const std::byte>(result1.spans[0].data, result1.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer0.begin(), buffer0.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-
-    result1 = root.GetData(1400, 1400);
-    span = std::span<const std::byte>(result1.spans[0].data, result1.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer1.begin(), buffer1.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-                                                                                    //
-    result1 = root.GetData(0, 2800);
-    EXPECT_EQ(result1.spans.size(), 2U);
-
-    span = std::span<const std::byte>(result1.spans[0].data, result1.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer0.begin(), buffer0.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    span = std::span<const std::byte>(result1.spans[1].data, result1.spans[1].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer1.begin(), buffer1.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-}
-
-TEST(LeafTest, LeafAddDifferentRangeDataTest3)
-{
-    constexpr size_t PacketSize = 1400;
-    Leaf root("test", std::filesystem::file_type::regular, 5 * PacketSize, nullptr);
-
-    std::array<std::byte, PacketSize> buffer2 {};
-    for (auto& byte : buffer2) {
-        byte = std::byte(2);
-    }
-    Protocol::IPacket::List data2;
-    auto packet2 = std::make_unique<Protocol::Packet>(1500);
-    packet2->SetPayload(buffer2);
-    data2.push_back(std::move(packet2));
-
-    root.AddData(2800, PacketSize, std::move(data2));
-
-    std::array<std::byte, PacketSize> buffer0 {};
-    for (auto& byte : buffer0) {
-        byte = std::byte(0);
-    }
-    Protocol::IPacket::List data0;
-    auto packet0 = std::make_unique<Protocol::Packet>(1500);
-    packet0->SetPayload(buffer0);
-    data0.push_back(std::move(packet0));
-
-    root.AddData(0, PacketSize, std::move(data0));
-
-    std::array<std::byte, PacketSize> buffer1 {};
-    for (auto& byte : buffer1) {
-        byte = std::byte(1);
-    }
-    Protocol::IPacket::List data1;
-    auto packet1 = std::make_unique<Protocol::Packet>(1500);
-    packet1->SetPayload(buffer1);
-    data1.push_back(std::move(packet1));
-
-    root.AddData(1400, PacketSize, std::move(data1));
-
-    auto result1 = root.GetData(0, 1400);
-
-    EXPECT_EQ(result1.spans.size(), 1U);
-    auto span = std::span<const std::byte>(result1.spans[0].data, result1.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer0.begin(), buffer0.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-
-    result1 = root.GetData(1400, 1400);
-    span = std::span<const std::byte>(result1.spans[0].data, result1.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer1.begin(), buffer1.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-                                                                                    //
-    result1 = root.GetData(0, 4200);
-    EXPECT_EQ(result1.spans.size(), 3U);
-
-    span = std::span<const std::byte>(result1.spans[0].data, result1.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer0.begin(), buffer0.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    span = std::span<const std::byte>(result1.spans[1].data, result1.spans[1].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer1.begin(), buffer1.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    span = std::span<const std::byte>(result1.spans[2].data, result1.spans[2].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer2.begin(), buffer2.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-}
-
-TEST(LeafTest, LeafAddIntersectionDataTest)
-{
-    return;
-    Leaf root("test", std::filesystem::file_type::regular, 1024L * 1024, nullptr);
-
-    Protocol::IPacket::List data;
-    constexpr size_t PacketSize = 1300;
-    std::array<std::byte, PacketSize> buffer0 {};
-    for (auto& byte : buffer0) {
-        byte = std::byte(0);
-    }
-    auto packet0 = std::make_unique<Protocol::Packet>(1400);
-    packet0->SetPayload(buffer0);
-    data.push_back(std::move(packet0));
-
-    root.AddData(0, PacketSize, std::move(data));
-
-    Protocol::IPacket::List data2;
-    std::array<std::byte, PacketSize> buffer1 {};
-    for (auto& byte : buffer1) {
-        byte = std::byte(1);
-    }
-    auto packet1 = std::make_unique<Protocol::Packet>(1400);
-    packet1->SetPayload(buffer1);
-    data2.push_back(std::move(packet1));
-
-    root.AddData(600, PacketSize, std::move(data2));
-
-    auto result1 = root.GetData(0, 2800);
-
-    EXPECT_EQ(result1.spans.size(), 2U);
-
-    auto span = std::span<const std::byte>(result1.spans[0].data, 600); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer0.begin(), buffer0.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    span = std::span<const std::byte>(result1.spans[1].data, result1.spans[1].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_THAT(span, ::testing::ElementsAreArray(buffer1.begin(), buffer1.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-}
-
-TEST(LeafTest, LeafAddIntersectionDataTest2)
-{
-    constexpr auto OffsetQuarterBlock = static_cast<const size_t>(Leaf::BlockSize / 4);
-    constexpr auto PacketSize = static_cast<const size_t>(Leaf::BlockSize / 4);
-    Leaf root("test", std::filesystem::file_type::regular, 5 * PacketSize, nullptr);
-
-    constexpr char Value0 = 0;
-    auto data = GetTestData(PacketSize, Value0);
-    root.AddData(OffsetQuarterBlock, PacketSize, std::move(data));
-
-    constexpr char Value1 = 1;
-    Protocol::IPacket::List data1 = GetTestData(PacketSize, Value1);
-    root.AddData(2 * OffsetQuarterBlock, PacketSize, std::move(data1));
-
-    auto result1 = root.GetData(0, 2800);
-    EXPECT_EQ(result1.spans.size(), 0U);
-
-    auto result2 = root.GetData(OffsetQuarterBlock + 1, 2800);
-    EXPECT_EQ(result2.spans.size(), 3U);
-
-    auto result3 = root.GetData(OffsetQuarterBlock, 2800);
-    EXPECT_EQ(result3.spans.size(), 2U);
-
-    result1 = root.GetData(0, 2800);
-    EXPECT_EQ(result1.spans.size(), 0U);
-
-    result2 = root.GetData(OffsetQuarterBlock + 1, 2800);
-    EXPECT_EQ(result2.spans.size(), 3U);
-
-    result3 = root.GetData(OffsetQuarterBlock, 2800);
-    EXPECT_EQ(result3.spans.size(), 2U);
-    const char* buf = reinterpret_cast<const char*>(result3.spans[0].data); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    EXPECT_EQ(buf[0], Value0); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_EQ(buf[1], Value0); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-
-    auto result4 = root.GetData(2 * OffsetQuarterBlock, 2800);
-    buf = reinterpret_cast<const char*>(result4.spans[0].data); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    EXPECT_EQ(buf[0], Value1); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_EQ(buf[1], Value1); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-}
-
-TEST(LeafTest, LeafAddIntersectionDataTest3)
-{
-    constexpr auto OffsetEighthBlock = static_cast<const size_t>(Leaf::BlockSize / 8);
-    constexpr auto PacketSize = static_cast<const size_t>(Leaf::BlockSize / 8);
-    Leaf root("test", std::filesystem::file_type::regular, 2 * PacketSize, nullptr);
-
-    constexpr char Value0 = 0;
-    auto data = GetTestData(PacketSize, Value0);
-    root.AddData(0, PacketSize, std::move(data));
-
-    constexpr char Value1 = 1;
-    Protocol::IPacket::List data1 = GetTestData(PacketSize, Value1);
-    root.AddData(OffsetEighthBlock, PacketSize, std::move(data1));
-
-    const auto result1 = root.GetData(0, 2 * PacketSize);
-    size_t size = 0;
-    for (const auto& span : result1.spans) {
-        size += span.size; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
-    }
-
-    EXPECT_EQ(size, PacketSize * 2);
-}
-
-TEST(LeafTest, LeafAddIntersectionDataTest4)
-{
-    constexpr auto OffsetEighthBlock = static_cast<const size_t>(Leaf::BlockSize / 8);
-    constexpr auto PacketSize = static_cast<const size_t>(Leaf::BlockSize / 8);
-    Leaf root("test", std::filesystem::file_type::regular, 5 * PacketSize, nullptr);
-
-    constexpr char Value0 = 0;
-    auto data = GetTestData(PacketSize, Value0);
-    root.AddData(OffsetEighthBlock, PacketSize, std::move(data));
-
-    constexpr char Value1 = 1;
-    Protocol::IPacket::List data1 = GetTestData(PacketSize * 2, Value1);
-    auto freePackets = root.AddData(0, PacketSize * 2, std::move(data1));
-
-    auto result1 = root.GetData(0, 2 * PacketSize);
-    size_t size = 0;
-    for (const auto& span : result1.spans) {
-        size += span.size; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
-    }
-
-    EXPECT_EQ(size, PacketSize * 2);
-
-    const char* buf = reinterpret_cast<const char*>(result1.spans[0].data); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    EXPECT_EQ(buf[0], Value1); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_EQ(buf[1], Value1); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-                               //
-    buf = reinterpret_cast<const char*>(result1.spans.back().data); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    EXPECT_EQ(buf[0], Value1); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-
-    size = 0;
-    for (auto& packet : freePackets) {
-        size += packet->GetPayload().size();
-    }
-
-    EXPECT_EQ(size, PacketSize);
-}
-
-TEST(LeafTest, LeafGetData2MBTest)
-{
-    constexpr auto OffsetQuarterBlock = static_cast<const size_t>(Leaf::BlockSize / 4);
-    constexpr auto PacketSize = static_cast<const size_t>(Leaf::BlockSize / 4);
-    Leaf root("test", std::filesystem::file_type::regular, 5 * PacketSize, nullptr);
-
-    constexpr char Value1 = 1;
-    auto data = GetTestData(PacketSize, Value1);
-    root.AddData(OffsetQuarterBlock, PacketSize, std::move(data));
-
-    const auto result1 = root.GetData(OffsetQuarterBlock, 2 * PacketSize);
-    size_t size = 0;
-    for (const auto& span : result1.spans) {
-        size += span.size; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
-    }
-
-    EXPECT_EQ(size, PacketSize);
-
-    constexpr char Value0 = 0;
-    Protocol::IPacket::List data1 = GetTestData(PacketSize, Value0);
-    const auto freePackets = root.AddData(0, PacketSize, std::move(data1));
-
-    auto result2 = root.GetData(0, 2 * PacketSize);
-    size = 0;
-    for (const auto& span : result2.spans) {
-        size += span.size; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
-    }
-
-    EXPECT_EQ(size, PacketSize * 2);
-
-    const char* buf = reinterpret_cast<const char*>(result2.spans[0].data); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    EXPECT_EQ(buf[0], Value0); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_EQ(buf[1], Value0); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-                               //
-    buf = reinterpret_cast<const char*>(result2.spans.back().data); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    EXPECT_EQ(buf[0], Value1); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    EXPECT_EQ(buf[1], Value1); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-
-    EXPECT_EQ(freePackets.size(), 0);
-
-    auto result3 = root.GetData(OffsetQuarterBlock - 1, 2 * PacketSize);
-    size = 0;
-    for (const auto& span : result3.spans) {
-        size += span.size; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
-    }
-
-    EXPECT_EQ(size, PacketSize + 1);
-
-    buf = reinterpret_cast<const char*>(result3.spans[0].data); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    EXPECT_EQ(buf[0], Value0); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-                               //
-    buf = reinterpret_cast<const char*>(result3.spans[1].data); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, cppcoreguidelines-pro-bounds-constant-array-index)
-    EXPECT_EQ(buf[0], Value1); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-                               //
-    auto result4 = root.GetData(OffsetQuarterBlock + 1, 2 * PacketSize);
-    size = 0;
-    for (const auto& span : result4.spans) {
-        size += span.size; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
-    }
-
-    EXPECT_EQ(size, PacketSize - 1);
-
-    buf = reinterpret_cast<const char*>(result4.spans[0].data); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    EXPECT_EQ(buf[0], Value1); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-                               //
-    buf = reinterpret_cast<const char*>(result4.spans[1].data); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, cppcoreguidelines-pro-bounds-constant-array-index)
-    EXPECT_EQ(buf[0], Value1); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    constexpr auto Block = static_cast<std::size_t>(Leaf::BlockSize);
+    constexpr std::size_t PacketSize = 1300;
+    Leaf file("test", std::filesystem::file_type::regular, 4 * Block, nullptr);
+    file.Blocks().AddData(0, Block, GetTestData(Block, 'a'));
+    file.Blocks().AddData(Leaf::BlockSize, 2 * PacketSize, GetTestData(2 * PacketSize, 'b'));
+    const auto read = [&file](std::size_t offset, std::size_t size) {
+        std::string bytes;
+        const auto view = file.Blocks().GetData(static_cast<off_t>(offset), size);
+        for (const auto& span : view.spans) {
+            bytes.append(reinterpret_cast<const char*>(span.data), span.size); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        }
+        return bytes;
+    };
+
+    EXPECT_EQ(read(Block - 100, 1500), std::string(100, 'a') + std::string(1400, 'b'));
+    // The second block ends early, the third is not there.
+    EXPECT_EQ(read(Block + 1000, Block), std::string((2 * PacketSize) - 1000, 'b'));
+    EXPECT_EQ(read(Block + (2 * PacketSize), 100), "");
+    EXPECT_EQ(read(2 * Block, 100), "");
 }
 
 TEST(LeafTest, RemoveChildTest)
@@ -678,11 +312,11 @@ TEST(LeafTest, CacheFileIsPerLeafAndRemovedWithIt)
 
     FastTransport::FileSystem::Leaf& first = root.AddChild("a", std::filesystem::file_type::directory, 0);
     FastTransport::FileSystem::Leaf& second = root.AddChild("b", std::filesystem::file_type::directory, 0);
-    const FastTransport::FileSystem::Leaf& firstBig = first.AddChild("big", std::filesystem::file_type::regular, 0);
-    const FastTransport::FileSystem::Leaf& secondBig = second.AddChild("big", std::filesystem::file_type::regular, 0);
-    EXPECT_NE(firstBig.GetCachePath(), secondBig.GetCachePath());
+    FastTransport::FileSystem::Leaf& firstBig = first.AddChild("big", std::filesystem::file_type::regular, 0);
+    FastTransport::FileSystem::Leaf& secondBig = second.AddChild("big", std::filesystem::file_type::regular, 0);
+    EXPECT_NE(firstBig.Blocks().GetCachePath(), secondBig.Blocks().GetCachePath());
 
-    const std::filesystem::path cacheFile = cacheFolder / firstBig.GetCachePath();
+    const std::filesystem::path cacheFile = cacheFolder / firstBig.Blocks().GetCachePath();
     std::ofstream(cacheFile) << "cached";
     ASSERT_TRUE(std::filesystem::exists(cacheFile));
     first.RemoveChild("big");
@@ -691,20 +325,48 @@ TEST(LeafTest, CacheFileIsPerLeafAndRemovedWithIt)
     std::filesystem::remove_all(cacheFolder);
 }
 
+// A directory, or a file nobody opened, takes no memory for cached blocks, and what
+// the server tells about its size does not change that.
+TEST(LeafTest, BlockCacheIsMadeWithTheFirstUseOfTheData)
+{
+    const auto file = std::make_shared<Leaf>("file", std::filesystem::file_type::regular, 10, nullptr);
+    EXPECT_TRUE(file->Resize(3 * Leaf::BlockSize).empty());
+    EXPECT_TRUE(file->ReplaceRange(0, 100, 2 * Leaf::BlockSize).empty());
+    EXPECT_EQ(file->GetSize(), 2 * Leaf::BlockSize);
+    EXPECT_EQ(file->FindBlocks(), nullptr);
+
+    // Made now, for the size the file has by now.
+    EXPECT_TRUE(file->Blocks().SetInFlight(1));
+    EXPECT_NE(file->FindBlocks(), nullptr);
+    EXPECT_EQ(file->Blocks().FinishFetch(), file);
+}
+
+// The first thing that happens to the data is a truncate: the bytes past the new end
+// are zeros once the file grows again, whatever the server still has there.
+TEST(LeafTest, TruncateOfAnUnusedFileIsRemembered)
+{
+    Leaf file("file", std::filesystem::file_type::regular, 3 * Leaf::BlockSize, nullptr);
+    EXPECT_TRUE(file.Blocks().Truncate(Leaf::BlockSize).empty());
+    EXPECT_EQ(file.GetSize(), Leaf::BlockSize);
+    EXPECT_EQ(file.Blocks().GetStatus(0), FastTransport::FileSystem::PieceStatus::NotFound);
+    EXPECT_EQ(file.Blocks().GetStatus(1), FastTransport::FileSystem::PieceStatus::Zero);
+    EXPECT_EQ(file.Blocks().GetStatus(2), FastTransport::FileSystem::PieceStatus::Zero);
+}
+
 // Reading ahead only pays off for a reader that goes through the file in order.
 TEST(LeafTest, NoteReadTellsSequentialFromRandomReads)
 {
     Leaf file("file", std::filesystem::file_type::regular, 100 * Leaf::BlockSize, nullptr);
     constexpr std::size_t ReadSize = 4096;
-    EXPECT_TRUE(file.NoteRead(0, ReadSize));
-    EXPECT_TRUE(file.NoteRead(ReadSize, ReadSize));
+    EXPECT_TRUE(file.Blocks().NoteRead(0, ReadSize));
+    EXPECT_TRUE(file.Blocks().NoteRead(ReadSize, ReadSize));
     // A small gap (the kernel's readahead got ahead of the reads) still counts.
-    EXPECT_TRUE(file.NoteRead(3 * ReadSize, ReadSize));
-    EXPECT_FALSE(file.NoteRead(50 * Leaf::BlockSize, ReadSize));
-    EXPECT_FALSE(file.NoteRead(10 * Leaf::BlockSize, ReadSize));
-    EXPECT_TRUE(file.NoteRead((10 * Leaf::BlockSize) + ReadSize, ReadSize));
+    EXPECT_TRUE(file.Blocks().NoteRead(3 * ReadSize, ReadSize));
+    EXPECT_FALSE(file.Blocks().NoteRead(50 * Leaf::BlockSize, ReadSize));
+    EXPECT_FALSE(file.Blocks().NoteRead(10 * Leaf::BlockSize, ReadSize));
+    EXPECT_TRUE(file.Blocks().NoteRead((10 * Leaf::BlockSize) + ReadSize, ReadSize));
     // Back to the start of the file: a new pass.
-    EXPECT_TRUE(file.NoteRead(0, ReadSize));
+    EXPECT_TRUE(file.Blocks().NoteRead(0, ReadSize));
 }
 
 // The window grows only for a reader that has to wait, once per window, and
@@ -713,31 +375,31 @@ TEST(LeafTest, ReadAheadFollowsTheReader)
 {
     Leaf file("file", std::filesystem::file_type::regular, 10000 * Leaf::BlockSize, nullptr);
     constexpr auto Block = static_cast<std::size_t>(Leaf::BlockSize);
-    EXPECT_TRUE(file.NoteRead(0, Block));
-    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
+    EXPECT_TRUE(file.Blocks().NoteRead(0, Block));
+    EXPECT_EQ(file.Blocks().GetReadAhead(), BlockCache::MinReadAhead);
     // Reads the kernel sent together at the start of the file.
-    file.NoteReaderWaits(1);
-    file.NoteReaderWaits(Leaf::MinReadAhead - 1);
-    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
+    file.Blocks().NoteReaderWaits(1);
+    file.Blocks().NoteReaderWaits(BlockCache::MinReadAhead - 1);
+    EXPECT_EQ(file.Blocks().GetReadAhead(), BlockCache::MinReadAhead);
 
-    file.NoteReaderWaits(Leaf::MinReadAhead);
-    file.NoteReaderWaits(Leaf::MinReadAhead + 1);
-    EXPECT_EQ(file.GetReadAhead(), 2 * Leaf::MinReadAhead);
-    for (std::size_t block = Leaf::MinReadAhead; block < 5000; ++block) {
-        file.NoteReaderWaits(block);
+    file.Blocks().NoteReaderWaits(BlockCache::MinReadAhead);
+    file.Blocks().NoteReaderWaits(BlockCache::MinReadAhead + 1);
+    EXPECT_EQ(file.Blocks().GetReadAhead(), 2 * BlockCache::MinReadAhead);
+    for (std::size_t block = BlockCache::MinReadAhead; block < 5000; ++block) {
+        file.Blocks().NoteReaderWaits(block);
     }
-    EXPECT_EQ(file.GetReadAhead(), Leaf::MaxReadAhead);
+    EXPECT_EQ(file.Blocks().GetReadAhead(), BlockCache::MaxReadAhead);
 
     // Out of order, but not a jump.
-    file.NoteRead(5002 * Leaf::BlockSize, Block);
-    file.NoteReaderWaits(5002);
-    EXPECT_FALSE(file.NoteRead(5000 * Leaf::BlockSize, Block));
-    EXPECT_TRUE(file.NoteRead(5001 * Leaf::BlockSize, Block));
+    file.Blocks().NoteRead(5002 * Leaf::BlockSize, Block);
+    file.Blocks().NoteReaderWaits(5002);
+    EXPECT_FALSE(file.Blocks().NoteRead(5000 * Leaf::BlockSize, Block));
+    EXPECT_TRUE(file.Blocks().NoteRead(5001 * Leaf::BlockSize, Block));
 
-    EXPECT_FALSE(file.NoteRead(100 * Leaf::BlockSize, Block));
-    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
-    file.NoteReaderWaits(100);
-    EXPECT_EQ(file.GetReadAhead(), Leaf::MinReadAhead);
+    EXPECT_FALSE(file.Blocks().NoteRead(100 * Leaf::BlockSize, Block));
+    EXPECT_EQ(file.Blocks().GetReadAhead(), BlockCache::MinReadAhead);
+    file.Blocks().NoteReaderWaits(100);
+    EXPECT_EQ(file.Blocks().GetReadAhead(), BlockCache::MinReadAhead);
 }
 
 // Regression: a file removed while the kernel (or the client) still held it was

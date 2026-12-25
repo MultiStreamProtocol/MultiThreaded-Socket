@@ -47,10 +47,11 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
 
     const size_t blockIndex = static_cast<size_t>(_offset + _skipped) / static_cast<size_t>(FileSystem::Leaf::BlockSize);
     auto& leaf = GetLeaf(_inode, tree);
-    const auto pin = leaf.FinishFetch();
-    const auto stale = leaf.TakeStaleFetch(blockIndex);
+    auto& blocks = leaf.Blocks();
+    const auto pin = blocks.FinishFetch();
+    const auto stale = blocks.TakeStaleFetch(blockIndex);
 
-    if (!stale && _request == nullptr && leaf.HasWrittenRanges(blockIndex)) {
+    if (!stale && _request == nullptr && blocks.HasWrittenRanges(blockIndex)) {
         MergeWithWrites(leaf, blockIndex, readed);
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(_data)));
         return;
@@ -65,7 +66,7 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
         FUSE_ASSERT_REPLY(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(_request), buffVector.get()));
     }
 
-    auto pendingJobs = leaf.TakePendingJobs(blockIndex);
+    auto pendingJobs = blocks.TakePendingJobs(blockIndex);
     if (stale) {
         // The file changed while the block was on its way. The reads that
         // waited before that take it now, the later ones fetch it again.
@@ -96,9 +97,9 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
 
 void ApplyBlockCacheJob::MergeWithWrites(FileSystem::Leaf& leaf, std::size_t blockIndex, std::size_t size)
 {
-    const auto [result, end] = leaf.MergeBlock(blockIndex, _offset + _skipped, size, _data);
-    for (auto& pendingJob : leaf.TakePendingJobs(blockIndex)) {
-        if (result == FileSystem::Leaf::Merge::EndsEarly) {
+    const auto [result, end] = leaf.Blocks().MergeBlock(blockIndex, _offset + _skipped, size, _data);
+    for (auto& pendingJob : leaf.Blocks().TakePendingJobs(blockIndex)) {
+        if (result == FileSystem::BlockCache::Merge::EndsEarly) {
             pendingJob->Eof(end);
         } else {
             // From the cache file, or it fetches the block again.

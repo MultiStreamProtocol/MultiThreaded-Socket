@@ -393,14 +393,15 @@ void FileTree::Scan()
 FileCache::BufferView FileTree::GetData(std::uint64_t inode, off_t offset, size_t size) const
 {
     const auto& leaf = inode == RootInode ? *_root : *(reinterpret_cast<const Leaf*>(inode)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
-    return leaf.GetData(offset, size);
+    const auto* blocks = leaf.FindBlocks();
+    return blocks != nullptr ? blocks->GetData(offset, size) : FileCache::BufferView {};
 }
 
 FileTree::Data FileTree::AddData(std::uint64_t inode, off_t offset, size_t size, Data&& data)
 {
     const int packetsNumber = static_cast<int>(data.size());
     auto& leaf = inode == RootInode ? GetRoot() : *(reinterpret_cast<Leaf*>(inode)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
-    auto freePackets = leaf.AddData(offset, size, std::move(data));
+    auto freePackets = leaf.Blocks().AddData(offset, size, std::move(data));
     const int added = packetsNumber - static_cast<int>(freePackets.size());
     auto& shard = _cachePerShard.at(ShardForInode(inode));
     const auto entry = GetCachedLeaf(shard, leaf);
@@ -457,7 +458,10 @@ FileTree::Data FileTree::InvalidateData(std::uint64_t inode)
         return {};
     }
     auto& leaf = GetLeaf(inode);
-    auto freePackets = leaf.InvalidateDataCache();
+    if (leaf.FindBlocks() == nullptr) {
+        return {};
+    }
+    auto freePackets = leaf.Blocks().InvalidateDataCache();
     UncountCachedPackets(inode, freePackets.size());
     DropCacheFile(leaf);
     return freePackets;
@@ -472,7 +476,7 @@ FileTree::Data FileTree::ResizeData(std::uint64_t inode, std::uintmax_t size)
 
 FileTree::Data FileTree::TruncateData(std::uint64_t inode, std::uintmax_t size)
 {
-    auto freePackets = GetLeaf(inode).Truncate(size);
+    auto freePackets = GetLeaf(inode).Blocks().Truncate(size);
     UncountCachedPackets(inode, freePackets.size());
     return freePackets;
 }
@@ -480,14 +484,14 @@ FileTree::Data FileTree::TruncateData(std::uint64_t inode, std::uintmax_t size)
 FileTree::Data FileTree::ApplyWriteToCache(std::uint64_t inode, off_t offset, const Protocol::PayloadParts& data)
 {
     NoteDataUsed(inode, std::chrono::steady_clock::now());
-    auto freePackets = GetLeaf(inode).ApplyWriteToCache(offset, data);
+    auto freePackets = GetLeaf(inode).Blocks().ApplyWriteToCache(offset, data);
     UncountCachedPackets(inode, freePackets.size());
     return freePackets;
 }
 
 FileTree::Data FileTree::FinishWrite(std::uint64_t inode, off_t offset, std::size_t length, bool failed, std::uintmax_t size)
 {
-    auto freePackets = GetLeaf(inode).FinishWrite(offset, length, failed, size);
+    auto freePackets = GetLeaf(inode).Blocks().FinishWrite(offset, length, failed, size);
     UncountCachedPackets(inode, freePackets.size());
     return freePackets;
 }
@@ -501,7 +505,11 @@ FileTree::Data FileTree::ReplaceRange(std::uint64_t inode, off_t offset, std::si
 
 FileTree::Data FileTree::DropBlock(std::uint64_t inode, std::size_t blockIndex)
 {
-    auto freePackets = GetLeaf(inode).DropBlocks(blockIndex, blockIndex);
+    auto* blocks = GetLeaf(inode).FindBlocks();
+    if (blocks == nullptr) {
+        return {};
+    }
+    auto freePackets = blocks->DropBlocks(blockIndex, blockIndex);
     UncountCachedPackets(inode, freePackets.size());
     return freePackets;
 }
@@ -529,32 +537,32 @@ FreeData FileTree::GetFreeData(size_t shardIdx)
             continue;
         }
 
+        auto& blocks = leaf->Blocks();
         // Retired ranges are out of every block, so ExtractBlock never reaches
         // them: hand their packets back here, or a Leaf that is not written to
         // again keeps them counted forever and stalls this shard's eviction.
-        auto retired = leaf->TakeReleasedRetiredPackets();
+        auto retired = blocks.TakeReleasedRetiredPackets();
         if (!retired.empty()) {
             UncountCachedPackets(inode, retired.size());
             return { .inode = inode, .offset = 0, .size = 0, .data = std::move(retired), .leaf = nullptr };
         }
 
-        const size_t blockIndex = leaf->GetFirstBlockIndex();
+        const size_t blockIndex = blocks.GetFirstBlockIndex();
         if (blockIndex == SIZE_MAX) {
             // Every block is being read, or only pinned retired ranges are
             // left: nothing to free yet.
             continue;
         }
-        auto [offset, contiguousSize, data, eviction] = leaf->ExtractBlock(blockIndex);
+        auto [offset, size, data, eviction] = blocks.ExtractBlock(blockIndex);
         UncountCachedPackets(inode, data.size());
 
-        // Block status is all-or-nothing, so only a block held as one run covering
-        // all of it can go to disk. Anything else is just dropped (size 0) and will
-        // be fetched again when read.
+        // Block status is all-or-nothing, so only a whole block can go to disk. A
+        // shorter one is just dropped (size 0) and will be fetched again when read.
         const size_t blockStart = blockIndex * static_cast<size_t>(Leaf::BlockSize);
         const size_t blockSize = static_cast<size_t>(std::min(Leaf::BlockSize, static_cast<ssize_t>(leaf->GetSize()) - static_cast<ssize_t>(blockStart)));
-        const bool complete = std::cmp_equal(offset, blockStart) && contiguousSize >= blockSize;
+        const bool complete = size >= blockSize;
         if (!complete) {
-            (void)leaf->FinishEviction(blockIndex, eviction); // not written to disk
+            (void)blocks.FinishEviction(blockIndex, eviction); // not written to disk
         }
         return { .inode = inode, .offset = offset, .size = complete ? blockSize : 0, .data = std::move(data), .leaf = complete ? leaf : nullptr, .eviction = eviction };
     }
@@ -672,7 +680,7 @@ std::vector<std::shared_ptr<Leaf>> FileTree::TakePendingTimes()
     std::vector<std::shared_ptr<Leaf>> leaves;
     leaves.reserve(_pendingTimes.size());
     for (const auto& weak : _pendingTimes) {
-        if (auto leaf = weak.lock(); leaf != nullptr && leaf->HasPendingTimes()) {
+        if (auto leaf = weak.lock(); leaf != nullptr && leaf->Client().HasPendingTimes()) {
             leaves.push_back(std::move(leaf));
         }
     }
@@ -825,7 +833,7 @@ std::uint64_t FileTree::InodeOfShard(std::size_t shardIdx) noexcept
 
 void FileTree::NoteBlockOnDisk(Leaf& leaf, std::size_t blockIndex)
 {
-    if (leaf.AddDiskBlock(blockIndex)) {
+    if (leaf.Blocks().AddDiskBlock(blockIndex)) {
         _diskUsage.fetch_add(static_cast<std::uint64_t>(Leaf::BlockSize), std::memory_order_relaxed);
     }
     auto& shard = _cachePerShard.at(ShardForInode(reinterpret_cast<std::uint64_t>(&leaf))); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
@@ -840,7 +848,7 @@ void FileTree::NoteCacheFileRemoved(std::size_t blocks) noexcept
 
 void FileTree::DropCacheFile(Leaf& leaf)
 {
-    leaf.RemoveCacheFile();
+    leaf.Blocks().RemoveCacheFile();
     auto& shard = _cachePerShard.at(ShardForInode(reinterpret_cast<std::uint64_t>(&leaf))); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     const auto entry = shard.leaves.find(reinterpret_cast<std::uint64_t>(&leaf)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     if (entry != shard.leaves.end() && entry->second.leaf.lock().get() == &leaf) {
@@ -860,15 +868,16 @@ bool FileTree::FreeDiskBlock(std::size_t shardIdx)
             SetCached(shard, entry, entry->second.packets, false);
             continue;
         }
-        const auto block = leaf->GetFirstFreeableDiskBlock();
+        auto& blocks = leaf->Blocks();
+        const auto block = blocks.GetFirstFreeableDiskBlock();
         if (!block) {
             continue; // every block is being read
         }
-        const auto file = _fileCache->GetFile(_cacheFolder / leaf->GetCachePath());
-        if (leaf->GetDiskBlockCount() > 1 && file != nullptr) {
-            const auto [offset, size] = leaf->GetDiskBlockHole(*block);
+        const auto file = _fileCache->GetFile(_cacheFolder / blocks.GetCachePath());
+        if (blocks.GetDiskBlockCount() > 1 && file != nullptr) {
+            const auto [offset, size] = blocks.GetDiskBlockHole(*block);
             if (file->PunchHole(offset, size)) {
-                leaf->RemoveDiskBlock(*block);
+                blocks.RemoveDiskBlock(*block);
                 NoteCacheFileRemoved(1);
                 return true;
             }
@@ -876,7 +885,7 @@ bool FileTree::FreeDiskBlock(std::size_t shardIdx)
         }
         // The last block, or holes are not supported here: the whole file. A
         // reply that still reads it has it open.
-        leaf->RemoveCacheFile();
+        blocks.RemoveCacheFile();
         SetCached(shard, entry, entry->second.packets, false);
         return true;
     }
@@ -972,7 +981,7 @@ std::vector<std::uint64_t> FileTree::DropUnusedLeaves(std::chrono::steady_clock:
             heldByKernel.push_back(reinterpret_cast<std::uint64_t>(leaf)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
             continue;
         }
-        if (!leaf->GetChildren().empty() || leaf->HasPendingTimes() || leaf->HasWritesInFlight()) {
+        if (!leaf->GetChildren().empty() || leaf->Client().HasPendingTimes() || leaf->Client().HasWritesInFlight()) {
             continue;
         }
         if (dropped == MaxDroppedLeaves) {
