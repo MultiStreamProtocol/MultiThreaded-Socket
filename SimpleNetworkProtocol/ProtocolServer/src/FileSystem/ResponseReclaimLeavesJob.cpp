@@ -9,6 +9,7 @@
 #include <stdio.h> // NOLINT(modernize-deprecated-headers,hicpp-deprecated-headers): RENAME_EXCHANGE
 #include <stop_token>
 #include <string>
+#include <sys/stat.h>
 #include <system_error>
 #include <utility>
 
@@ -23,6 +24,31 @@
 #include "ResponseFuseNetworkJob.hpp"
 
 namespace FastTransport::TaskQueue {
+
+using FileSystem::Leaf;
+
+namespace {
+    void ReclaimName(Leaf& parent, const std::string& name, const std::shared_ptr<Leaf>& leaf)
+    {
+        if (leaf->GetType() == std::filesystem::file_type::directory || parent.FindChild(name) == leaf) {
+            return;
+        }
+        struct stat there {};
+        if (lstat((parent.GetFullPath() / name).c_str(), &there) != 0 || S_ISDIR(there.st_mode)) { // NOLINT(bugprone-signed-bitwise)
+            return;
+        }
+        struct stat known {};
+        const bool first = lstat(leaf->GetFullPath().c_str(), &known) == 0;
+        if (first && (known.st_dev != there.st_dev || known.st_ino != there.st_ino)) {
+            return;
+        }
+        parent.AddLink(name, leaf);
+        if (!first) {
+            // Removed after the link was made.
+            leaf->PreferName(parent, name);
+        }
+    }
+} // namespace
 
 ResponseFuseNetworkJob::Message ResponseReclaimLeavesJob::ExecuteResponse(std::stop_token /*stop*/, Writer& /*writer*/, FileTree& fileTree)
 {
@@ -42,6 +68,11 @@ ResponseFuseNetworkJob::Message ResponseReclaimLeavesJob::ExecuteResponse(std::s
         reader >> name;
         const auto parent = parentId == FileSystem::RootInode ? fileTree.GetRoot().shared_from_this() : fileTree.FindLeafByServerInode(parentId);
         if (parent == nullptr) {
+            continue;
+        }
+        if (const auto known = fileTree.FindLeafByServerInode(inode); known != nullptr) {
+            // Told of it already: a name more, if it is there.
+            ReclaimName(*parent, name, known);
             continue;
         }
         parent->RemoveChild(name);

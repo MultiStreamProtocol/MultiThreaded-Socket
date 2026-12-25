@@ -30,6 +30,7 @@ generic/087 # utimes(NULL) permission checks
 generic/088 # CAP_DAC_OVERRIDE / CAP_DAC_SEARCH
 generic/221 # ctime update on futimens
 generic/236 # ctime update on link
+generic/755 # ctime update on unlink of one of two links
 generic/313 # c/mtime update on truncate
 generic/423 # statx
 generic/215 # c/mtime update on mmap write

@@ -1,9 +1,11 @@
 #include "JournalReplay.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <fcntl.h>
 #include <fuse3/fuse_lowlevel.h>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -22,6 +24,9 @@ JournalReplay::JournalReplay(const ChangeJournal::Unfinished& unfinished)
 {
     for (const auto& record : unfinished.records) {
         _records.emplace(record.request, record);
+        if (RequestLog::TypeOf(record.content) == MessageType::RequestLink && !record.context.places.empty()) {
+            _links.emplace(record.context.places.back().inode, record.context);
+        }
     }
 }
 
@@ -52,7 +57,7 @@ bool JournalReplay::Continue(std::uint64_t done, std::uint64_t begun, const Send
             writer.write(content.data(), content.size());
         });
         if (record.context.createdInode != 0) {
-            _inodes.insert(record.context.createdInode);
+            _created.insert(record.context.createdInode);
         }
         if (record.context.createdFile != FileSystem::RemoteFileId::Invalid) {
             _files.insert(record.context.createdFile);
@@ -63,7 +68,8 @@ bool JournalReplay::Continue(std::uint64_t done, std::uint64_t begun, const Send
 
 void JournalReplay::NoteServerRestarted()
 {
-    _inodes.clear();
+    _places.clear();
+    _created.clear();
     _files.clear();
 }
 
@@ -73,9 +79,12 @@ void JournalReplay::SendContext(const JournalContext& context, const Send& send)
     std::vector<const JournalContext::Place*> places;
     std::size_t bytes = sizeof(MessageType) + sizeof(std::uint32_t);
     std::vector<const ChangeJournal::Record*> renames;
+    std::vector<const JournalContext*> links;
     for (const auto& place : context.places) {
-        if (_inodes.insert(place.inode).second) {
+        if (!_created.contains(place.inode) && _places.emplace(place.inode, place.parent, place.name).second) {
             places.push_back(&place);
+            const auto [first, last] = _links.equal_range(place.inode);
+            std::ranges::transform(first, last, std::back_inserter(links), [](const auto& link) { return &link.second; });
             for (const auto& [request, rename] : _renames) {
                 if (rename.context.renamedParent == place.parent && rename.context.renamedName == place.name) {
                     renames.push_back(&rename);
@@ -102,6 +111,9 @@ void JournalReplay::SendContext(const JournalContext& context, const Send& send)
         // It names the new directory too.
         SendContext(rename->context, send);
         SendReclaimedRename(*rename, send);
+    }
+    for (const auto* link : links) {
+        SendContext(*link, send);
     }
     if (context.file != FileSystem::RemoteFileId::Invalid && _files.insert(context.file).second) {
         constexpr std::size_t MostBytes = 64;
@@ -139,6 +151,7 @@ void JournalReplay::NoteAnswer(std::uint64_t request, Protocol::MessageReader& r
     reader >> ignored;
     switch (RequestLog::TypeOf(record->second.content)) {
     case MessageType::RequestCreate:
+    case MessageType::RequestLink:
     case MessageType::RequestMknod:
     case MessageType::RequestUnlink:
         reader >> ignored;

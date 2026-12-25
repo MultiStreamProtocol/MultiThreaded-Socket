@@ -45,6 +45,11 @@ class File;
 class NativeFile;
 class FileTree;
 
+// A file or directory. A file may have several names (hard links): all of them
+// share the Leaf, and so the data, the attributes and the inode. GetName,
+// GetParent and GetFullPath tell the first one; every name works as well as
+// another. Directories have one.
+//
 // Lifetime model: Leaf is owned by std::shared_ptr. The parent keeps a
 // shared_ptr in its `children` map. The kernel "owns" additional lookup
 // references that AddRef/ReleaseRef track via _nlookup; the very first
@@ -127,7 +132,20 @@ public:
     bool IsDeleted() const;
     Leaf& AddChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size);
     Leaf& AddChild(std::shared_ptr<Leaf> leaf);
+    // Takes the name away. The Leaf leaves the tree with its last one.
     void RemoveChild(const std::string& name);
+    // link(2): `name` is one more name of `leaf`, a file in the tree. Replaces what
+    // was there.
+    void AddLink(const std::string& name, const std::shared_ptr<Leaf>& leaf);
+    // One of its names. The first one is always there.
+    struct FileName {
+        Leaf* parent;
+        std::filesystem::path name;
+    } __attribute__((aligned(64)));
+    [[nodiscard]] std::vector<FileName> GetNames() const;
+    [[nodiscard]] bool HasOtherNames() const noexcept { return !_otherNames.empty(); }
+    // Puts this name first: the old one is gone on disk.
+    void PreferName(const Leaf& parent, const std::string& name);
     // rename(2): moves child `name` to `newParent` as `newName`, replacing what
     // was there. The Leaf keeps its identity (and so its client inode).
     // Returns the moved Leaf, or nullptr if `name` is not in the tree.
@@ -303,6 +321,12 @@ public:
     // Whether SetServerInode gave this Leaf the inode of a server Leaf.
     [[nodiscard]] bool HasServerInode() const noexcept { return _serverInode != 0; }
 
+    // Server, main queue: the device and the inode, to find the Leaf by when the
+    // file turns up under another name (FileTree::NoteFileId).
+    using FileId = std::pair<dev_t, ino_t>;
+    [[nodiscard]] const std::optional<FileId>& GetFileId() const noexcept { return _fileId; }
+    void SetFileId(const std::optional<FileId>& fileId) noexcept { _fileId = fileId; }
+
     // Server, main queue: the open handles of the file. An unlinked file is
     // reached through them, its name is gone or another file's.
     void NoteOpened(const std::shared_ptr<RemoteFileHandle>& handle) const;
@@ -473,8 +497,14 @@ public:
 
 private:
     // This Leaf and what is in it left the tree, or came into a directory that
-    // did: nobody finds them by the server's inode or drops them as unused.
+    // did: nobody finds them by the server's inode or drops them as unused. A
+    // file in it that has a name elsewhere only loses this one.
     void Detach();
+    // The same for the entry `name`.
+    void DetachChild(const std::string& name);
+    // Forgets the name, unless it is the last one. Returns whether it did.
+    bool DropName(const Leaf& parent, const std::string& name) noexcept;
+    void ReplaceName(const Leaf& parent, const std::string& name, Leaf& newParent, const std::string& newName);
     // Whether metadata received at `received` may still be used.
     [[nodiscard]] bool IsFresh(std::chrono::steady_clock::time_point received) const noexcept;
 
@@ -484,6 +514,8 @@ private:
     // Read on the main queue too (getattr replies compare it).
     std::atomic<uintmax_t> _size;
     Leaf* _parent;
+    std::vector<FileName> _otherNames;
+    std::optional<FileId> _fileId;
     bool _detached = false;
     // Kernel-side reference count. AddRef is called whenever we hand a
     // newly-resolved client inode to the kernel (fuse_reply_entry from a

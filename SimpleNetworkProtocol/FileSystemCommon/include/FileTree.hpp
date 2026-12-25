@@ -349,6 +349,13 @@ public:
     // Server, main queue: the ID the client knows the Leaf by. Never used
     // again, also not by the next run of the server.
     std::uint64_t IssueServerInode(Leaf& leaf);
+    // Server, main queue: what `status` says is at `name`, as lstat did just now.
+    // Another name of a file the tree knows gets its Leaf. `replace`: whatever the
+    // tree has there is gone.
+    Leaf& BindEntry(Leaf& parent, const std::string& name, const struct stat& status, std::filesystem::file_type type, bool replace);
+    // Server, main queue: so that BindEntry finds the Leaf.
+    void NoteFileId(Leaf& leaf, const struct stat& status);
+    void ForgetFileId(Leaf& leaf);
     // Server, main queue: takes over the ID the client had from the last run.
     void ReclaimServerInode(Leaf& leaf, std::uint64_t serverInode);
     // Server, main queue: the client calls the Leaf by another ID too.
@@ -417,6 +424,11 @@ private:
     // Holds weak_ptrs so a stale entry surfaces as expired-weak_ptr (clean
     // nullptr from FindLeafByServerInode) rather than a dangling raw pointer.
     std::unordered_map<std::uint64_t, std::weak_ptr<Leaf>> _serverInodeIndex;
+    // Server: the files in the tree by device and inode (NoteFileId). Before
+    // _root for the same reason.
+    std::map<std::pair<dev_t, ino_t>, std::weak_ptr<Leaf>> _files;
+    // The Leaf in the tree that still is this file.
+    [[nodiscard]] std::shared_ptr<Leaf> FindFile(const std::pair<dev_t, ino_t>& fileId, std::filesystem::file_type type) const;
     LeafPtr _goneDirectory; // before the Leaves: they get it as they go
     LeafPtr _root;
     LeafPtr _staleLeaf;

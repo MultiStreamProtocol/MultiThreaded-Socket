@@ -12,6 +12,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <utility>
 #include <vector>
@@ -206,6 +207,69 @@ void FileTree::ReclaimServerInode(Leaf& leaf, std::uint64_t serverInode)
     _issuedLeaves.insert_or_assign(serverInode, leaf.weak_from_this());
 }
 
+void FileTree::NoteFileId(Leaf& leaf, const struct stat& status)
+{
+    const Leaf::FileId fileId { status.st_dev, status.st_ino };
+    if (leaf.GetType() == std::filesystem::file_type::directory || leaf.IsDetached() || leaf.GetFileId() == fileId) {
+        return;
+    }
+    ForgetFileId(leaf);
+    leaf.SetFileId(fileId);
+    _files.insert_or_assign(fileId, leaf.weak_from_this());
+}
+
+void FileTree::ForgetFileId(Leaf& leaf)
+{
+    if (!leaf.GetFileId()) {
+        return;
+    }
+    if (const auto entry = _files.find(*leaf.GetFileId()); entry != _files.end()) {
+        if (const auto known = entry->second.lock(); known == nullptr || known.get() == &leaf) {
+            _files.erase(entry);
+        }
+    }
+    leaf.SetFileId(std::nullopt);
+}
+
+std::shared_ptr<Leaf> FileTree::FindFile(const Leaf::FileId& fileId, std::filesystem::file_type type) const
+{
+    const auto entry = _files.find(fileId);
+    const auto leaf = entry != _files.end() ? entry->second.lock() : nullptr;
+    if (leaf == nullptr || leaf->IsDetached() || leaf->GetType() != type) {
+        return nullptr;
+    }
+    // The file may be gone while nobody watched, and its inode used again.
+    struct stat status {};
+    const bool same = lstat(leaf->GetFullPath().c_str(), &status) == 0 && Leaf::FileId { status.st_dev, status.st_ino } == fileId;
+    return same ? leaf : nullptr;
+}
+
+Leaf& FileTree::BindEntry(Leaf& parent, const std::string& name, const struct stat& status, std::filesystem::file_type type, bool replace)
+{
+    const Leaf::FileId fileId { status.st_dev, status.st_ino };
+    auto child = parent.FindChild(name);
+    if (child != nullptr && child->GetFileId() == fileId && child->GetType() == type && !replace) {
+        return *child;
+    }
+    // Something else may have taken the name while nobody watched. A Leaf with
+    // other names is theirs.
+    if (child != nullptr && (replace || child->GetType() != type || (child->HasOtherNames() && child->GetFileId()))) {
+        parent.RemoveChild(name);
+        child = nullptr;
+    }
+    // One the client knows, of which this server has not seen the file yet,
+    // stays what it is for the client.
+    const bool free = child == nullptr || child->GetFileId() || child->GetNlookup() == 0;
+    if (const auto known = free && type != std::filesystem::file_type::directory ? FindFile(fileId, type) : nullptr; known != nullptr) {
+        parent.AddLink(name, known);
+        return *known;
+    }
+    const std::uintmax_t size = type == std::filesystem::file_type::regular ? static_cast<std::uintmax_t>(status.st_size) : 0;
+    Leaf& leaf = child != nullptr ? *child : parent.AddChild(std::filesystem::path(name), type, size);
+    NoteFileId(leaf, status);
+    return leaf;
+}
+
 std::shared_ptr<Leaf> FileTree::FindIssuedLeaf(std::uint64_t serverInode) const
 {
     const auto issued = _issuedLeaves.find(serverInode);
@@ -255,11 +319,10 @@ void FileTree::ForgetClient()
 {
     _remoteFileHandleRegistry->Clear();
     std::vector<std::shared_ptr<Leaf>> leaves;
-    for (const auto& [name, leaf] : _root->GetChildren()) {
+    while (!_root->GetChildren().empty()) {
+        const auto [name, leaf] = *_root->GetChildren().begin();
         leaves.push_back(leaf);
-    }
-    for (const auto& leaf : leaves) {
-        _root->RemoveChild(std::string(leaf->GetName().native()));
+        _root->RemoveChild(name);
     }
     // From the end: what is in a directory lets it go first.
     for (std::size_t i = 0; i < leaves.size(); ++i) {
@@ -870,10 +933,11 @@ std::vector<std::uint64_t> FileTree::DropUnusedLeaves(std::chrono::steady_clock:
             break;
         }
         ++dropped;
-        Leaf& parent = *leaf->GetParent();
-        // A name that is not there is no longer missing on the server.
-        parent.SetChildrenKnown(false);
-        parent.RemoveChild(std::string(leaf->GetName().native()));
+        for (const auto& [parent, name] : leaf->GetNames()) {
+            // A name that is not there is no longer missing on the server.
+            parent->SetChildrenKnown(false);
+            parent->RemoveChild(name.native());
+        }
     }
     _moreToDrop = _moreUnusedLeaves || !_serverForgets.empty();
     return heldByKernel;
@@ -901,17 +965,25 @@ void FileTree::ReleaseReferences(Leaf& leaf, std::uint64_t nlookup)
     if (&leaf == _staleLeaf.get()) {
         return;
     }
-    std::shared_ptr<Leaf> current = leaf.shared_from_this();
-    current->ReleaseRef(nlookup);
-    // A detached Leaf lives by its references only, and its parent may be gone.
-    while (current->GetParent() != nullptr && !current->IsDetached() && current->GetNlookup() == 0) {
-        DropUnreferencedChildren(*current);
-        auto parent = current->GetParent()->shared_from_this();
-        if (!current->GetChildren().empty() || parent->IsListed()) {
-            break;
+    std::vector<std::shared_ptr<Leaf>> released { leaf.shared_from_this() };
+    leaf.ReleaseRef(nlookup);
+    while (!released.empty()) {
+        const auto current = std::move(released.back());
+        released.pop_back();
+        // A detached Leaf lives by its references only, and its parent may be gone.
+        if (current->GetParent() == nullptr || current->IsDetached() || current->GetNlookup() != 0) {
+            continue;
         }
-        parent->RemoveChild(std::string(current->GetName().native()));
-        current = std::move(parent);
+        DropUnreferencedChildren(*current);
+        if (!current->GetChildren().empty()) {
+            continue;
+        }
+        for (const auto& [parent, name] : current->GetNames()) {
+            if (!parent->IsListed()) {
+                released.push_back(parent->shared_from_this());
+                parent->RemoveChild(name.native());
+            }
+        }
     }
 }
 

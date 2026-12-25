@@ -26,6 +26,7 @@
 #include "RequestFsyncJob.hpp"
 #include "RequestGetAttrJob.hpp"
 #include "RequestGetXattrJob.hpp"
+#include "RequestLinkJob.hpp"
 #include "RequestLookupJob.hpp"
 #include "RequestMknodJob.hpp"
 #include "RequestOpenDirJob.hpp"
@@ -79,6 +80,7 @@ RemoteFileSystem::RemoteFileSystem(std::string_view mountPoint, std::string_view
     _mkdir = &RemoteFileSystem::FuseMkdir;
     _symlink = &RemoteFileSystem::FuseSymlink;
     _readlink = &RemoteFileSystem::FuseReadlink;
+    _link = &RemoteFileSystem::FuseLink;
     _unlink = &RemoteFileSystem::FuseUnlink;
     _rmdir = &RemoteFileSystem::FuseRmdir;
     _rename = &RemoteFileSystem::FuseRename;
@@ -311,6 +313,18 @@ void RemoteFileSystem::FuseReadlink(fuse_req_t request, fuse_ino_t inode)
              << " inode: " << inode;
 
     scheduler->Schedule(std::make_unique<RequestReadlinkJob>(request, inode));
+}
+
+void RemoteFileSystem::FuseLink(fuse_req_t request, fuse_ino_t inode, fuse_ino_t newParent, const char* newName)
+{
+    FUSE_TRACK(request, "link");
+    TRACER() << "[link]"
+             << " request: " << request
+             << " inode: " << inode
+             << " parent: " << newParent
+             << " name: " << newName;
+
+    scheduler->Schedule(std::make_unique<RequestLinkJob>(request, inode, newParent, newName));
 }
 
 void RemoteFileSystem::FuseUnlink(fuse_req_t request, fuse_ino_t parent, const char* name)

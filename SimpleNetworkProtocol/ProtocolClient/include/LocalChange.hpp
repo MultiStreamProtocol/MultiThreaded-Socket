@@ -18,6 +18,7 @@ struct LocalChange {
         Remove, // `leaf` was at `parent`/`name`
         Rename, // `leaf` went from `parent`/`name` to `newParent`/`newName`, where `replaced` was
         SetAttributes, // of `leaf`
+        Link, // `leaf` got the name `parent`/`name` too
     };
 
     // NOLINTBEGIN(misc-non-private-member-variables-in-classes): plain data

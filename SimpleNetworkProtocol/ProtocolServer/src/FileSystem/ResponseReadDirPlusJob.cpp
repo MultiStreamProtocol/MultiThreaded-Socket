@@ -69,6 +69,7 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
 
     parent.Rescan();
     const auto& children = parent.GetChildren();
+    const auto directory = parent.GetFullPath();
 
     auto child = children.begin();
     off_t inodeIndex = 3;
@@ -80,13 +81,17 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
             continue;
         }
 
+        const std::string name = child->first;
         struct stat stbuf {};
-        const auto path = child->second->GetFullPath();
+        const auto path = directory / name;
         if (lstat(path.c_str(), &stbuf) != 0 && errno == ENOENT) {
             // Deleted while nobody watched. It keeps its place in the tree, so
             // the offsets of the listing do not shift; a lookup drops it.
             continue;
         }
+        fileTree.BindEntry(parent, name, stbuf, FileTypeFromMode(stbuf.st_mode), false);
+        // It may have replaced the entry: another name of a file the tree has.
+        child = children.find(name);
         stbuf.st_ino = GetINode(*child->second);
         writedSize += direcotoryWriter.AddDirectoryEntryPlus(child->first, &stbuf, inodeIndex, HasNoXattrs(path) ? NoXattrsFlag : 0);
         child->second->AddRef();

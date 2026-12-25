@@ -47,6 +47,8 @@ public:
     // file will look like. Otherwise `change` holds the Leaf, and the
     // reply takes the kernel's reference to it.
     static std::optional<fuse_entry_param> Create(FileSystem::FileTree* tree, fuse_ino_t parent, const NewEntry& entry, const timespec& now, LocalChange& change);
+    // Gives the file one more name; nullopt if the server has to. As Create.
+    static std::optional<fuse_entry_param> Link(FileSystem::FileTree* tree, FileSystem::Leaf* leaf, FileSystem::Leaf* parent, const std::string& name, const timespec& now, LocalChange& change);
     // The Leaf at `name`, if it can be removed or renamed without waiting.
     static std::shared_ptr<FileSystem::Leaf> FindChangeable(FileSystem::Leaf& directory, const std::string& name);
 

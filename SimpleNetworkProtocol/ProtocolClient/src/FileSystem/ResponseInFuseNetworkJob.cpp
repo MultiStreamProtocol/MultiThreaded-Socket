@@ -109,6 +109,12 @@ bool ResponseInFuseNetworkJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTr
     struct stat attr {};
     ReadAttributes(attr);
     const bool existed = attr.st_ino != leaf.GetServerInode();
+    if (existed && _change.kind == LocalChange::Kind::Link) {
+        // Someone else replaced the file: the name is not this one's.
+        fileTree.QueueServerForget(attr.st_ino, 1);
+        LocalChanges::Refuse(fileTree, _change, ESTALE);
+        return true;
+    }
     if (existed) {
         fileTree.ReplaceServerInode(leaf, attr.st_ino);
         // It is a file someone else made.

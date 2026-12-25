@@ -76,6 +76,7 @@ protected:
     std::function<void(fuse_req_t, fuse_ino_t, const char*, mode_t)> _mkdir;
     std::function<void(fuse_req_t, const char*, fuse_ino_t, const char*)> _symlink;
     std::function<void(fuse_req_t, fuse_ino_t)> _readlink;
+    std::function<void(fuse_req_t, fuse_ino_t, fuse_ino_t, const char*)> _link;
     std::function<void(fuse_req_t, fuse_ino_t, const char*)> _unlink;
     std::function<void(fuse_req_t, fuse_ino_t, const char*)> _rmdir;
     std::function<void(fuse_req_t, fuse_ino_t, const char*, fuse_ino_t, const char*, unsigned int)> _rename;

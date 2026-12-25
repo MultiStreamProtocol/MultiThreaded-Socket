@@ -12,6 +12,7 @@
 #include "FileSystem/ResponseGetAttrJob.hpp"
 #include "FileSystem/ResponseGetXattrJob.hpp"
 #include "FileSystem/ResponseHelloJob.hpp"
+#include "FileSystem/ResponseLinkJob.hpp"
 #include "FileSystem/ResponseLookupJob.hpp"
 #include "FileSystem/ResponseMknodJob.hpp"
 #include "FileSystem/ResponseOpenDirJob.hpp"
@@ -107,6 +108,12 @@ bool ServerMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     }
     case MessageType::RequestMknod: {
         auto job = std::make_unique<ResponseMknodJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestLink: {
+        auto job = std::make_unique<ResponseLinkJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

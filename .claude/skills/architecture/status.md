@@ -271,8 +271,12 @@ and no packets are created while running.
   the kernel of the client does. The target is kept as long as the attributes
   (`Leaf::GetLinkTarget`), but a listing does not bring it: `ls -l` waits for a round trip
   per link it has not seen yet.
-- No link (hard links) or statfs. `copy_file_range` returns ENOSYS, so copies go
-  through the client.
+- Hard links: a file is one `Leaf` with several names (`Leaf::GetNames`) on both sides.
+  The server finds it by device and inode (`FileTree::BindEntry`), the client by the
+  server's ID. Not covered: a file whose only known name was removed while it is open,
+  then found by a name the client had not seen, becomes a second `Leaf`. An fsync of a
+  file with several names does not overtake other requests (`HurryChanges`).
+- No statfs. `copy_file_range` returns ENOSYS, so copies go through the client.
 - The server acts as its own user; the caller's uid and gid are used only for
   new files.
 - Locks work only inside one client.

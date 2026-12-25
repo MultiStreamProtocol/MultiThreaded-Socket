@@ -72,6 +72,8 @@ enum class MessageType {
     ResponseSetXattr = 54,
     RequestReadlink = 55,
     ResponseReadlink = 56,
+    // link; answered with ResponseMknod.
+    RequestLink = 57,
 };
 
 // So many requests may be done ahead of their order at a time: those an fsync

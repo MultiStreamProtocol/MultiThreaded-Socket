@@ -16,6 +16,16 @@
 
 namespace FastTransport::TaskQueue {
 
+namespace {
+    // The kernel keeps the number of links with the other names.
+    void NoteLinksChanged(FileSystem::FuseNotifier& notifier, const FileSystem::Leaf& leaf)
+    {
+        if (leaf.GetNlookup() > 0) {
+            notifier.InvalidateAttributes(reinterpret_cast<fuse_ino_t>(&leaf)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        }
+    }
+} // namespace
+
 ResponseInFuseNetworkJob::Message NotifyInvalEntryJob::ExecuteResponse(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& fileTree)
 {
     auto& reader = GetReader();
@@ -49,12 +59,17 @@ ResponseInFuseNetworkJob::Message NotifyInvalEntryJob::ExecuteResponse(ITaskSche
             // Queued, not called inline: see FuseNotifier.hpp for the deadlock.
             if (auto* const notifier = RemoteFileSystem::notifier.load(); notifier != nullptr) {
                 notifier->InvalidateEntry(GetINode(*parentLeaf), name);
+                NoteLinksChanged(*notifier, leaf);
             }
         } else if (eventType == FileSystem::WatchEventType::Deleted || eventType == FileSystem::WatchEventType::MovedFrom) {
+            const auto leaf = parentLeaf->FindChild(name);
             parentLeaf->RemoveChild(name);
             parentLeaf->NoteMissing(name);
             if (auto* const notifier = RemoteFileSystem::notifier.load(); notifier != nullptr) {
                 notifier->InvalidateEntry(GetINode(*parentLeaf), name);
+                if (leaf != nullptr && !leaf->IsDetached()) {
+                    NoteLinksChanged(*notifier, *leaf);
+                }
             }
         }
     }

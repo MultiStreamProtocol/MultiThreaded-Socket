@@ -357,6 +357,53 @@ TEST_F(WatchOnDemandTest, ForgottenEntriesLeaveTheTree)
 }
 
 // An offset in a listing is a number of Leaves: they stay until it is closed.
+TEST_F(WatchOnDemandTest, NamesOfOneFileShareItsLeaf)
+{
+    std::filesystem::create_hard_link(root / "dir" / "file", root / "other" / "second");
+    const auto dir = Lookup(RootInode, "dir");
+    const auto other = Lookup(RootInode, "other");
+    const auto first = Lookup(dir.inode, "file");
+    const auto second = Lookup(other.inode, "second");
+    EXPECT_EQ(first.inode, second.inode);
+    EXPECT_EQ(second.nlink, 2U);
+    const auto leaf = tree.FindLeafByServerInode(first.inode);
+    ASSERT_NE(leaf, nullptr);
+    EXPECT_EQ(leaf->GetNames().size(), 2U);
+
+    // The first name goes: the file is found by the other one.
+    std::filesystem::remove(root / "dir" / "file");
+    EXPECT_EQ(Lookup(dir.inode, "file").error, ENOENT);
+    EXPECT_EQ(leaf->GetFullPath(), root / "other" / "second");
+    EXPECT_FALSE(leaf->IsDetached());
+
+    // Someone puts another file there, unnoticed.
+    std::filesystem::create_hard_link(root / "other" / "second", root / "dir" / "file");
+    EXPECT_EQ(Lookup(dir.inode, "file").inode, first.inode);
+    std::ofstream(root / "new") << "new";
+    std::filesystem::rename(root / "new", root / "dir" / "file");
+    EXPECT_NE(Lookup(dir.inode, "file").inode, first.inode);
+    EXPECT_EQ(Lookup(other.inode, "second").inode, first.inode);
+}
+
+TEST_F(WatchOnDemandTest, ListedNamesOfOneFileShareItsLeaf)
+{
+    std::filesystem::create_hard_link(root / "dir" / "file", root / "dir" / "again");
+    const auto dir = Lookup(RootInode, "dir");
+    const std::string names = List(dir.inode);
+    EXPECT_NE(names.find("again"), std::string::npos);
+    EXPECT_NE(names.find("file"), std::string::npos);
+    const auto file = Lookup(dir.inode, "file");
+    EXPECT_EQ(Lookup(dir.inode, "again").inode, file.inode);
+
+    // Two of the listing, two of the lookups: then every name is gone.
+    const auto leaf = tree.FindLeafByServerInode(dir.inode);
+    Forget(file.inode, 3);
+    EXPECT_NE(leaf->FindChild("again"), nullptr);
+    Forget(file.inode, 1);
+    EXPECT_EQ(leaf->FindChild("again"), nullptr);
+    EXPECT_EQ(leaf->FindChild("file"), nullptr);
+}
+
 TEST_F(WatchOnDemandTest, ListedDirectoryKeepsItsEntries)
 {
     const auto directory = Lookup(RootInode, "dir");

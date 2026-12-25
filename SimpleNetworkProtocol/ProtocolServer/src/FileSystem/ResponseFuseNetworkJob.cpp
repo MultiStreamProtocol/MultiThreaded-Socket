@@ -24,29 +24,27 @@
 
 namespace FastTransport::TaskQueue {
 
-namespace {
-    std::filesystem::file_type FileTypeFromMode(mode_t mode)
-    {
-        switch (mode & S_IFMT) { // NOLINT(bugprone-signed-bitwise)
-        case S_IFDIR:
-            return std::filesystem::file_type::directory;
-        case S_IFREG:
-            return std::filesystem::file_type::regular;
-        case S_IFLNK:
-            return std::filesystem::file_type::symlink;
-        case S_IFIFO:
-            return std::filesystem::file_type::fifo;
-        case S_IFSOCK:
-            return std::filesystem::file_type::socket;
-        case S_IFCHR:
-            return std::filesystem::file_type::character;
-        case S_IFBLK:
-            return std::filesystem::file_type::block;
-        default:
-            return std::filesystem::file_type::unknown;
-        }
+std::filesystem::file_type ResponseFuseNetworkJob::FileTypeFromMode(mode_t mode)
+{
+    switch (mode & S_IFMT) { // NOLINT(bugprone-signed-bitwise)
+    case S_IFDIR:
+        return std::filesystem::file_type::directory;
+    case S_IFREG:
+        return std::filesystem::file_type::regular;
+    case S_IFLNK:
+        return std::filesystem::file_type::symlink;
+    case S_IFIFO:
+        return std::filesystem::file_type::fifo;
+    case S_IFSOCK:
+        return std::filesystem::file_type::socket;
+    case S_IFCHR:
+        return std::filesystem::file_type::character;
+    case S_IFBLK:
+        return std::filesystem::file_type::block;
+    default:
+        return std::filesystem::file_type::unknown;
     }
-} // namespace
+}
 
 void ResponseFuseNetworkJob::Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>&& job) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
 {
@@ -112,14 +110,7 @@ ResponseFuseNetworkJob::Leaf* ResponseFuseNetworkJob::WriteEntry(Writer& writer,
         return nullptr;
     }
 
-    auto child = parent.FindChild(name);
-    // Something else may have taken the name while nobody watched.
-    if (child != nullptr && (replace || child->GetType() != FileTypeFromMode(stbuf.st_mode))) {
-        parent.RemoveChild(name);
-        child = nullptr;
-    }
-    const std::uintmax_t size = S_ISREG(stbuf.st_mode) ? static_cast<std::uintmax_t>(stbuf.st_size) : 0; // NOLINT(bugprone-signed-bitwise)
-    Leaf& leaf = child != nullptr ? *child : parent.AddChild(std::filesystem::path(name), FileTypeFromMode(stbuf.st_mode), size);
+    Leaf& leaf = tree.BindEntry(parent, name, stbuf, FileTypeFromMode(stbuf.st_mode), replace);
 
     leaf.AddRef();
     // Read again what may have changed before the watch began.
