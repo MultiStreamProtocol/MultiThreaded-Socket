@@ -4159,3 +4159,165 @@ TEST(SymlinkTest, WithoutTheServer)
         return Check(known() && LinkTarget(mount / "new") == "dir/none", "after the restart") && result;
     } });
 }
+
+namespace {
+
+struct stat StatusOf(const std::filesystem::path& path)
+{
+    struct stat status {};
+    if (lstat(path.c_str(), &status) != 0) {
+        status = {};
+    }
+    return status;
+}
+
+bool Link(const std::filesystem::path& file, const std::filesystem::path& newName)
+{
+    return link(file.c_str(), newName.c_str()) == 0;
+}
+
+// `count` names, all of the same file.
+bool AreLinked(const std::filesystem::path& first, const std::filesystem::path& second, nlink_t count)
+{
+    const auto one = StatusOf(first);
+    const auto other = StatusOf(second);
+    return one.st_ino != 0 && one.st_ino == other.st_ino && one.st_nlink == count && other.st_nlink == count;
+}
+
+// A file that is written under a temporary name: the usual reason for a link.
+// Returns the file, still open.
+int WriteAndPutInPlace(const std::filesystem::path& mount)
+{
+    const int file = OpenNew(mount / "temporary");
+    const bool done = file >= 0 && WriteAll(file, "0123", 0) && Link(mount / "temporary", mount / "final") && unlink((mount / "temporary").c_str()) == 0;
+    return Check(done, "link and unlink") ? file : -1;
+}
+
+} // namespace
+
+TEST(HardLinkTest, NamesShareTheFile) // NOLINT(readability-function-cognitive-complexity)
+{
+    RunWithRestartableServer("hardlink", 49000, { [](RestartSetup& setup) { // NOLINT(readability-function-cognitive-complexity)
+        const auto& mount = setup.mount;
+        const auto& server = setup.server;
+        const int file = OpenNew(mount / "a");
+        bool result = Check(file >= 0 && mkdir((mount / "dir").c_str(), 0755) == 0 && Link(mount / "a", mount / "dir" / "b"), "link");
+        result = Check(AreLinked(mount / "a", mount / "dir" / "b", 2), "two names") && result;
+        result = Check(!Link(mount / "a", mount / "dir" / "b") && errno == EEXIST, "the name is taken") && result;
+        result = Check(WriteAll(file, "written by one", 0), "write") && result;
+        result = SameContent(ReadWhole(mount / "dir" / "b"), "written by one", "read by the other") && result;
+        result = Check(WaitFor([&] { return AreLinked(server / "a", server / "dir" / "b", 2) && ReadWhole(server / "dir" / "b") == "written by one"; }), "the server") && result;
+
+        // Each name goes its own way.
+        result = Check(rename((mount / "dir" / "b").c_str(), (mount / "c").c_str()) == 0 && AreLinked(mount / "a", mount / "c", 2), "rename of one") && result;
+        result = Check(unlink((mount / "a").c_str()) == 0 && StatusOf(mount / "c").st_nlink == 1 && StatusOf(mount / "a").st_ino == 0, "unlink of the first") && result;
+        result = Check(WriteAll(file, "WRITTEN", 0) && close(file) == 0, "write to the open file") && result;
+        result = SameContent(ReadWhole(mount / "c"), "WRITTEN by one", "what is left") && result;
+        result = Check(chmod((mount / "c").c_str(), 0600) == 0, "chmod") && result;
+        result = Check(WaitFor([&] { return ReadWhole(server / "c") == "WRITTEN by one" && (StatusOf(server / "c").st_mode & 0777U) == 0600U; }), "the server follows") && result;
+        return Check(StatusOf(server / "a").st_ino == 0 && StatusOf(server / "dir" / "b").st_ino == 0, "only one is left") && result;
+    } });
+}
+
+TEST(HardLinkTest, LinksOfTheServer)
+{
+    RunWithRestartableServer("hardlink_server", 49300, { [](RestartSetup& setup) {
+        const auto& mount = setup.mount;
+        const auto& server = setup.server;
+        std::ofstream(server / "a") << "content";
+        bool result = Check(Link(server / "a", server / "b"), "before");
+        for (const auto& entry : std::filesystem::directory_iterator(mount)) {
+            result = Check(StatusOf(entry.path()).st_nlink == 2, "the listing") && result;
+        }
+        result = Check(AreLinked(mount / "a", mount / "b", 2), "found") && result;
+        // One more, for a file the client knows.
+        result = Check(Link(server / "a", server / "c"), "another") && result;
+        result = Check(WaitFor([&] { return AreLinked(mount / "a", mount / "c", 3); }), "the client notices") && result;
+        const int file = open((mount / "c").c_str(), O_WRONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+        result = Check(file >= 0 && WriteAll(file, "CON", 0) && close(file) == 0, "write") && result;
+        result = SameContent(ReadWhole(mount / "b"), "CONtent", "by another name") && result;
+
+        // Someone puts another file at one of the names.
+        std::ofstream(server / "new") << "other";
+        std::filesystem::rename(server / "new", server / "b");
+        result = Check(WaitFor([&] { return ReadWhole(mount / "b") == "other" && StatusOf(mount / "a").st_nlink == 2; }), "a name is another file's") && result;
+        return SameContent(ReadWhole(mount / "a"), "CONtent", "the rest stays") && result;
+    } });
+}
+
+TEST(HardLinkTest, WithoutTheServer)
+{
+    RunWithRestartableServer("hardlink_away", 49600, { [](RestartSetup& setup) {
+        const auto& mount = setup.mount;
+        // The client knows the directory from now on.
+        bool result = Check(StatusOf(mount / "temporary").st_ino == 0 && StatusOf(mount / "final").st_ino == 0 && SyncFile(mount), "before");
+        setup.remote.Stop();
+        auto work = std::async(std::launch::async, [&] { return WriteAndPutInPlace(mount); });
+        result = Check(Finishes(work, 5s), "nothing waits") && result;
+        setup.remote.Start();
+        const int file = work.get();
+        result = Check(WriteAll(file, "45", 4) && fsync(file) == 0 && close(file) == 0, "after the restart") && result;
+        result = SameContent(ReadWhole(setup.server / "final"), "012345", "the server") && result;
+        return Check(StatusOf(setup.server / "temporary").st_ino == 0 && StatusOf(mount / "final").st_nlink == 1, "one name") && result;
+    } });
+}
+
+// The server made the link and removed the old name, and was started anew
+// before the client heard of it: the file is there under the new name only.
+TEST(HardLinkTest, DoneBeforeTheRestart)
+{
+    RunWithRestartableServer("hardlink_done", 49900, { [](RestartSetup& setup) {
+        const auto& mount = setup.mount;
+        const int before = OpenNew(mount / "temporary");
+        bool result = Check(before >= 0 && fsync(before) == 0 && StatusOf(mount / "final").st_ino == 0, "before");
+        setup.link.DropAnswers(true);
+        result = Check(Link(mount / "temporary", mount / "final") && unlink((mount / "temporary").c_str()) == 0, "link and unlink") && result;
+        result = Check(WaitFor([&] { return StatusOf(setup.server / "final").st_nlink == 1 && StatusOf(setup.server / "temporary").st_ino == 0; }), "the server did it") && result;
+        setup.remote.Stop();
+        result = Check(WriteAll(before, "late", 0), "write") && result;
+        setup.link.DropAnswers(false);
+        setup.remote.Start();
+        result = Check(fsync(before) == 0 && close(before) == 0, "fsync") && result;
+        return SameContent(ReadWhole(setup.server / "final"), "late", "the server") && result;
+    } });
+}
+
+// The same for a client that dies: the next one sends what is left.
+TEST(HardLinkTest, ClientCrash)
+{
+    const auto isThere = [](RestartSetup& setup) {
+        bool result = Check(SyncFile(setup.mount), "fsync");
+        result = SameContent(ReadWhole(setup.server / "final"), "0123late", "the server") && result;
+        return Check(StatusOf(setup.server / "temporary").st_ino == 0 && StatusOf(setup.mount / "final").st_nlink == 1, "one name") && result;
+    };
+    RunWithRestartableServer("hardlink_crash", 50200, { [](RestartSetup& setup) {
+                                                           bool result = Check(StatusOf(setup.mount / "temporary").st_ino == 0 && StatusOf(setup.mount / "final").st_ino == 0 && SyncFile(setup.mount), "before");
+                                                           setup.remote.Stop();
+                                                           const int file = WriteAndPutInPlace(setup.mount);
+                                                           result = Check(WriteAll(file, "late", 4), "write") && result;
+                                                           setup.crash();
+                                                           close(file);
+                                                           return result;
+                                                       },
+                                                          isThere });
+}
+
+TEST(HardLinkTest, ClientCrashAfterTheServerDidIt)
+{
+    RunWithRestartableServer("hardlink_crash_done", 50500, { [](RestartSetup& setup) {
+                                                                const auto& mount = setup.mount;
+                                                                const int file = OpenNew(mount / "temporary");
+                                                                bool result = Check(file >= 0 && fsync(file) == 0 && StatusOf(mount / "final").st_ino == 0, "before");
+                                                                setup.link.DropAnswers(true);
+                                                                result = Check(WriteAll(file, "0123", 0) && Link(mount / "temporary", mount / "final") && unlink((mount / "temporary").c_str()) == 0, "link and unlink") && result;
+                                                                result = Check(WaitFor([&] { return ReadWhole(setup.server / "final") == "0123" && StatusOf(setup.server / "temporary").st_ino == 0; }), "the server did it") && result;
+                                                                setup.remote.Stop();
+                                                                result = Check(WriteAll(file, "late", 4), "write") && result;
+                                                                setup.crash();
+                                                                close(file);
+                                                                return result;
+                                                            },
+                                                               [](RestartSetup& setup) {
+                                                                   return Check(SyncFile(setup.mount), "fsync") && SameContent(ReadWhole(setup.server / "final"), "0123late", "the server");
+                                                               } });
+}

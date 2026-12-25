@@ -140,6 +140,38 @@ std::optional<fuse_entry_param> LocalChanges::Create(FileTree* tree, fuse_ino_t 
     return reply;
 }
 
+std::optional<fuse_entry_param> LocalChanges::Link(FileTree* tree, Leaf* leaf, Leaf* parent, const std::string& name, const timespec& now, LocalChange& change)
+{
+    if (!CanChange(tree, parent) || name.size() > NAME_MAX || !parent->IsKnownMissing(name)
+        || leaf == nullptr || leaf->IsDetached() || !leaf->HasServerInode() || !leaf->HasServerLookups()) {
+        return std::nullopt;
+    }
+    auto known = leaf->GetCachedStat(FuseInode(*leaf));
+    if (!known) {
+        return std::nullopt;
+    }
+    parent->AddLink(name, leaf->shared_from_this());
+    parent->NoteOwnChange(now, true, 0);
+    // The server takes one too.
+    leaf->AddServerLookup();
+
+    fuse_entry_param reply {};
+    reply.attr = *known;
+    ++reply.attr.st_nlink;
+    reply.attr.st_ctim = now;
+    reply.ino = reply.attr.st_ino;
+    reply.attr_timeout = tree->GetKernelTimeout();
+    reply.entry_timeout = reply.attr_timeout;
+    leaf->SetAttributesLocally(reply.attr);
+
+    change.kind = LocalChange::Kind::Link;
+    change.leaf = leaf->shared_from_this();
+    change.parent = parent->shared_from_this();
+    change.name = name;
+    Begin(*tree, change);
+    return reply;
+}
+
 std::shared_ptr<Leaf> LocalChanges::FindChangeable(Leaf& directory, const std::string& name)
 {
     auto leaf = directory.FindChild(name);
@@ -184,12 +216,20 @@ void LocalChanges::Refuse(FileTree& /*tree*/, const LocalChange& change, int err
     switch (change.kind) {
     case LocalChange::Kind::Create:
         change.leaf->NoteOpenRefused();
-        if (auto* const directory = change.leaf->GetParent(); !change.leaf->IsDetached() && directory != nullptr) {
+        if (!change.leaf->IsDetached()) {
             // Wherever it was moved since.
-            const std::string name = change.leaf->GetName().native();
-            directory->RemoveChild(name);
-            ForgetName(*directory, name);
+            for (const auto& [directory, name] : change.leaf->GetNames()) {
+                directory->RemoveChild(name.native());
+                ForgetName(*directory, name.native());
+            }
         }
+        break;
+    case LocalChange::Kind::Link:
+        if (change.parent->FindChild(change.name) == change.leaf) {
+            change.parent->RemoveChild(change.name);
+        }
+        change.leaf->InvalidateAttributes();
+        ForgetName(*change.parent, change.name);
         break;
     case LocalChange::Kind::Rename:
         // Back, unless something else happened to the names since.

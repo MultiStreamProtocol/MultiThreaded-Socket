@@ -122,6 +122,7 @@ void FileSystem::Init()
         .rmdir = Target(_rmdir),
         .symlink = Target(_symlink),
         .rename = Target(_rename),
+        .link = Target(_link),
         .open = *_open.target<void (*)(fuse_req_t, fuse_ino_t, fuse_file_info*)>(),
         .read = *_read.target<void (*)(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)>(),
         .flush = Target(_flush),

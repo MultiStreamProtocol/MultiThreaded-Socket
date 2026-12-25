@@ -38,6 +38,7 @@ private:
     static void FuseMkdir(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode);
     static void FuseSymlink(fuse_req_t request, const char* target, fuse_ino_t parent, const char* name);
     static void FuseReadlink(fuse_req_t request, fuse_ino_t inode);
+    static void FuseLink(fuse_req_t request, fuse_ino_t inode, fuse_ino_t newParent, const char* newName);
     static void FuseUnlink(fuse_req_t request, fuse_ino_t parent, const char* name);
     static void FuseRmdir(fuse_req_t request, fuse_ino_t parent, const char* name);
     static void FuseRename(fuse_req_t request, fuse_ino_t parent, const char* name, fuse_ino_t newParent, const char* newName, unsigned int flags);

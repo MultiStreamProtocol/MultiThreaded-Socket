@@ -79,6 +79,7 @@ protected:
     // GetFilePath is a link itself for an open file without a name, and the
     // root may be one.
     static bool FollowsLinks(const Leaf& leaf);
+    static std::filesystem::file_type FileTypeFromMode(mode_t mode);
     // Returns -1 and sets errno, like stat(2).
     static int Stat(const Leaf& leaf, struct stat& stbuf);
     // Gives a new file the exact mode bits (the server's umask must not apply)

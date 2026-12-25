@@ -4,6 +4,9 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
+#include <string>
+#include <tuple>
 #include <unordered_set>
 
 #include "ChangeJournal.hpp"
@@ -48,7 +51,13 @@ private:
     // records still have the old name.
     std::map<std::uint64_t, ChangeJournal::Record> _renames;
     // What this run of the server has been told of.
-    std::unordered_set<std::uint64_t> _inodes;
+    // A place more than once if it has several names, or got another.
+    std::set<std::tuple<std::uint64_t, std::uint64_t, std::string>> _places;
+    // Made by the changes themselves.
+    std::unordered_set<std::uint64_t> _created;
+    // Links by the inode of the file: the name in a record may be gone since,
+    // and only the new one there.
+    std::multimap<std::uint64_t, JournalContext> _links;
     std::unordered_set<FileSystem::RemoteFileId> _files;
 };
 

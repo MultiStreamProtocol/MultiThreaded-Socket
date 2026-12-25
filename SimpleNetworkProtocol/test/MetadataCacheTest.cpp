@@ -618,7 +618,15 @@ protected:
     // An entry the client got from the server before the test begins.
     Leaf& AddKnown(const std::string& name, std::filesystem::file_type type, const struct stat& attr)
     {
-        auto& leaf = tree.GetRoot().AddOrReplaceChild(std::filesystem::path(name), type, static_cast<std::uintmax_t>(attr.st_size), ServerInode);
+        // The first file has ServerInode; the same for another would make it a link.
+        const auto there = tree.GetRoot().FindChild(name);
+        auto inode = ServerInode;
+        if (there != nullptr) {
+            inode = there->GetServerInode();
+        } else if (tree.FindLeafByServerInode(ServerInode) != nullptr) {
+            inode = ++_lastInode;
+        }
+        auto& leaf = tree.GetRoot().AddOrReplaceChild(std::filesystem::path(name), type, static_cast<std::uintmax_t>(attr.st_size), inode);
         struct stat known = attr;
         leaf.UpdateAttributes(known);
         leaf.AddServerLookup();
@@ -631,6 +639,9 @@ protected:
     ClientScheduler scheduler;
     IPacket::List sent; // the last message Send sent
     // NOLINTEND(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
+
+private:
+    std::uint64_t _lastInode = ServerInode + 1000;
 };
 
 } // namespace

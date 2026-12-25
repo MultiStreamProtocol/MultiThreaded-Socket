@@ -44,7 +44,9 @@ Leaf::~Leaf()
 {
     // Whoever still holds a child goes on asking for its parent.
     for (const auto& [name, child] : children) {
-        child->_parent = _tree != nullptr ? _tree->GetGoneDirectory() : nullptr;
+        if (!child->DropName(*this, name)) {
+            child->_parent = _tree != nullptr ? _tree->GetGoneDirectory() : nullptr;
+        }
     }
     // Cached packets belong to the receive pool: give them to the FileTree,
     // which hands them back (GetFreeData). Deleting them would shrink the pool
@@ -112,12 +114,82 @@ void Leaf::RemoveChild(const std::string& name)
     // One link less, if the file is still in use.
     entry->second->InvalidateAttributes();
     // Before erasing, so no stale pointers remain in the index.
-    entry->second->Detach();
+    if (!entry->second->DropName(*this, name)) {
+        entry->second->Detach();
+    }
     // Drop the parent's shared_ptr. If the kernel still holds nlookup
     // references (_selfPin set), the Leaf survives until the last ReleaseRef
     // (routed via FuseForget → ReleaseLeafRefJob) releases the pin. Otherwise
     // the Leaf is destroyed here.
     children.erase(entry);
+}
+
+void Leaf::AddLink(const std::string& name, const std::shared_ptr<Leaf>& leaf)
+{
+    if (FindChild(name) == leaf) {
+        return;
+    }
+    RemoveChild(name);
+    children[name] = leaf;
+    _missing.erase(name);
+    leaf->_otherNames.push_back({ .parent = this, .name = name });
+    if (_detached) {
+        DetachChild(name);
+    }
+}
+
+std::vector<Leaf::FileName> Leaf::GetNames() const
+{
+    std::vector<FileName> names { { .parent = _parent, .name = _name } };
+    names.insert(names.end(), _otherNames.begin(), _otherNames.end());
+    return names;
+}
+
+void Leaf::PreferName(const Leaf& parent, const std::string& name)
+{
+    const auto other = std::ranges::find_if(_otherNames, [&](const auto& known) { return known.parent == &parent && known.name.native() == name; });
+    if (other != _otherNames.end()) {
+        std::swap(_parent, other->parent);
+        std::swap(_name, other->name);
+    }
+}
+
+bool Leaf::DropName(const Leaf& parent, const std::string& name) noexcept
+{
+    if (_otherNames.empty()) {
+        return false;
+    }
+    if (_parent == &parent && _name.native() == name) {
+        _parent = _otherNames.back().parent;
+        _name = std::move(_otherNames.back().name);
+        _otherNames.pop_back();
+    } else {
+        std::erase_if(_otherNames, [&](const auto& known) { return known.parent == &parent && known.name.native() == name; });
+    }
+    return true;
+}
+
+void Leaf::ReplaceName(const Leaf& parent, const std::string& name, Leaf& newParent, const std::string& newName)
+{
+    for (auto& known : _otherNames) {
+        if (known.parent == &parent && known.name.native() == name) {
+            known = { .parent = &newParent, .name = newName };
+            return;
+        }
+    }
+    _parent = &newParent;
+    _name = newName;
+}
+
+void Leaf::DetachChild(const std::string& name)
+{
+    const auto entry = children.find(name);
+    if (entry->second->DropName(*this, name)) {
+        entry->second->InvalidateAttributes();
+        children.erase(entry);
+    } else {
+        entry->second->Detach();
+    }
 }
 
 void Leaf::Detach()
@@ -135,8 +207,15 @@ void Leaf::Detach()
             _tree->NoteDetached(current->_selfPin);
         }
         _tree->StopTracking(*current);
-        for (auto& [childName, grandchild] : current->children) {
-            queue.push_back(grandchild.get());
+        _tree->ForgetFileId(*current);
+        for (auto child = current->children.begin(); child != current->children.end();) {
+            if (child->second->DropName(*current, child->first)) {
+                child->second->InvalidateAttributes();
+                child = current->children.erase(child);
+            } else {
+                queue.push_back(child->second.get());
+                ++child;
+            }
         }
     }
 }
@@ -152,15 +231,18 @@ std::shared_ptr<Leaf> Leaf::MoveChild(const std::string& name, Leaf& newParent, 
         newParent.RemoveChild(newName);
         return nullptr;
     }
+    if (newParent.FindChild(newName) == entry->second) {
+        // Two names of one file: rename(2) does nothing.
+        return entry->second;
+    }
     std::shared_ptr<Leaf> leaf = std::move(entry->second);
     children.erase(entry);
     newParent.RemoveChild(newName);
-    leaf->_name = newName;
-    leaf->_parent = &newParent;
+    leaf->ReplaceName(*this, name, newParent, newName);
     newParent.children[newName] = leaf;
     newParent._missing.erase(newName);
     if (newParent._detached) {
-        leaf->Detach();
+        newParent.DetachChild(newName);
     }
     return leaf;
 }
@@ -169,24 +251,25 @@ std::pair<std::shared_ptr<Leaf>, std::shared_ptr<Leaf>> Leaf::ExchangeChildren(c
 {
     const std::shared_ptr<Leaf> first = FindChild(name);
     const std::shared_ptr<Leaf> second = otherParent.FindChild(otherName);
+    if (first == second) {
+        return { first, second };
+    }
     children.erase(name);
     otherParent.children.erase(otherName);
     if (first != nullptr) {
-        first->_name = otherName;
-        first->_parent = &otherParent;
+        first->ReplaceName(*this, name, otherParent, otherName);
         otherParent.children[otherName] = first;
         otherParent._missing.erase(otherName);
         if (otherParent._detached) {
-            first->Detach();
+            otherParent.DetachChild(otherName);
         }
     }
     if (second != nullptr) {
-        second->_name = name;
-        second->_parent = this;
+        second->ReplaceName(otherParent, otherName, *this, name); // NOLINT(readability-suspicious-call-argument): it goes the other way
         children[name] = second;
         _missing.erase(name);
         if (_detached) {
-            second->Detach();
+            DetachChild(name);
         }
     }
     return { first, second };
@@ -208,6 +291,13 @@ Leaf& Leaf::AddOrReplaceChild(std::filesystem::path&& name, std::filesystem::fil
             return child;
         }
         RemoveChild(key);
+    }
+    if (const auto known = _tree != nullptr && type != std::filesystem::file_type::directory ? _tree->FindLeafByServerInode(serverInode) : nullptr;
+        known != nullptr && known->HasServerInode() && known->GetType() == type) {
+        // Another name of a file the client knows.
+        AddLink(key, known);
+        _tree->NoteUsed(*known, std::chrono::steady_clock::now());
+        return *known;
     }
     // Set the server inode before the Leaf enters the tree, so the index never
     // holds it under its own address (see FileTree::RegisterLeaf).

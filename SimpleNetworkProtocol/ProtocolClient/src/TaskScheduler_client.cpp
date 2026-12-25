@@ -19,6 +19,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -314,7 +315,8 @@ void ClientTaskScheduler::SendReclaimedLeaves(const std::stop_token& stop, std::
         const FileSystem::Leaf* directory;
         std::string name;
     } __attribute__((aligned(64)));
-    std::unordered_map<const FileSystem::Leaf*, Place> places;
+    // A file may have several.
+    std::unordered_map<const FileSystem::Leaf*, std::vector<Place>> places;
     const FileSystem::Leaf* const root = &Tree().GetRoot();
     std::deque<const FileSystem::Leaf*> queue { root };
     while (!queue.empty()) {
@@ -322,18 +324,23 @@ void ClientTaskScheduler::SendReclaimedLeaves(const std::stop_token& stop, std::
         queue.pop_front();
         for (const auto& [name, child] : directory->GetChildren()) {
             if (child->HasServerInode()) {
-                places.insert_or_assign(child.get(), Place { .directory = directory, .name = name });
+                places[child.get()].push_back({ .directory = directory, .name = name });
                 queue.push_back(child.get());
             }
         }
     }
     // Back in time, to what the server knows.
+    std::unordered_map<const FileSystem::Leaf*, std::uint64_t> linkLookups;
     const auto& requests = _requestLog.GetRequests();
     for (auto request = requests.rbegin(); request != requests.rend() && request->first > done; ++request) {
         const auto& change = request->second.change;
-        const auto put = [&places](const auto& leaf, const auto& directory, const std::string& name) {
+        const auto take = [&places](const auto& leaf, const auto& directory, const std::string& name) {
+            std::erase_if(places[leaf.get()], [&](const Place& place) { return place.directory == directory.get() && place.name == name; });
+        };
+        const auto put = [&places, &take](const auto& leaf, const auto& directory, const std::string& name) {
             if (leaf != nullptr) {
-                places.insert_or_assign(leaf.get(), Place { .directory = directory.get(), .name = name });
+                take(leaf, directory, name);
+                places[leaf.get()].push_back({ .directory = directory.get(), .name = name });
             }
         };
         switch (change.kind) {
@@ -344,36 +351,51 @@ void ClientTaskScheduler::SendReclaimedLeaves(const std::stop_token& stop, std::
             put(change.leaf, change.parent, change.name);
             break;
         case LocalChange::Kind::Rename:
+            take(change.leaf, change.newParent, change.newName);
             put(change.leaf, change.parent, change.name);
             put(change.replaced, change.newParent, change.newName);
+            break;
+        case LocalChange::Kind::Link:
+            // The server looks whether the new name is there: the old one may be
+            // gone already. The lookup comes with the request.
+            ++linkLookups[change.leaf.get()];
             break;
         case LocalChange::Kind::SetAttributes:
         case LocalChange::Kind::None:
             break;
         }
     }
-    std::unordered_map<const FileSystem::Leaf*, std::vector<const FileSystem::Leaf*>> entries;
+    struct Entry {
+        const FileSystem::Leaf* leaf;
+        const Place* place;
+        std::uint64_t lookups;
+    } __attribute__((aligned(32)));
+    std::unordered_map<const FileSystem::Leaf*, std::vector<Entry>> entries;
     // Parents go before their children; the order in a directory does not matter.
-    for (const auto& [leaf, place] : places) { // NOLINT(bugprone-nondeterministic-pointer-iteration-order)
-        entries[place.directory].push_back(leaf);
+    for (const auto& [leaf, names] : places) { // NOLINT(bugprone-nondeterministic-pointer-iteration-order)
+        const auto pending = linkLookups.find(leaf);
+        for (const auto& place : names) {
+            entries[place.directory].push_back({ .leaf = leaf, .place = &place, .lookups = pending != linkLookups.end() ? pending->second : 0 });
+        }
     }
 
     // Names are at most 255 bytes long.
     constexpr std::size_t LeavesPerMessage = 500;
     constexpr std::size_t MostBytesPerLeaf = 300;
     constexpr std::size_t Packets = (LeavesPerMessage * MostBytesPerLeaf / Protocol::MaxPayloadSize) + 2;
-    std::vector<const FileSystem::Leaf*> leaves;
+    std::vector<Entry> leaves;
+    // Those with a name that was sent: the lookups go with the first.
+    std::unordered_set<const FileSystem::Leaf*> counted;
     const auto send = [&] {
         SendMessage(stop, 0, Packets, [&](Protocol::MessageWriter& writer) {
             writer << MessageType::RequestReclaimLeaves;
             writer << static_cast<std::uint32_t>(leaves.size());
-            for (const auto* leaf : leaves) {
-                const auto& place = places.at(leaf);
+            for (const auto& [leaf, place, pending] : leaves) {
                 writer << leaf->GetServerInode();
-                writer << LocalChanges::WireInode(*place.directory);
-                writer << leaf->GetServerLookups();
+                writer << LocalChanges::WireInode(*place->directory);
+                writer << (counted.insert(leaf).second ? leaf->GetServerLookups() - std::min(pending, leaf->GetServerLookups()) : std::uint64_t { 0 });
                 writer << ToFileKind(leaf->GetType());
-                writer << place.name;
+                writer << place->name;
             }
         });
         leaves.clear();
@@ -382,9 +404,11 @@ void ClientTaskScheduler::SendReclaimedLeaves(const std::stop_token& stop, std::
     while (!queue.empty()) {
         const auto* const directory = queue.front();
         queue.pop_front();
-        for (const auto* const leaf : entries[directory]) {
-            leaves.push_back(leaf);
-            queue.push_back(leaf);
+        for (const auto& entry : entries[directory]) {
+            leaves.push_back(entry);
+            if (entry.leaf->GetType() == std::filesystem::file_type::directory) {
+                queue.push_back(entry.leaf);
+            }
             if (leaves.size() == LeavesPerMessage) {
                 send();
             }

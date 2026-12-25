@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <memory>
 #include <stop_token>
+#include <sys/stat.h>
 #include <system_error>
 #include <utility>
 
@@ -110,9 +111,12 @@ void ProcessInotifyEventJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskSche
         TRACER() << "Created: " << _event.path;
         std::error_code errCode;
         const auto fileType = std::filesystem::symlink_status(_event.path, errCode).type();
-        const std::uintmax_t size = fileType == std::filesystem::file_type::regular ? std::filesystem::file_size(_event.path, errCode) : 0;
-        const std::uintmax_t resolvedSize = errCode ? 0 : size;
-        FileSystem::Leaf& newLeaf = parentLeaf->AddChild(std::filesystem::path(_event.name), fileType, resolvedSize);
+        struct stat status {};
+        if (errCode || lstat(_event.path.c_str(), &status) != 0) {
+            break;
+        }
+        const std::uintmax_t resolvedSize = S_ISREG(status.st_mode) ? static_cast<std::uintmax_t>(status.st_size) : 0; // NOLINT(hicpp-signed-bitwise)
+        FileSystem::Leaf& newLeaf = fileTree.BindEntry(*parentLeaf, _event.name.string(), status, fileType, false);
         const std::uint64_t newServerInode = fileTree.IssueServerInode(newLeaf);
         const std::uint64_t parentServerInode = WireInode(fileTree, *parentLeaf);
         scheduler.Schedule(std::make_unique<SendNotifyInvalEntryJob>(
