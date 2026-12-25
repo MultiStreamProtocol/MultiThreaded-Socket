@@ -1176,6 +1176,7 @@ void Leaf::UpdateAttributes(struct stat& attr)
         .nlink = attr.st_nlink,
         .uid = attr.st_uid,
         .gid = attr.st_gid,
+        .rdev = attr.st_rdev,
         .atime = attr.st_atim,
         .mtime = attr.st_mtim,
         .ctime = attr.st_ctim,
@@ -1457,6 +1458,7 @@ std::optional<struct stat> Leaf::GetCachedStat(std::uint64_t inode) const
     reply.st_nlink = _attributes->nlink;
     reply.st_uid = _attributes->uid;
     reply.st_gid = _attributes->gid;
+    reply.st_rdev = _attributes->rdev;
     // Writes and truncates keep the Leaf's size current, on its shard.
     reply.st_size = S_ISREG(_attributes->mode) ? static_cast<off_t>(_localSize.value_or(GetSize())) : _attributes->size; // NOLINT(bugprone-signed-bitwise)
     reply.st_atim = _attributes->atime;

@@ -152,6 +152,7 @@ void ResponseFuseNetworkJob::WriteAttributes(Writer& writer, std::uint64_t inode
     writer << stbuf.st_mtim;
     writer << stbuf.st_atim;
     writer << stbuf.st_ctim;
+    writer << stbuf.st_rdev;
 }
 
 std::filesystem::path ResponseFuseNetworkJob::GetFilePath(const Leaf& leaf)

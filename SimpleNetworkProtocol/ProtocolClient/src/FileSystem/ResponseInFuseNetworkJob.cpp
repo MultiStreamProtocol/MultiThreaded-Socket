@@ -80,6 +80,7 @@ void ResponseInFuseNetworkJob::ReadAttributes(struct stat& attr)
     _reader >> attr.st_mtim;
     _reader >> attr.st_atim;
     _reader >> attr.st_ctim;
+    _reader >> attr.st_rdev;
 }
 
 bool ResponseInFuseNetworkJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTree& fileTree, fuse_req_t request)

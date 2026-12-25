@@ -14,6 +14,7 @@ struct FileAttributes {
     nlink_t nlink = 0;
     uid_t uid = 0;
     gid_t gid = 0;
+    dev_t rdev = 0;
     timespec atime {};
     timespec mtime {};
     timespec ctime {};

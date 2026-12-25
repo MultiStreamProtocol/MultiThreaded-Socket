@@ -60,6 +60,7 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
         writer << stbuf.st_mtim;
         writer << stbuf.st_atim;
         writer << stbuf.st_ctim;
+        writer << stbuf.st_rdev;
     }
 
     return {};
