@@ -22,6 +22,7 @@
 #include "RecvQueue.hpp"
 #include "RecvQueueStatus.hpp"
 #include "SendQueue.hpp"
+#include "TestTime.hpp"
 #include "UDPQueue.hpp"
 #include <cstdint>
 #include <vector>
@@ -34,7 +35,7 @@ namespace {
 
     bool WaitUntil(std::chrono::seconds patience, const std::function<bool()>& condition)
     {
-        const auto deadline = std::chrono::steady_clock::now() + patience;
+        const auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(patience);
         while (!condition()) {
             if (std::chrono::steady_clock::now() > deadline) {
                 return false;

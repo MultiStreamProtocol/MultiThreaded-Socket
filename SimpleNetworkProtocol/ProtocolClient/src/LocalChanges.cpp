@@ -121,6 +121,7 @@ std::optional<fuse_entry_param> LocalChanges::Create(FileTree* tree, fuse_ino_t 
     reply.attr_timeout = tree->GetKernelTimeout();
     reply.entry_timeout = reply.attr_timeout;
     leaf.SetAttributesLocally(reply.attr);
+    leaf.SetNoXattrs(true);
     if (directory) {
         leaf.SetChildrenKnown(true);
     }

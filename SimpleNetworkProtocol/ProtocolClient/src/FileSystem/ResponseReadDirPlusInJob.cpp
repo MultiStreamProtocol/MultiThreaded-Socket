@@ -19,12 +19,13 @@
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
+#include "Xattr.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseReadDirPlusJobIn] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace {
 
-using CheckEntry = std::function<void(FastTransport::FileSystem::Leaf&, fuse_ino_t, const struct stat&)>;
+using CheckEntry = std::function<void(FastTransport::FileSystem::Leaf&, fuse_ino_t, const struct stat&, bool noXattrs)>;
 // Whether the entry may say less than the client knows of its file. Then the
 // kernel gets the name only; the second argument is the server's inode.
 using SkipEntry = std::function<bool(const FastTransport::FileSystem::Leaf&, std::uint64_t)>;
@@ -59,7 +60,7 @@ fuse_ino_t ResolveClientInode(std::string_view name, fuse_ino_t parentInode, Fas
     attr.st_mode = entry.entry_out.attr.mode;
     attr.st_size = static_cast<off_t>(entry.entry_out.attr.size);
     attr.st_mtim = { .tv_sec = static_cast<time_t>(entry.entry_out.attr.mtime), .tv_nsec = static_cast<long>(entry.entry_out.attr.mtimensec) }; // NOLINT(google-runtime-int)
-    checkData(child, inode, attr);
+    checkData(child, inode, attr, (entry.entry_out.attr.flags & FastTransport::TaskQueue::NoXattrsFlag) != 0);
     return inode;
 }
 
@@ -99,6 +100,7 @@ off_t PopulateTreeAndPatchInodes(off_t next, fuse_ino_t parentInode, FastTranspo
         // Without a node the kernel ignores the attributes, and holds no reference.
         entry.entry_out.nodeid = nameOnly ? 0 : localIno;
         entry.entry_out.attr.ino = localIno;
+        entry.entry_out.attr.flags &= ~FastTransport::TaskQueue::NoXattrsFlag;
         entry.dirent.ino = localIno;
         std::memcpy(entrySpan.data(), &entry, sizeof(entry));
         next = static_cast<off_t>(entry.dirent.off);
@@ -139,12 +141,18 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
     // A file whose data is not what the client knew. Every read the kernel
     // sends after this reply runs after the update, on the same shard; the
     // attributes the client keeps are as old as the data.
-    const auto checkData = [&scheduler, &sent](Leaf& leaf, fuse_ino_t inode, const struct stat& attr) {
-        const DataChange change = leaf.ChangedSince(sent.changes) ? DataChange::None : CheckData(leaf, attr);
+    const auto checkData = [&scheduler, &sent](Leaf& leaf, fuse_ino_t inode, const struct stat& attr, bool noXattrs) {
+        if (leaf.ChangedSince(sent.changes)) {
+            return;
+        }
+        const DataChange change = CheckData(leaf, attr);
+        if (change != DataChange::None) {
+            leaf.InvalidateAttributes();
+        }
+        leaf.SetNoXattrs(noXattrs);
         if (change == DataChange::None) {
             return;
         }
-        leaf.InvalidateAttributes();
         UpdateData(scheduler, leaf, inode, static_cast<std::uintmax_t>(attr.st_size), change, nullptr, [](fuse_req_t) { return 0; });
     };
 

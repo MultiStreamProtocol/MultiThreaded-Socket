@@ -10,6 +10,8 @@
 #include "MessageType.hpp"
 #include "RemoteFileHandle.hpp"
 #include "ResponseFuseNetworkJob.hpp"
+#include "ServerXattr.hpp"
+#include "Xattr.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseReadDirPlusJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -55,14 +57,14 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
         memset(&stbuf, 0, sizeof(stbuf));
         stat(parent.GetFullPath().c_str(), &stbuf);
         stbuf.st_ino = inode;
-        writedSize += direcotoryWriter.AddDirectoryEntryPlus(".", &stbuf, 1);
+        writedSize += direcotoryWriter.AddDirectoryEntryPlus(".", &stbuf, 1, 0);
     }
 
     if (offset < 2) {
         struct stat stbuf {};
         memset(&stbuf, 0, sizeof(stbuf));
         stbuf.st_ino = 1;
-        writedSize += direcotoryWriter.AddDirectoryEntryPlus("..", &stbuf, 2);
+        writedSize += direcotoryWriter.AddDirectoryEntryPlus("..", &stbuf, 2, 0);
     }
 
     parent.Rescan();
@@ -79,13 +81,14 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
         }
 
         struct stat stbuf {};
-        if (stat(child->second->GetFullPath().c_str(), &stbuf) != 0 && errno == ENOENT) {
+        const auto path = child->second->GetFullPath();
+        if (stat(path.c_str(), &stbuf) != 0 && errno == ENOENT) {
             // Deleted while nobody watched. It keeps its place in the tree, so
             // the offsets of the listing do not shift; a lookup drops it.
             continue;
         }
         stbuf.st_ino = GetINode(*child->second);
-        writedSize += direcotoryWriter.AddDirectoryEntryPlus(child->first, &stbuf, inodeIndex);
+        writedSize += direcotoryWriter.AddDirectoryEntryPlus(child->first, &stbuf, inodeIndex, HasNoXattrs(path) ? NoXattrsFlag : 0);
         child->second->AddRef();
     }
 

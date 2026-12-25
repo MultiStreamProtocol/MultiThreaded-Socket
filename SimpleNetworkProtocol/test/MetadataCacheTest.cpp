@@ -53,6 +53,7 @@
 #include "FileSystem/RequestForgetMultiJob.hpp"
 #include "FileSystem/RequestFsyncJob.hpp"
 #include "FileSystem/RequestGetAttrJob.hpp"
+#include "FileSystem/RequestGetXattrJob.hpp"
 #include "FileSystem/RequestLookupJob.hpp"
 #include "FileSystem/RequestMknodJob.hpp"
 #include "FileSystem/RequestOpenJob.hpp"
@@ -62,6 +63,7 @@
 #include "FileSystem/RequestReleaseJob.hpp"
 #include "FileSystem/RequestRenameJob.hpp"
 #include "FileSystem/RequestSetAttrJob.hpp"
+#include "FileSystem/RequestSetXattrJob.hpp"
 #include "FileSystem/RequestUnlinkJob.hpp"
 #include "FileSystem/RequestWriteJob.hpp"
 #include "FileSystem/ResponseFsyncInJob.hpp"
@@ -89,6 +91,7 @@
 #include "SharedData.hpp"
 #include "UDPQueue.hpp"
 #include "WatchEventType.hpp"
+#include "Xattr.hpp"
 
 // The client's metadata cache, driven through the real request and response
 // jobs: the test plays the server and decides when each reply arrives.
@@ -438,8 +441,13 @@ protected:
 
     void ReceiveReadDirPlus(const std::string& name, const struct stat& attr)
     {
+        ReceiveReadDirPlus(name, attr, 0);
+    }
+    void ReceiveReadDirPlus(const std::string& name, const struct stat& attr, std::uint32_t flags)
+    {
         fuse_direntplus entry {};
         entry.entry_out.nodeid = ServerInode;
+        entry.entry_out.attr.flags = flags;
         entry.entry_out.attr.mode = attr.st_mode;
         entry.entry_out.attr.size = static_cast<std::uint64_t>(attr.st_size);
         entry.entry_out.attr.mtime = static_cast<std::uint64_t>(attr.st_mtim.tv_sec);
@@ -636,6 +644,39 @@ TEST_F(MetadataCacheTest, ExpiredAttributesAreAskedFromTheServer)
 
     tree.SetMetadataLifetime(0ms);
     EXPECT_TRUE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(file), RemoteFileId::Invalid)));
+}
+
+// `ls -l` asks for the extended attributes of each file it lists: that was a
+// round trip per file.
+TEST_F(MetadataCacheTest, ListedFileWithoutXattrsIsNotAskedAbout)
+{
+    using FastTransport::TaskQueue::NoXattrsFlag;
+    using FastTransport::TaskQueue::RequestGetXattrJob;
+    using FastTransport::TaskQueue::RequestSetXattrJob;
+    const auto attributes = Attributes(FileMode, 100, 1);
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, attributes);
+    const auto asks = [&](const char* name) { return Send(RequestGetXattrJob(session.NewRequest(), InodeOf(file), name, 100, true)); };
+    EXPECT_TRUE(asks("")) << "nothing is known";
+    ReceiveReadDirPlus("file", attributes);
+    EXPECT_TRUE(asks("")) << "it has some";
+
+    ReceiveReadDirPlus("file", attributes, NoXattrsFlag);
+    EXPECT_FALSE(asks(""));
+    EXPECT_FALSE(asks("user.a"));
+    EXPECT_GE(session.Replies(), 2);
+
+    // As a notification of someone else's change does.
+    file.InvalidateAttributes();
+    EXPECT_TRUE(asks(""));
+
+    ReceiveReadDirPlus("file", attributes, NoXattrsFlag);
+    EXPECT_TRUE(Send(RequestSetXattrJob(session.NewRequest(), InodeOf(file), "user.a", "value", 0)));
+    EXPECT_TRUE(asks("user.a")) << "the client's own change";
+
+    ReceiveReadDirPlus("file", attributes, NoXattrsFlag);
+    EXPECT_FALSE(asks("user.a"));
+    tree.SetMetadataLifetime(0ms);
+    EXPECT_TRUE(asks("user.a"));
 }
 
 // Regression: the root's were always asked from the server. With default_permissions

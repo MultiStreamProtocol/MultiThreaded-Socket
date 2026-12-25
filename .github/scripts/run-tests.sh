@@ -15,7 +15,9 @@ heavy=RemoteFileSystemTest.ParallelListAndReadFiles
 root=$(cd "$(dirname "$0")/../.." && pwd)
 build=/workspace/SimpleNetworkProtocol/build
 settings=(-v "$root:/workspace" -w "$build" --entrypoint "" -e CC -e CXX
-    -e TSAN_OPTIONS -e ASAN_OPTIONS -e UBSAN_OPTIONS)
+    -e TSAN_OPTIONS -e ASAN_OPTIONS -e UBSAN_OPTIONS
+    # Some runners are much slower than others.
+    -e SNP_TEST_TIME_SCALE=2)
 
 # The runners differ in speed: a test that ran out of time needs this to be judged.
 echo "=== machine: kernel $(uname -r), $(nproc) CPUs, $(free -h | awk '/^Mem/ { print $2 }') of memory"

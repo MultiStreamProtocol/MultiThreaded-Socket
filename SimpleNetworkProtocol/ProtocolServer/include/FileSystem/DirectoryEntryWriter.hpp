@@ -15,7 +15,7 @@ public:
 
     size_t AddDirectoryEntry(std::string_view name, std::uint64_t inode, std::uint32_t mode, off_t off);
     size_t GetEntryPlusSize(std::string_view name);
-    size_t AddDirectoryEntryPlus(std::string_view name, const struct stat* stbuf, off_t off);
+    size_t AddDirectoryEntryPlus(std::string_view name, const struct stat* stbuf, off_t off, std::uint32_t flags);
     IPacket::List GetWritedPackets();
     IPacket::List GetPackets();
 

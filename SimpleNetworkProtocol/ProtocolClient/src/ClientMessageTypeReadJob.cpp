@@ -14,6 +14,7 @@
 #include "FileSystem/ResponseForgetMultiInJob.hpp"
 #include "FileSystem/ResponseFsyncInJob.hpp"
 #include "FileSystem/ResponseGetAttrInJob.hpp"
+#include "FileSystem/ResponseGetXattrInJob.hpp"
 #include "FileSystem/ResponseLookupInJob.hpp"
 #include "FileSystem/ResponseOpenDirInJob.hpp"
 #include "FileSystem/ResponseOpenInJob.hpp"
@@ -23,6 +24,7 @@
 #include "FileSystem/ResponseReleaseDirInJob.hpp"
 #include "FileSystem/ResponseReleaseInJob.hpp"
 #include "FileSystem/ResponseRenameInJob.hpp"
+#include "FileSystem/ResponseSetXattrInJob.hpp"
 #include "FileSystem/ResponseUnlinkInJob.hpp"
 #include "FileSystem/ResponseWriteInJob.hpp"
 
@@ -139,6 +141,18 @@ bool ClientMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     }
     case MessageType::ResponseUnlink: {
         auto job = std::make_unique<ResponseUnlinkInJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::ResponseGetXattr: {
+        auto job = std::make_unique<ResponseGetXattrInJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::ResponseSetXattr: {
+        auto job = std::make_unique<ResponseSetXattrInJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

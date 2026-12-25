@@ -383,7 +383,7 @@ private:
     std::atomic<std::size_t> _trackedLeaves { 0 };
     std::vector<ServerForget> _serverForgets;
     std::uint64_t _allChangedAt = 0;
-    std::chrono::steady_clock::time_point _metadataInvalidatedAt;
+    std::atomic<std::chrono::steady_clock::time_point> _metadataInvalidatedAt;
     std::unordered_map<fuse_req_t, SentRequest> _sentRequests;
     std::unordered_map<RemoteFileId, OpenFile> _openFiles;
     std::string _serverBoot;
