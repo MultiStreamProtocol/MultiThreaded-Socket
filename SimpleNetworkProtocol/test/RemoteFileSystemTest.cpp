@@ -29,6 +29,7 @@
 #include <string>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <thread>
@@ -4407,4 +4408,22 @@ TEST(ReplacedDirectoryTest, OpenOneIsNotTheNewOne)
                                                                   return result;
                                                               },
                                                           });
+}
+
+// Regression: the client was not told the number of a device.
+TEST(NewNodeTest, DeviceKeepsItsNumber)
+{
+    RunWithRestartableServer("device_number", 51100, {
+                                                         [](RestartSetup& setup) {
+                                                             const auto& mount = setup.mount;
+                                                             const dev_t device = makedev(7, 300);
+                                                             bool result = Check(mknod((mount / "own").c_str(), S_IFBLK | 0600, device) == 0 && mknod((setup.server / "other").c_str(), S_IFCHR | 0600, device) == 0, "mknod"); // NOLINT(bugprone-signed-bitwise)
+                                                             result = Check(StatusOf(setup.server / "own").st_rdev == device, "on the server") && result;
+                                                             result = Check(StatusOf(mount / "own").st_rdev == device && StatusOf(mount / "other").st_rdev == device, "in the entry") && result;
+                                                             // The server is asked for the attributes, then the client has them.
+                                                             result = Check(chmod((mount / "own").c_str(), 0640) == 0 && StatusOf(mount / "own").st_rdev == device, "after chmod") && result;
+                                                             std::this_thread::sleep_for(1500ms);
+                                                             return Check(StatusOf(mount / "own").st_rdev == device && StatusOf(mount / "other").st_rdev == device, "asked again") && result;
+                                                         },
+                                                     });
 }

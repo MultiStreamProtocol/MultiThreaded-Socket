@@ -79,15 +79,7 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
     }
 
     struct stat stbuf {};
-    reader >> stbuf.st_ino;
-    reader >> stbuf.st_mode;
-    reader >> stbuf.st_nlink;
-    reader >> stbuf.st_size;
-    reader >> stbuf.st_uid;
-    reader >> stbuf.st_gid;
-    reader >> stbuf.st_mtim;
-    reader >> stbuf.st_atim;
-    reader >> stbuf.st_ctim;
+    ReadAttributes(stbuf);
 
     // st_ino is the client inode; the kernel holds a reference to it.
     Leaf& leaf = GetLeaf(stbuf.st_ino, fileTree);

@@ -84,6 +84,7 @@
 #include "IPendingJob.hpp"
 #include "Leaf.hpp"
 #include "LocalChange.hpp"
+#include "LocalChanges.hpp"
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
 #include "MessageWriter.hpp"
@@ -406,7 +407,7 @@ protected:
     // The attribute part common to the server's replies.
     static void WriteAttributes(MessageWriter& message, const struct stat& attr)
     {
-        message << attr.st_mode << attr.st_nlink << attr.st_size << attr.st_uid << attr.st_gid << attr.st_mtim << attr.st_atim << attr.st_ctim;
+        message << attr.st_mode << attr.st_nlink << attr.st_size << attr.st_uid << attr.st_gid << attr.st_mtim << attr.st_atim << attr.st_ctim << attr.st_rdev;
     }
 
     void ReceiveGetAttr(fuse_req_t request, const Leaf& leaf, const struct stat& attr)
@@ -690,6 +691,23 @@ TEST_F(MetadataCacheTest, ListedFileWithoutXattrsIsNotAskedAbout)
     EXPECT_FALSE(asks("user.a"));
     tree.SetMetadataLifetime(0ms);
     EXPECT_TRUE(asks("user.a"));
+}
+
+// Regression: the client's time was finer than that of file systems. The mtime
+// it gave a new file was later than the ctime the server's file system set.
+TEST_F(MetadataCacheTest, TimesAreNotAheadOfTheFileSystem)
+{
+    constexpr int Times = 1000;
+    int ahead = 0;
+    for (int i = 0; i < Times; ++i) {
+        const timespec now = FastTransport::TaskQueue::LocalChanges::Now();
+        timespec later {};
+        clock_gettime(CLOCK_REALTIME_COARSE, &later);
+        if (std::pair(later.tv_sec, later.tv_nsec) < std::pair(now.tv_sec, now.tv_nsec)) {
+            ++ahead;
+        }
+    }
+    EXPECT_EQ(ahead, 0);
 }
 
 TEST_F(MetadataCacheTest, TargetOfALinkIsKept)
