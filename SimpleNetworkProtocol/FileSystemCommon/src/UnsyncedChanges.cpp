@@ -52,6 +52,25 @@ std::optional<UnsyncedChanges::Write> UnsyncedChanges::TakeConfirmed()
     return write;
 }
 
+std::uint64_t UnsyncedChanges::AddCopy(Copy&& copy)
+{
+    NoteChange();
+    copy.id = ++_lastId;
+    return _copies.emplace_back(std::move(copy)).id;
+}
+
+std::optional<UnsyncedChanges::Copy> UnsyncedChanges::TakeCopy(std::uint64_t copyId)
+{
+    const auto found = std::ranges::find(_copies, copyId, &Copy::id);
+    if (found == _copies.end()) {
+        return std::nullopt;
+    }
+    std::optional<Copy> copy = std::move(*found);
+    _copies.erase(found);
+    NoteAnswer();
+    return copy;
+}
+
 void UnsyncedChanges::AddOther()
 {
     ++_others;

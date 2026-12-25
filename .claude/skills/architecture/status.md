@@ -276,7 +276,9 @@ and no packets are created while running.
   server's ID. Not covered: a file whose only known name was removed while it is open,
   then found by a name the client had not seen, becomes a second `Leaf`. An fsync of a
   file with several names does not overtake other requests (`HurryChanges`).
-- No statfs. `copy_file_range` returns ENOSYS, so copies go through the client.
+- No statfs.
+- `copy_file_range` is done by the server, 64 MiB at a time, and the application waits
+  for it; between two file systems the client's kernel copies. No `FICLONE`.
 - The server acts as its own user; the caller's uid and gid are used only for
   new files.
 - Locks work only inside one client.

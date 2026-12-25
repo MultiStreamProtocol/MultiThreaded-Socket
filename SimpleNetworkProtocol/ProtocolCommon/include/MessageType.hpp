@@ -74,6 +74,9 @@ enum class MessageType {
     ResponseReadlink = 56,
     // link; answered with ResponseMknod.
     RequestLink = 57,
+    // copy_file_range(2), done by the server.
+    RequestCopyRange = 58,
+    ResponseCopyRange = 59,
 };
 
 // So many requests may be done ahead of their order at a time: those an fsync

@@ -39,6 +39,11 @@ generic/215 # c/mtime update on mmap write
 generic/080 # mtime update on mmap write
 generic/246 # truncate after failed write
 generic/308 # write at the maximum file offset
+generic/430 # copy_file_range within a file system
+generic/431 # copy_file_range of small parts
+generic/432 # copy_file_range from one place to another
+generic/433 # copy_file_range within one file
+generic/565 # copy_file_range between two mounts
 generic/434 # copy_file_range error checks
 generic/029 # mmap writes vs truncate down/up
 generic/141 # mmap read after write

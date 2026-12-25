@@ -98,6 +98,9 @@ public:
     // dropped, they may hold bytes the server does not have), or the file is
     // now `size` long (Resize).
     [[nodiscard]] Data FinishWrite(off_t offset, std::size_t length, bool failed, std::uintmax_t size);
+    // The server put other bytes there, and the file is now `size` long: the
+    // blocks with them are dropped.
+    [[nodiscard]] Data ReplaceRange(off_t offset, std::size_t length, std::uintmax_t size);
     [[nodiscard]] bool HasPendingWrite(std::size_t blockIndex) const;
     // A read of [offset, offset + size) reached the cache. Returns whether it
     // continues the previous one (at most a block further on, or at the start

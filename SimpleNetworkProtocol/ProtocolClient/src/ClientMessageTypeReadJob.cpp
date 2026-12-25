@@ -10,6 +10,7 @@
 #include "FileSystem/NotifyInvalEntryJob.hpp"
 #include "FileSystem/NotifyInvalInodeJob.hpp"
 #include "FileSystem/NotifySessionJob.hpp"
+#include "FileSystem/ResponseCopyRangeInJob.hpp"
 #include "FileSystem/ResponseCreateInJob.hpp"
 #include "FileSystem/ResponseForgetMultiInJob.hpp"
 #include "FileSystem/ResponseFsyncInJob.hpp"
@@ -166,6 +167,12 @@ bool ClientMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     }
     case MessageType::ResponseFsync: {
         auto job = std::make_unique<ResponseFsyncInJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::ResponseCopyRange: {
+        auto job = std::make_unique<ResponseCopyRangeInJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

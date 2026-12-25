@@ -55,6 +55,24 @@ public:
     // After TakeWrite: the next write that need not wait any more. Its reply is set.
     [[nodiscard]] std::optional<Write> TakeConfirmed();
 
+    // A copy the server makes. The application waits for it, so it is no
+    // unsynced data: the limit does not count it.
+    struct Copy {
+        // 0 or an errno, and the bytes that were copied.
+        using Reply = std::function<void(int error, std::size_t copied)>;
+
+        std::uint64_t id = 0;
+        // The file that is written.
+        std::shared_ptr<Leaf> leaf;
+        off_t offset = 0;
+        std::size_t length = 0;
+        Reply reply;
+    } __attribute__((aligned(128)));
+    // Returns its ID; that of `copy` is ignored.
+    std::uint64_t AddCopy(Copy&& copy);
+    // The server answered it; nullopt if it is not known.
+    [[nodiscard]] std::optional<Copy> TakeCopy(std::uint64_t copyId);
+
     // Other changes made without waiting (create, mkdir, unlink, rename, setattr).
     // Past the limit they wait for the server: each takes a packet on its way.
     static constexpr std::uint64_t MaxOthers = 4096;
@@ -78,6 +96,7 @@ private:
     std::deque<Write> _writes;
     // Those of _writes whose application waits; only id, leaf and reply are set.
     std::deque<Write> _waiting;
+    std::deque<Copy> _copies;
 
     std::mutex _mutex;
     std::condition_variable _answered;

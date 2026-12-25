@@ -486,6 +486,13 @@ FileTree::Data FileTree::FinishWrite(std::uint64_t inode, off_t offset, std::siz
     return freePackets;
 }
 
+FileTree::Data FileTree::ReplaceRange(std::uint64_t inode, off_t offset, std::size_t length, std::uintmax_t size)
+{
+    auto freePackets = GetLeaf(inode).ReplaceRange(offset, length, size);
+    UncountCachedPackets(inode, freePackets.size());
+    return freePackets;
+}
+
 FileTree::Data FileTree::DropBlock(std::uint64_t inode, std::size_t blockIndex)
 {
     auto freePackets = GetLeaf(inode).DropBlocks(blockIndex, blockIndex);
