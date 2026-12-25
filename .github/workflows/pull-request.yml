@@ -5,7 +5,7 @@ on:
 
 jobs:
     clang-format-job:
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         permissions:
             contents: write
         container:
@@ -47,7 +47,7 @@ jobs:
 
     clang-tidy-job:
         needs: clang-format-job
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         # Each job checks its part of the files.
         strategy:
             fail-fast: false
@@ -87,7 +87,7 @@ jobs:
 
     test-job:
         needs: clang-format-job
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
             - name: Checkout
@@ -124,7 +124,7 @@ jobs:
 
     test-asan-job:
         needs: clang-format-job
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
             - name: Checkout
@@ -161,7 +161,7 @@ jobs:
 
     test-gcc-job:
         needs: clang-format-job
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
             - name: Checkout
@@ -198,7 +198,7 @@ jobs:
 
     test-asan-gcc-job:
         needs: clang-format-job
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
             - name: Checkout

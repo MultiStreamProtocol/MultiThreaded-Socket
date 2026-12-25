@@ -17,6 +17,10 @@ build=/workspace/SimpleNetworkProtocol/build
 settings=(-v "$root:/workspace" -w "$build" --entrypoint "" -e CC -e CXX
     -e TSAN_OPTIONS -e ASAN_OPTIONS -e UBSAN_OPTIONS)
 
+# The runners differ in speed: a test that ran out of time needs this to be judged.
+echo "=== machine: kernel $(uname -r), $(nproc) CPUs, $(free -h | awk '/^Mem/ { print $2 }') of memory"
+lscpu | grep -E 'Model name|MHz|L3' || true
+
 containers=()
 cleanup() {
     if ((${#containers[@]})); then
