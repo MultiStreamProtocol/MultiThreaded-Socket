@@ -1,0 +1,261 @@
+#include "ClientMetadata.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <ctime>
+#include <optional>
+#include <string>
+#include <sys/stat.h>
+#include <tuple>
+#include <utility>
+
+#include "FileAttributes.hpp"
+#include "FileTree.hpp"
+#include "Leaf.hpp"
+
+namespace FastTransport::FileSystem {
+
+ClientMetadata::ClientMetadata(Leaf& leaf)
+    : _leaf(leaf)
+{
+}
+
+ClientMetadata::~ClientMetadata() = default;
+
+void ClientMetadata::UpdateAttributes(struct stat& attr)
+{
+    ShowPendingTimes(attr);
+    if (!_linkTarget.empty() && (!_attributes || std::tie(_attributes->mtime.tv_sec, _attributes->mtime.tv_nsec) != std::tie(attr.st_mtim.tv_sec, attr.st_mtim.tv_nsec))) {
+        // Another link may have taken the name while nobody watched.
+        _linkTarget.clear();
+    }
+    _attributes = FileAttributes {
+        .mode = attr.st_mode,
+        .size = attr.st_size,
+        .nlink = attr.st_nlink,
+        .uid = attr.st_uid,
+        .gid = attr.st_gid,
+        .rdev = attr.st_rdev,
+        .atime = attr.st_atim,
+        .mtime = attr.st_mtim,
+        .ctime = attr.st_ctim,
+    };
+    _attributesReceived = std::chrono::steady_clock::now();
+}
+
+void ClientMetadata::ShowPendingTimes(struct stat& attr) const noexcept
+{
+    if (_pendingTimes.hasAtime) {
+        attr.st_atim = _pendingTimes.atime;
+    }
+    if (_pendingTimes.hasMtime) {
+        attr.st_mtim = _pendingTimes.mtime;
+    }
+}
+
+void ClientMetadata::ShowOwnChanges(struct stat& attr) const noexcept
+{
+    ShowPendingTimes(attr);
+    if (S_ISREG(attr.st_mode)) { // NOLINT(bugprone-signed-bitwise)
+        attr.st_size = static_cast<off_t>(_localSize.value_or(attr.st_size));
+    }
+}
+
+void ClientMetadata::InvalidateAttributes() noexcept
+{
+    _attributes.reset();
+    SetNoXattrs(false);
+    _linkTarget.clear();
+    if (_leaf.GetTree() != nullptr) {
+        _changedAt = _leaf.GetTree()->NextChange();
+    }
+}
+
+void ClientMetadata::SetNoXattrs(bool none) noexcept
+{
+    _noXattrsReceived = none ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
+}
+
+bool ClientMetadata::HasNoXattrs() const noexcept
+{
+    const auto received = _noXattrsReceived.load();
+    return received != std::chrono::steady_clock::time_point {} && _leaf.IsFresh(received);
+}
+
+void ClientMetadata::SetLinkTarget(std::string target)
+{
+    _linkTarget = std::move(target);
+    _linkTargetReceived = std::chrono::steady_clock::now();
+}
+
+const std::string* ClientMetadata::GetLinkTarget() const noexcept
+{
+    return !_linkTarget.empty() && _leaf.IsFresh(_linkTargetReceived) ? &_linkTarget : nullptr;
+}
+
+bool ClientMetadata::ChangedSince(std::uint64_t changes) const noexcept
+{
+    return _changedAt > changes || (_leaf.GetTree() != nullptr && _leaf.GetTree()->GetAllChangedAt() > changes);
+}
+
+bool ClientMetadata::NoteServerMtime(const timespec& mtime) noexcept
+{
+    const auto known = std::exchange(_serverMtime, mtime);
+    return known && (known->tv_sec != mtime.tv_sec || known->tv_nsec != mtime.tv_nsec);
+}
+
+void ClientMetadata::NoteMtimeSent(const timespec& mtime) noexcept
+{
+    _serverMtime = mtime;
+    if (_leaf.GetTree() != nullptr) {
+        _changedAt = _leaf.GetTree()->NextChange();
+    }
+}
+
+void ClientMetadata::NoteWriteSent(std::uintmax_t end, const timespec& now)
+{
+    ++_writesInFlight;
+    NoteSizeSent(std::max<std::uintmax_t>(_localSize.value_or(_leaf.GetSize()), end));
+    constexpr mode_t ClearedByWrite = S_ISUID | S_ISGID; // NOLINT(bugprone-signed-bitwise)
+    if (_attributes && (_attributes->mode & ClearedByWrite) != 0) {
+        InvalidateAttributes();
+    } else {
+        NoteOwnChange(now, true, 0);
+    }
+}
+
+void ClientMetadata::NoteTruncateSent(std::uintmax_t size)
+{
+    NoteSizeSent(size);
+}
+
+void ClientMetadata::NoteSizeSent(std::uintmax_t size)
+{
+    ++_sizeChanges;
+    _localSize = size;
+}
+
+void ClientMetadata::NoteSizeAnswered() noexcept
+{
+    if (_sizeChanges > 0) {
+        --_sizeChanges;
+    }
+    if (_sizeChanges == 0) {
+        _localSize.reset();
+    }
+}
+
+void ClientMetadata::NoteOwnChange(const timespec& now, bool data, int links)
+{
+    if (_attributes) {
+        _attributes->ctime = now;
+        if (data) {
+            _attributes->mtime = now;
+        }
+        // Some file systems do not count subdirectories: always 1.
+        if (_attributes->nlink > 1) {
+            _attributes->nlink += links;
+        }
+    }
+    if (_leaf.GetTree() != nullptr) {
+        _changedAt = _leaf.GetTree()->NextChange();
+    }
+}
+
+void ClientMetadata::SetAttributesLocally(struct stat& attr)
+{
+    UpdateAttributes(attr);
+    if (_leaf.GetTree() != nullptr) {
+        _changedAt = _leaf.GetTree()->NextChange();
+    }
+}
+
+void ClientMetadata::NoteWriteFailed(int error) noexcept
+{
+    ++_failedWrites;
+    _writeError = error;
+}
+
+void ClientMetadata::NoteSynced(std::uint64_t syncId)
+{
+    for (const auto& [sent, writes] : _syncs) {
+        if (sent == syncId) {
+            _writesSynced = std::max(_writesSynced, writes);
+        }
+    }
+    // Earlier ones may have failed without an answer.
+    std::erase_if(_syncs, [syncId](const auto& sync) { return sync.first <= syncId; });
+}
+
+int ClientMetadata::TakeWriteError(std::uint64_t& seen) const noexcept
+{
+    return std::exchange(seen, _failedWrites) == _failedWrites ? 0 : _writeError;
+}
+
+void ClientMetadata::NoteWriteAnswered(const timespec* mtime) noexcept
+{
+    if (_writesInFlight > 0) {
+        --_writesInFlight;
+        ++_writesDone;
+        NoteSizeAnswered();
+    }
+    // Writes that ran at the same time may be answered in the other order.
+    if (mtime != nullptr && (!_serverMtime || std::pair(mtime->tv_sec, mtime->tv_nsec) > std::pair(_serverMtime->tv_sec, _serverMtime->tv_nsec))) {
+        _serverMtime = *mtime;
+    }
+}
+
+void ClientMetadata::SetTimesLocally(const timespec* atime, const timespec* mtime, const timespec& ctime)
+{
+    const bool wasPending = HasPendingTimes();
+    if (atime != nullptr) {
+        _pendingTimes.atime = *atime;
+        _pendingTimes.hasAtime = true;
+        if (_attributes) {
+            _attributes->atime = *atime;
+        }
+    }
+    if (mtime != nullptr) {
+        _pendingTimes.mtime = *mtime;
+        _pendingTimes.hasMtime = true;
+        if (_attributes) {
+            _attributes->mtime = *mtime;
+        }
+    }
+    if (_attributes) {
+        _attributes->ctime = ctime;
+    }
+    // A file out of the tree has no name on the server to set the times
+    // through (the kernel writes the times of an unlinked file back late).
+    if (!wasPending && HasPendingTimes() && _leaf.GetTree() != nullptr && !_leaf.IsDetached()) {
+        _leaf.GetTree()->AddPendingTimes(_leaf.shared_from_this());
+    }
+}
+
+std::optional<struct stat> ClientMetadata::GetCachedStat(std::uint64_t inode) const
+{
+    if (!_attributes || !_leaf.IsFresh(_attributesReceived)) {
+        return std::nullopt;
+    }
+    struct stat reply {};
+    reply.st_ino = inode;
+    reply.st_mode = _attributes->mode;
+    reply.st_nlink = _attributes->nlink;
+    reply.st_uid = _attributes->uid;
+    reply.st_gid = _attributes->gid;
+    reply.st_rdev = _attributes->rdev;
+    // Writes and truncates keep the Leaf's size current, on its shard.
+    reply.st_size = S_ISREG(_attributes->mode) ? static_cast<off_t>(_localSize.value_or(_leaf.GetSize())) : _attributes->size; // NOLINT(bugprone-signed-bitwise)
+    reply.st_atim = _attributes->atime;
+    reply.st_mtim = _attributes->mtime;
+    reply.st_ctim = _attributes->ctime;
+    return reply;
+}
+
+PendingTimes ClientMetadata::TakePendingTimes() noexcept
+{
+    return std::exchange(_pendingTimes, PendingTimes {});
+}
+
+} // namespace FastTransport::FileSystem

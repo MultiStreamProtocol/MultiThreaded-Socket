@@ -1,0 +1,175 @@
+#pragma once
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <ctime>
+#include <deque>
+#include <optional>
+#include <string>
+#include <sys/stat.h>
+#include <utility>
+#include <vector>
+
+#include "FileAttributes.hpp"
+
+namespace FastTransport::FileSystem {
+
+class Leaf;
+
+// What the client knows of a file or directory besides its names and data: the
+// attributes, its own changes the server has not confirmed, and the requests
+// about it. Main queue only, unless said otherwise.
+class ClientMetadata {
+public:
+    explicit ClientMetadata(Leaf& leaf);
+    ClientMetadata(const ClientMetadata& that) = delete;
+    ClientMetadata(ClientMetadata&& that) = delete;
+    ClientMetadata& operator=(const ClientMetadata& that) = delete;
+    ClientMetadata& operator=(ClientMetadata&& that) = delete;
+    ~ClientMetadata();
+
+    // The server sent the file's attributes in `attr`: keep them, and put the
+    // times not sent to the server yet into `attr`, so the reply shows them.
+    void UpdateAttributes(struct stat& attr);
+    // Puts the times not sent to the server yet into `attr`.
+    void ShowPendingTimes(struct stat& attr) const noexcept;
+    // `attr` came with a reply that may be older than the client's own changes:
+    // puts them into it, the times and the size.
+    void ShowOwnChanges(struct stat& attr) const noexcept;
+    // The file changed on the server: the kept attributes may be stale, and so
+    // are replies to requests sent before now (ChangedSince).
+    void InvalidateAttributes() noexcept;
+    // The server said whether the file has extended attributes the client may see.
+    // Kept as long as the attributes are, and dropped with them. Set on the main
+    // queue; HasNoXattrs is for any thread.
+    void SetNoXattrs(bool none) noexcept;
+    [[nodiscard]] bool HasNoXattrs() const noexcept;
+    // Where a symbolic link leads; main queue only. Kept and dropped like that.
+    void SetLinkTarget(std::string target);
+    // nullptr if the client has to ask.
+    [[nodiscard]] const std::string* GetLinkTarget() const noexcept;
+    // Whether the file changed after a request was sent, `changes` being
+    // FileTree::SentRequest::changes: the reply may predate the change.
+    [[nodiscard]] bool ChangedSince(std::uint64_t changes) const noexcept;
+    // The server's mtime tells whether someone else changed the file, even if
+    // the notification was lost. The client follows it through its own
+    // changes, so only the others' show as a difference.
+    // `mtime` came with a reply: whether it is not the one the client knew,
+    // i.e. the cached data is stale. The client knows it from now on.
+    [[nodiscard]] bool NoteServerMtime(const timespec& mtime) noexcept;
+    // `mtime` is the result of the client's own setattr.
+    void SetServerMtime(const timespec& mtime) noexcept { _serverMtime = mtime; }
+    // The client is sending `mtime` without waiting for a reply.
+    void NoteMtimeSent(const timespec& mtime) noexcept;
+    // Client, main queue: someone else changed the file's data. The kernel is
+    // told to drop its pages (FuseNotifier), but an open may be faster.
+    void NoteForeignChange() noexcept { _kernelPagesStale = true; }
+    // For an open: whether the kernel must drop the pages it kept. The open
+    // makes it do so.
+    [[nodiscard]] bool TakeKernelPagesStale() noexcept { return std::exchange(_kernelPagesStale, false); }
+    // Client, main queue: the server refused an open the application was told
+    // succeeded. Later ones wait for the server, so they fail themselves.
+    void NoteOpenRefused() noexcept { _openRefused = true; }
+    [[nodiscard]] bool IsOpenRefused() const noexcept { return _openRefused; }
+    // Writes sent to the server and not answered, oldest first (main queue).
+    // `end`: the offset after the written bytes. `now`: the file's times from now
+    // on, on the server too. Replies to requests sent before now are out of
+    // date. Requests sent later reach the server after the write.
+    void NoteWriteSent(std::uintmax_t end, const timespec& now);
+    // The oldest one was answered. `mtime`: the file's after the write; nullptr
+    // if the write failed.
+    void NoteWriteAnswered(const timespec* mtime) noexcept;
+    [[nodiscard]] bool HasWritesInFlight() const noexcept { return _writesInFlight > 0; }
+    // The same for a truncate the application need not wait for.
+    void NoteTruncateSent(std::uintmax_t size);
+    void NoteTruncateAnswered() noexcept { NoteSizeAnswered(); }
+    // The size the file has with the writes and truncates on their way; nullopt
+    // if there are none: then the server's size counts.
+    [[nodiscard]] const std::optional<std::uintmax_t>& GetLocalSize() const noexcept { return _localSize; }
+    // The client changed the file, or the entries of the directory, itself: the
+    // kept attributes follow it, and older replies are not kept.
+    void NoteOwnChange(const timespec& now, bool data, int links);
+    // The client changed the attributes itself (setattr).
+    void SetAttributesLocally(struct stat& attr);
+    // A write failed after the application was told it succeeded. Every handle
+    // open at the time reports it once: `seen` is the handle's, and starts as
+    // GetFailedWrites.
+    void NoteWriteFailed(int error) noexcept;
+    [[nodiscard]] std::uint64_t GetFailedWrites() const noexcept { return _failedWrites; }
+    // Client, main queue: the last request about the file that kept the common
+    // order (RequestOrder). What is asked of it later must not overtake it.
+    void NoteRequest(std::uint64_t request) noexcept { _lastRequest = request; }
+    [[nodiscard]] std::uint64_t GetLastRequest() const noexcept { return _lastRequest; }
+    // Of those requests, the changes of the file itself: an fsync may have them
+    // done ahead of what is about other files.
+    void NoteChange(std::uint64_t request) { _changes.push_back(request); }
+    [[nodiscard]] std::deque<std::uint64_t>& GetChanges() noexcept { return _changes; }
+    // One that must keep its place, as it is about names or other files too.
+    void NoteFixedRequest(std::uint64_t request) noexcept { _lastFixedRequest = request; }
+    [[nodiscard]] std::uint64_t GetLastFixedRequest() const noexcept { return _lastFixedRequest; }
+    // The one that makes the file, if the client did not wait for it.
+    void NoteCreateRequest(std::uint64_t request) noexcept { _createRequest = request; }
+    [[nodiscard]] std::uint64_t GetCreateRequest() const noexcept { return _createRequest; }
+    // Lookups in the directory must not overtake this one: it makes the
+    // directory, or changes names in it that FileTree::IsNameChanging does not
+    // know of.
+    void NoteNamesRequest(std::uint64_t request) noexcept { _lastNamesRequest = request; }
+    [[nodiscard]] std::uint64_t GetLastNamesRequest() const noexcept { return _lastNamesRequest; }
+
+    // An fsync was sent: it covers the writes sent before it.
+    void NoteSyncSent(std::uint64_t syncId) { _syncs.emplace_back(syncId, _writesDone + _writesInFlight); }
+    // It succeeded.
+    void NoteSynced(std::uint64_t syncId);
+    void NoteAllSynced() noexcept { _writesSynced = _writesDone; }
+    // The server has answered writes that may not be on its disk.
+    [[nodiscard]] bool HasUnsyncedWrites() const noexcept { return _writesDone > _writesSynced; }
+    [[nodiscard]] int TakeWriteError(std::uint64_t& seen) const noexcept;
+    [[nodiscard]] const std::optional<FileAttributes>& GetAttributes() const noexcept { return _attributes; }
+    // The kept attributes as a getattr reply for `inode`, the file's FUSE
+    // inode; nullopt when the client must ask the server: it has none, or they
+    // are older than FileTree::GetMetadataLifetime.
+    [[nodiscard]] std::optional<struct stat> GetCachedStat(std::uint64_t inode) const;
+    // Sets times on the client only; FileTree::TakePendingTimes hands them
+    // out to be sent to the server. Needs GetAttributes().
+    void SetTimesLocally(const timespec* atime, const timespec* mtime, const timespec& ctime);
+    [[nodiscard]] bool HasPendingTimes() const noexcept { return !_pendingTimes.Empty(); }
+    PendingTimes TakePendingTimes() noexcept;
+
+private:
+    void NoteSizeSent(std::uintmax_t size);
+    void NoteSizeAnswered() noexcept;
+
+    // These two are aligned: first, so that they leave no gaps.
+    std::optional<FileAttributes> _attributes;
+    PendingTimes _pendingTimes;
+    Leaf& _leaf; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
+    std::chrono::steady_clock::time_point _attributesReceived;
+    // The default value: it may have some.
+    std::atomic<std::chrono::steady_clock::time_point> _noXattrsReceived;
+    // Empty: not known.
+    std::string _linkTarget;
+    std::chrono::steady_clock::time_point _linkTargetReceived;
+    // FileTree::NextChange of the last known change of the file.
+    std::uint64_t _changedAt = 0;
+    std::uint64_t _lastRequest = 0;
+    std::uint64_t _lastNamesRequest = 0;
+    std::deque<std::uint64_t> _changes;
+    std::uint64_t _lastFixedRequest = 0;
+    std::uint64_t _createRequest = 0;
+    std::uint64_t _writesInFlight = 0;
+    // Writes and truncates on their way, and the size after them.
+    std::uint64_t _sizeChanges = 0;
+    std::optional<std::uintmax_t> _localSize;
+    std::uint64_t _failedWrites = 0;
+    std::uint64_t _writesDone = 0; // answered
+    std::uint64_t _writesSynced = 0;
+    // fsyncs on their way, with the writes each covers.
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> _syncs;
+    int _writeError = 0;
+    std::optional<timespec> _serverMtime;
+    bool _kernelPagesStale = false;
+    bool _openRefused = false;
+};
+
+} // namespace FastTransport::FileSystem

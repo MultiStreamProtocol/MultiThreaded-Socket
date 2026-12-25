@@ -59,7 +59,7 @@ Core reliable UDP transport library. `FastTransportContext` owns all connections
 
 ### FileSystem/
 
-FUSE3 daemon (Linux only) that mounts a remote volume at `/mnt/test`. Handles directory traversal, metadata, and piece-based cached reads/writes with hash verification. Key classes: `FileSystem` (FUSE daemon), `FileCache` (LRU file handle cache), `File`.
+FUSE3 daemon (Linux only) that mounts a remote volume at `/mnt/test`. Handles directory traversal, metadata, and piece-based cached reads/writes with hash verification. Key classes: `FileSystem` (FUSE daemon), `FileCache` (LRU file handle cache), `File`, `Leaf` (an entry of the tree: names, children, references) with its `BlockCache` (the file's cached blocks, owned by the shard's queue) and `ClientMetadata` (attributes and unconfirmed own changes, main queue).
 
 ### Packet/
 

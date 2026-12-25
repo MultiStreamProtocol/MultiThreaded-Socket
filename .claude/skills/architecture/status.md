@@ -36,7 +36,7 @@ done in the client's tree, answered at once and sent without waiting
 - Past `--max-unsynced` (32 MB) of confirmed bytes the writer waits.
 - `fsync` waits until the file is on the server's disk. A confirmed write that
   fails later is reported once by `fsync` or `close` of every handle open at the
-  time (`Leaf::TakeWriteError`); `close` does not wait, so an error that comes after
+  time (`ClientMetadata::TakeWriteError`); `close` does not wait, so an error that comes after
   it is only logged.
 - `fsync` also syncs the directory the file is in, so a new file survives a power
   loss; `fsyncdir` works too. A server silent for `--server-timeout` (30 s) makes
@@ -48,10 +48,10 @@ done in the client's tree, answered at once and sent without waiting
   later opens of the file wait. The IDs are unique within one connection only: a
   second client needs a registry per session.
 - An open keeps the kernel's pages (`keep_cache`) unless someone else changed the
-  file (`Leaf::NoteForeignChange`). After an own write the kernel still drops them,
+  file (`ClientMetadata::NoteForeignChange`). After an own write the kernel still drops them,
   because the new mtime reaches it with the next getattr (`AUTO_INVAL_DATA`).
 - Reading ahead starts at 4 MB and grows to 24 MB while the reader has to wait
-  (`Leaf::NoteReaderWaits`). `FileTree::MaxFetches` limits it for all files together,
+  (`BlockCache::NoteReaderWaits`). `FileTree::MaxFetches` limits it for all files together,
   so that the packets in the pools suffice; one stream is thus limited to about
   26 MB per round trip.
 - A change of names or attributes waits for the server only if the client cannot tell
@@ -67,9 +67,9 @@ done in the client's tree, answered at once and sent without waiting
 - The client's clock gives the times of new and written files, on the server too if
   the server owns them. `ctime` cannot be set: it changes to the server's later.
 - Data just written is read without the server. It goes to the cache file, after the
-  rest of its block if that is in memory, and `Leaf::_written` tells which bytes of the block
-  are good there (`Leaf::IsOnDisk`). A block fetched later only fills the gaps
-  (`Leaf::MergeBlock`). Past `Leaf::MaxWrittenRanges` (64) pieces a block is
+  rest of its block if that is in memory, and `BlockCache::_written` tells which bytes of the block
+  are good there (`BlockCache::IsOnDisk`). A block fetched later only fills the gaps
+  (`BlockCache::MergeBlock`). Past `BlockCache::MaxWrittenRanges` (64) pieces a block is
   dropped and fetched again. Each such write costs a `pwrite` on the client.
 - `fsync` of a file takes along only the changes of that file that wait
   (`FuseNetworkJob::HurryChanges`, `IConnection::SendHurrying`), and the server does
@@ -121,9 +121,9 @@ done in the client's tree, answered at once and sent without waiting
   still a constant.
 - A block that leaves the memory is written to the cache file by a disk thread
   (`StoreBlockJob`). Until then reads of it wait, and nothing else writes that block to
-  the file (`Leaf::BeginStore`): a write of the client meanwhile drops the block, so it
+  the file (`BlockCache::BeginStore`): a write of the client meanwhile drops the block, so it
   is fetched again. Client writes go to the cache file on the shard's thread.
-- Attributes and the full list of names (`Leaf::_attributes`, `_childrenKnown`) are
+- Attributes and the full list of names (`ClientMetadata::_attributes`, `Leaf::_childrenKnown`) are
   trusted until a notification, for at most `FileTree::GetMetadataLifetime`
   (`--cache-lifetime`). The kernel adds its own timeout, `GetKernelTimeout`.
 - Metadata leaves the client's tree after the same lifetime (`DropUnusedMetadataJob`,
