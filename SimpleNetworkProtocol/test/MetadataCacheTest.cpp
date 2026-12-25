@@ -138,8 +138,8 @@ using FastTransport::TaskQueue::ResponseReadFileInJob;
 using FastTransport::TaskQueue::ResponseRenameInJob;
 using FastTransport::TaskQueue::ResponseWriteInJob;
 
-constexpr mode_t FileMode = S_IFREG | 0644; // NOLINT(hicpp-signed-bitwise)
-constexpr mode_t DirectoryMode = S_IFDIR | 0755; // NOLINT(hicpp-signed-bitwise)
+constexpr mode_t FileMode = S_IFREG | 0644; // NOLINT(bugprone-signed-bitwise)
+constexpr mode_t DirectoryMode = S_IFDIR | 0755; // NOLINT(bugprone-signed-bitwise)
 constexpr std::uint64_t ServerInode = 7;
 constexpr uid_t Caller = 1000;
 
@@ -163,7 +163,7 @@ public:
         // "/dev/fd/N" makes libfuse use an open descriptor instead of mounting.
         // The session closes its end.
         std::array<int, 2> sockets {};
-        if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets.data()) != 0) { // NOLINT(hicpp-signed-bitwise)
+        if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets.data()) != 0) { // NOLINT(bugprone-signed-bitwise)
             throw std::runtime_error("socketpair failed");
         }
         _kernel = sockets[0];
@@ -210,7 +210,7 @@ public:
         std::array<std::byte, 4096> reply {};
         ssize_t size = 0;
         // MSG_TRUNC: the whole length, also of a reply longer than the buffer.
-        while ((size = recv(_kernel, reply.data(), reply.size(), MSG_DONTWAIT | MSG_TRUNC)) > 0) { // NOLINT(hicpp-signed-bitwise)
+        while ((size = recv(_kernel, reply.data(), reply.size(), MSG_DONTWAIT | MSG_TRUNC)) > 0) { // NOLINT(bugprone-signed-bitwise)
             _replies++;
             _lastReply = reply;
             fuse_out_header header {};
@@ -527,7 +527,7 @@ protected:
     LocalChange CreateFile(fuse_ino_t parent, const std::string& name)
     {
         fuse_file_info fileInfo {};
-        fileInfo.flags = O_RDWR | O_CREAT; // NOLINT(hicpp-signed-bitwise)
+        fileInfo.flags = O_RDWR | O_CREAT; // NOLINT(bugprone-signed-bitwise)
         auto change = Change(RequestCreateJob(session.NewRequest(), parent, std::string(name), fileInfo, { .mode = FileMode, .uid = Caller, .gid = Caller }));
         session.Replies();
         if (!change.Empty()) {
@@ -696,7 +696,7 @@ TEST_F(MetadataCacheTest, TargetOfALinkIsKept)
 {
     using FastTransport::TaskQueue::RequestReadlinkJob;
     using FastTransport::TaskQueue::ResponseReadlinkInJob;
-    auto attributes = Attributes(S_IFLNK | 0777, 6, 1); // NOLINT(hicpp-signed-bitwise)
+    auto attributes = Attributes(S_IFLNK | 0777, 6, 1); // NOLINT(bugprone-signed-bitwise)
     auto& link = AddKnown("link", std::filesystem::file_type::symlink, attributes);
     const auto asks = [&] { return Send(RequestReadlinkJob(session.NewRequest(), InodeOf(link))); };
     const auto learn = [&] {
@@ -738,7 +738,7 @@ TEST_F(MetadataCacheTest, AttributesOfTheRootAreKept)
     EXPECT_GE(session.Replies(), 1);
 
     // The client changes the directory, and does not know how it will look.
-    EXPECT_TRUE(Send(RequestMknodJob(session.NewRequest(), FUSE_ROOT_ID, "fifo", { .mode = S_IFIFO | 0600, .rdev = 0, .uid = Caller, .gid = Caller }, std::string()))); // NOLINT(hicpp-signed-bitwise)
+    EXPECT_TRUE(Send(RequestMknodJob(session.NewRequest(), FUSE_ROOT_ID, "fifo", { .mode = S_IFIFO | 0600, .rdev = 0, .uid = Caller, .gid = Caller }, std::string()))); // NOLINT(bugprone-signed-bitwise)
     EXPECT_TRUE(asks());
     tree.GetRoot().UpdateAttributes(known);
     EXPECT_TRUE(Send(RequestUnlinkJob(session.NewRequest(), FUSE_ROOT_ID, "fifo", false)));
@@ -751,7 +751,7 @@ TEST_F(MetadataCacheTest, TimesOfAFileWithExpiredAttributesGoToTheServer)
 {
     const auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
     const auto times = Attributes(FileMode, 100, 2);
-    constexpr int KernelTimes = FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_CTIME; // NOLINT(hicpp-signed-bitwise)
+    constexpr int KernelTimes = FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_CTIME; // NOLINT(bugprone-signed-bitwise)
 
     EXPECT_FALSE(Send(RequestSetAttrJob(session.NewRequest(), InodeOf(file), times, KernelTimes, RemoteFileId::Invalid, nullptr)));
     tree.SetMetadataLifetime(0ms);
@@ -1557,7 +1557,7 @@ TEST_F(MetadataCacheTest, KnownFileIsOpenedWithoutWaiting)
 // The server may have freed its Leaf, or the name is another file's now.
 TEST_F(MetadataCacheTest, UnknownOrDeletedFileIsOpenedByTheServer)
 {
-    auto& unknown = tree.GetRoot().AddOrReplaceChild("unknown", std::filesystem::file_type::regular, 1, ServerInode + 1);
+    const auto& unknown = tree.GetRoot().AddOrReplaceChild("unknown", std::filesystem::file_type::regular, 1, ServerInode + 1);
     const auto opened = Open(unknown, O_RDONLY);
     EXPECT_FALSE(opened.answered);
     EXPECT_NE(opened.request, nullptr);
@@ -1645,12 +1645,12 @@ TEST_F(MetadataCacheTest, FilesAreCreatedWithoutTheServer)
     EXPECT_EQ(session.LastEntry().attr.mode, DirectoryMode);
     EXPECT_EQ(session.LastEntry().attr.uid, Caller);
     EXPECT_EQ(session.LastEntry().attr.nlink, 2U);
-    auto& dir = *directory.leaf;
+    const auto& dir = *directory.leaf;
     EXPECT_EQ(session.LastEntry().nodeid, InodeOf(dir));
 
     auto created = CreateFile(InodeOf(dir), "file");
     ASSERT_FALSE(created.Empty());
-    auto& file = *created.leaf;
+    const auto& file = *created.leaf;
     EXPECT_NE(file.GetServerInode(), dir.GetServerInode());
     EXPECT_TRUE(IsMissing(InodeOf(dir), "other")) << "a new directory holds only what the client made";
     EXPECT_TRUE(file.GetCachedStat(InodeOf(file)));
@@ -1672,7 +1672,7 @@ TEST_F(MetadataCacheTest, UnsureCreatesWaitForTheServer)
 {
     tree.GetRoot().SetChildrenKnown(true);
     EXPECT_TRUE(MakeDirectory(FUSE_ROOT_ID, "a").Empty()) << "whose files the server makes is not known";
-    ReceiveSession(0, DirectoryMode | S_ISGID); // NOLINT(hicpp-signed-bitwise)
+    ReceiveSession(0, DirectoryMode | S_ISGID); // NOLINT(bugprone-signed-bitwise)
     EXPECT_TRUE(MakeDirectory(FUSE_ROOT_ID, "a").Empty()) << "the group of the directory";
     ReceiveSession(0, DirectoryMode);
     tree.GetRoot().SetChildrenKnown(false);
@@ -1790,12 +1790,12 @@ TEST_F(MetadataCacheTest, AttributesAreSetWithoutTheServer)
     attr.st_mode = 0600;
     attr.st_uid = Caller;
     attr.st_size = 10;
-    auto change = set(attr, FUSE_SET_ATTR_MODE | FUSE_SET_ATTR_UID | FUSE_SET_ATTR_SIZE | FUSE_SET_ATTR_MTIME_NOW); // NOLINT(hicpp-signed-bitwise)
+    auto change = set(attr, FUSE_SET_ATTR_MODE | FUSE_SET_ATTR_UID | FUSE_SET_ATTR_SIZE | FUSE_SET_ATTR_MTIME_NOW); // NOLINT(bugprone-signed-bitwise)
     ASSERT_FALSE(change.Empty());
     EXPECT_TRUE(change.truncates);
     EXPECT_EQ(session.Replies(), 1);
     const auto reply = session.LastAttributes().attr;
-    EXPECT_EQ(reply.mode, S_IFREG | 0600U); // NOLINT(hicpp-signed-bitwise)
+    EXPECT_EQ(reply.mode, S_IFREG | 0600U); // NOLINT(bugprone-signed-bitwise)
     EXPECT_EQ(reply.uid, Caller);
     EXPECT_EQ(reply.size, 10U);
     EXPECT_GT(reply.mtime, 1U);
@@ -1810,11 +1810,11 @@ TEST_F(MetadataCacheTest, AttributesAreSetWithoutTheServer)
     EXPECT_FALSE(file.GetCachedStat(InodeOf(file))) << "asked again";
     EXPECT_EQ(file.GetFailedWrites(), 1U);
 
-    auto& special = AddKnown("special", std::filesystem::file_type::regular, Attributes(FileMode | S_ISUID, 100, 1)); // NOLINT(hicpp-signed-bitwise)
-    EXPECT_TRUE(Change(RequestSetAttrJob(session.NewRequest(), InodeOf(special), attr, FUSE_SET_ATTR_UID, RemoteFileId::Invalid, &scheduler)).Empty()) << "the kernel of the server clears the bit"; // NOLINT(hicpp-signed-bitwise)
+    auto& special = AddKnown("special", std::filesystem::file_type::regular, Attributes(FileMode | S_ISUID, 100, 1)); // NOLINT(bugprone-signed-bitwise)
+    EXPECT_TRUE(Change(RequestSetAttrJob(session.NewRequest(), InodeOf(special), attr, FUSE_SET_ATTR_UID, RemoteFileId::Invalid, &scheduler)).Empty()) << "the kernel of the server clears the bit"; // NOLINT(bugprone-signed-bitwise)
     ReceiveSession(Caller, DirectoryMode);
     auto& foreign = AddKnown("foreign", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
-    EXPECT_TRUE(Change(RequestSetAttrJob(session.NewRequest(), InodeOf(foreign), attr, FUSE_SET_ATTR_MODE, RemoteFileId::Invalid, &scheduler)).Empty()) << "not the server's file"; // NOLINT(hicpp-signed-bitwise)
+    EXPECT_TRUE(Change(RequestSetAttrJob(session.NewRequest(), InodeOf(foreign), attr, FUSE_SET_ATTR_MODE, RemoteFileId::Invalid, &scheduler)).Empty()) << "not the server's file"; // NOLINT(bugprone-signed-bitwise)
 }
 
 // A write, a truncate and a write on their way: answers to the earlier ones
@@ -1836,7 +1836,7 @@ TEST_F(MetadataCacheTest, SizeFollowsTheLastOwnChange)
     EXPECT_EQ(size(), 1000U);
     EXPECT_GT(session.LastAttributes().attr.mtime, 1U);
     const struct stat attr {};
-    auto truncated = Change(RequestSetAttrJob(session.NewRequest(), InodeOf(file), attr, FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid, &scheduler)); // NOLINT(hicpp-signed-bitwise)
+    auto truncated = Change(RequestSetAttrJob(session.NewRequest(), InodeOf(file), attr, FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid, &scheduler)); // NOLINT(bugprone-signed-bitwise)
     ASSERT_FALSE(truncated.Empty());
     scheduler.RunCacheTreeJobs(tree);
     write(0);
@@ -2020,7 +2020,7 @@ TEST_F(RequestOrderJobsTest, LookupsWaitForChangesOfTheName)
 
     RequestMknodJob make(session.NewRequest(), FUSE_ROOT_ID, "dir", { .mode = DirectoryMode, .rdev = 0, .uid = Caller, .gid = Caller }, std::string());
     EXPECT_FALSE(Overtakes(std::move(make)));
-    auto directory = tree.GetRoot().FindChild("dir");
+    const auto directory = tree.GetRoot().FindChild("dir");
     ASSERT_NE(directory, nullptr);
     directory->SetChildrenKnown(false);
     EXPECT_FALSE(LookupOvertakes(InodeOf(*directory), "name")) << "the server does not have the directory";

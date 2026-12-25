@@ -45,10 +45,12 @@ FuseNetworkJob::Message RequestLinkJob::ExecuteMain(std::stop_token /*stop*/, Wr
         context.Need(*parent);
         context.Need(*leaf);
         // The last place is the new name: see JournalReplay.
-        context.places.push_back({ .inode = leaf->GetServerInode(),
+        context.places.push_back({
+            .inode = leaf->GetServerInode(),
             .parent = LocalChanges::WireInode(*parent),
             .kind = ToFileKind(leaf->GetType()),
-            .name = _name });
+            .name = _name,
+        });
     } else {
         // One link more, and the times of the directory.
         InvalidateAttributes(GetTree(), _inode);

@@ -13,7 +13,7 @@ enum class PacketType : int16_t {
     Data = 4,
     Sack = 8,
     Fin = 16,
-    Close = 32
+    Close = 32,
 };
 
 using MagicNumber = int;

@@ -77,7 +77,7 @@ TEST(SharedPacketsTest, MessageIsSentAgainInItsOrder)
     const auto pool = std::make_shared<SendPool>();
     auto message = UDPQueue::CreateBuffers(50);
     std::vector<const IPacket*> order;
-    for (auto& packet : message) {
+    for (const auto& packet : message) {
         order.push_back(packet.get());
     }
     auto shared = pool->Share(message, 0, 10);

@@ -36,7 +36,7 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
     int error = 0;
     struct stat stbuf {};
 
-    auto handleOwner = remoteFile != FileSystem::RemoteFileId::Invalid
+    const auto handleOwner = remoteFile != FileSystem::RemoteFileId::Invalid
         ? fileTree.GetRemoteFileHandleRegistry().Acquire(remoteFile)
         : nullptr;
     // Before the attributes are read: the client keeps them.

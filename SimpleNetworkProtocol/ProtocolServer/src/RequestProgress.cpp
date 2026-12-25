@@ -28,11 +28,11 @@ RequestProgress::BootId RequestProgress::ReadBootId()
 RequestProgress::RequestProgress(const std::filesystem::path& file)
 {
     std::filesystem::create_directories(file.parent_path());
-    const int descriptor = open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600); // NOLINT(hicpp-signed-bitwise, hicpp-vararg, cppcoreguidelines-pro-type-vararg)
+    const int descriptor = open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600); // NOLINT(bugprone-signed-bitwise, hicpp-vararg, cppcoreguidelines-pro-type-vararg)
     void* memory = MAP_FAILED; // NOLINT(cppcoreguidelines-pro-type-cstyle-cast, performance-no-int-to-ptr)
     if (descriptor >= 0) {
         if (ftruncate(descriptor, sizeof(State)) == 0) {
-            memory = mmap(nullptr, sizeof(State), PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0); // NOLINT(hicpp-signed-bitwise)
+            memory = mmap(nullptr, sizeof(State), PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0); // NOLINT(bugprone-signed-bitwise)
         }
         close(descriptor);
     }

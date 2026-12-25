@@ -53,7 +53,7 @@ ConnectionWriter& ConnectionWriter::flush()
         _packetsToSend.LockedSplice(std::move(packets));
     }
 
-    auto packet = _packet;
+    const auto packet = _packet;
     if (_offset > 0) {
         GetPacket().SetPayloadSize(_offset);
         _packetsToSend.LockedPushBack(std::move(*packet));
@@ -75,7 +75,7 @@ ConnectionWriter& ConnectionWriter::write(const void* data, std::size_t size)
 
     auto src = std::span(static_cast<const std::byte*>(data), size);
     while (!src.empty()) {
-        auto writeSize = std::min(src.size(), GetPacket().GetPayload().size() - _offset);
+        const auto writeSize = std::min(src.size(), GetPacket().GetPayload().size() - _offset);
         std::memcpy(GetPacket().GetPayload().subspan(_offset).data(), src.data(), writeSize);
         _offset += writeSize;
         src = src.subspan(writeSize);
@@ -104,7 +104,7 @@ IPacket& ConnectionWriter::GetPacket()
 
 IPacket::Ptr& ConnectionWriter::GetNextPacket(std::stop_token stop)
 {
-    auto previouseIterator = _packet;
+    const auto previouseIterator = _packet;
     _packet++;
     if (_packet == _packets.end()) {
         if (!_freePackets.Wait(stop)) {

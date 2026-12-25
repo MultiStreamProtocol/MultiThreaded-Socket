@@ -364,7 +364,7 @@ MultiList<T> MultiList<T>::TryGenerate(std::size_t size)
 
     while (!_lists.empty() && size) {
         auto& front = _lists.front();
-        auto frontSize = front.size();
+        const auto frontSize = front.size();
         if (frontSize > size) {
             const size_t taken = size;
             list._lists.emplace_back(0);
@@ -414,7 +414,7 @@ void MultiList<T>::splice(MultiList<T>&& that) // NOLINT(cppcoreguidelines-rvalu
     if (!_lists.empty() && !that._lists.empty()) {
         auto& list = _lists.back();
         auto& thatList = that._lists.front();
-        auto newListSize = list.size() + thatList.size();
+        const auto newListSize = list.size() + thatList.size();
         if (newListSize < Size) {
             list.splice(list.end(), std::move(thatList));
             that._lists.pop_front();
@@ -456,7 +456,7 @@ void MultiList<T>::splice(MultiList<T>& that, Iterator begin, Iterator end)
 
     {
         if (begin._it2 == begin._it1->begin()) {
-            auto it1 = begin._it1;
+            const auto it1 = begin._it1;
             moved += it1->size();
             begin._it1++;
             _lists.splice(_lists.end(), that._lists, it1);
@@ -498,7 +498,7 @@ void MultiList<T>::splice(MultiList<T>& that, Iterator begin, Iterator end)
             return;
         }
 
-        auto preEnd = end._it1;
+        const auto preEnd = end._it1;
         for (auto it = begin._it1; it != preEnd; ++it) {
             moved += it->size();
         }

@@ -15,7 +15,7 @@ namespace FastTransport::FileSystem::FileCache {
 std::shared_ptr<NativeFile> FileCache::GetFile(const std::filesystem::path& path)
 {
     const std::scoped_lock lock(_mutex);
-    auto openedFile = _openedFiles.find(path);
+    const auto openedFile = _openedFiles.find(path);
     if (openedFile != _openedFiles.end()) {
         _lruList.splice(_lruList.begin(), _lruList, openedFile->second.second);
         return openedFile->second.first;
@@ -39,7 +39,7 @@ std::shared_ptr<NativeFile> FileCache::GetFile(const std::filesystem::path& path
 void FileCache::CleanupOldFiles()
 {
     for (int i = 0; i < CleanupFiles && !_lruList.empty(); ++i) {
-        auto last = _lruList.back();
+        const auto last = _lruList.back();
         _openedFiles.erase(last);
         _lruList.pop_back();
     }

@@ -44,7 +44,7 @@ TEST(ConnectionWriter, Payload)
 {
     const std::stop_source stopSource;
     const std::stop_token stop = stopSource.get_token();
-    auto connection = std::make_shared<MockConnection>();
+    const auto connection = std::make_shared<MockConnection>();
     {
         // All are set before the writer starts its thread: gmock does not allow
         // to set one while another thread calls the mock.
@@ -116,7 +116,7 @@ TEST(ConnectionWriter, EmptyFlush)
 {
     const std::stop_source stopSource;
     const std::stop_token stop = stopSource.get_token();
-    auto connection = std::make_shared<MockConnection>();
+    const auto connection = std::make_shared<MockConnection>();
     {
         EXPECT_CALL(*connection, Send2)
             .WillOnce(
@@ -149,7 +149,7 @@ TEST(ConnectionWriter, WriteIPacketList)
 {
     const std::stop_source stopSource;
     const std::stop_token stop = stopSource.get_token();
-    auto connection = std::make_shared<MockConnection>();
+    const auto connection = std::make_shared<MockConnection>();
     {
         EXPECT_CALL(*connection, Send2)
             .WillOnce(
@@ -194,7 +194,7 @@ TEST(ConnectionWriter, WriteBigArray)
 {
     const std::stop_source stopSource;
     const std::stop_token stop = stopSource.get_token();
-    auto connection = std::make_shared<MockConnection>();
+    const auto connection = std::make_shared<MockConnection>();
     {
         EXPECT_CALL(*connection, Send2)
             .WillOnce(

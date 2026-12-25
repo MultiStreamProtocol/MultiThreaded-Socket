@@ -132,7 +132,7 @@ uint32_t Socket::SendMsg(const OutgoingPacket::List& packets, size_t index) cons
 
         auto iovBegin = iov.begin();
         auto ctrlBegin = ctrl.begin();
-        auto packetChunks = addrPackets | std::views::chunk(std::min<size_t>(UDPMaxSegments, 65000 / GsoSize));
+        const auto packetChunks = addrPackets | std::views::chunk(std::min<size_t>(UDPMaxSegments, 65000 / GsoSize));
         for (const auto& packetChunk : packetChunks) {
             const size_t packetChunkSize = packetChunk.size();
             std::ranges::transform(packetChunk, iovBegin, [](const IPacket::Ptr& packet) {
@@ -144,7 +144,7 @@ uint32_t Socket::SendMsg(const OutgoingPacket::List& packets, size_t index) cons
             });
 
             const struct msghdr message = {
-                .msg_name = const_cast<void*>(static_cast<const void*>(&(address.GetAddr()))), // NOLINT(cppcoreguidelines-pro-type-const-cast)
+                .msg_name = const_cast<void*>(static_cast<const void*>(&address.GetAddr())), // NOLINT(cppcoreguidelines-pro-type-const-cast)
                 .msg_namelen = sizeof(sockaddr),
                 .msg_iov = std::addressof(*iovBegin),
                 .msg_iovlen = packetChunkSize,
@@ -203,8 +203,8 @@ int Socket::RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr
 
     auto packetIt = packets.begin();
     for (size_t i = 0; i < messagesSize; i++) {
-        auto iovSpan = std::span(_recvIov).subspan(i * UDPMaxSegments, UDPMaxSegments);
-        auto ctrlSpan = std::span(_recvControl).subspan(i * ControlMessageSpace, ControlMessageSpace);
+        const auto iovSpan = std::span(_recvIov).subspan(i * UDPMaxSegments, UDPMaxSegments);
+        const auto ctrlSpan = std::span(_recvControl).subspan(i * ControlMessageSpace, ControlMessageSpace);
         for (size_t j = 0; j < UDPMaxSegments; j++, ++packetIt) {
             iovSpan[j].iov_base = (*packetIt)->GetElement().data();
             iovSpan[j].iov_len = (*packetIt)->GetElement().size();

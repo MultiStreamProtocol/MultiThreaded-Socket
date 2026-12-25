@@ -16,17 +16,17 @@ TEST(PacketTest, Payload)
 
     std::vector<IPacket::ElementType> writeBytes1(MaxPayloadSize - 1, IPacket::ElementType { 1 });
     packet->SetPayload(writeBytes1);
-    auto readBytes1 = packet->GetPayload();
+    const auto readBytes1 = packet->GetPayload();
     EXPECT_TRUE(std::ranges::equal(readBytes1, writeBytes1));
 
     std::vector<IPacket::ElementType> writeBytes2(MaxPayloadSize / 2, IPacket::ElementType { 100 });
     packet->SetPayload(writeBytes2);
-    auto readBytes2 = packet->GetPayload();
+    const auto readBytes2 = packet->GetPayload();
     EXPECT_TRUE(std::ranges::equal(readBytes2, writeBytes2));
 
     std::vector<IPacket::ElementType> writeBytes3(MaxPayloadSize, IPacket::ElementType { 200 });
     packet->SetPayload(writeBytes3);
-    auto readBytes3 = packet->GetPayload();
+    const auto readBytes3 = packet->GetPayload();
     EXPECT_TRUE(std::ranges::equal(readBytes3, writeBytes3));
 }
 
@@ -37,17 +37,17 @@ TEST(PacketTest, Acks)
 
     std::vector<SeqNumberType> writeBytes1(MaxAcksSize - 1, 100);
     packet->SetAcks(writeBytes1);
-    auto readBytes1 = packet->GetAcks();
+    const auto readBytes1 = packet->GetAcks();
     EXPECT_TRUE(std::ranges::equal(readBytes1, writeBytes1));
 
     std::vector<SeqNumberType> writeBytes2(MaxAcksSize / 2, 200);
     packet->SetAcks(writeBytes2);
-    auto readBytes2 = packet->GetAcks();
+    const auto readBytes2 = packet->GetAcks();
     EXPECT_TRUE(std::ranges::equal(readBytes2, writeBytes2));
 
     std::vector<SeqNumberType> writeBytes3(MaxAcksSize, 300);
     packet->SetAcks(writeBytes3);
-    auto readBytes3 = packet->GetAcks();
+    const auto readBytes3 = packet->GetAcks();
     EXPECT_TRUE(std::ranges::equal(readBytes3, writeBytes3));
 }
 
@@ -58,22 +58,22 @@ TEST(PacketTest, PacketBuffer)
 
     std::vector<IPacket::ElementType> writeBytes1(MaxPayloadSize - 1, IPacket::ElementType { 1 });
     packet->SetPayload(writeBytes1);
-    auto buffer1 = packet->GetBuffer();
+    const auto buffer1 = packet->GetBuffer();
     EXPECT_TRUE(std::equal(buffer1.begin() + HeaderSize, buffer1.end(), writeBytes1.begin(), writeBytes1.end()));
 
     std::vector<IPacket::ElementType> writeBytes2(MaxPayloadSize / 2, IPacket::ElementType { 100 });
     packet->SetPayload(writeBytes2);
-    auto buffer2 = packet->GetBuffer();
+    const auto buffer2 = packet->GetBuffer();
     EXPECT_TRUE(std::equal(buffer2.begin() + HeaderSize, buffer2.end(), writeBytes2.begin(), writeBytes2.end()));
 
     std::vector<IPacket::ElementType> writeBytes3(MaxPayloadSize, IPacket::ElementType { 200 });
     packet->SetPayload(writeBytes3);
-    auto buffer3 = packet->GetBuffer();
+    const auto buffer3 = packet->GetBuffer();
     EXPECT_TRUE(std::equal(buffer3.begin() + HeaderSize, buffer3.end(), writeBytes3.begin(), writeBytes3.end()));
 
     std::vector<SeqNumberType> writeBytes4(MaxAcksSize, 300);
     packet->SetAcks(writeBytes4);
-    auto readBytes3 = packet->GetBuffer();
+    const auto readBytes3 = packet->GetBuffer();
     EXPECT_TRUE(readBytes3.size() == (writeBytes4.size() * sizeof(SeqNumberType)) + HeaderSize);
 }
 

@@ -22,10 +22,10 @@ void PeriodicExecutor::Run()
             break;
         }
 
-        auto now = clock::now();
-        auto waitInterval = now - _end;
+        const auto now = clock::now();
+        const auto waitInterval = now - _end;
         if ((_interval - waitInterval) > 10ms) {
-            auto interval = _interval - waitInterval;
+            const auto interval = _interval - waitInterval;
             std::this_thread::sleep_for(interval);
         } else {
             while ((clock::now() - _end) < _interval) {

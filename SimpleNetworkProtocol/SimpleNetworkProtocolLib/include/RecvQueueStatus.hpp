@@ -6,7 +6,7 @@ enum class RecvQueueStatus {
     Invalid,
     New,
     Full,
-    Duplicated
+    Duplicated,
 };
 
 } // namespace FastTransport::Protocol

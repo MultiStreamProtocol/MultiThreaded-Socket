@@ -37,7 +37,7 @@ void TestConnection()
                 countPerSecond += recvPackets.size();
             }
 
-            auto duration = std::chrono::steady_clock::now() - start;
+            const auto duration = std::chrono::steady_clock::now() - start;
             if (duration > 1s) {
                 std::cout << "Recv speed: " << countPerSecond << "pkt/sec" << '\n';
                 std::cout << "dst: " << statistics << '\n';
@@ -60,7 +60,7 @@ void TestConnection()
         auto start = std::chrono::steady_clock::now();
         while (!stop.stop_requested()) {
             userData = srcConnection->Send2(stop, std::move(userData));
-            auto duration = std::chrono::steady_clock::now() - start;
+            const auto duration = std::chrono::steady_clock::now() - start;
             if (duration > 1s) {
                 std::cout << "src: " << statistics << '\n';
                 start = std::chrono::steady_clock::now();

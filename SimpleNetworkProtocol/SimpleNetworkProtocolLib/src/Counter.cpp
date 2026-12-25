@@ -31,7 +31,7 @@ void Counter::Count()
 
 void Counter::Print()
 {
-    for (auto& counter : Counters) {
+    for (const auto& counter : Counters) {
         LOGGER() << "[" << counter.first << "]: " << counter.second._counter;
     }
 }

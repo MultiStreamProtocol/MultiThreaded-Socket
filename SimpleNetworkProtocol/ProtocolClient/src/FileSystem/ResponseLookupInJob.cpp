@@ -48,7 +48,7 @@ ResponseInFuseNetworkJob::Message ResponseLookupInJob::ExecuteResponse(ITaskSche
         return {};
     }
     // mkdir: the client knows every entry of the empty directory it made.
-    if (_notFound == NotFound::Error && S_ISDIR(entry.attr.st_mode)) { // NOLINT(hicpp-signed-bitwise)
+    if (_notFound == NotFound::Error && S_ISDIR(entry.attr.st_mode)) { // NOLINT(bugprone-signed-bitwise)
         if (auto* leaf = ToClientLeaf(entry.ino); leaf != nullptr) {
             leaf->SetChildrenKnown(true);
         }

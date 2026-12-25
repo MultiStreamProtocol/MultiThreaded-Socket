@@ -75,7 +75,7 @@ off_t PopulateTreeAndPatchInodes(off_t next, fuse_ino_t parentInode, FastTranspo
     constexpr size_t kNameOff = offsetof(::fuse_direntplus, dirent.name);
     size_t pos = 0;
     while (pos < payload.size()) {
-        auto entrySpan = payload.subspan(pos);
+        const auto entrySpan = payload.subspan(pos);
         if (entrySpan.size() < sizeof(::fuse_direntplus)) {
             break;
         }
@@ -168,7 +168,7 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
     off_t next = sent.offset;
     int index = 0;
     for (auto& packet : data) {
-        auto payload = packet->GetPayload();
+        const auto payload = packet->GetPayload();
 
         auto& buffer = buffVector->buf[index++]; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
         buffer.mem = payload.data();

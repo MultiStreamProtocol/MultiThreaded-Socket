@@ -223,7 +223,7 @@ void FastTransportContext::SendQueueStep(std::stop_token stop)
     ZoneScopedN("SendQueueStep");
     {
         std::unique_lock<Mutex> lock(_mutex);
-        _condition.wait_for(lock, stop, _waitsForTime ? SpeedController::PaceInterval : 10ms, [this]() { return static_cast<bool>(_readySend); });
+        _condition.wait_for(lock, stop, _waitsForTime ? SpeedController::PaceInterval : 10ms, [this] { return static_cast<bool>(_readySend); });
         _readySend = false;
     }
 
@@ -256,7 +256,7 @@ void FastTransportContext::SendQueueStep(std::stop_token stop)
 
     for (auto& [connectionKey, outgoingPackets] : connectionOutgoingPackets) {
         const std::shared_lock lock(_connectionsMutex);
-        auto connection = _connections.find(connectionKey);
+        const auto connection = _connections.find(connectionKey);
 
         if (connection != _connections.end()) {
             connection->second->ProcessSentPackets(std::move(outgoingPackets));

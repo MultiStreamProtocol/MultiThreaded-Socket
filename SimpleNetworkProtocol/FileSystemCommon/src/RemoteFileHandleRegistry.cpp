@@ -41,7 +41,7 @@ void RemoteFileHandleRegistry::Clear()
 std::shared_ptr<RemoteFileHandle> RemoteFileHandleRegistry::Acquire(RemoteFileId handleId)
 {
     const std::scoped_lock lock(_mutex);
-    auto entry = _handles.find(handleId);
+    const auto entry = _handles.find(handleId);
     if (entry == _handles.end()) {
         return nullptr;
     }
@@ -51,7 +51,7 @@ std::shared_ptr<RemoteFileHandle> RemoteFileHandleRegistry::Acquire(RemoteFileId
 std::shared_ptr<RemoteFileHandle> RemoteFileHandleRegistry::Take(RemoteFileId handleId)
 {
     const std::scoped_lock lock(_mutex);
-    auto entry = _handles.find(handleId);
+    const auto entry = _handles.find(handleId);
     if (entry == _handles.end()) {
         return nullptr;
     }

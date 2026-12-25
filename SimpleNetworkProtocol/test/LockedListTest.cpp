@@ -198,7 +198,7 @@ TEST(MultiListTest, Splice2)
     }
 
     MultiList<int> freePackets;
-    auto begin = list.begin();
+    const auto begin = list.begin();
     freePackets.splice(list, begin, list.end());
     EXPECT_EQ(list.size(), 0);
     EXPECT_EQ(freePackets.size(), 100);

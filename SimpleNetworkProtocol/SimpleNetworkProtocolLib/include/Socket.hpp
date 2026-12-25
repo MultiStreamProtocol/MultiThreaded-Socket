@@ -76,7 +76,8 @@ public:
         FD_SET(_socket, &ReadSet); // NOLINT
 
         struct timeval timeout {
-            .tv_sec = 0, .tv_usec = 100000
+            .tv_sec = 0,
+            .tv_usec = 100000,
         };
 
         const int result = select(_socket + 1, &ReadSet, nullptr, nullptr, &timeout);
@@ -99,7 +100,8 @@ public:
         FD_SET(_socket, &WriteSet); // NOLINT
 
         struct timeval timeout {
-            .tv_sec = 0, .tv_usec = 100000
+            .tv_sec = 0,
+            .tv_usec = 100000,
         };
 
         const int result = select(_socket + 1, nullptr, &WriteSet, nullptr, &timeout);

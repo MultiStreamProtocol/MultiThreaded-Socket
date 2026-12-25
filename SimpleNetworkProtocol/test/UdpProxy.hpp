@@ -33,7 +33,7 @@ public:
         , _serverPort(serverPort)
     {
         for (std::size_t i = 0; i < _sockets.size(); ++i) {
-            const int file = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0); // NOLINT(hicpp-signed-bitwise)
+            const int file = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0); // NOLINT(bugprone-signed-bitwise)
             const sockaddr_in address = Loopback(static_cast<std::uint16_t>(proxyPort + i));
             constexpr int BufferSize = 4 * 1024 * 1024;
             setsockopt(file, SOL_SOCKET, SO_RCVBUF, &BufferSize, sizeof(BufferSize));

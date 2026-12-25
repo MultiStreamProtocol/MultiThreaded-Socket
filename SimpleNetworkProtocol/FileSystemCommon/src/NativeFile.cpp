@@ -83,7 +83,7 @@ void NativeFile::Open()
 void NativeFile::Open(int flags)
 {
     // Failure (errno set) is reported through IsOpened().
-    _file = open(_name.c_str(), flags | O_CLOEXEC); // NOLINT(hicpp-vararg, cppcoreguidelines-pro-type-vararg, hicpp-signed-bitwise)
+    _file = open(_name.c_str(), flags | O_CLOEXEC); // NOLINT(hicpp-vararg, cppcoreguidelines-pro-type-vararg, bugprone-signed-bitwise)
 }
 
 int NativeFile::Sync(bool dataOnly) const
@@ -119,7 +119,7 @@ int NativeFile::SyncDirectoryEntry() const
     if (fstat(_file, &status) != 0) {
         return errno;
     }
-    if (status.st_nlink == 0 || S_ISDIR(status.st_mode)) { // NOLINT(hicpp-signed-bitwise)
+    if (status.st_nlink == 0 || S_ISDIR(status.st_mode)) { // NOLINT(bugprone-signed-bitwise)
         return 0;
     }
     // _name is the name at the time of the open.
@@ -128,7 +128,7 @@ int NativeFile::SyncDirectoryEntry() const
     if (error) {
         return error.value();
     }
-    const int directory = open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); // NOLINT(hicpp-vararg, cppcoreguidelines-pro-type-vararg, hicpp-signed-bitwise)
+    const int directory = open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); // NOLINT(hicpp-vararg, cppcoreguidelines-pro-type-vararg, bugprone-signed-bitwise)
     if (directory < 0) {
         // Moved or removed meanwhile, or not readable by the server.
         return errno == ENOENT || errno == EACCES ? 0 : errno;
@@ -141,7 +141,7 @@ int NativeFile::SyncDirectoryEntry() const
 
 bool NativeFile::PunchHole(off_t offset, off_t size) const
 {
-    return fallocate(_file, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, offset, size) == 0; // NOLINT(hicpp-signed-bitwise)
+    return fallocate(_file, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, offset, size) == 0; // NOLINT(bugprone-signed-bitwise)
 }
 
 void NativeFile::Create()
@@ -158,7 +158,7 @@ bool NativeFile::IsOpened() const
 bool NativeFile::IsOpenForWriting() const
 {
     const int flags = fcntl(_file, F_GETFL); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
-    return flags != -1 && (flags & O_ACCMODE) != O_RDONLY; // NOLINT(hicpp-signed-bitwise)
+    return flags != -1 && (flags & O_ACCMODE) != O_RDONLY; // NOLINT(bugprone-signed-bitwise)
 }
 
 int NativeFile::Close()

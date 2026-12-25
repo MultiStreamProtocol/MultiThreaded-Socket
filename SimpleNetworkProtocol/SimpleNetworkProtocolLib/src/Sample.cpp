@@ -24,7 +24,7 @@ Sample::Sample(std::unordered_map<SeqNumberType, OutgoingPacket>&& packets, size
 
 IPacket::List Sample::ProcessAcks(std::unordered_set<SeqNumberType>& acks, SeqNumberType lastAckNumber, SpeedController& speed)
 {
-    auto now = clock::now();
+    const auto now = clock::now();
     IPacket::List freePackets;
     for (auto packet = _packets.begin(); packet != _packets.end();) {
         if (packet->first <= lastAckNumber) {

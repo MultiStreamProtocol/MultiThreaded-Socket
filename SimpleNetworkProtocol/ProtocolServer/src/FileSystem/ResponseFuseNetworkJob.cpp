@@ -26,7 +26,7 @@ namespace FastTransport::TaskQueue {
 
 std::filesystem::file_type ResponseFuseNetworkJob::FileTypeFromMode(mode_t mode)
 {
-    switch (mode & S_IFMT) { // NOLINT(hicpp-signed-bitwise)
+    switch (mode & S_IFMT) { // NOLINT(bugprone-signed-bitwise)
     case S_IFDIR:
         return std::filesystem::file_type::directory;
     case S_IFREG:
@@ -146,7 +146,7 @@ void ResponseFuseNetworkJob::WriteAttributes(Writer& writer, std::uint64_t inode
     writer << stbuf.st_mode;
     writer << stbuf.st_nlink;
     // The size on disk: the Leaf keeps the size it was created with.
-    writer << (S_ISREG(stbuf.st_mode) || S_ISLNK(stbuf.st_mode) ? static_cast<std::uintmax_t>(stbuf.st_size) : 0); // NOLINT(hicpp-signed-bitwise)
+    writer << (S_ISREG(stbuf.st_mode) || S_ISLNK(stbuf.st_mode) ? static_cast<std::uintmax_t>(stbuf.st_size) : 0); // NOLINT(bugprone-signed-bitwise)
     writer << stbuf.st_uid;
     writer << stbuf.st_gid;
     writer << stbuf.st_mtim;
@@ -180,7 +180,7 @@ void ResponseFuseNetworkJob::SetCreatorAttributes(const std::filesystem::path& p
 {
     constexpr mode_t PermissionBits = 07777;
     // A symbolic link has no mode of its own: chmod would change its target.
-    if (!S_ISLNK(mode) && chmod(path.c_str(), mode & PermissionBits) != 0) { // NOLINT(hicpp-signed-bitwise)
+    if (!S_ISLNK(mode) && chmod(path.c_str(), mode & PermissionBits) != 0) { // NOLINT(bugprone-signed-bitwise)
         LOGGER() << "[ResponseFuseNetworkJob] " << "chmod " << path << " failed, errno: " << errno;
     }
     if (geteuid() == 0 && lchown(path.c_str(), uid, gid) != 0) {

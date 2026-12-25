@@ -52,7 +52,7 @@ namespace {
 
     OutgoingPacket::List GetSendPackets(Connection& connection)
     {
-        auto timeout = std::chrono::steady_clock::now() + TestTimeout;
+        const auto timeout = std::chrono::steady_clock::now() + TestTimeout;
         OutgoingPacket::List packets;
         while (timeout > std::chrono::steady_clock::now()) {
             packets = connection.GetPacketsToSend();
@@ -283,7 +283,7 @@ TEST(ConnectionStateTest, IdleConnectionIsKeptAlive)
 TEST(ConnectionStateTest, StrayPacketsAreIgnored)
 {
     FastTransportContext server(ConnectionAddr("127.0.0.1", 24900));
-    const int file = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0); // NOLINT(hicpp-signed-bitwise)
+    const int file = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0); // NOLINT(bugprone-signed-bitwise)
     ASSERT_GE(file, 0);
     sockaddr_in address {};
     address.sin_family = AF_INET;

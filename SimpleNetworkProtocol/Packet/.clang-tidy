@@ -1,5 +1,7 @@
 Checks:               '*,
                       -modernize-use-trailing-return-type,
+                      -misc-static-assert,
+                      -cert-dcl03-c,
                       -llvmlibc-*,
                       -llvm-header-guard,
                       -altera-unroll-loops,

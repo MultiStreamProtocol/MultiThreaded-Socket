@@ -40,7 +40,7 @@ ConnectionReader& ConnectionReader::read(void* data, std::size_t size)
 
     auto dest = std::span(static_cast<std::byte*>(data), size);
     while (!dest.empty()) {
-        auto readSize = std::min(dest.size(), GetPacket().GetPayload().size() - _offset);
+        const auto readSize = std::min(dest.size(), GetPacket().GetPayload().size() - _offset);
         std::memcpy(dest.data(), GetPacket().GetPayload().subspan(_offset).data(), readSize);
         _offset += readSize;
         dest = dest.subspan(readSize);
@@ -60,7 +60,7 @@ IPacket::Ptr& ConnectionReader::GetNextPacket(std::stop_token stop)
         return null;
     }
 
-    auto previouseIterator = _packet;
+    const auto previouseIterator = _packet;
     _packet++;
     if (_packet == _packets.end()) {
         IPacket::List packets = _connection->Recv(stop, std::move(_freePackets));

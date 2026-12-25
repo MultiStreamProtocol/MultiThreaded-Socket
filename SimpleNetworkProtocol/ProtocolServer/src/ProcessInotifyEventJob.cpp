@@ -40,7 +40,7 @@ namespace {
             return node;
         }
         for (const auto& part : rel) {
-            auto child = node->FindChild(part.string());
+            const auto child = node->FindChild(part.string());
             if (child == nullptr) {
                 return nullptr;
             }
@@ -115,7 +115,7 @@ void ProcessInotifyEventJob::ExecuteMainRead(std::stop_token /*stop*/, ITaskSche
         if (errCode || lstat(_event.path.c_str(), &status) != 0) {
             break;
         }
-        const std::uintmax_t resolvedSize = S_ISREG(status.st_mode) ? static_cast<std::uintmax_t>(status.st_size) : 0; // NOLINT(hicpp-signed-bitwise)
+        const std::uintmax_t resolvedSize = S_ISREG(status.st_mode) ? static_cast<std::uintmax_t>(status.st_size) : 0; // NOLINT(bugprone-signed-bitwise)
         FileSystem::Leaf& newLeaf = fileTree.BindEntry(*parentLeaf, _event.name.string(), status, fileType, false);
         const std::uint64_t newServerInode = fileTree.IssueServerInode(newLeaf);
         const std::uint64_t parentServerInode = WireInode(fileTree, *parentLeaf);
