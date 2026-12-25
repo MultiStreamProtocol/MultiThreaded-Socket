@@ -20,7 +20,7 @@ ResponseInFuseNetworkJob::Message NotifySessionJob::ExecuteResponse(ITaskSchedul
     std::string boot;
     std::uint64_t done = 0;
     std::uint64_t begun = 0;
-    FileTree::ServerIdentity identity {};
+    FileSystem::ClientSession::ServerIdentity identity {};
     auto& reader = GetReader();
     reader >> boot;
     reader >> done;
@@ -30,8 +30,8 @@ ResponseInFuseNetworkJob::Message NotifySessionJob::ExecuteResponse(ITaskSchedul
     reader >> identity.rootMode;
     reader >> identity.rootLinks;
     reader >> identity.share;
-    fileTree.SetServerIdentity(identity);
-    if (fileTree.NoteServerBoot(std::move(boot))) {
+    fileTree.GetClientSession().SetServerIdentity(identity);
+    if (fileTree.GetClientSession().NoteServerBoot(std::move(boot))) {
         ReportLostWrites(fileTree);
     }
     dynamic_cast<IClientTaskScheduler&>(scheduler).OnServerReady(std::move(stop), done, begun);

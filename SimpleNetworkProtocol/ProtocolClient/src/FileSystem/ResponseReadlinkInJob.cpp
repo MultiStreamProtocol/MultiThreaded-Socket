@@ -24,7 +24,7 @@ ResponseInFuseNetworkJob::Message ResponseReadlinkInJob::ExecuteResponse(ITaskSc
     reader >> request;
     reader >> inode;
     reader >> error;
-    const auto sent = fileTree.TakeSentRequest(request);
+    const auto sent = fileTree.GetClientSession().TakeSentRequest(request);
 
     TRACER() << "Execute"
              << " request: " << request

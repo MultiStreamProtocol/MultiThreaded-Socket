@@ -42,15 +42,15 @@ FuseNetworkJob::Message RequestOpenJob::ExecuteMain(std::stop_token /*stop*/, Wr
             // An fsync may need the handle.
             KeepFileOrder(*leaf);
         }
-        const auto remoteFile = GetTree()->NewClientFileId();
+        const auto remoteFile = GetTree()->GetClientSession().NewClientFileId();
         WriteRequest(writer, nullptr, remoteFile);
-        GetTree()->NoteFileOpened(remoteFile, { .serverInode = leaf->GetServerInode(), .flags = _fileInfo.flags, .directory = false, .request = GetRequestId() });
+        GetTree()->GetClientSession().NoteFileOpened(remoteFile, { .serverInode = leaf->GetServerInode(), .flags = _fileInfo.flags, .directory = false, .request = GetRequestId() });
         ReplyLocally(*leaf, remoteFile);
         return {};
     }
 
     if (leaf != nullptr) {
-        GetTree()->NoteOpenSent(_request, leaf->Client().GetFailedWrites(), leaf->GetServerInode());
+        GetTree()->GetClientSession().NoteOpenSent(_request, leaf->Client().GetFailedWrites(), leaf->GetServerInode());
     }
     WriteRequest(writer, _request, FileSystem::RemoteFileId::Invalid);
     return {};
@@ -72,7 +72,7 @@ void RequestOpenJob::ReplyLocally(FileSystem::Leaf& leaf, FileSystem::RemoteFile
              << " remoteFile: " << remoteFile;
     // What the application does with the file is sent after the open, so the
     // server knows the ID by then.
-    _fileInfo.fh = reinterpret_cast<std::uint64_t>(GetTree()->NewFileHandle(remoteFile, leaf.Client().GetFailedWrites())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    _fileInfo.fh = reinterpret_cast<std::uint64_t>(GetTree()->GetClientSession().NewFileHandle(remoteFile, leaf.Client().GetFailedWrites())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     // Close has nothing to report: the kernel need not ask.
     _fileInfo.noflush = (_fileInfo.flags & O_ACCMODE) == O_RDONLY ? 1 : 0; // NOLINT(bugprone-signed-bitwise)
     // The client tells the kernel when someone else changes the file.

@@ -37,20 +37,20 @@ std::size_t FlushTimesJob::GetWriterPacketsNeeded() const
     // Inode, two times and a flag for each (see ExecuteMain), and a packet
     // for the header.
     static constexpr std::size_t EntrySize = sizeof(std::uint64_t) + (2 * (sizeof(bool) + sizeof(timespec)));
-    return (std::min(_tree.PendingTimesCount(), MaxFiles) * EntrySize / Protocol::MaxPayloadSize) + 2;
+    return (std::min(_tree.GetClientSession().PendingTimesCount(), MaxFiles) * EntrySize / Protocol::MaxPayloadSize) + 2;
 }
 
 FuseNetworkJob::Message FlushTimesJob::ExecuteMain(std::stop_token /*stop*/, Writer& writer)
 {
     ZoneScopedN("FlushTimesJob::ExecuteMain");
-    if (!_tree.HasPendingTimes()) {
+    if (!_tree.GetClientSession().HasPendingTimes()) {
         return {};
     }
 
     std::vector<Entry> entries;
-    for (const auto& leaf : _tree.TakePendingTimes()) {
+    for (const auto& leaf : _tree.GetClientSession().TakePendingTimes()) {
         if (entries.size() == MaxFiles) {
-            _tree.AddPendingTimes(leaf);
+            _tree.GetClientSession().AddPendingTimes(leaf);
             continue;
         }
         // Without lookups there the server inode may be gone: the times are

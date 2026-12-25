@@ -67,7 +67,7 @@ ClientTaskScheduler::ClientTaskScheduler(IConnection& connection, FileTree& file
         auto lastDrop = std::chrono::steady_clock::now();
         while (!wake.wait_for(lock, stop, Interval, [] { return false; }) && !stop.stop_requested()) {
             FailSyncsIfServerIsGone();
-            if (Tree().HasPendingTimes()) {
+            if (Tree().GetClientSession().HasPendingTimes()) {
                 ScheduleFlushTimes();
             }
             // Often enough to keep data at most a tenth longer than asked.
@@ -131,7 +131,7 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         job->AttachTree(Tree());
         job->AttachRequests(_requestLog);
         if (_journal != nullptr) {
-            Tree().GetUnsyncedChanges().SetDurable(_journal->IsReady());
+            Tree().GetClientSession().GetUnsyncedChanges().SetDurable(_journal->IsReady());
             job->SetGate([journal = _journal, requestId](FuseNetworkJob::Reply reply) { journal->WhenSafe(requestId, std::move(reply)); });
         }
         job->SetLog([this, &job = *job](Protocol::MessageWriter& message) {
@@ -211,7 +211,7 @@ void ClientTaskScheduler::BeginSession(std::stop_token stop)
 {
     LOGGER() << "[ClientTaskScheduler] " << "the server was started anew, unanswered requests: " << _requestLog.Size();
     _recovering = true;
-    Tree().GetRequestOrder().BeginSession();
+    Tree().GetClientSession().GetRequestOrder().BeginSession();
     if (_replay) {
         _replay->NoteServerRestarted();
     }
@@ -230,13 +230,13 @@ void ClientTaskScheduler::OnServerReady(std::stop_token stop, std::uint64_t done
     if (_recovering) {
         Recover(stop, done, begun);
         _recovering = false;
-        Tree().GetRequestOrder().ResumeAfter(_requestLog.GetLastId());
+        Tree().GetClientSession().GetRequestOrder().ResumeAfter(_requestLog.GetLastId());
     }
 }
 
 std::uint64_t ClientTaskScheduler::GetShare()
 {
-    const auto& identity = Tree().GetServerIdentity();
+    const auto& identity = Tree().GetClientSession().GetServerIdentity();
     return identity ? identity->share : 0;
 }
 
@@ -424,8 +424,8 @@ void ClientTaskScheduler::SendReclaimedFiles(const std::stop_token& stop, std::u
     constexpr std::size_t FilesPerMessage = 1000;
     constexpr std::size_t MostBytesPerFile = 32;
     constexpr std::size_t Packets = (FilesPerMessage * MostBytesPerFile / Protocol::MaxPayloadSize) + 2;
-    std::vector<std::pair<FileSystem::RemoteFileId, FileTree::OpenFile>> files;
-    for (const auto& [remoteFile, file] : Tree().GetOpenFiles()) {
+    std::vector<std::pair<FileSystem::RemoteFileId, FileSystem::ClientSession::OpenFile>> files;
+    for (const auto& [remoteFile, file] : Tree().GetClientSession().GetOpenFiles()) {
         // The others are opened by the requests sent again. An open is not among
         // the changes `done` counts: it may be later and yet answered for.
         if (file.request <= done || !_requestLog.GetRequests().contains(file.request)) {
@@ -450,7 +450,7 @@ void ClientTaskScheduler::SendReclaimedFiles(const std::stop_token& stop, std::u
 
 void ClientTaskScheduler::FailSyncsIfServerIsGone()
 {
-    if (!Connection().IsClosed() && Connection().GetSilence() < Tree().GetServerTimeout()) {
+    if (!Connection().IsClosed() && Connection().GetSilence() < Tree().GetClientSession().GetServerTimeout()) {
         return;
     }
     for (auto* const request : GetPendingSyncs().TakeAll()) {
@@ -477,7 +477,7 @@ void ClientTaskScheduler::ScheduleResponseInFuseNetworkJob(std::unique_ptr<Respo
         }
         if (const auto answered = job->GetReader().GetId(); answered != 0) {
             job->SetChange(_requestLog.Answered(answered));
-            Tree().GetRequestOrder().NoteDone(_requestLog.GetDone());
+            Tree().GetClientSession().GetRequestOrder().NoteDone(_requestLog.GetDone());
         }
         Message freePackets = job->ExecuteResponse(*this, stop, Tree());
         freePackets.splice(job->GetFreeReadPackets());

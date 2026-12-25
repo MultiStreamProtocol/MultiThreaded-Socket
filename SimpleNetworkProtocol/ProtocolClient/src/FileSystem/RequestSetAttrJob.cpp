@@ -85,7 +85,7 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     // Whether the server may reach what is in a directory depends on these.
     constexpr int Access = FUSE_SET_ATTR_MODE | FUSE_SET_ATTR_UID | FUSE_SET_ATTR_GID; // NOLINT(bugprone-signed-bitwise)
     if (leaf != nullptr && (_toSet & Access) != 0 && leaf->GetType() == std::filesystem::file_type::directory) { // NOLINT(bugprone-signed-bitwise)
-        GetTree()->GetRequestOrder().NoteBarrier(GetRequestId());
+        GetTree()->GetClientSession().GetRequestOrder().NoteBarrier(GetRequestId());
     }
     writer << MessageType::RequestSetAttr;
     writer << (_localReply ? nullptr : _request);
@@ -121,7 +121,7 @@ void RequestSetAttrJob::SetLocally(FileSystem::Leaf& leaf)
         return;
     }
     const bool newOwner = ((_toSet & FUSE_SET_ATTR_UID) != 0 && _attr.st_uid != attr->st_uid) || ((_toSet & FUSE_SET_ATTR_GID) != 0 && _attr.st_gid != attr->st_gid);
-    if (const auto& server = GetTree()->GetServerIdentity(); newOwner && (!server || server->uid != 0)) {
+    if (const auto& server = GetTree()->GetClientSession().GetServerIdentity(); newOwner && (!server || server->uid != 0)) {
         return;
     }
 

@@ -470,14 +470,14 @@ TEST_F(MetadataCacheTest, FileDroppedDuringAListingIsNotMissing)
     tree.SetMetadataLifetime(1h);
     const auto now = std::chrono::steady_clock::now() + 2h;
     auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
-    directory.NoteListed(0, 5, tree.NextChange());
+    directory.NoteListed(0, 5, tree.GetClientSession().NextChange());
     auto& file = directory.AddOrReplaceChild("file", std::filesystem::file_type::regular, 0, ServerInode + 1);
     file.AddServerLookup();
     KernelForgets({ &file });
     tree.NoteUsed(file, now - 2h);
     (void)tree.DropUnusedLeaves(now);
     ASSERT_EQ(directory.FindChild("file"), nullptr);
-    directory.NoteListed(5, 5, tree.NextChange());
+    directory.NoteListed(5, 5, tree.GetClientSession().NextChange());
     EXPECT_FALSE(directory.IsKnownMissing("file"));
 }
 
@@ -485,7 +485,7 @@ TEST_F(MetadataCacheTest, FileDroppedDuringAListingIsNotMissing)
 TEST_F(MetadataCacheTest, WholeListingMakesTheNamesKnown)
 {
     auto& root = tree.GetRoot();
-    const auto now = [&] { return tree.NextChange(); };
+    const auto now = [&] { return tree.GetClientSession().NextChange(); };
     root.NoteListed(0, 5, now());
     root.NoteListed(5, 9, now());
     EXPECT_FALSE(root.ChildrenKnown());

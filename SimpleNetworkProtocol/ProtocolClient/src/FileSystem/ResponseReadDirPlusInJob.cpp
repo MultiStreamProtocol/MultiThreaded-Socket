@@ -123,7 +123,7 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
 
     reader >> request;
     reader >> clientInode;
-    const auto sent = fileTree.TakeSentRequest(request);
+    const auto sent = fileTree.GetClientSession().TakeSentRequest(request);
 
     TRACER() << "Execute"
              << " request: " << request;

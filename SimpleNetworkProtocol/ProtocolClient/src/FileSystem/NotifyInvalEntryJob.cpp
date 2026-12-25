@@ -47,7 +47,7 @@ ResponseInFuseNetworkJob::Message NotifyInvalEntryJob::ExecuteResponse(ITaskSche
     // The server sends the root as RootInode (see ProcessInotifyEventJob).
     const auto parentLeaf = parentServerInode == FileSystem::RootInode ? fileTree.GetRoot().shared_from_this() : fileTree.FindLeafByServerInode(parentServerInode);
     // The client changed this name itself since: what it did comes last.
-    if (parentLeaf != nullptr && !fileTree.IsNameChanging(*parentLeaf, name)) {
+    if (parentLeaf != nullptr && !fileTree.GetClientSession().IsNameChanging(*parentLeaf, name)) {
         // Its times; and a listing that is being read may lack the name.
         parentLeaf->Client().InvalidateAttributes();
         if (eventType == FileSystem::WatchEventType::Created || eventType == FileSystem::WatchEventType::MovedTo) {

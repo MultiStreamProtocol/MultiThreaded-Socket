@@ -239,7 +239,7 @@ void ReplyFromNetwork(fuse_req_t request)
     StubScheduler scheduler;
     const std::stop_source stopSource;
     Job job;
-    job.InitReader(EncodeReleaseResponse(request, tree.NewFileHandle(FastTransport::FileSystem::RemoteFileId::Invalid, 0)));
+    job.InitReader(EncodeReleaseResponse(request, tree.GetClientSession().NewFileHandle(FastTransport::FileSystem::RemoteFileId::Invalid, 0)));
     job.ExecuteResponse(scheduler, stopSource.get_token(), tree);
 }
 

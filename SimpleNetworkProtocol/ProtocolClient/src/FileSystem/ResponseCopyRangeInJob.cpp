@@ -42,7 +42,7 @@ ResponseInFuseNetworkJob::Message ResponseCopyRangeInJob::ExecuteResponse(ITaskS
              << " error: " << error
              << " copied: " << copied;
 
-    auto copy = fileTree.GetUnsyncedChanges().TakeCopy(copyId);
+    auto copy = fileTree.GetClientSession().GetUnsyncedChanges().TakeCopy(copyId);
     if (!copy) {
         LOGGER() << "[ResponseCopyRangeInJob] " << "answer to an unknown copy: " << copyId;
         return GetFreeReadPackets();

@@ -34,13 +34,13 @@ FuseNetworkJob::Message RequestReadDirPlusJob::ExecuteMain(std::stop_token /*sto
 
     NoteRequestSent(_request);
     if (GetTree() != nullptr) {
-        GetTree()->NoteListingSent(_request, _off);
+        GetTree()->GetClientSession().NoteListingSent(_request, _off);
     }
     // The files in it may still be changed by what it overtakes
     // (ResponseReadDirPlusInJob).
     OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
     if (Overtakes()) {
-        GetTree()->NoteOvertakes(_request);
+        GetTree()->GetClientSession().NoteOvertakes(_request);
     }
     writer << MessageType::RequestReadDirPlus;
     writer << _request;

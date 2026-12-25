@@ -26,14 +26,14 @@ void FuseNetworkJob::Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>&& jo
 void FuseNetworkJob::NoteRequestSent(fuse_req_t request)
 {
     if (_tree != nullptr) {
-        _tree->NoteRequestSent(request);
+        _tree->GetClientSession().NoteRequestSent(request);
     }
 }
 
 void FuseNetworkJob::NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime)
 {
     if (_tree != nullptr) {
-        _tree->NoteSetAttrSent(request, truncate, setsMtime);
+        _tree->GetClientSession().NoteSetAttrSent(request, truncate, setsMtime);
     }
 }
 
@@ -105,7 +105,7 @@ void FuseNetworkJob::NoteCreates(FileSystem::Leaf* directory, FileSystem::Leaf* 
 
 bool FuseNetworkJob::MayOvertakeSince(std::uint64_t request) const noexcept
 {
-    return _tree != nullptr && _tree->GetRequestOrder().IsDone(request);
+    return _tree != nullptr && _tree->GetClientSession().GetRequestOrder().IsDone(request);
 }
 
 void FuseNetworkJob::OvertakeOthers(FileSystem::Leaf* leaf) noexcept

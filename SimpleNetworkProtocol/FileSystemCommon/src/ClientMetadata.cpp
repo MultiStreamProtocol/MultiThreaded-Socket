@@ -68,7 +68,7 @@ void ClientMetadata::InvalidateAttributes() noexcept
     SetNoXattrs(false);
     _linkTarget.clear();
     if (_leaf.GetTree() != nullptr) {
-        _changedAt = _leaf.GetTree()->NextChange();
+        _changedAt = _leaf.GetTree()->GetClientSession().NextChange();
     }
 }
 
@@ -96,7 +96,7 @@ const std::string* ClientMetadata::GetLinkTarget() const noexcept
 
 bool ClientMetadata::ChangedSince(std::uint64_t changes) const noexcept
 {
-    return _changedAt > changes || (_leaf.GetTree() != nullptr && _leaf.GetTree()->GetAllChangedAt() > changes);
+    return _changedAt > changes || (_leaf.GetTree() != nullptr && _leaf.GetTree()->GetClientSession().GetAllChangedAt() > changes);
 }
 
 bool ClientMetadata::NoteServerMtime(const timespec& mtime) noexcept
@@ -109,7 +109,7 @@ void ClientMetadata::NoteMtimeSent(const timespec& mtime) noexcept
 {
     _serverMtime = mtime;
     if (_leaf.GetTree() != nullptr) {
-        _changedAt = _leaf.GetTree()->NextChange();
+        _changedAt = _leaf.GetTree()->GetClientSession().NextChange();
     }
 }
 
@@ -159,7 +159,7 @@ void ClientMetadata::NoteOwnChange(const timespec& now, bool data, int links)
         }
     }
     if (_leaf.GetTree() != nullptr) {
-        _changedAt = _leaf.GetTree()->NextChange();
+        _changedAt = _leaf.GetTree()->GetClientSession().NextChange();
     }
 }
 
@@ -167,7 +167,7 @@ void ClientMetadata::SetAttributesLocally(struct stat& attr)
 {
     UpdateAttributes(attr);
     if (_leaf.GetTree() != nullptr) {
-        _changedAt = _leaf.GetTree()->NextChange();
+        _changedAt = _leaf.GetTree()->GetClientSession().NextChange();
     }
 }
 
@@ -229,7 +229,7 @@ void ClientMetadata::SetTimesLocally(const timespec* atime, const timespec* mtim
     // A file out of the tree has no name on the server to set the times
     // through (the kernel writes the times of an unlinked file back late).
     if (!wasPending && HasPendingTimes() && _leaf.GetTree() != nullptr && !_leaf.IsDetached()) {
-        _leaf.GetTree()->AddPendingTimes(_leaf.shared_from_this());
+        _leaf.GetTree()->GetClientSession().AddPendingTimes(_leaf.shared_from_this());
     }
 }
 

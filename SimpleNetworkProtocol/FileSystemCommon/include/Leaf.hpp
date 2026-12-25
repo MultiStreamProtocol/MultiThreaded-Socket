@@ -202,7 +202,7 @@ public:
     // Whether a lookup of `name` fails, without asking the server.
     [[nodiscard]] bool IsKnownMissing(const std::string& name) const;
     // A page of a listing came: it began at `offset`, ends before `next`, and was
-    // asked for at `changes` (FileTree::SentRequest). At the end of a whole
+    // asked for at `changes` (ClientSession::SentRequest). At the end of a whole
     // listing the children are known.
     void NoteListed(off_t offset, off_t next, std::uint64_t changes);
     // Client, main queue: a lookup may be answered locally only while the

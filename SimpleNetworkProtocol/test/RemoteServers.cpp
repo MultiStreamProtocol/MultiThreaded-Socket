@@ -182,7 +182,7 @@ void RunWithRestartableServer(const std::string& name, uint16_t clientPort, cons
             scheduler->Wait(stop);
             scheduler.reset();
             filesystem.reset();
-            EXPECT_TRUE(hasCrashed || fileTree.GetOpenFiles().empty()) << "handles that were closed would be opened again";
+            EXPECT_TRUE(hasCrashed || fileTree.GetClientSession().GetOpenFiles().empty()) << "handles that were closed would be opened again";
         });
         const auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(45s);
         while (!done && std::chrono::steady_clock::now() < deadline) {

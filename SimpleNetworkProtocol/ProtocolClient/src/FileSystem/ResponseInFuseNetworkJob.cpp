@@ -117,7 +117,7 @@ bool ResponseInFuseNetworkJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTr
         return true;
     }
     if (existed) {
-        fileTree.ReplaceServerInode(leaf, attr.st_ino);
+        fileTree.GetClientSession().ReplaceServerInode(leaf, attr.st_ino);
         // It is a file someone else made.
         leaf.Client().SetNoXattrs(false);
     }
@@ -141,7 +141,7 @@ bool ResponseInFuseNetworkJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTr
 
 int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_req_t request, fuse_entry_param& entry)
 {
-    const auto sent = fileTree.TakeSentRequest(request);
+    const auto sent = fileTree.GetClientSession().TakeSentRequest(request);
     auto& reader = GetReader();
     fuse_ino_t parentId = 0;
     std::string name;
@@ -194,7 +194,7 @@ int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_req_t request, 
 void ResponseInFuseNetworkJob::NoteMissing(FileTree& fileTree)
 {
     const auto parent = _missingIn == FastTransport::FileSystem::RootInode ? fileTree.GetRoot().shared_from_this() : fileTree.FindLeafByServerInode(_missingIn);
-    if (parent != nullptr && !fileTree.IsNameChanging(*parent, _missingName)) {
+    if (parent != nullptr && !fileTree.GetClientSession().IsNameChanging(*parent, _missingName)) {
         parent->RemoveChild(_missingName);
         parent->NoteMissing(_missingName);
     }

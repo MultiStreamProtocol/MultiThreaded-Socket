@@ -51,7 +51,7 @@ public:
     // nullptr if the client has to ask.
     [[nodiscard]] const std::string* GetLinkTarget() const noexcept;
     // Whether the file changed after a request was sent, `changes` being
-    // FileTree::SentRequest::changes: the reply may predate the change.
+    // ClientSession::SentRequest::changes: the reply may predate the change.
     [[nodiscard]] bool ChangedSince(std::uint64_t changes) const noexcept;
     // The server's mtime tells whether someone else changed the file, even if
     // the notification was lost. The client follows it through its own
@@ -119,7 +119,7 @@ public:
     void NoteCreateRequest(std::uint64_t request) noexcept { _createRequest = request; }
     [[nodiscard]] std::uint64_t GetCreateRequest() const noexcept { return _createRequest; }
     // Lookups in the directory must not overtake this one: it makes the
-    // directory, or changes names in it that FileTree::IsNameChanging does not
+    // directory, or changes names in it that ClientSession::IsNameChanging does not
     // know of.
     void NoteNamesRequest(std::uint64_t request) noexcept { _lastNamesRequest = request; }
     [[nodiscard]] std::uint64_t GetLastNamesRequest() const noexcept { return _lastNamesRequest; }
@@ -137,7 +137,7 @@ public:
     // inode; nullopt when the client must ask the server: it has none, or they
     // are older than FileTree::GetMetadataLifetime.
     [[nodiscard]] std::optional<struct stat> GetCachedStat(std::uint64_t inode) const;
-    // Sets times on the client only; FileTree::TakePendingTimes hands them
+    // Sets times on the client only; ClientSession::TakePendingTimes hands them
     // out to be sent to the server. Needs GetAttributes().
     void SetTimesLocally(const timespec* atime, const timespec* mtime, const timespec& ctime);
     [[nodiscard]] bool HasPendingTimes() const noexcept { return !_pendingTimes.Empty(); }
@@ -155,7 +155,7 @@ private:
     // Empty: not known.
     std::string _linkTarget;
     std::chrono::steady_clock::time_point _linkTargetReceived;
-    // FileTree::NextChange of the last known change of the file.
+    // ClientSession::NextChange of the last known change of the file.
     std::uint64_t _changedAt = 0;
     std::uint64_t _lastRequest = 0;
     std::uint64_t _lastNamesRequest = 0;

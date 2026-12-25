@@ -70,7 +70,7 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
         }
     }
 
-    if (parent != nullptr && MayOvertakeSince(parent->Client().GetLastNamesRequest()) && !GetTree()->IsNameChanging(*parent, _name) && (known == nullptr || MayOvertakeSince(known->Client().GetLastRequest()))) {
+    if (parent != nullptr && MayOvertakeSince(parent->Client().GetLastNamesRequest()) && !GetTree()->GetClientSession().IsNameChanging(*parent, _name) && (known == nullptr || MayOvertakeSince(known->Client().GetLastRequest()))) {
         Overtake();
     }
     NoteRequestSent(_request);

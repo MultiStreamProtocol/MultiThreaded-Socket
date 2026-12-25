@@ -200,7 +200,7 @@ and no packets are created while running.
 
 - The inode on the wire is an ID the server issues and looks up
   (`ServerFiles::IssueServerInode`, `ResponseFuseNetworkJob::GetLeaf`), or the client for a
-  file it creates (`FileTree::NewClientInode`, bit 63 and a random epoch); one it does not
+  file it creates (`ClientSession::NewClientInode`, bit 63 and a random epoch); one it does not
   know stands for a file that does not exist (`GetStaleLeaf`). Requests still carry
   the client's `fuse_req_t`, and replies bring it back unchecked. Only `fsync` uses
   an ID.

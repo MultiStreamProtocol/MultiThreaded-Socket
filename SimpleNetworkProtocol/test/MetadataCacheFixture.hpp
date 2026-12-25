@@ -295,7 +295,7 @@ protected:
         session.Replies();
         if (!change.Empty()) {
             const auto* const handle = reinterpret_cast<const FileSystem::FileHandle*>(session.LastCreated().fh); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
-            EXPECT_TRUE(tree.GetOpenFiles().contains(handle->remoteFile));
+            EXPECT_TRUE(tree.GetClientSession().GetOpenFiles().contains(handle->remoteFile));
         }
         return change;
     }
