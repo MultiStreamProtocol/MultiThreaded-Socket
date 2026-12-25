@@ -327,7 +327,7 @@ public:
     [[nodiscard]] const std::optional<FileId>& GetFileId() const noexcept { return _fileId; }
     void SetFileId(const std::optional<FileId>& fileId) noexcept { _fileId = fileId; }
 
-    // Server, main queue: the open handles of the file. An unlinked file is
+    // Server, main queue: the open handles of the file or directory. An unlinked one is
     // reached through them, its name is gone or another file's.
     void NoteOpened(const std::shared_ptr<RemoteFileHandle>& handle) const;
     [[nodiscard]] std::shared_ptr<RemoteFileHandle> GetOpenHandle() const;

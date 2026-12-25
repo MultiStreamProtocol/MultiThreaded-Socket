@@ -47,9 +47,9 @@ ResponseFuseNetworkJob::Message ResponseOpenDirJob::ExecuteResponse(std::stop_to
     leaf.NoteListing(1);
     writer << 0; // No error
     writer << fileInfo;
-    const auto remoteFile = fileTree.GetRemoteFileHandleRegistry().Register(
-        std::make_shared<FileSystem::RemoteFileHandle>(std::move(file)));
-    writer << remoteFile;
+    const auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file));
+    leaf.NoteOpened(handle);
+    writer << fileTree.GetRemoteFileHandleRegistry().Register(handle);
 
     return {};
 }

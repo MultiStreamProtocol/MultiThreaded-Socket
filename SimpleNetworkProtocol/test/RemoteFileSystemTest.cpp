@@ -4383,3 +4383,28 @@ TEST(HardLinkTest, ClientCrashAfterTheServerDidIt)
                                                                },
                                                            });
 }
+
+// Regression: the server went to an open directory by its name, also when that
+// was another one's: fstat told of the other directory, fchmod changed it.
+TEST(ReplacedDirectoryTest, OpenOneIsNotTheNewOne)
+{
+    RunWithRestartableServer("replaced_directory", 50800, {
+                                                              [](RestartSetup& setup) {
+                                                                  const auto& mount = setup.mount;
+                                                                  bool result = Check(mkdir((mount / "new").c_str(), 0755) == 0 && mkdir((mount / "old").c_str(), 0755) == 0 && mkdir((mount / "removed").c_str(), 0755) == 0, "mkdir");
+                                                                  const int old = open((mount / "old").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,bugprone-signed-bitwise)
+                                                                  const int removed = open((mount / "removed").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,bugprone-signed-bitwise)
+                                                                  result = Check(old >= 0 && removed >= 0, "open") && result;
+                                                                  result = Check(rename((mount / "new").c_str(), (mount / "old").c_str()) == 0 && rmdir((mount / "removed").c_str()) == 0, "rename and rmdir") && result;
+
+                                                                  struct stat status {};
+                                                                  result = Check(fstat(old, &status) == 0 && status.st_nlink == 0, "the replaced one has no links") && result;
+                                                                  result = Check(fstat(removed, &status) == 0 && status.st_nlink == 0, "nor has the removed one") && result;
+                                                                  result = Check(fchmod(old, 0700) == 0 && fstat(old, &status) == 0 && (status.st_mode & 0777U) == 0700U, "fchmod") && result;
+                                                                  result = Check(SyncFile(mount) && (StatusOf(setup.server / "old").st_mode & 0777U) == 0755U, "the new one stays as it was") && result;
+                                                                  close(old);
+                                                                  close(removed);
+                                                                  return result;
+                                                              },
+                                                          });
+}

@@ -146,7 +146,8 @@ ResponseFuseNetworkJob::Message ResponseReclaimFilesJob::ExecuteResponse(std::st
             // Released without a trace.
         } else if (directory != 0) {
             GetLeaf(inode, fileTree).NoteListing(1);
-        } else if (error == 0) {
+        }
+        if (error == 0) {
             leaf.NoteOpened(handle);
         }
         fileTree.GetRemoteFileHandleRegistry().Reclaim(remoteFile, std::move(handle));
