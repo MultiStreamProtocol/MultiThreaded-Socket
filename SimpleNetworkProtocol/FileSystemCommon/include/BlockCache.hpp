@@ -108,11 +108,14 @@ public:
     // created again) never share cached data. ~Leaf deletes it.
     std::filesystem::path GetCachePath() const;
 
+    // The server's `size` bytes for a block, from its start: less than a block at
+    // the end of the file. If the block is in memory already, the longer data stays.
+    // Returns the packets that are not needed; also `data`, if it is not a block.
     Data AddData(off_t offset, size_t size, Data&& data);
     FileCache::BufferView GetData(off_t offset, size_t size) const;
     struct ExtractedBlock {
-        off_t offset; // offset of the first range
-        size_t contiguousSize; // bytes from `offset` without holes or overlaps; 0 if the ranges are not one run
+        off_t offset;
+        size_t size; // from `offset`, the start of the block
         Data data;
         std::uint64_t eviction; // for FinishEviction
     } __attribute__((aligned(64)));
@@ -223,7 +226,8 @@ private:
     // Set once GetCachePath was asked, i.e. a cache file may exist.
     mutable std::atomic<bool> _hasCacheFile { false };
 
-    std::unordered_map<size_t, std::set<std::shared_ptr<FileCache::Range>, FileCache::RangePtrLess>> _data;
+    // Block index -> its data.
+    std::unordered_map<size_t, std::shared_ptr<FileCache::Range>> _data;
     std::shared_ptr<PiecesStatus> _piecesStatus;
     std::unordered_map<size_t, std::vector<std::unique_ptr<IPendingJob>>> _pendingJobs;
     // Block index -> its pending jobs when it was dropped (TakeStaleFetch).
@@ -262,7 +266,6 @@ private:
     // are released.
     std::vector<std::shared_ptr<FileCache::Range>> _retiredRanges;
 
-    Data AddRange(off_t offset, size_t size, Data&& data);
     // Removes `range` from the cache. Returns its packets, or nothing if it is
     // pinned: then it is retired until the pin is released.
     Data DropRange(std::shared_ptr<FileCache::Range> range);

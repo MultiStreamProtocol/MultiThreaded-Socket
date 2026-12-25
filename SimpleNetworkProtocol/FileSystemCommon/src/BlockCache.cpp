@@ -5,8 +5,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <iterator>
-#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -57,8 +55,27 @@ std::filesystem::path BlockCache::GetCachePath() const
 
 BlockCache::Data BlockCache::AddData(off_t offset, size_t size, Data&& data)
 {
-    auto freePackets = AddRange(offset, size, std::move(data));
-    freePackets.splice(TakeReleasedRetiredPackets());
+    auto freePackets = TakeReleasedRetiredPackets();
+    const auto index = static_cast<std::size_t>(offset / BlockSize);
+    if (offset % BlockSize != 0 || size == 0 || std::cmp_greater(size, BlockSize) || index >= _piecesStatus->Size()) {
+        LOGGER() << "[BlockCache] " << "not a block, file: " << _leaf.GetName() << " offset: " << offset << " size: " << size;
+        if (index < _piecesStatus->Size() && _piecesStatus->GetStatus(index) == PieceStatus::InFlight) {
+            // This was the answer: the next read asks again.
+            _piecesStatus->SetStatus(index, PieceStatus::NotFound);
+        }
+        freePackets.splice(std::move(data));
+        return freePackets;
+    }
+    auto& range = _data[index];
+    if (range != nullptr) {
+        if (size <= range->GetSize()) {
+            freePackets.splice(std::move(data));
+            return freePackets;
+        }
+        freePackets.splice(DropRange(std::move(range)));
+    }
+    range = std::make_shared<FileCache::Range>(offset, size, std::move(data));
+    _piecesStatus->SetStatus(index, PieceStatus::InCache);
     return freePackets;
 }
 
@@ -84,139 +101,18 @@ BlockCache::Data BlockCache::TakeReleasedRetiredPackets()
     return freePackets;
 }
 
-BlockCache::Data BlockCache::AddRange(off_t offset, size_t size, Data&& data)
-{
-    const auto block = _data.find(offset / BlockSize);
-    if (block == _data.end()) {
-        std::set<std::shared_ptr<FileCache::Range>, FileCache::RangePtrLess> blocks;
-        blocks.insert(std::make_shared<FileCache::Range>(offset, size, std::move(data)));
-        _data.insert({ offset / BlockSize, std::move(blocks) });
-        _piecesStatus->SetStatus(offset / BlockSize, PieceStatus::InCache);
-        return {};
-    }
-
-    auto& blocks = block->second;
-    auto oldData = blocks.upper_bound(FileCache::Range(offset, size, Data {}));
-
-    // A pinned Range (see GetData) has a reply pointing into its packets: they
-    // must stay in that Range object, which keeps the block from being evicted
-    // and the packets from being reused until the pin is released.
-    if (oldData != blocks.end() && (*oldData)->GetOffset() == offset + size) {
-        auto& nextRange = **oldData;
-        Data replaced;
-        bool canPrepend = true;
-        if (oldData != blocks.begin()) {
-            const auto prevIt = std::prev(oldData);
-            auto& prevRange = **prevIt;
-            if (prevRange.GetOffset() + prevRange.GetSize() == offset) {
-                prevRange.GetPackets().splice(std::move(data));
-                prevRange.SetSize(prevRange.GetSize() + size);
-                if (!nextRange.IsPinned()) {
-                    prevRange.GetPackets().splice(std::move(nextRange.GetPackets()));
-                    prevRange.SetSize(prevRange.GetSize() + nextRange.GetSize());
-                    blocks.erase(oldData);
-                }
-                return {};
-            }
-            if (prevRange.GetOffset() == offset) {
-                // Moving the following range to `offset` would give two ranges
-                // the same key. If the previous range lies within the new data,
-                // drop it; otherwise it already holds all of the new data.
-                canPrepend = prevRange.GetOffset() + prevRange.GetSize() <= nextRange.GetOffset() + nextRange.GetSize();
-                if (canPrepend) {
-                    replaced = DropRange(std::move(blocks.extract(prevIt).value()));
-                }
-            }
-        }
-        if (canPrepend) {
-            // Prepend to the following range: its packets stay in the same Range.
-            data.splice(std::move(nextRange.GetPackets()));
-            nextRange.GetPackets() = std::move(data);
-            nextRange.SetSize(nextRange.GetSize() + size);
-            nextRange.SetOffset(offset);
-            return replaced;
-        }
-    }
-
-    if (oldData == blocks.begin()) {
-        blocks.insert(std::make_shared<FileCache::Range>(offset, size, std::move(data)));
-        if (!(*oldData)->IsPinned() && (*oldData)->GetOffset() >= offset && (*oldData)->GetOffset() + (*oldData)->GetSize() <= offset + size) {
-            const auto removedNode = blocks.extract(oldData);
-            return std::move(removedNode.value()->GetPackets());
-        }
-        return {};
-    }
-
-    --oldData;
-    if ((*oldData)->GetOffset() <= offset && offset <= (*oldData)->GetOffset() + (*oldData)->GetSize()) {
-        auto& prevRange = **oldData;
-
-        if (prevRange.GetOffset() + prevRange.GetSize() == offset) {
-            prevRange.GetPackets().splice(std::move(data));
-            prevRange.SetSize(prevRange.GetSize() + size);
-            return {};
-        }
-
-        assert(prevRange.GetOffset() + prevRange.GetSize() > offset);
-
-        const size_t skipSize = prevRange.GetOffset() + prevRange.GetSize() - offset;
-        if (skipSize >= size) {
-            // Already cached in full.
-            return std::move(data);
-        }
-
-        // Drop the overlapping packets and append the rest, but only when the
-        // overlap ends on a packet boundary: a packet cannot be cut at the front
-        // without copying. Otherwise keep the new data as its own, overlapping
-        // range; GetData reads every offset from the range that starts last
-        // before it, which holds the right bytes either way.
-        const size_t packetSize = data.front()->GetPayload().size();
-        if (skipSize % packetSize == 0) {
-            auto skipData = data.TryGenerate(skipSize / packetSize);
-            prevRange.GetPackets().splice(std::move(data));
-            prevRange.SetSize(prevRange.GetSize() + size - skipSize);
-            return skipData;
-        }
-    }
-
-    auto range = std::make_shared<FileCache::Range>(offset, size, std::move(data));
-    auto [existing, inserted] = blocks.insert(range);
-    if (!inserted) {
-        // A range already starts at `offset` and is shorter than the new data
-        // by a partial packet. Replace it, or the bytes past its end are lost
-        // while the block counts as cached.
-        auto replaced = DropRange(std::move(blocks.extract(existing).value()));
-        blocks.insert(std::move(range));
-        return replaced;
-    }
-    return {};
-}
-
 BlockCache::ExtractedBlock BlockCache::ExtractBlock(size_t index)
 {
-    BlockCache::Data extractedData;
-    const auto block = _data.find(index);
-
-    if (block == _data.end()) {
-        return { .offset = 0, .contiguousSize = 0, .data = {}, .eviction = 0 };
+    const auto block = _data.extract(index);
+    if (block.empty()) {
+        return { .offset = 0, .size = 0, .data = {}, .eviction = 0 };
     }
 
     _piecesStatus->SetStatus(index, PieceStatus::NotFound);
     _evicting[index] = ++_lastEviction;
 
-    const auto& ranges = block->second;
-
-    const off_t offset = (*ranges.begin())->GetOffset();
-    off_t end = offset;
-    bool contiguous = true;
-    for (const auto& range : ranges) {
-        contiguous = contiguous && range->GetOffset() == end;
-        end = range->GetOffset() + static_cast<off_t>(range->GetSize());
-        extractedData.splice(std::move(range->GetPackets()));
-    }
-
-    _data.erase(block);
-    return { .offset = offset, .contiguousSize = contiguous ? static_cast<size_t>(end - offset) : 0, .data = std::move(extractedData), .eviction = _lastEviction };
+    auto& range = *block.mapped();
+    return { .offset = range.GetOffset(), .size = range.GetSize(), .data = std::move(range.GetPackets()), .eviction = _lastEviction };
 }
 
 bool BlockCache::FinishEviction(size_t index, std::uint64_t eviction)
@@ -252,15 +148,10 @@ bool BlockCache::FinishStore(size_t index, std::uint64_t eviction)
 
 size_t BlockCache::GetFirstBlockIndex() const
 {
-    if (_data.empty()) {
-        return SIZE_MAX;
-    }
     size_t minIndex = SIZE_MAX;
-    for (const auto& [index, ranges] : _data) {
-        const bool anyPinned = std::ranges::any_of(ranges,
-            [](const std::shared_ptr<FileCache::Range>& range) { return range->IsPinned(); });
-        if (!anyPinned) {
-            minIndex = std::min(minIndex, index);
+    for (const auto& [index, range] : _data) {
+        if (index < minIndex && !range->IsPinned()) {
+            minIndex = index;
         }
     }
     return minIndex;
@@ -268,67 +159,46 @@ size_t BlockCache::GetFirstBlockIndex() const
 
 FileCache::BufferView BlockCache::GetData(off_t offset, size_t size) const
 {
-    std::vector<FileCache::Span> spans;
-    std::vector<std::shared_ptr<const FileCache::Range>> pinnedRanges;
-
     if (std::cmp_greater_equal(offset, _size.load())) {
         return {};
     }
-    size_t readed = std::min(size, _size - static_cast<size_t>(offset));
+    std::vector<FileCache::Span> spans;
+    std::vector<std::shared_ptr<const FileCache::Range>> pinnedRanges;
+    size_t left = std::min(size, _size - static_cast<size_t>(offset));
 
-    while (readed > 0) {
+    while (left > 0) {
         const auto block = _data.find(offset / BlockSize);
         if (block == _data.end()) {
-            return { .spans = std::move(spans), .pin = FileCache::RangePin(std::move(pinnedRanges)) };
+            break;
         }
-
-        const auto& blocks = block->second;
-        auto dataIt = blocks.upper_bound(FileCache::Range(offset, size, Data {}));
-        if (dataIt == blocks.begin()) {
-            return { .spans = std::move(spans), .pin = FileCache::RangePin(std::move(pinnedRanges)) };
+        const auto& range = *block->second;
+        auto skip = static_cast<size_t>(offset - range.GetOffset());
+        if (skip >= range.GetSize()) {
+            break;
         }
+        // Pinned until the reply is sent: GetFirstBlockIndex skips it.
+        range.Pin();
+        pinnedRanges.push_back(block->second);
 
-        --dataIt;
-
-        const auto& dataRange = **dataIt;
-        if (offset >= dataRange.GetOffset() && offset <= dataRange.GetOffset() + dataRange.GetSize()) {
-            // Pin this range so GetFirstBlockIndex skips it until the job is done.
-            dataRange.Pin();
-            pinnedRanges.push_back(*dataIt);
-
-            const auto& packets = dataRange.GetPackets();
-
-            if (packets.empty()) {
-                throw std::runtime_error("Data not found");
+        size_t here = std::min(left, range.GetSize() - skip);
+        for (const auto& packet : range.GetPackets()) {
+            const auto payload = packet->GetPayload();
+            if (skip >= payload.size()) {
+                skip -= payload.size();
+                continue;
             }
-
-            size_t start = offset - dataRange.GetOffset();
-
-            auto packet = packets.begin();
-            while (start >= (*packet)->GetPayload().size()) {
-                start -= (*packet)->GetPayload().size();
-                packet++;
-                if (packet == packets.end()) {
-                    return { .spans = std::move(spans), .pin = FileCache::RangePin(std::move(pinnedRanges)) };
-                }
+            const auto part = payload.subspan(skip, std::min(payload.size() - skip, here));
+            skip = 0;
+            spans.push_back({ .data = reinterpret_cast<const std::byte*>(part.data()), .size = part.size() }); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            here -= part.size();
+            left -= part.size();
+            offset += static_cast<off_t>(part.size());
+            if (here == 0) {
+                break;
             }
-
-            const auto firstPayload = (*packet)->GetPayload().subspan(start);
-            const size_t firstSize = std::min(firstPayload.size(), readed);
-            spans.push_back({ .data = reinterpret_cast<const std::byte*>(firstPayload.data()), .size = firstSize }); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-            readed -= firstSize;
-            offset += static_cast<off_t>(firstSize);
-            packet++;
-
-            for (; packet != packets.end() && readed != 0; packet++) {
-                const auto payload = (*packet)->GetPayload();
-                const size_t spanSize = std::min(payload.size(), readed);
-                spans.push_back({ .data = reinterpret_cast<const std::byte*>(payload.data()), .size = spanSize }); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-                readed -= spanSize;
-                offset += static_cast<off_t>(spanSize);
-            }
-        } else {
-            return { .spans = std::move(spans), .pin = FileCache::RangePin(std::move(pinnedRanges)) };
+        }
+        if (here != 0) {
+            break;
         }
     }
 
@@ -517,15 +387,12 @@ BlockCache::Data BlockCache::MoveToDisk(std::size_t index)
     off_t end = begin;
     if (const auto file = _storing.contains(index) ? nullptr : OpenCacheFile(); file != nullptr) {
         _leaf.GetTree()->NoteBlockOnDisk(_leaf, index);
-        for (const auto& range : block->second) {
-            if (range->GetOffset() != end || !file->Write(range->GetPackets(), range->GetSize(), range->GetOffset())) {
-                break;
-            }
-            end += static_cast<off_t>(range->GetSize());
+        if (auto& range = *block->second; file->Write(range.GetPackets(), range.GetSize(), begin)) {
+            end += static_cast<off_t>(range.GetSize());
         }
     }
     auto freePackets = DropBlocks(index, index);
-    (void)AddWritten(index, begin, std::min(end, begin + BlockSize));
+    (void)AddWritten(index, begin, end);
     return freePackets;
 }
 
@@ -694,11 +561,8 @@ BlockCache::Data BlockCache::DropBlocks(std::size_t first, std::size_t last)
 {
     Data freePackets;
     for (std::size_t index = first; index <= last && index < _piecesStatus->Size(); ++index) {
-        if (const auto block = _data.find(index); block != _data.end()) {
-            for (const auto& range : block->second) {
-                freePackets.splice(DropRange(range));
-            }
-            _data.erase(block);
+        if (const auto block = _data.extract(index); !block.empty()) {
+            freePackets.splice(DropRange(std::move(block.mapped())));
         }
         // A block on disk, in flight or on its way to disk is stale as well:
         // fetch it again.
@@ -716,10 +580,8 @@ BlockCache::Data BlockCache::DropBlocks(std::size_t first, std::size_t last)
 BlockCache::Data BlockCache::InvalidateDataCache()
 {
     Data freePackets;
-    for (auto& [blockIndex, ranges] : _data) {
-        for (const auto& range : ranges) {
-            freePackets.splice(DropRange(range));
-        }
+    for (auto& [blockIndex, range] : _data) {
+        freePackets.splice(DropRange(std::move(range)));
     }
     _data.clear();
     _evicting.clear();

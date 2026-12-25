@@ -99,9 +99,9 @@ TEST(FileTreeCacheTest, NeedsEvictionFalseUnderLimit)
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 100LL * 1024 * 1024);
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
-    // 100 packets << MaxCachePackets (10000)
-    auto data = MakePackets(100, 0);
-    tree.AddData(inode, 0, 100 * 1400UL, std::move(data));
+    // 90 packets << MaxCachePackets (10000)
+    auto data = MakePackets(90, 0);
+    tree.AddData(inode, 0, 90 * 1400UL, std::move(data));
 
     EXPECT_FALSE(tree.NeedsEviction());
 }
@@ -109,13 +109,13 @@ TEST(FileTreeCacheTest, NeedsEvictionFalseUnderLimit)
 TEST(FileTreeCacheTest, NeedsEvictionTrueOverLimit)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
-    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 20LL * Leaf::BlockSize);
+    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 200LL * Leaf::BlockSize);
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
-    // 12 blocks × 900 packets = 10800 > MaxCachePackets (10000)
-    constexpr size_t PacketsPerBlock = 900;
+    // 120 blocks × 90 packets = 10800 > MaxCachePackets (10000)
+    constexpr size_t PacketsPerBlock = 90;
     constexpr size_t BlockDataSize = PacketsPerBlock * 1400;
-    for (int block = 0; block < 12; block++) {
+    for (int block = 0; block < 120; block++) {
         auto data = MakePackets(PacketsPerBlock, 0);
         tree.AddData(inode, static_cast<off_t>(block) * Leaf::BlockSize, BlockDataSize, std::move(data));
     }
@@ -135,12 +135,12 @@ TEST(FileTreeCacheTest, GetFreeDataEmptyWhenNoCachedData)
 TEST(FileTreeCacheTest, GetFreeDataDecrementsUntilUnderLimit)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
-    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 20LL * Leaf::BlockSize);
+    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 200LL * Leaf::BlockSize);
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
-    constexpr size_t PacketsPerBlock = 900;
+    constexpr size_t PacketsPerBlock = 90;
     constexpr size_t BlockDataSize = PacketsPerBlock * 1400;
-    for (int block = 0; block < 12; block++) {
+    for (int block = 0; block < 120; block++) {
         auto data = MakePackets(PacketsPerBlock, 0);
         tree.AddData(inode, static_cast<off_t>(block) * Leaf::BlockSize, BlockDataSize, std::move(data));
     }
@@ -164,11 +164,11 @@ TEST(FileTreeCacheTest, GetFreeDataDecrementsUntilUnderLimit)
 TEST(FileTreeCacheTest, InvalidateDataReturnsPacketsAndUncounts)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
-    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 20LL * Leaf::BlockSize);
+    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 200LL * Leaf::BlockSize);
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
-    constexpr size_t PacketsPerBlock = 900;
-    constexpr size_t Blocks = 12;
+    constexpr size_t PacketsPerBlock = 90;
+    constexpr size_t Blocks = 120;
     for (size_t block = 0; block < Blocks; block++) {
         auto data = MakePackets(PacketsPerBlock, 0);
         tree.AddData(inode, static_cast<off_t>(block) * Leaf::BlockSize, PacketsPerBlock * 1400, std::move(data));
@@ -505,24 +505,6 @@ TEST(FileTreeCacheTest, GetFreeDataDoesNotWritePartialBlock)
     EXPECT_EQ(file.GetPiecesStatus()->GetStatus(0), PieceStatus::NotFound);
 }
 
-// Ranges with a hole between them used to be concatenated and written as one
-// run from the first range's offset, putting the second range's bytes at the
-// wrong file offset.
-TEST(FileTreeCacheTest, GetFreeDataDoesNotWriteBlockWithGap)
-{
-    FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
-    // Last block is exactly 3 packets long.
-    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, static_cast<uintmax_t>(Leaf::BlockSize) + (3ULL * 1400));
-    auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
-
-    tree.AddData(inode, Leaf::BlockSize, 1400, MakePackets(1, 1));
-    tree.AddData(inode, Leaf::BlockSize + (2L * 1400), 1400, MakePackets(1, 3));
-
-    const auto freeData = tree.GetFreeData(FileTree::ShardForInode(inode));
-    EXPECT_EQ(freeData.data.size(), 2U);
-    EXPECT_EQ(freeData.size, 0U);
-}
-
 TEST(FileTreeCacheTest, GetFreeDataSetsCorrectSizeForLastBlock)
 {
     constexpr size_t LastBlockBytes = 1400;
@@ -544,7 +526,7 @@ TEST(FileTreeCacheTest, GetFreeDataSetsCorrectSizeForLastBlock)
 TEST(FileTreeCacheTest, GetFreeDataEvictsOldestBlock)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
-    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 20LL * Leaf::BlockSize);
+    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 200LL * Leaf::BlockSize);
     auto inode = reinterpret_cast<std::uint64_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
     // Add data to blocks 0 and 2
@@ -604,27 +586,6 @@ TEST(FileTreeCacheTest, EvictionReturnsRetiredPacketsAfterPinRelease)
     EXPECT_EQ(file.GetFirstBlockIndex(), SIZE_MAX);
 }
 
-// New data overlapping the end of a cached range used to be trimmed by whole
-// packets (overlap rounded up), while the range grew by the exact non-overlapping
-// size. With an overlap that is not a multiple of the packet size, the bytes
-// after the old end were shifted: reads returned data from the wrong offset.
-TEST(LeafCacheTest, AddDataOverlapInsidePacketKeepsOffsets)
-{
-    Leaf leaf("test", std::filesystem::file_type::regular, 10UL * 1400, nullptr);
-
-    auto first = MakePackets(1, 'a');
-    first.splice(MakePackets(1, 'b'));
-    leaf.AddData(0, 2800, std::move(first)); // [0, 2800): a..., b...
-
-    auto second = MakePackets(1, 'c');
-    second.splice(MakePackets(1, 'd'));
-    leaf.AddData(2100, 2800, std::move(second)); // [2100, 4900): c..., d...
-
-    // [2800, 3500) is the tail of 'c', [3500, 4900) is 'd'.
-    EXPECT_TRUE(ReadCached(leaf, 2800, 2100) == std::string(700, 'c') + std::string(1400, 'd'));
-    EXPECT_TRUE(ReadCached(leaf, 0, 2800) == std::string(1400, 'a') + std::string(1400, 'b'));
-}
-
 // Data that lies entirely inside an already cached range adds nothing: its
 // packets must come back to the caller. The old trimming instead shrank the
 // cached range to `size` (prev + size - overlap), losing cached bytes.
@@ -640,51 +601,11 @@ TEST(LeafCacheTest, AddDataAlreadyCachedReturnsPackets)
     EXPECT_EQ(returned.size(), 1U);
     EXPECT_TRUE(ReadCached(leaf, 0, 3UL * 1400) == std::string(3UL * 1400, 'a'));
     // The range must still cover all of [0, 4200) (eviction relies on its size).
-    EXPECT_EQ(leaf.ExtractBlock(0).contiguousSize, 3U * 1400);
+    EXPECT_EQ(leaf.ExtractBlock(0).size, 3U * 1400);
 }
 
-// GetData pins the ranges it returns spans of: a FUSE reply queued on the disk
-// thread points straight into those packets. New data fully covering a pinned
-// range used to evict it and hand its packets back to the receive pool, where
-// recvmmsg overwrites them before the reply is sent.
-TEST(LeafCacheTest, AddDataDoesNotReturnPinnedPackets)
-{
-    Leaf leaf("test", std::filesystem::file_type::regular, 10UL * 1400, nullptr);
-    leaf.AddData(1400, 1400, MakePackets(1, 'b')); // [1400, 2800)
-
-    const auto view = leaf.GetData(1400, 1400); // pinned, as by a pending reply
-    ASSERT_EQ(view.spans.size(), 1U);
-    const auto* pinnedPayload = view.spans.front().data;
-
-    const auto returned = leaf.AddData(0, 3UL * 1400, MakePackets(3, 'n')); // covers [1400, 2800)
-    for (const auto& packet : returned) {
-        EXPECT_NE(static_cast<const void*>(packet->GetPayload().data()), static_cast<const void*>(pinnedPayload));
-    }
-    EXPECT_EQ(std::string(reinterpret_cast<const char*>(pinnedPayload), 1400), std::string(1400, 'b')); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-}
-
-// Filling the hole between two ranges merged the following range into the
-// previous one. When the following range was pinned, its packets ended up in
-// an unpinned range, so the block became evictable (and its packets reusable)
-// while a reply still pointed into them.
-TEST(LeafCacheTest, AddDataKeepsPinnedPacketsPinned)
-{
-    Leaf leaf("test", std::filesystem::file_type::regular, 10UL * 1400, nullptr);
-    leaf.AddData(0, 1400, MakePackets(1, 'a'));
-    leaf.AddData(2L * 1400, 1400, MakePackets(1, 'c'));
-
-    const auto view = leaf.GetData(2L * 1400, 1400); // pins [2800, 4200)
-    ASSERT_EQ(view.spans.size(), 1U);
-
-    leaf.AddData(1400, 1400, MakePackets(1, 'b')); // fills [1400, 2800)
-
-    EXPECT_EQ(leaf.GetFirstBlockIndex(), SIZE_MAX); // block 0 holds pinned data: not evictable
-    EXPECT_TRUE(ReadCached(leaf, 0, 3UL * 1400) == std::string(1400, 'a') + std::string(1400, 'b') + std::string(1400, 'c'));
-}
-
-// A range already started at `offset` and was shorter than new data by an
-// amount that is not a whole packet: the new range could not be inserted (same
-// key) and was handed back, so the bytes past the old range's end were lost
+// The block was in memory already, shorter than the new data: the new data was
+// handed back, so the bytes past the old range's end were lost
 // while the block stayed InCache. A read there got a short reply mid-file,
 // which the kernel takes for EOF. The longer data must replace the old range.
 TEST(LeafCacheTest, AddDataLongerAtSameOffsetReplacesRange)
@@ -698,39 +619,20 @@ TEST(LeafCacheTest, AddDataLongerAtSameOffsetReplacesRange)
     EXPECT_TRUE(ReadCached(leaf, 0, 2UL * 1400) == std::string(2UL * 1400, 'b'));
 }
 
-// Prepending to the following range moved its offset onto the offset of the
-// previous range, leaving two ranges with the same key in the ordered set, so
-// later lookups found the wrong range. The previous range is covered by the
-// new data and must go.
-TEST(LeafCacheTest, AddDataPrependOverRangeAtSameOffsetKeepsOrder)
-{
-    Leaf leaf("test", std::filesystem::file_type::regular, 10UL * 1400, nullptr);
-    leaf.AddData(0, 1400, MakePackets(1, 'a')); // [0, 1400)
-    leaf.AddData(2L * 1400, 1400, MakePackets(1, 'c')); // [2800, 4200)
-
-    const auto returned = leaf.AddData(0, 2UL * 1400, MakePackets(2, 'b')); // [0, 2800), ends where 'c' starts
-
-    EXPECT_EQ(returned.size(), 1U); // the 'a' packet
-    EXPECT_TRUE(ReadCached(leaf, 0, 3UL * 1400) == std::string(2UL * 1400, 'b') + std::string(1400, 'c'));
-    const auto block = leaf.ExtractBlock(0);
-    EXPECT_EQ(block.offset, 0);
-    EXPECT_EQ(block.contiguousSize, 3U * 1400);
-    EXPECT_EQ(block.data.size(), 3U);
-}
-
 // Same as AddDataLongerAtSameOffsetReplacesRange, but a reply still points into
 // the old range. Its packets must not be reused while pinned, so the new data
 // used to be handed back and the tail lost. The old range must leave the cache
 // with its packets intact, and they must come back once the pin is released.
 TEST(LeafCacheTest, AddDataLongerAtSameOffsetReplacesPinnedRange)
 {
-    Leaf leaf("test", std::filesystem::file_type::regular, 10UL * 1400, nullptr);
+    Leaf leaf("test", std::filesystem::file_type::regular, 2 * Leaf::BlockSize, nullptr);
     leaf.AddData(0, 700, MakePackets(1, 'a'));
     const std::byte* pinnedPayload = nullptr;
     {
         const auto view = leaf.GetData(0, 700); // pinned, as by a pending reply
         ASSERT_EQ(view.spans.size(), 1U);
         pinnedPayload = view.spans.front().data;
+        EXPECT_EQ(leaf.GetFirstBlockIndex(), SIZE_MAX); // not evictable
 
         const auto returned = leaf.AddData(0, 2UL * 1400, MakePackets(2, 'b'));
 
@@ -740,31 +642,24 @@ TEST(LeafCacheTest, AddDataLongerAtSameOffsetReplacesPinnedRange)
     }
 
     // Pin released: the next AddData hands the old packet back.
-    auto returned = leaf.AddData(5L * 1400, 1400, MakePackets(1, 'z'));
+    auto returned = leaf.AddData(Leaf::BlockSize, 1400, MakePackets(1, 'z'));
     ASSERT_EQ(returned.size(), 1U);
     EXPECT_EQ(static_cast<const void*>(returned.front()->GetPayload().data()), static_cast<const void*>(pinnedPayload));
 }
 
-// Same as AddDataPrependOverRangeAtSameOffsetKeepsOrder, but the previous range
-// is pinned. The new data must still be cached in full.
-TEST(LeafCacheTest, AddDataPrependOverPinnedRangeAtSameOffset)
+// The blocks come from the server: data that is not a block from its start is not
+// cached, its packets come back, and the block can be asked for again.
+TEST(LeafCacheTest, AddDataTakesOnlyBlocks)
 {
-    Leaf leaf("test", std::filesystem::file_type::regular, 10UL * 1400, nullptr);
-    leaf.AddData(0, 1400, MakePackets(1, 'a')); // [0, 1400)
-    leaf.AddData(2L * 1400, 1400, MakePackets(1, 'c')); // [2800, 4200)
-    {
-        const auto view = leaf.GetData(0, 1400); // pins 'a'
-        ASSERT_EQ(view.spans.size(), 1U);
+    const auto leaf = std::make_shared<Leaf>("test", std::filesystem::file_type::regular, 2 * Leaf::BlockSize, nullptr);
+    ASSERT_TRUE(leaf->SetInFlight(0));
+    const auto fetch = leaf->FinishFetch();
 
-        const auto returned = leaf.AddData(0, 2UL * 1400, MakePackets(2, 'b'));
-
-        EXPECT_TRUE(returned.empty());
-        EXPECT_TRUE(ReadCached(leaf, 0, 3UL * 1400) == std::string(2UL * 1400, 'b') + std::string(1400, 'c'));
-        EXPECT_EQ(std::string(reinterpret_cast<const char*>(view.spans.front().data), 1400), std::string(1400, 'a')); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    }
-    const auto block = leaf.ExtractBlock(0);
-    EXPECT_EQ(block.contiguousSize, 3U * 1400);
-    EXPECT_EQ(block.data.size(), 3U);
+    EXPECT_EQ(leaf->AddData(1400, 1400, MakePackets(1, 'a')).size(), 1U);
+    EXPECT_EQ(leaf->AddData(0, 100UL * 1400, MakePackets(100, 'a')).size(), 100U); // longer than a block
+    EXPECT_EQ(leaf->AddData(100 * Leaf::BlockSize, 1400, MakePackets(1, 'a')).size(), 1U); // past the end
+    EXPECT_EQ(leaf->GetFirstBlockIndex(), SIZE_MAX);
+    EXPECT_EQ(leaf->GetPiecesStatus()->GetStatus(0), PieceStatus::NotFound);
 }
 
 } // namespace FastTransport::FileSystem

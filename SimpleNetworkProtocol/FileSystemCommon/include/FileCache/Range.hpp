@@ -1,7 +1,10 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <memory>
+#include <sys/types.h>
+#include <utility>
 #include <vector>
 
 #include "IPacket.hpp"
@@ -13,53 +16,36 @@ class IPacket;
 
 namespace FastTransport::FileSystem::FileCache {
 
+// The data of one block in memory: a run of packets from the start of the block.
+// Never changed while it is in the cache: newer data comes as another Range.
 class Range final {
 public:
     using Data = Containers::MultiList<std::unique_ptr<Protocol::IPacket>>;
     Range(off_t offset, size_t size, Data&& data);
     Range(const Range&) = delete;
-    Range(Range&& other) noexcept;
+    Range(Range&&) = delete;
     Range& operator=(const Range&) = delete;
-    Range& operator=(Range&& other) noexcept;
-
+    Range& operator=(Range&&) = delete;
     ~Range();
 
-    void SetOffset(off_t offset);
-    [[nodiscard]] off_t GetOffset() const;
-    void SetSize(size_t size);
-    [[nodiscard]] size_t GetSize() const;
+    [[nodiscard]] off_t GetOffset() const noexcept { return _offset; }
+    [[nodiscard]] size_t GetSize() const noexcept { return _size; }
+    [[nodiscard]] const Data& GetPackets() const noexcept { return _data; }
+    [[nodiscard]] Data& GetPackets() noexcept { return _data; }
 
-    [[nodiscard]] const Data& GetPackets() const;
-
-    [[nodiscard]] Data& GetPackets();
-
-    void AddRef();
-    void Release();
-
-    // Pin/Unpin keep the Range alive in the Leaf cache while an async job holds a
-    // fuse_bufvec that points directly into this Range's packet payloads.
+    // A pinned Range is not evicted and keeps its packets: a reply points into them.
     // Pin() is called from the cached-tree thread; Unpin() may be called from any thread.
-    void Pin() const noexcept { _counter.fetch_add(1, std::memory_order_relaxed); }
-    void Unpin() const noexcept { _counter.fetch_sub(1, std::memory_order_relaxed); }
-    [[nodiscard]] bool IsPinned() const noexcept { return _counter.load(std::memory_order_relaxed) > 1; }
-
-    bool operator<(const Range& other) const; // NOLINT(fuchsia-overloaded-operator)
+    void Pin() const noexcept { _pins.fetch_add(1, std::memory_order_relaxed); }
+    // The thread that sees the last pin gone reuses the packets: the reads of the
+    // reply must be over for it.
+    void Unpin() const noexcept { _pins.fetch_sub(1, std::memory_order_release); }
+    [[nodiscard]] bool IsPinned() const noexcept { return _pins.load(std::memory_order_acquire) > 0; }
 
 private:
     off_t _offset;
     size_t _size;
     Data _data;
-    mutable std::atomic<int> _counter { 1 };
-};
-
-// Transparent comparator used by std::set<std::shared_ptr<Range>, ...> so the
-// owning containers (e.g. BlockCache::_data) can keep ranges alive via shared_ptr
-// without sacrificing the natural Range ordering.
-struct RangePtrLess {
-    using is_transparent = void;
-    bool operator()(const std::shared_ptr<Range>& lhs, const std::shared_ptr<Range>& rhs) const { return *lhs < *rhs; } // NOLINT(fuchsia-overloaded-operator)
-    bool operator()(const std::shared_ptr<Range>& lhs, const Range& rhs) const { return *lhs < rhs; } // NOLINT(fuchsia-overloaded-operator)
-    bool operator()(const Range& lhs, const std::shared_ptr<Range>& rhs) const { return lhs < *rhs; } // NOLINT(fuchsia-overloaded-operator)
+    mutable std::atomic<int> _pins { 0 };
 };
 
 // RAII handle that unpins a set of Ranges when destroyed.

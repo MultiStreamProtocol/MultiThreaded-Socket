@@ -544,15 +544,14 @@ FreeData FileTree::GetFreeData(size_t shardIdx)
             // left: nothing to free yet.
             continue;
         }
-        auto [offset, contiguousSize, data, eviction] = leaf->ExtractBlock(blockIndex);
+        auto [offset, size, data, eviction] = leaf->ExtractBlock(blockIndex);
         UncountCachedPackets(inode, data.size());
 
-        // Block status is all-or-nothing, so only a block held as one run covering
-        // all of it can go to disk. Anything else is just dropped (size 0) and will
-        // be fetched again when read.
+        // Block status is all-or-nothing, so only a whole block can go to disk. A
+        // shorter one is just dropped (size 0) and will be fetched again when read.
         const size_t blockStart = blockIndex * static_cast<size_t>(Leaf::BlockSize);
         const size_t blockSize = static_cast<size_t>(std::min(Leaf::BlockSize, static_cast<ssize_t>(leaf->GetSize()) - static_cast<ssize_t>(blockStart)));
-        const bool complete = std::cmp_equal(offset, blockStart) && contiguousSize >= blockSize;
+        const bool complete = size >= blockSize;
         if (!complete) {
             (void)leaf->FinishEviction(blockIndex, eviction); // not written to disk
         }
