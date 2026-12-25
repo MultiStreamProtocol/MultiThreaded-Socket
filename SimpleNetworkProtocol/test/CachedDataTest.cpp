@@ -1,0 +1,357 @@
+#include <gtest/gtest.h>
+
+#ifdef __linux__
+
+#include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <ctime>
+#include <filesystem>
+#include <fuse3/fuse_lowlevel.h>
+#include <memory>
+#include <sys/types.h>
+#include <unistd.h>
+
+#include "FileCache/FuseReadFileJob.hpp"
+#include "FileSystem/FlushTimesJob.hpp"
+#include "FileSystem/RequestGetAttrJob.hpp"
+#include "FileSystem/RequestLookupJob.hpp"
+#include "FileSystem/RequestSetAttrJob.hpp"
+#include "FileSystem/RequestWriteJob.hpp"
+#include "FileSystem/ResponseWriteInJob.hpp"
+#include "FileTree.hpp"
+#include "HeaderTypes.hpp"
+#include "IPendingJob.hpp"
+#include "InodeOf.hpp"
+#include "Leaf.hpp"
+#include "MessageWriter.hpp"
+#include "MetadataCacheFixture.hpp"
+#include "PieceStatus.hpp"
+#include "RemoteFileHandle.hpp"
+#include "SharedData.hpp"
+#include "UDPQueue.hpp"
+
+using FastTransport::FileCache::FuseReadFileJob;
+using FastTransport::FileSystem::FileTree;
+using FastTransport::FileSystem::Leaf;
+using FastTransport::FileSystem::PieceStatus;
+using FastTransport::FileSystem::RemoteFileId;
+using FastTransport::Protocol::MessageWriter;
+using FastTransport::Protocol::UDPQueue;
+using FastTransport::TaskQueue::FlushTimesJob;
+using FastTransport::TaskQueue::RequestGetAttrJob;
+using FastTransport::TaskQueue::RequestLookupJob;
+using FastTransport::TaskQueue::RequestSetAttrJob;
+using FastTransport::TaskQueue::RequestWriteJob;
+using FastTransport::TaskQueue::ResponseWriteInJob;
+using FastTransport::Test::Attributes;
+using FastTransport::Test::DataSize;
+using FastTransport::Test::FileMode;
+using FastTransport::Test::InodeOf;
+using FastTransport::Test::MetadataCacheTest;
+using FastTransport::Test::ServerInode;
+
+// A truncate the server refused was still expected: when someone else's
+// writes later gave the file that very size, the client took it for its own
+// truncate and showed zeros instead of their data.
+TEST_F(MetadataCacheTest, RefusedTruncateDoesNotTurnLaterDataIntoZeros)
+{
+    constexpr off_t Size = 4 * Leaf::BlockSize;
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 0, 1));
+
+    auto* const truncate = session.NewRequest();
+    ASSERT_TRUE(Send(RequestSetAttrJob(truncate, InodeOf(file), Attributes(FileMode, Size, 1), FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid, nullptr)));
+    ReceiveGetAttrError(truncate, ENOSPC);
+
+    file.InvalidateAttributes();
+    auto* const getattr = session.NewRequest();
+    ASSERT_TRUE(Send(RequestGetAttrJob(getattr, InodeOf(file), RemoteFileId::Invalid)));
+    ReceiveGetAttr(getattr, file, Attributes(FileMode, Size, 2));
+
+    ASSERT_EQ(file.GetSize(), static_cast<std::uintmax_t>(Size));
+    EXPECT_NE(file.GetPiecesStatus()->GetStatus(1), PieceStatus::Zero);
+}
+
+// The truncate that did succeed is still recognised.
+TEST_F(MetadataCacheTest, OwnTruncateIsReadAsZeros)
+{
+    constexpr off_t Size = 4 * Leaf::BlockSize;
+    const auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 0, 1));
+
+    auto* const truncate = session.NewRequest();
+    ASSERT_TRUE(Send(RequestSetAttrJob(truncate, InodeOf(file), Attributes(FileMode, Size, 1), FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid, nullptr)));
+    ReceiveGetAttr(truncate, file, Attributes(FileMode, Size, 2));
+
+    ASSERT_EQ(file.GetSize(), static_cast<std::uintmax_t>(Size));
+    EXPECT_EQ(const_cast<Leaf&>(file).GetPiecesStatus()->GetStatus(1), PieceStatus::Zero); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+}
+
+namespace {
+
+struct Waiter {
+    int reads = 0; // read again from the cache or the server
+    int servedNow = 0; // had to take the block at once
+    bool hadBlock = false;
+    int eofs = 0;
+} __attribute__((aligned(16)));
+
+class WaitingRead : public FastTransport::FileSystem::IPendingJob {
+public:
+    WaitingRead(Waiter& waiter, const Leaf& leaf, std::size_t block)
+        : _waiter(waiter)
+        , _leaf(leaf)
+        , _block(block)
+    {
+    }
+
+    void Execute() override { _waiter.reads++; }
+    void ExecuteNow(FileTree& tree) override
+    {
+        _waiter.servedNow++;
+        _waiter.hadBlock = tree.GetData(InodeOf(_leaf), static_cast<off_t>(_block * static_cast<std::size_t>(Leaf::BlockSize)), 1).HasData();
+    }
+    void Eof(off_t /*eofOffset*/) override { _waiter.eofs++; }
+
+private:
+    Waiter& _waiter; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
+    const Leaf& _leaf; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
+    std::size_t _block;
+};
+
+} // namespace
+
+// Someone changed the file while a block was on its way. The server read the
+// block before the change, and no second notification follows: caching it
+// left the old data in the cache for good.
+TEST_F(MetadataCacheTest, BlockFetchedBeforeAChangeIsNotKept)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    ASSERT_TRUE(file.SetInFlight(1));
+    EXPECT_TRUE(tree.InvalidateData(InodeOf(file)).empty());
+    ReceiveBlock(file, 1, false);
+    EXPECT_FALSE(HasBlock(file, 1));
+    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(1), PieceStatus::NotFound);
+
+    // The next fetch is kept.
+    ASSERT_TRUE(file.SetInFlight(1));
+    ReceiveBlock(file, 1, false);
+    EXPECT_TRUE(HasBlock(file, 1));
+}
+
+// Reads that waited before the change may have the old data, and must: a file
+// that changes all the time would keep them waiting forever. Later ones may
+// not.
+TEST_F(MetadataCacheTest, OnlyReadsFromBeforeTheChangeGetTheOldBlock)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    Waiter before;
+    Waiter after;
+    ASSERT_TRUE(file.SetInFlight(1));
+    file.AddPendingJob(1, std::make_unique<WaitingRead>(before, file, 1));
+    EXPECT_TRUE(tree.InvalidateData(InodeOf(file)).empty());
+    // One fetch of a block at a time: a second reply could not be told apart.
+    EXPECT_FALSE(file.SetInFlight(1));
+    file.AddPendingJob(1, std::make_unique<WaitingRead>(after, file, 1));
+    ReceiveBlock(file, 1, false);
+
+    EXPECT_EQ(before.servedNow, 1);
+    EXPECT_TRUE(before.hadBlock);
+    EXPECT_EQ(after.servedNow, 0);
+    EXPECT_EQ(after.reads, 1);
+    EXPECT_FALSE(HasBlock(file, 1));
+}
+
+// The same for a block that was past the end of the file before the change.
+TEST_F(MetadataCacheTest, EofFromBeforeTheChangeIsAskedAgain)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    Waiter before;
+    Waiter after;
+    ASSERT_TRUE(file.SetInFlight(1));
+    file.AddPendingJob(1, std::make_unique<WaitingRead>(before, file, 1));
+    EXPECT_TRUE(tree.InvalidateData(InodeOf(file)).empty());
+    file.AddPendingJob(1, std::make_unique<WaitingRead>(after, file, 1));
+    ReceiveBlock(file, 1, true);
+
+    EXPECT_EQ(before.eofs, 1);
+    EXPECT_EQ(after.eofs, 0);
+    EXPECT_EQ(after.reads, 1);
+}
+
+// The client's own truncate drops a block on its way too: its old bytes must
+// not come back.
+TEST_F(MetadataCacheTest, BlockFetchedBeforeAnOwnTruncateIsNotKept)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    ASSERT_TRUE(file.SetInFlight(2));
+    EXPECT_TRUE(tree.TruncateData(InodeOf(file), Leaf::BlockSize).empty());
+    EXPECT_TRUE(tree.TruncateData(InodeOf(file), DataSize).empty());
+    ReceiveBlock(file, 2, false);
+    EXPECT_FALSE(HasBlock(file, 2));
+}
+
+// A change of the same size whose notification was lost: the attributes
+// showed the new mtime, but the old data stayed.
+TEST_F(MetadataCacheTest, NewMtimeDropsTheData)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    const auto fetch = [&] {
+        ASSERT_TRUE(file.SetInFlight(0));
+        ReceiveBlock(file, 0, false);
+        ASSERT_TRUE(HasBlock(file, 0));
+    };
+    AskAttributes(file, Attributes(FileMode, DataSize, 1));
+    fetch();
+    AskAttributes(file, Attributes(FileMode, DataSize, 1));
+    EXPECT_TRUE(HasBlock(file, 0)) << "nothing changed";
+
+    AskAttributes(file, Attributes(FileMode, DataSize, 2));
+    EXPECT_FALSE(HasBlock(file, 0)) << "getattr";
+
+    fetch();
+    file.InvalidateAttributes();
+    auto* const lookup = session.NewRequest();
+    ASSERT_TRUE(Send(RequestLookupJob(lookup, FUSE_ROOT_ID, "file")));
+    ReceiveLookup(lookup, "file", ServerInode, Attributes(FileMode, DataSize, 3));
+    EXPECT_FALSE(HasBlock(file, 0)) << "lookup";
+
+    fetch();
+    ReceiveReadDirPlus("file", Attributes(FileMode, DataSize, 4));
+    EXPECT_FALSE(HasBlock(file, 0)) << "readdirplus";
+}
+
+// The client's own changes move the mtime as well: they keep the data.
+TEST_F(MetadataCacheTest, OwnChangesOfTheMtimeKeepTheData)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    AskAttributes(file, Attributes(FileMode, DataSize, 1));
+    ASSERT_TRUE(file.SetInFlight(0));
+    ReceiveBlock(file, 0, false);
+
+    // write
+    constexpr std::size_t Length = 100;
+    auto* const write = session.NewRequest();
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, 2 * Leaf::BlockSize, FastTransport::Test::MakeWriteData(Length))));
+    MessageWriter message(UDPQueue::CreateBuffers(2));
+    message << std::uint64_t { 1 } << 0 << DataSize << timespec { .tv_sec = 5, .tv_nsec = 7 };
+    Receive(ResponseWriteInJob {}, message);
+    auto written = Attributes(FileMode, DataSize, 5);
+    written.st_mtim.tv_nsec = 7;
+    AskAttributes(file, written);
+    EXPECT_TRUE(HasBlock(file, 0)) << "write";
+
+    // touch
+    auto* const touch = session.NewRequest();
+    ASSERT_TRUE(Send(RequestSetAttrJob(touch, InodeOf(file), Attributes(FileMode, DataSize, 3), FUSE_SET_ATTR_MTIME, RemoteFileId::Invalid, nullptr)));
+    ReceiveGetAttr(touch, file, Attributes(FileMode, DataSize, 3));
+    AskAttributes(file, Attributes(FileMode, DataSize, 3));
+    EXPECT_TRUE(HasBlock(file, 0)) << "touch";
+
+    // the times of the writeback cache
+    const timespec mtime { .tv_sec = 9, .tv_nsec = 1 };
+    file.SetTimesLocally(nullptr, &mtime, mtime);
+    ASSERT_TRUE(Send(FlushTimesJob(tree)));
+    auto flushed = Attributes(FileMode, DataSize, 9);
+    flushed.st_mtim.tv_nsec = 1;
+    AskAttributes(file, flushed);
+    EXPECT_TRUE(HasBlock(file, 0)) << "flushed times";
+}
+
+// A getattr reply that was on its way when a write ended has the mtime of
+// before the write: it says nothing about someone else's change.
+TEST_F(MetadataCacheTest, OldMtimeAfterAnOwnWriteKeepsTheData)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    AskAttributes(file, Attributes(FileMode, DataSize, 1));
+    ASSERT_TRUE(file.SetInFlight(0));
+    ReceiveBlock(file, 0, false);
+
+    file.InvalidateAttributes();
+    auto* const getattr = session.NewRequest();
+    ASSERT_TRUE(Send(RequestGetAttrJob(getattr, InodeOf(file), RemoteFileId::Invalid)));
+    constexpr std::size_t Length = 100;
+    auto* const write = session.NewRequest();
+    ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, DataSize, FastTransport::Test::MakeWriteData(Length))));
+    MessageWriter message(UDPQueue::CreateBuffers(2));
+    message << std::uint64_t { 1 } << 0 << static_cast<off_t>(DataSize + Length) << timespec { .tv_sec = 5, .tv_nsec = 0 };
+    Receive(ResponseWriteInJob {}, message);
+    ReceiveGetAttr(getattr, file, Attributes(FileMode, DataSize, 1));
+
+    EXPECT_TRUE(HasBlock(file, 0));
+    EXPECT_EQ(file.GetSize(), static_cast<std::uintmax_t>(DataSize + Length));
+}
+
+// The file shrank on the server and the client does not know yet: the block it
+// fetches ends before the read does. The read ran again and again, for ever.
+TEST_F(MetadataCacheTest, ReadOfAShrunkFileEnds)
+{
+    constexpr std::size_t Packet = FastTransport::Protocol::MaxPayloadSize;
+    const auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 10 * Packet, 1));
+    const int before = session.Replies();
+    // One read runs past the new end, the other starts there.
+    FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 10 * Packet, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    ReceivePackets(leaf, 0, 4);
+    EXPECT_EQ(session.Replies(), before + 1);
+    EXPECT_EQ(session.LastReplySize(), 4 * Packet);
+
+    FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 2 * Packet, 6 * Packet, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    scheduler.RunCacheTreeJobs(tree);
+    ReceivePackets(leaf, 0, 4);
+    EXPECT_EQ(session.Replies(), before + 2);
+    EXPECT_EQ(session.LastReplySize(), 0U);
+}
+
+// The cached block is shorter than the file is now: the rest is fetched, and
+// not taken for the end of the file.
+TEST_F(MetadataCacheTest, ShortCachedBlockIsFetchedAgain)
+{
+    constexpr std::size_t Packet = FastTransport::Protocol::MaxPayloadSize;
+    const auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 10 * Packet, 1));
+    ReceivePackets(leaf, 0, 4);
+    const int before = session.Replies();
+    FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 10 * Packet, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    scheduler.RunCacheTreeJobs(tree);
+    EXPECT_EQ(session.Replies(), before);
+    ReceivePackets(leaf, 0, 10);
+    EXPECT_EQ(session.Replies(), before + 1);
+    EXPECT_EQ(session.LastReplySize(), 10 * Packet);
+}
+
+// The answer names the file by its address. It was freed when it was deleted
+// and forgotten while a block read ahead was on its way.
+TEST_F(MetadataCacheTest, DeletedFileLivesUntilItsBlocksArrive)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    const std::weak_ptr<Leaf> alive = file.weak_from_this();
+    ASSERT_TRUE(file.SetInFlight(0));
+    ASSERT_TRUE(file.SetInFlight(1));
+    tree.GetRoot().RemoveChild("file");
+    KernelForgets({ &file });
+    ASSERT_FALSE(alive.expired());
+    ReceiveBlock(file, 0, false);
+    ASSERT_FALSE(alive.expired());
+    ReceiveBlock(file, 1, true);
+    EXPECT_TRUE(alive.expired());
+}
+
+// The fetches of all readers together must leave packets for other replies.
+TEST_F(MetadataCacheTest, ReadAheadStopsAtTheLimitOfFetches)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 1000 * Leaf::BlockSize, 1));
+    const auto read = [&](std::size_t block) {
+        FuseReadFileJob(session.NewRequest(), InodeOf(file), 4096, static_cast<off_t>(block) * Leaf::BlockSize, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    };
+    read(0);
+    EXPECT_EQ(tree.GetFetches(), 1 + static_cast<int>(Leaf::MinReadAhead));
+    for (std::size_t block = 1; block < 150; ++block) {
+        read(block);
+    }
+    EXPECT_EQ(file.GetReadAhead(), 4 * Leaf::MinReadAhead);
+    EXPECT_EQ(tree.GetFetches(), FileTree::MaxFetches);
+
+    ReceiveBlock(file, 0, false);
+    EXPECT_EQ(tree.GetFetches(), FileTree::MaxFetches - 1) << "an answered fetch makes room";
+    file.CancelAllPendingJobs();
+}
+
+#endif // __linux__

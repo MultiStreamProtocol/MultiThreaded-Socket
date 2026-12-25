@@ -43,10 +43,10 @@ TEST(FastTransportProtocolTest, ConnectDestinationFirst) // NOLINT(readability-f
         }
     });
 
-    auto recvReady = recvTask.get_future();
+    const std::shared_future<void> recvReady = recvTask.get_future().share();
     std::jthread recvThread(std::move(recvTask));
 
-    std::packaged_task<void(std::stop_token stop)> sendTask1([](std::stop_token stop) {
+    std::packaged_task<void(std::stop_token stop)> sendTask1([recvReady](std::stop_token stop) {
         FastTransportContext src(ConnectionAddr("127.0.0.1", 11100));
         const ConnectionAddr dstAddr("127.0.0.1", 11300);
 
@@ -66,12 +66,15 @@ TEST(FastTransportProtocolTest, ConnectDestinationFirst) // NOLINT(readability-f
                 break;
             }
         }
+        // The other side waits for the acknowledgement of the pong, which goes
+        // with this context.
+        while (!stop.stop_requested() && recvReady.wait_for(10ms) != std::future_status::ready) { }
     });
 
     auto sendReady1 = sendTask1.get_future();
     std::jthread sendThread1(std::move(sendTask1));
 
-    std::packaged_task<void(std::stop_token stop)> sendTask2([](std::stop_token stop) {
+    std::packaged_task<void(std::stop_token stop)> sendTask2([recvReady](std::stop_token stop) {
         FastTransportContext src(ConnectionAddr("127.0.0.1", 11200));
         const ConnectionAddr dstAddr("127.0.0.1", 11300);
 
@@ -90,6 +93,9 @@ TEST(FastTransportProtocolTest, ConnectDestinationFirst) // NOLINT(readability-f
                 break;
             }
         }
+        // The other side waits for the acknowledgement of the pong, which goes
+        // with this context.
+        while (!stop.stop_requested() && recvReady.wait_for(10ms) != std::future_status::ready) { }
     });
 
     auto sendReady2 = sendTask2.get_future();
