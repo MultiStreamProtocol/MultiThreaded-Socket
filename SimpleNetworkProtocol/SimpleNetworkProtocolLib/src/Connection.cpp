@@ -63,7 +63,7 @@ Connection::Connection(ConnectionState state, const ConnectionAddr& addr, Connec
     _states.emplace(ConnectionState::WaitingSynState, std::make_unique<WaitingSynState>());
 }
 
-Connection ::~Connection() = default;
+Connection::~Connection() = default;
 
 IPacket::List Connection::OnRecvPackets(IPacket::Ptr&& packet)
 {
@@ -113,7 +113,7 @@ ConnectionContext& Connection::GetContext()
 
 IPacket::List Connection::GetFreeSendPackets(std::stop_token stop)
 {
-    return _sendPool->WaitAndTakeAll(stop, [this]() { return IsClosed(); });
+    return _sendPool->WaitAndTakeAll(stop, [this] { return IsClosed(); });
 }
 
 IPacket::List Connection::TryGetFreeSendPackets()
@@ -287,7 +287,7 @@ IPacket::List Connection::Recv(std::stop_token stop, IPacket::List&& freePackets
     {
         ZoneScopedN("Connection::Recv::WaitUserData");
         LockedList<IPacket::Ptr>& userData = _recvQueue->GetUserData();
-        if (userData.Wait(stop, [this]() { return IsClosed() || IsLost(); })) {
+        if (userData.Wait(stop, [this] { return IsClosed() || IsLost(); })) {
             userData.LockedSwap(result);
         }
     }
@@ -303,7 +303,7 @@ IPacket::List Connection::Recv(std::size_t size, std::stop_token stop, IPacket::
     {
         LockedList<IPacket::Ptr>& userData = _recvQueue->GetUserData();
         while (size > 0 && !stop.stop_requested()) {
-            if (userData.WaitFor(stop, [this]() { return IsClosed(); })) {
+            if (userData.WaitFor(stop, [this] { return IsClosed(); })) {
                 IPacket::List packets = userData.LockedTryGenerate(size);
                 size -= packets.size();
                 result.splice(std::move(packets));

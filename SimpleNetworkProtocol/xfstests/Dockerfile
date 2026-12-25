@@ -2,7 +2,7 @@
 #
 # Build (run.sh does this automatically):
 #   docker build -t snp-xfstests-image SimpleNetworkProtocol/xfstests
-#   docker build --build-arg BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v16 ...
+#   docker build --build-arg BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v17 ...
 ARG BASE_IMAGE=clang-tidy-image
 FROM ${BASE_IMAGE}
 

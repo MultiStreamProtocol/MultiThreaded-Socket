@@ -69,11 +69,13 @@ int FuseNotifier::SendPrune(std::span<const fuse_ino_t> inodes) const
     fuse_out_header header {};
     header.len = static_cast<std::uint32_t>(sizeof(header) + sizeof(body) + inodes.size_bytes());
     header.error = FUSE_NOTIFY_PRUNE;
-    std::array<iovec, 3> message { {
-        { .iov_base = &header, .iov_len = sizeof(header) },
-        { .iov_base = &body, .iov_len = sizeof(body) },
-        { .iov_base = const_cast<fuse_ino_t*>(inodes.data()), .iov_len = inodes.size_bytes() }, // NOLINT(cppcoreguidelines-pro-type-const-cast)
-    } };
+    std::array<iovec, 3> message {
+        {
+            { .iov_base = &header, .iov_len = sizeof(header) },
+            { .iov_base = &body, .iov_len = sizeof(body) },
+            { .iov_base = const_cast<fuse_ino_t*>(inodes.data()), .iov_len = inodes.size_bytes() }, // NOLINT(cppcoreguidelines-pro-type-const-cast)
+        },
+    };
     return writev(fuse_session_fd(_session), message.data(), static_cast<int>(message.size())) < 0 ? -errno : 0;
 }
 

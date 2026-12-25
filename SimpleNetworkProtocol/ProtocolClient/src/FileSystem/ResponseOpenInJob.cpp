@@ -54,7 +54,7 @@ ResponseInFuseNetworkJob::Message ResponseOpenInJob::ExecuteResponse(ITaskSchedu
     GetFileHandle(&fileInfo).failedWritesSeen = sent.failedWrites;
     fileTree.NoteFileOpened(GetFileHandle(&fileInfo).remoteFile, { .serverInode = sent.serverInode, .flags = fileInfo.flags, .directory = false });
     // Close has nothing to report: the kernel need not ask.
-    fileInfo.noflush = (fileInfo.flags & O_ACCMODE) == O_RDONLY ? 1 : 0; // NOLINT(hicpp-signed-bitwise)
+    fileInfo.noflush = (fileInfo.flags & O_ACCMODE) == O_RDONLY ? 1 : 0; // NOLINT(bugprone-signed-bitwise)
 
     FUSE_ASSERT_REPLY(fuse_reply_open(FUSE_UNTRACK(request), &fileInfo));
     return {};

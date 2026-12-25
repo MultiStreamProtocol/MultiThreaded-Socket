@@ -14,8 +14,8 @@ namespace FastTransport::TaskQueue {
 
 class ITaskScheduler;
 
-using IConnection = FastTransport::Protocol::IConnection;
-using IPacket = FastTransport::Protocol::IPacket;
+using FastTransport::Protocol::IConnection;
+using FastTransport::Protocol::IPacket;
 
 class ReadNetworkJob : public Job {
 protected:

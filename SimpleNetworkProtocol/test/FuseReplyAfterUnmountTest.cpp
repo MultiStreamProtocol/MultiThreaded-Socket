@@ -86,10 +86,10 @@ void FillAttr(fuse_ino_t inode, struct stat& attr)
     attr = {};
     attr.st_ino = inode;
     if (inode == RootInode) {
-        attr.st_mode = S_IFDIR | 0755; // NOLINT(hicpp-signed-bitwise)
+        attr.st_mode = S_IFDIR | 0755; // NOLINT(bugprone-signed-bitwise)
         attr.st_nlink = 2;
     } else {
-        attr.st_mode = S_IFREG | 0444; // NOLINT(hicpp-signed-bitwise)
+        attr.st_mode = S_IFREG | 0444; // NOLINT(bugprone-signed-bitwise)
         attr.st_nlink = 1;
     }
 }
@@ -117,7 +117,7 @@ void GetAttr(fuse_req_t request, fuse_ino_t inode, fuse_file_info* /*fileInfo*/)
     fuse_reply_attr(request, &attr, 0);
 }
 
-void Open(fuse_req_t request, fuse_ino_t /*inode*/, fuse_file_info* fileInfo)
+void Open(fuse_req_t request, fuse_ino_t /*inode*/, fuse_file_info* fileInfo) // NOLINT(misc-const-correctness): the type of a FUSE callback
 {
     fuse_reply_open(request, fileInfo);
 }
@@ -192,7 +192,7 @@ public:
         if (_session == nullptr || fuse_session_mount(_session, mountPoint) != 0) {
             throw std::runtime_error("HeldReleaseMount: failed to mount");
         }
-        _loop = std::jthread([session = _session]() { fuse_session_loop(session); });
+        _loop = std::jthread([session = _session] { fuse_session_loop(session); });
     }
 
     HeldReleaseMount(const HeldReleaseMount&) = delete;
@@ -213,7 +213,7 @@ public:
     fuse_req_t WaitHeld(fuse_req_t HeldReleases::* slot)
     {
         std::unique_lock lock(_held.mutex);
-        _held.changed.wait_for(lock, std::chrono::seconds(10), [this, slot]() { return _held.*slot != nullptr; });
+        _held.changed.wait_for(lock, std::chrono::seconds(10), [this, slot] { return _held.*slot != nullptr; });
         return _held.*slot;
     }
 

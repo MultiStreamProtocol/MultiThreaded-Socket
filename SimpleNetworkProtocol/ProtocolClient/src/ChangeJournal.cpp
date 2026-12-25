@@ -147,7 +147,7 @@ namespace {
     // Null if it is empty or cannot be read.
     std::shared_ptr<const std::span<const std::byte>> MapFile(const std::filesystem::path& file)
     {
-        const int descriptor = open(file.c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(hicpp-signed-bitwise, hicpp-vararg, cppcoreguidelines-pro-type-vararg)
+        const int descriptor = open(file.c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(bugprone-signed-bitwise, hicpp-vararg, cppcoreguidelines-pro-type-vararg)
         struct stat status {};
         void* memory = MAP_FAILED; // NOLINT(cppcoreguidelines-pro-type-cstyle-cast, performance-no-int-to-ptr)
         if (descriptor >= 0 && fstat(descriptor, &status) == 0 && status.st_size > 0) {
@@ -224,10 +224,12 @@ void JournalContext::Need(const FileSystem::Leaf& leaf)
         if (const auto* const tree = leaf.GetTree(); tree != nullptr && parent == tree->GetGoneDirectory()) {
             break; // nobody knows where it is
         }
-        places.push_back({ .inode = current->GetServerInode(),
+        places.push_back({
+            .inode = current->GetServerInode(),
             .parent = parent->GetParent() == nullptr ? FileSystem::RootInode : parent->GetServerInode(),
             .directory = current->GetType() == std::filesystem::file_type::directory,
-            .name = current->GetName().native() });
+            .name = current->GetName().native(),
+        });
     }
     std::reverse(places.begin() + begin, places.end());
     lastParent = leaf.GetParent();
@@ -238,8 +240,8 @@ ChangeJournal::ChangeJournal(std::filesystem::path directory)
     , _boot(ReadBootId())
 {
     std::filesystem::create_directories(_directory);
-    _lock = open((_directory / "lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600); // NOLINT(hicpp-signed-bitwise, hicpp-vararg, cppcoreguidelines-pro-type-vararg)
-    if (_lock < 0 || flock(_lock, LOCK_EX | LOCK_NB) != 0) { // NOLINT(hicpp-signed-bitwise)
+    _lock = open((_directory / "lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600); // NOLINT(bugprone-signed-bitwise, hicpp-vararg, cppcoreguidelines-pro-type-vararg)
+    if (_lock < 0 || flock(_lock, LOCK_EX | LOCK_NB) != 0) { // NOLINT(bugprone-signed-bitwise)
         const int error = errno;
         if (_lock >= 0) {
             close(_lock);
@@ -255,14 +257,14 @@ ChangeJournal::~ChangeJournal()
     // It writes what waits first.
     _thread.request_stop();
     _thread.join();
-    for (auto* const list : { &_segments, &_spare }) {
+    for (const auto* const list : { &_segments, &_spare }) {
         for (const auto& segment : *list) {
             if (segment->live == 0) {
                 std::error_code ignored;
                 std::filesystem::remove(segment->file, ignored);
-            } else if (msync(segment->memory.data(), segment->memory.size(), MS_SYNC) == 0) { // NOLINT(hicpp-signed-bitwise)
+            } else if (msync(segment->memory.data(), segment->memory.size(), MS_SYNC) == 0) { // NOLINT(bugprone-signed-bitwise)
                 segment->At<SegmentHeader>(0)->closed = 1;
-                msync(segment->memory.data(), FirstRecord, MS_SYNC); // NOLINT(hicpp-signed-bitwise)
+                msync(segment->memory.data(), FirstRecord, MS_SYNC); // NOLINT(bugprone-signed-bitwise)
             }
         }
     }
@@ -523,14 +525,14 @@ std::unique_ptr<ChangeJournal::Segment> ChangeJournal::NewSegment()
         return segment;
     }
     const auto file = _directory / std::to_string(++_lastSequence);
-    const int descriptor = open(file.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600); // NOLINT(hicpp-signed-bitwise, hicpp-vararg, cppcoreguidelines-pro-type-vararg)
+    const int descriptor = open(file.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600); // NOLINT(bugprone-signed-bitwise, hicpp-vararg, cppcoreguidelines-pro-type-vararg)
     int error = descriptor < 0 ? errno : 0;
     void* memory = MAP_FAILED; // NOLINT(cppcoreguidelines-pro-type-cstyle-cast, performance-no-int-to-ptr)
     if (descriptor >= 0) {
         // Reserved now: a write to a mapped page without space is a SIGBUS.
         error = posix_fallocate(descriptor, 0, SegmentSize);
         if (error == 0) {
-            memory = mmap(nullptr, SegmentSize, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0); // NOLINT(hicpp-signed-bitwise)
+            memory = mmap(nullptr, SegmentSize, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0); // NOLINT(bugprone-signed-bitwise)
             error = memory == MAP_FAILED ? errno : 0; // NOLINT(cppcoreguidelines-pro-type-cstyle-cast, performance-no-int-to-ptr)
         }
         if (error != 0) {

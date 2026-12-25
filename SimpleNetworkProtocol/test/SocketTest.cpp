@@ -86,7 +86,7 @@ TEST(SocketTest, GSOSendMsg)
         sendPackets1.push_back({ std::move(packet), false });
     }
 
-    auto result = src.SendMsg(sendPackets1, 0);
+    const auto result = src.SendMsg(sendPackets1, 0);
     EXPECT_EQ(result, PacketNumber * 2 * PacketSize);
 
     IPacket::List recvPackets {};
@@ -129,7 +129,7 @@ TEST(SocketTest, GSOSendMsg)
 }
 
 namespace {
-    void SendThread(ConnectionAddr& srcAddr, const ConnectionAddr& dstAddr, int PacketNumber)
+    void SendThread(const ConnectionAddr& srcAddr, const ConnectionAddr& dstAddr, int PacketNumber)
     {
         Socket src(srcAddr);
         src.Init();
@@ -155,12 +155,12 @@ namespace {
                 ZoneScopedN("SendQueueLoop");
                 packet.SetSendTime(std::chrono::steady_clock::now());
             }
-            auto result = src.SendMsg(packets, 0);
+            const auto result = src.SendMsg(packets, 0);
             EXPECT_EQ(result, packets.size() * PacketSize);
         }
     }
 
-    void RecvThread(ConnectionAddr& dstAddr, int PacketNumber)
+    void RecvThread(const ConnectionAddr& dstAddr, int PacketNumber)
     {
         static constexpr auto TestTimeout = 10s;
 
@@ -175,7 +175,7 @@ namespace {
             recvPackets.push_back(std::move(packet));
         }
 
-        auto now = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
         size_t recvSize = 0;
         while (std::cmp_less(recvSize, PacketNumber)) {
             if (now + TestTimeout < std::chrono::steady_clock::now()) {

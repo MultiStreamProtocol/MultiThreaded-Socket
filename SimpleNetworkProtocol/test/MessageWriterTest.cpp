@@ -47,12 +47,12 @@ TEST(MessageWriter, Payload)
 
     std::array<int, 3> values {};
     std::memcpy(values.data(), payload.subspan(MessageWriter::HeaderSize).data(), sizeof(values));
-    for (auto& value : values) {
+    for (const auto& value : values) {
         EXPECT_EQ(value, 957);
     }
 
     std::memcpy(values.data(), payload.subspan(MessageWriter::HeaderSize + 12).data(), sizeof(values));
-    for (auto& value : values) {
+    for (const auto& value : values) {
         EXPECT_EQ(value, 958);
     }
 }
@@ -70,10 +70,10 @@ TEST(MessageWriter, Empty)
 
     MessageWriter writer(std::move(freePackets));
 
-    auto writedPackets = writer.GetWritedPackets();
+    const auto writedPackets = writer.GetWritedPackets();
     EXPECT_TRUE(writedPackets.empty());
 
-    auto packets = writer.GetPackets();
+    const auto packets = writer.GetPackets();
     EXPECT_EQ(packets.size(), packetsSize);
 }
 

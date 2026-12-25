@@ -192,7 +192,7 @@ DirectoryEntryWriter& DirectoryEntryWriter::write(const void* data, std::size_t 
             packet = GetNextPacket();
         }
 
-        auto writeSize = std::min(src.size(), packet.GetPayload().size() - _offset);
+        const auto writeSize = std::min(src.size(), packet.GetPayload().size() - _offset);
         std::memcpy(packet.GetPayload().subspan(_offset).data(), src.data(), writeSize);
         _offset += writeSize;
         src = src.subspan(writeSize);

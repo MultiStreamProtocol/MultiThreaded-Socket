@@ -27,7 +27,7 @@ namespace FastTransport::TaskQueue {
 namespace {
     std::filesystem::file_type FileTypeFromMode(mode_t mode)
     {
-        switch (mode & S_IFMT) { // NOLINT(hicpp-signed-bitwise)
+        switch (mode & S_IFMT) { // NOLINT(bugprone-signed-bitwise)
         case S_IFDIR:
             return std::filesystem::file_type::directory;
         case S_IFREG:
@@ -118,7 +118,7 @@ ResponseFuseNetworkJob::Leaf* ResponseFuseNetworkJob::WriteEntry(Writer& writer,
         parent.RemoveChild(name);
         child = nullptr;
     }
-    const std::uintmax_t size = S_ISREG(stbuf.st_mode) ? static_cast<std::uintmax_t>(stbuf.st_size) : 0; // NOLINT(hicpp-signed-bitwise)
+    const std::uintmax_t size = S_ISREG(stbuf.st_mode) ? static_cast<std::uintmax_t>(stbuf.st_size) : 0; // NOLINT(bugprone-signed-bitwise)
     Leaf& leaf = child != nullptr ? *child : parent.AddChild(std::filesystem::path(name), FileTypeFromMode(stbuf.st_mode), size);
 
     leaf.AddRef();
@@ -155,7 +155,7 @@ void ResponseFuseNetworkJob::WriteAttributes(Writer& writer, std::uint64_t inode
     writer << stbuf.st_mode;
     writer << stbuf.st_nlink;
     // The size on disk: the Leaf keeps the size it was created with.
-    writer << (S_ISREG(stbuf.st_mode) ? static_cast<std::uintmax_t>(stbuf.st_size) : 0); // NOLINT(hicpp-signed-bitwise)
+    writer << (S_ISREG(stbuf.st_mode) ? static_cast<std::uintmax_t>(stbuf.st_size) : 0); // NOLINT(bugprone-signed-bitwise)
     writer << stbuf.st_uid;
     writer << stbuf.st_gid;
     writer << stbuf.st_mtim;

@@ -120,7 +120,7 @@ bool ResponseInFuseNetworkJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTr
         attr.st_ino = GetINode(leaf);
         leaf.UpdateAttributes(attr);
     }
-    if (S_ISREG(attr.st_mode) && std::cmp_not_equal(attr.st_size, 0) && existed) { // NOLINT(hicpp-signed-bitwise)
+    if (S_ISREG(attr.st_mode) && std::cmp_not_equal(attr.st_size, 0) && existed) { // NOLINT(bugprone-signed-bitwise)
         // Someone else was faster: their data stays where the client wrote none.
         LOGGER() << "[ResponseInFuseNetworkJob] " << "conflict: created by the client and by someone else: " << name;
         leaf.NoteForeignChange();
@@ -153,7 +153,7 @@ int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_req_t request, 
     entry.attr_timeout = fileTree.GetKernelTimeout();
     entry.entry_timeout = fileTree.GetKernelTimeout();
 
-    const std::filesystem::file_type type = S_ISDIR(entry.attr.st_mode) ? std::filesystem::file_type::directory : std::filesystem::file_type::regular; // NOLINT(hicpp-signed-bitwise)
+    const std::filesystem::file_type type = S_ISDIR(entry.attr.st_mode) ? std::filesystem::file_type::directory : std::filesystem::file_type::regular; // NOLINT(bugprone-signed-bitwise)
     const uintmax_t size = entry.attr.st_size;
 
     const auto parentLeaf = parentId == FUSE_ROOT_ID
@@ -195,7 +195,7 @@ void ResponseInFuseNetworkJob::NoteMissing(FileTree& fileTree)
 ResponseInFuseNetworkJob::DataChange ResponseInFuseNetworkJob::CheckData(Leaf& leaf, const struct stat& attr)
 {
     // A write on its way brings the size and the mtime itself.
-    if (!S_ISREG(attr.st_mode) || leaf.HasWritesInFlight()) { // NOLINT(hicpp-signed-bitwise)
+    if (!S_ISREG(attr.st_mode) || leaf.HasWritesInFlight()) { // NOLINT(bugprone-signed-bitwise)
         return DataChange::None;
     }
     if (leaf.NoteServerMtime(attr.st_mtim)) {

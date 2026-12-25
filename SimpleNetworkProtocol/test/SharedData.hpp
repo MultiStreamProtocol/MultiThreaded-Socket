@@ -59,7 +59,7 @@ inline TaskQueue::RequestWriteJob::Data MakeWriteData(std::size_t size)
 inline Protocol::SharedPackets::Ptr MakeSharedData(std::span<const std::byte> bytes)
 {
     auto data = MakeWriteData(bytes);
-    auto pool = std::make_shared<Protocol::SendPool>();
+    const auto pool = std::make_shared<Protocol::SendPool>();
     pool->GiveBack(std::move(data.packets));
     return data.shared;
 }

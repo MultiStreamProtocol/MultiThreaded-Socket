@@ -68,7 +68,7 @@ void SendThreadQueue::WriteThread(std::stop_token stop, UDPQueue& udpQueue, Send
                 ZoneScopedN("SendQueueLoop");
                 packet.SetSendTime(clock::now());
             }
-            auto result = socket.SendMsg(packets, index);
+            const auto result = socket.SendMsg(packets, index);
             assert(result == packets.size() * Socket::GsoSize);
             sendQueue.splice(std::move(packets));
         }

@@ -52,7 +52,7 @@ ResponseFuseNetworkJob::Message ResponseReadDirJob::ExecuteResponse(std::stop_to
         direcotoryWriter.AddDirectoryEntry("..", 1, 0, 1);
     }
 
-    auto& parent = GetLeaf(inode, fileTree);
+    const auto& parent = GetLeaf(inode, fileTree);
     const auto& children = parent.GetChildren();
 
     auto child = children.begin();

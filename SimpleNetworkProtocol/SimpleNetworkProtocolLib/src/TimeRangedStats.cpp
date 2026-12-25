@@ -46,7 +46,7 @@ void TimeRangedStats::UpdateStats(const TimeRangedStats& stats)
 
 TimeRangedStats::clock::duration TimeRangedStats::GetAverageRtt() const
 {
-    auto countStats = std::ranges::count_if(_stats, [](const SampleStats& sample) {
+    const auto countStats = std::ranges::count_if(_stats, [](const SampleStats& sample) {
         return sample.GetRtt() > 0ms;
     });
 
@@ -54,7 +54,7 @@ TimeRangedStats::clock::duration TimeRangedStats::GetAverageRtt() const
         return DefaultRTT;
     }
 
-    auto averageRtt = std::accumulate(_stats.begin(), _stats.end(), clock::duration(), [](clock::duration rtt, const SampleStats& stat) {
+    const auto averageRtt = std::accumulate(_stats.begin(), _stats.end(), clock::duration(), [](clock::duration rtt, const SampleStats& stat) {
         return rtt += stat.GetRtt();
     }) / countStats;
 
@@ -63,7 +63,7 @@ TimeRangedStats::clock::duration TimeRangedStats::GetAverageRtt() const
 
 TimeRangedStats::clock::duration TimeRangedStats::GetMaxRtt() const
 {
-    auto countStats = std::ranges::count_if(_stats, [](const SampleStats& sample) {
+    const auto countStats = std::ranges::count_if(_stats, [](const SampleStats& sample) {
         return sample.GetRtt() > 0ms;
     });
 
@@ -71,7 +71,7 @@ TimeRangedStats::clock::duration TimeRangedStats::GetMaxRtt() const
         return DefaultRTT;
     }
 
-    auto maxRtt = std::ranges::max_element(_stats,
+    const auto maxRtt = std::ranges::max_element(_stats,
         [](const SampleStats& left, const SampleStats& right) {
             return left.GetRtt() < right.GetRtt();
         });

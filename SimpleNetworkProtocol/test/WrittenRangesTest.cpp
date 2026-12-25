@@ -187,7 +187,7 @@ protected:
     [[nodiscard]] std::string ReadDisk(off_t offset, std::size_t size) const
     {
         std::string bytes(size, '\0');
-        const int file = open((folder / leaf->GetCachePath()).c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,hicpp-signed-bitwise)
+        const int file = open((folder / leaf->GetCachePath()).c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,bugprone-signed-bitwise)
         const ssize_t count = pread(file, bytes.data(), size, offset);
         close(file);
         bytes.resize(static_cast<std::size_t>(std::max<ssize_t>(count, 0)));

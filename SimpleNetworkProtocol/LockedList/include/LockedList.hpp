@@ -65,7 +65,7 @@ LockedList<T>::LockedList(LockedList&& that) noexcept
 template <class T> // NOLINT(fuchsia-overloaded-operator)
 LockedList<T>& LockedList<T>::operator=(LockedList&& that) noexcept
 {
-    _list = (std::move(that._list));
+    _list = std::move(that._list);
     return *this;
 }
 
@@ -76,14 +76,14 @@ template <class T>
 bool LockedList<T>::Wait(std::stop_token stop)
 {
     std::unique_lock<Mutex> lock(_mutex);
-    return _condition.wait(lock, stop, [this]() { return !_list.empty(); });
+    return _condition.wait(lock, stop, [this] { return !_list.empty(); });
 }
 
 template <class T>
 template <class Predicate>
 bool LockedList<T>::Wait(std::stop_token stop, const Predicate& predicate)
 {
-    auto fullPredicate = [this, &predicate]() { return !_list.empty() || predicate(); };
+    auto fullPredicate = [this, &predicate] { return !_list.empty() || predicate(); };
     std::unique_lock<Mutex> lock(_mutex);
     return _condition.wait(lock, stop, std::move(fullPredicate));
 }
@@ -92,14 +92,14 @@ template <class T>
 bool LockedList<T>::WaitEmpty(std::stop_token stop)
 {
     std::unique_lock<Mutex> lock(_mutex);
-    return _condition.wait(lock, stop, [this]() { return _list.empty(); });
+    return _condition.wait(lock, stop, [this] { return _list.empty(); });
 }
 
 template <class T>
 bool LockedList<T>::WaitFor(std::stop_token stop)
 {
     std::unique_lock<Mutex> lock(_mutex);
-    return _condition.wait_for(lock, stop, 50ms, [this]() { return !_list.empty(); });
+    return _condition.wait_for(lock, stop, 50ms, [this] { return !_list.empty(); });
 }
 
 template <class T>
@@ -156,7 +156,7 @@ MultiList<T> LockedList<T>::WaitAndGenerate(std::stop_token stop, size_t least, 
 {
     MultiList<T> result;
     std::unique_lock<Mutex> lock(_mutex);
-    if (!_condition.wait_for(lock, stop, patience, [&]() { return _list.size() >= least + leave; })) {
+    if (!_condition.wait_for(lock, stop, patience, [&] { return _list.size() >= least + leave; })) {
         return result;
     }
     if (const size_t count = std::min(most, _list.size() - leave); count < _list.size()) {

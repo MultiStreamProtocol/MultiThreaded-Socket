@@ -9,7 +9,7 @@ enum class ConnectionState {
     SendingSynAckState,
     DataState,
     ClosingState,
-    ClosedState
+    ClosedState,
 };
 
 } // namespace FastTransport::Protocol

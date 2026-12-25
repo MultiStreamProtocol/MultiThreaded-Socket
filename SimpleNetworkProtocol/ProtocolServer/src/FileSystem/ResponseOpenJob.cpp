@@ -41,11 +41,11 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
     // only the access mode matters here. Writes come at explicit offsets, so
     // O_APPEND is not used either (the kernel computes the append offset).
     auto file = std::make_unique<FileSystem::NativeFile>(leaf.GetFullPath());
-    file->Open(fileInfo.flags & O_ACCMODE); // NOLINT(hicpp-signed-bitwise)
+    file->Open(fileInfo.flags & O_ACCMODE); // NOLINT(bugprone-signed-bitwise)
     const int error = file->IsOpened() ? 0 : errno;
 
     if (!clientWaits) {
-        auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file), error);
+        const auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file), error);
         if (!fileTree.GetRemoteFileHandleRegistry().RegisterAs(remoteFile, handle)) {
             LOGGER() << "[ResponseOpenJob] " << "the client sent a wrong ID for a file: " << remoteFile;
             return {};

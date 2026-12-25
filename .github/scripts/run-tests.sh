@@ -19,6 +19,10 @@ settings=(-v "$root:/workspace" -w "$build" --entrypoint "" -e CC -e CXX
     # Some runners are much slower than others.
     -e SNP_TEST_TIME_SCALE=2)
 
+# The runners differ in speed: a test that ran out of time needs this to be judged.
+echo "=== machine: kernel $(uname -r), $(nproc) CPUs, $(free -h | awk '/^Mem/ { print $2 }') of memory"
+lscpu | grep -E 'Model name|MHz|L3' || true
+
 containers=()
 cleanup() {
     if ((${#containers[@]})); then

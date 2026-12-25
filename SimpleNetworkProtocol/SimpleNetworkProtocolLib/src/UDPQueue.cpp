@@ -180,7 +180,7 @@ void UDPQueue::ReadThread(std::stop_token stop, UDPQueue& udpQueue, RecvThreadQu
 
 void UDPQueue::NotifyOutgoingPacketsSubscribers()
 {
-    for (auto& subscriber : _eventSubscribers) {
+    for (const auto& subscriber : _eventSubscribers) {
         subscriber.get().OnOutgoingPackets();
     }
 }

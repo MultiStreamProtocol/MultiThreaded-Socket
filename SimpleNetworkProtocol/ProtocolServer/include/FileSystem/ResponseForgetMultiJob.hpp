@@ -9,7 +9,7 @@ class FileTree;
 
 namespace FastTransport::TaskQueue {
 using Writer = Protocol::MessageWriter;
-using FileTree = FileSystem::FileTree;
+using FileSystem::FileTree;
 
 class ResponseForgetMultiJob : public ResponseFuseNetworkJob {
     using Reader = Protocol::MessageReader;
