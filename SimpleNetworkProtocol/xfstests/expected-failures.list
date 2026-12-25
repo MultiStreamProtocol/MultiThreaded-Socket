@@ -3,5 +3,4 @@
 # `run.sh --update-baseline [check args]` after a change fixes or breaks tests.
 generic/020
 generic/184
-generic/423
 generic/434

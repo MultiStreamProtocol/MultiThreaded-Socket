@@ -58,7 +58,9 @@ std::uint64_t LocalChanges::WireInode(const Leaf& leaf)
 timespec LocalChanges::Now()
 {
     timespec now {};
-    clock_gettime(CLOCK_REALTIME, &now);
+    // The clock file systems take their times from. A finer one is ahead of it, and
+    // the server's ctime would be before the mtime the client gave the file.
+    clock_gettime(CLOCK_REALTIME_COARSE, &now);
     return now;
 }
 
