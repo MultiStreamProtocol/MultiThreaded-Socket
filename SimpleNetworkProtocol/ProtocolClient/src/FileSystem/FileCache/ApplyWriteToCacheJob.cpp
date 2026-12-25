@@ -6,6 +6,7 @@
 #include <stop_token>
 #include <utility>
 
+#include "EvictCacheJob.hpp"
 #include "FileTree.hpp"
 #include "FreeRecvPacketsJob.hpp"
 #include "ITaskScheduler.hpp"
@@ -35,9 +36,7 @@ void ApplyWriteToCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::sto
     if (_reply) {
         _reply(0);
     }
-    const std::size_t shard = FileTree::ShardForInode(_clientInode);
-    while (tree.NeedsDiskEviction() && tree.FreeDiskBlock(shard)) {
-    }
+    EvictCacheJob::Run(scheduler, tree, EvictCacheJob::Store::Disk, FileTree::ShardForInode(_clientInode));
 }
 
 } // namespace FastTransport::TaskQueue

@@ -81,6 +81,9 @@ FileTree::FileTree(FileTree&& that) noexcept
     , _grandTotalCachedPackets(that._grandTotalCachedPackets.load())
     , _remoteFileHandleRegistry(std::move(that._remoteFileHandleRegistry))
 {
+    for (const auto& shard : _cachePerShard) {
+        PublishOldest(shard);
+    }
     if (_goneDirectory != nullptr) {
         _goneDirectory->SetTree(this);
     }
@@ -101,6 +104,9 @@ FileTree& FileTree::operator=(FileTree&& that) noexcept
     _root = std::move(that._root);
     _cacheFolder = std::move(that._cacheFolder);
     _cachePerShard = std::move(that._cachePerShard);
+    for (const auto& shard : _cachePerShard) {
+        PublishOldest(shard);
+    }
     _grandTotalCachedPackets = that._grandTotalCachedPackets.load();
     _fileCache = std::move(that._fileCache);
     _remoteFileHandleRegistry = std::move(that._remoteFileHandleRegistry);
@@ -753,6 +759,7 @@ void FileTree::SetCached(CacheShard& shard, CachedLeaves::iterator entry, int pa
     place(shard.onDisk, cached.onDisk, onDisk);
     cached.packets = packets;
     cached.onDisk = onDisk;
+    PublishOldest(shard);
     if (packets <= 0 && !onDisk) {
         shard.leaves.erase(entry);
     }
@@ -781,6 +788,39 @@ void FileTree::NoteDataUsed(std::uint64_t inode, std::chrono::steady_clock::time
         }
     }
     cached.lastUse = now;
+    PublishOldest(shard);
+}
+
+void FileTree::PublishOldest(const CacheShard& shard) noexcept
+{
+    const auto index = static_cast<std::size_t>(&shard - _cachePerShard.data());
+    const auto oldest = [](const UseOrder& order) { return order.empty() ? 0 : order.begin()->first.time_since_epoch().count(); };
+    _oldestInMemory.at(index).store(oldest(shard.inMemory), std::memory_order_relaxed);
+    _oldestOnDisk.at(index).store(oldest(shard.onDisk), std::memory_order_relaxed);
+}
+
+std::optional<std::size_t> FileTree::GetOldestShard(Store store, Shards skipped) const noexcept
+{
+    const auto& uses = store == Store::Memory ? _oldestInMemory : _oldestOnDisk;
+    std::optional<std::size_t> oldest;
+    std::chrono::steady_clock::rep oldestUse = 0;
+    for (std::size_t index = 0; index < ShardCount; ++index) {
+        const auto use = uses.at(index).load(std::memory_order_relaxed);
+        if (use != 0 && !skipped.test(index) && (!oldest || use < oldestUse)) {
+            oldest = index;
+            oldestUse = use;
+        }
+    }
+    return oldest;
+}
+
+std::uint64_t FileTree::InodeOfShard(std::size_t shardIdx) noexcept
+{
+    std::uint64_t inode = 0;
+    while (ShardForInode(inode) != shardIdx) {
+        ++inode;
+    }
+    return inode;
 }
 
 void FileTree::NoteBlockOnDisk(Leaf& leaf, std::size_t blockIndex)

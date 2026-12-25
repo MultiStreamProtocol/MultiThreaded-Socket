@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <cassert>
 #include <chrono>
 #include <cstddef>
@@ -177,8 +178,24 @@ public:
     static constexpr size_t ShardCount = 4;
     static size_t ShardForInode(std::uint64_t inode) noexcept
     {
-        return std::hash<std::uint64_t> {}(inode) % ShardCount;
+        // An inode is an address: its low bits are the same for all files.
+        constexpr std::uint64_t Mix = 0x9E3779B97F4A7C15ULL;
+        constexpr unsigned HighBits = 32;
+        return ((inode * Mix) >> HighBits) % ShardCount;
     }
+    // Some inode of the shard, for a job that is about no file.
+    static std::uint64_t InodeOfShard(std::size_t shardIdx) noexcept;
+
+    // The limits are for all shards together, but a shard frees only what is its
+    // own (GetFreeData, FreeDiskBlock). Any thread: the shard that has the least
+    // recently used file with data in memory, or on disk; nullopt if none but
+    // those in `skipped` has any.
+    enum class Store : std::uint8_t {
+        Memory,
+        Disk,
+    };
+    using Shards = std::bitset<ShardCount>;
+    [[nodiscard]] std::optional<std::size_t> GetOldestShard(Store store, Shards skipped) const noexcept;
 
     FileCache::FileCache& GetFileCache();
 
@@ -456,6 +473,12 @@ private:
         UseOrder onDisk;
     } __attribute__((aligned(128)));
     std::array<CacheShard, ShardCount> _cachePerShard;
+    // When the first of CacheShard::inMemory and onDisk was used, for the other
+    // shards; 0 if there is none.
+    using OldestUse = std::array<std::atomic<std::chrono::steady_clock::rep>, ShardCount>;
+    OldestUse _oldestInMemory {};
+    OldestUse _oldestOnDisk {};
+    void PublishOldest(const CacheShard& shard) noexcept;
 
     // The entry of the Leaf, made if there is none.
     CachedLeaves::iterator GetCachedLeaf(CacheShard& shard, Leaf& leaf);

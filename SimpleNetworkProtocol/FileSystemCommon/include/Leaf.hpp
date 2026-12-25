@@ -214,6 +214,13 @@ public:
     // again meanwhile: the copy is stale then, and a newer one of the same
     // block may wait behind it.
     [[nodiscard]] bool FinishEviction(size_t index, std::uint64_t eviction);
+    // Another thread is about to write that copy to the cache file. Returns
+    // whether it may: see FinishEviction. Until FinishStore nothing else writes
+    // the block there, since the older bytes could land on top. Reads of
+    // the block wait for the end (SetInFlight), unless it is dropped.
+    [[nodiscard]] bool BeginStore(size_t index, std::uint64_t eviction);
+    // The write is done. Returns whether the copy is still good.
+    [[nodiscard]] bool FinishStore(size_t index, std::uint64_t eviction);
     // A reply is about to read [offset, offset + size) from the cache file:
     // these blocks are not freed while the returned pin lives.
     [[nodiscard]] std::shared_ptr<const void> PinDisk(off_t offset, std::size_t size);
@@ -282,6 +289,9 @@ public:
 
     // The Leaf stays alive until FinishFetch, also when the file is deleted and
     // forgotten meanwhile: the answer names it by its address.
+    // False if the block need not be asked for: it is here, was asked for, or is
+    // on its way to the cache file. In the last two cases a pending job runs
+    // when it has arrived.
     bool SetInFlight(size_t blockIndex);
     // The answer came. Hold the result while the Leaf is used.
     [[nodiscard]] std::shared_ptr<Leaf> FinishFetch();
@@ -595,6 +605,8 @@ private:
     // Blocks on their way to the cache file -> their last ExtractBlock.
     std::unordered_map<size_t, std::uint64_t> _evicting;
     std::uint64_t _lastEviction = 0;
+    // Blocks another thread writes to the cache file now (BeginStore).
+    std::set<std::size_t> _storing;
     std::set<std::size_t> _diskBlocks;
     // First and last block of the reads of the cache file (PinDisk).
     using DiskRead = std::pair<std::size_t, std::size_t>;

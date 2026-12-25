@@ -111,14 +111,18 @@ done in the client's tree, answered at once and sent without waiting
   valid in one process and deleted with their `Leaf`.
 - File data has a lifetime and a size limit on disk, both client options
   (`ClientSettings`: `--cache-lifetime`, `--cache-size`). `DropUnusedCacheJob` drops
-  files not used for the lifetime, `WriteFileCacheJob` frees the blocks of the least
-  recently used file past the limit. "Least recently used" is per shard and per
-  file, not per block. Reads the kernel answers from its page cache do not count
+  files not used for the lifetime, `EvictCacheJob` frees the blocks of the least
+  recently used file past the limit, on the thread of the shard that has it. "Least
+  recently used" is per file, not per block. Reads the kernel answers from its page cache do not count
   as a use: such a file leaves the client's cache, and the kernel keeps its pages.
   Blocks with unsynced writes are dropped freely: the bytes are in the stream, and a
   block fetched again is read after them.
 - The limit of the data in memory, `FileTree::MaxCachePackets` (about 13 MB), is
   still a constant.
+- A block that leaves the memory is written to the cache file by a disk thread
+  (`StoreBlockJob`). Until then reads of it wait, and nothing else writes that block to
+  the file (`Leaf::BeginStore`): a write of the client meanwhile drops the block, so it
+  is fetched again. Client writes go to the cache file on the shard's thread.
 - Attributes and the full list of names (`Leaf::_attributes`, `_childrenKnown`) are
   trusted until a notification, for at most `FileTree::GetMetadataLifetime`
   (`--cache-lifetime`). The kernel adds its own timeout, `GetKernelTimeout`.

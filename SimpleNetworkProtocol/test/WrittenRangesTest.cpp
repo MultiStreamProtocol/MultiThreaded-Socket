@@ -1,4 +1,5 @@
 #include "ByteRanges.hpp"
+#include "DiskJob.hpp"
 #include <gtest/gtest.h>
 
 #ifdef __linux__
@@ -45,6 +46,7 @@ using FastTransport::FileSystem::Leaf;
 using FastTransport::FileSystem::PieceStatus;
 using FastTransport::Protocol::IPacket;
 using FastTransport::TaskQueue::CacheTreeJob;
+using FastTransport::TaskQueue::DiskJob;
 
 constexpr off_t Block = Leaf::BlockSize;
 
@@ -57,14 +59,15 @@ public:
     void ScheduleMainReadJob(std::unique_ptr<FastTransport::TaskQueue::MainReadJob>&& /*job*/) override { }
     void ScheduleWriteNetworkJob(std::unique_ptr<FastTransport::TaskQueue::WriteNetworkJob>&& /*job*/) override { }
     void ScheduleReadNetworkJob(std::unique_ptr<FastTransport::TaskQueue::ReadNetworkJob>&& /*job*/) override { }
-    void ScheduleDiskJob(std::unique_ptr<FastTransport::TaskQueue::DiskJob>&& /*job*/) override { }
+    void ScheduleDiskJob(std::unique_ptr<DiskJob>&& job) override { _diskJobs.push_back(std::move(job)); }
     void ScheduleCacheTreeJob(std::unique_ptr<CacheTreeJob>&& job) override { _jobs.push_back(std::move(job)); }
     void ReturnFreeDiskPackets(IPacket::List&& /*packets*/) override { }
     void ScheduleFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::FuseNetworkJob>&& /*job*/) override { }
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
     void ScheduleFlushTimes() override { }
 
-    void RunAll(FileTree& tree)
+    // The jobs of the cache thread, not those of the disk threads.
+    void RunCacheJobs(FileTree& tree)
     {
         while (!_jobs.empty()) {
             const auto job = std::move(_jobs.front());
@@ -72,9 +75,25 @@ public:
             job->ExecuteCachedTree(*this, {}, tree);
         }
     }
+    void RunDiskJob()
+    {
+        if (!_diskJobs.empty()) {
+            const auto job = std::move(_diskJobs.front());
+            _diskJobs.pop_front();
+            (void)job->ExecuteDisk(*this, {});
+        }
+    }
+    void RunAll(FileTree& tree)
+    {
+        while (!_jobs.empty() || !_diskJobs.empty()) {
+            RunCacheJobs(tree);
+            RunDiskJob();
+        }
+    }
 
 private:
     std::deque<std::unique_ptr<CacheTreeJob>> _jobs;
+    std::deque<std::unique_ptr<DiskJob>> _diskJobs;
 };
 // NOLINTEND(cppcoreguidelines-rvalue-reference-param-not-moved)
 
@@ -131,6 +150,7 @@ protected:
     void Write(off_t offset, const std::string& data)
     {
         const auto end = static_cast<std::size_t>(offset) + data.size();
+        lastWrite = static_cast<std::size_t>(offset);
         expected.resize(std::max(expected.size(), end));
         expected.replace(static_cast<std::size_t>(offset), data.size(), data);
         const auto bytes = std::as_bytes(std::span(data));
@@ -184,6 +204,36 @@ protected:
         }
     }
 
+    // The thread of the cache and the one of the disk go on in any order.
+    void RunSomeJobs(std::size_t which)
+    {
+        if (which == 0) {
+            scheduler.RunAll(tree);
+        } else if (which == 1) {
+            scheduler.RunDiskJob();
+        } else {
+            scheduler.RunCacheJobs(tree);
+        }
+    }
+    void DropBlockOnItsWayToDisk(bool storeBegun)
+    {
+        Start(std::string(static_cast<std::size_t>(Block), 's'));
+        ASSERT_TRUE(Fetch(0));
+        Drain();
+        MoveOneBlockToDisk();
+        if (storeBegun) {
+            scheduler.RunCacheJobs(tree);
+        }
+        std::string read;
+        leaf->AddPendingJob(0, std::make_unique<WaitingRead>(read));
+        (void)tree.InvalidateData(inode);
+        scheduler.RunAll(tree);
+        EXPECT_EQ(read, "again");
+        EXPECT_TRUE(Fetch(0));
+        Drain();
+        EXPECT_TRUE(Has(0, 100));
+    }
+
     [[nodiscard]] std::string ReadDisk(off_t offset, std::size_t size) const
     {
         std::string bytes(size, '\0');
@@ -213,11 +263,27 @@ protected:
         return ReadDisk(offset, size) == right ? testing::AssertionSuccess() : testing::AssertionFailure() << "wrong bytes on disk";
     }
 
+    // The cache does not have these bytes, or they are right; counts the latter.
+    [[nodiscard]] testing::AssertionResult IsRight(std::size_t offset, std::size_t size, std::size_t& cached) const
+    {
+        size = std::min(expected.size() - offset, size);
+        if (leaf->GetPiecesStatus()->GetStatus(offset / static_cast<std::size_t>(Block)) == PieceStatus::Zero) {
+            return expected[offset] == '\0' ? testing::AssertionSuccess() : testing::AssertionFailure() << "zeros at " << offset;
+        }
+        const auto has = Has(static_cast<off_t>(offset), size);
+        cached += has ? 1 : 0;
+        if (has || std::string(has.message()) == "not cached") {
+            return testing::AssertionSuccess();
+        }
+        return testing::AssertionFailure() << has.message() << " at " << offset << " size " << size;
+    }
+
     std::filesystem::path folder = MakeFolder(); // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
     FileTree tree { "/", std::filesystem::path(folder) }; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
     CacheScheduler scheduler; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
     std::shared_ptr<Leaf> leaf; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
     std::uint64_t inode = 0; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
+    std::size_t lastWrite = 0; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
     std::string server; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
     std::string expected; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
     std::deque<std::function<void()>> requests; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
@@ -385,6 +451,7 @@ TEST_F(WrittenRangesTest, EvictedBlockThatIsFetchedAgain)
     ASSERT_TRUE(Fetch(0));
     Drain();
     MoveOneBlockToDisk();
+    (void)tree.InvalidateData(inode);
     ASSERT_TRUE(Fetch(0));
     Serve();
     scheduler.RunAll(tree);
@@ -396,6 +463,58 @@ TEST_F(WrittenRangesTest, EvictedBlockThatIsFetchedAgain)
     EXPECT_TRUE(has || std::string(has.message()) == "not cached") << has.message();
 }
 
+// A disk thread writes the block while the client writes to it: the older bytes
+// land last, and must not count.
+TEST_F(WrittenRangesTest, WriteWhileTheBlockIsStored)
+{
+    Start(std::string(static_cast<std::size_t>(Block), 's'));
+    ASSERT_TRUE(Fetch(0));
+    Drain();
+    MoveOneBlockToDisk();
+    scheduler.RunCacheJobs(tree);
+    Write(10, "newer");
+    scheduler.RunAll(tree);
+    const auto has = Has(10, 5);
+    EXPECT_TRUE(has || std::string(has.message()) == "not cached") << has.message();
+    // Nothing is in the way of the next write.
+    Write(10, "again");
+    EXPECT_TRUE(Has(10, 5));
+}
+
+// The block is neither in memory nor on disk yet, but the client has it: the
+// server is not asked.
+TEST_F(WrittenRangesTest, ReadWaitsForTheBlockToBeStored)
+{
+    Start(std::string(static_cast<std::size_t>(Block), 's'));
+    ASSERT_TRUE(Fetch(0));
+    Drain();
+    MoveOneBlockToDisk();
+    EXPECT_FALSE(Fetch(0));
+    std::string before;
+    leaf->AddPendingJob(0, std::make_unique<WaitingRead>(before));
+    scheduler.RunCacheJobs(tree);
+    EXPECT_FALSE(Fetch(0));
+    std::string during;
+    leaf->AddPendingJob(0, std::make_unique<WaitingRead>(during));
+    EXPECT_EQ(before, "");
+    scheduler.RunAll(tree);
+    EXPECT_EQ(before, "again");
+    EXPECT_EQ(during, "again");
+    EXPECT_TRUE(Has(0, 100));
+}
+
+// The block was dropped on its way to the disk: the read that waited for that
+// has to ask the server, nothing else wakes it.
+TEST_F(WrittenRangesTest, ReadGoesOnWhenTheBlockIsDroppedBeforeItIsStored)
+{
+    DropBlockOnItsWayToDisk(false);
+}
+
+TEST_F(WrittenRangesTest, ReadGoesOnWhenTheBlockIsDroppedWhileItIsStored)
+{
+    DropBlockOnItsWayToDisk(true);
+}
+
 // Two copies of the block wait for the disk: the second one counts.
 TEST_F(WrittenRangesTest, BlockEvictedTwice)
 {
@@ -403,6 +522,7 @@ TEST_F(WrittenRangesTest, BlockEvictedTwice)
     for (const auto* text : { "older", "newer" }) {
         server.replace(10, 5, text); // by another client
         expected = server;
+        (void)tree.InvalidateData(inode);
         ASSERT_TRUE(Fetch(0));
         Serve();
         Answer();
@@ -460,7 +580,7 @@ TEST_F(WrittenRangesTest, CachedBytesAreAlwaysRight)
     constexpr std::size_t MaxSize = 4UL * static_cast<std::size_t>(Block);
     std::size_t cached = 0;
     for (int step = 0; step < 6000; ++step) {
-        switch (upTo(16)) {
+        switch (upTo(18)) {
         case 0:
         case 1:
         case 2:
@@ -488,7 +608,9 @@ TEST_F(WrittenRangesTest, CachedBytesAreAlwaysRight)
             MoveOneBlockToDisk();
             break;
         case 14:
-            scheduler.RunAll(tree);
+        case 15:
+        case 16:
+            RunSomeJobs(upTo(4));
             break;
         default:
             if (const auto kind = upTo(8); kind == 0) {
@@ -510,16 +632,9 @@ TEST_F(WrittenRangesTest, CachedBytesAreAlwaysRight)
         }
         ASSERT_EQ(leaf->GetSize(), expected.size()) << step;
         for (int check = 0; check < 4 && !expected.empty(); ++check) {
-            const std::size_t offset = upTo(expected.size());
-            const std::size_t size = std::min(expected.size() - offset, 1 + upTo(3000));
-            const auto status = leaf->GetPiecesStatus()->GetStatus(offset / static_cast<std::size_t>(Block));
-            if (status == PieceStatus::Zero) {
-                ASSERT_EQ(expected[offset], '\0') << "step " << step;
-                continue;
-            }
-            const auto has = Has(static_cast<off_t>(offset), size);
-            ASSERT_TRUE(has || std::string(has.message()) == "not cached") << "step " << step << ": " << has.message() << " at " << offset << " size " << size;
-            cached += has ? 1 : 0;
+            const std::size_t offset = check == 0 ? std::min(lastWrite, expected.size() - 1) : upTo(expected.size());
+            const auto right = IsRight(offset, 1 + upTo(check == 0 ? 10 : 3000), cached);
+            ASSERT_TRUE(right) << "step " << step << ": " << right.message();
         }
     }
     EXPECT_GT(cached, 5000U) << "the test checks something";

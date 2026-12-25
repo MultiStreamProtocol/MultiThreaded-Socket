@@ -19,7 +19,7 @@ public:
 
 private:
     std::size_t _shard;
-    std::uint64_t _inode = 0;
+    std::uint64_t _inode;
 };
 
 } // namespace FastTransport::TaskQueue
