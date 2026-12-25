@@ -23,7 +23,6 @@ Leaf::Leaf(std::filesystem::path&& name, std::filesystem::file_type type, uintma
     , _type(type)
     , _size(size)
     , _parent(parent)
-    , _blocks(*this, _size)
     , _client(*this)
 {
 }
@@ -319,6 +318,32 @@ std::filesystem::file_type Leaf::GetType() const
     return _type;
 }
 
+BlockCache& Leaf::Blocks()
+{
+    if (_blocks == nullptr) {
+        _blocks = std::make_unique<BlockCache>(*this, _size);
+    }
+    return *_blocks;
+}
+
+Leaf::Data Leaf::Resize(std::uintmax_t size)
+{
+    if (_blocks != nullptr) {
+        return _blocks->Resize(size);
+    }
+    _size = size;
+    return {};
+}
+
+Leaf::Data Leaf::ReplaceRange(off_t offset, std::size_t length, std::uintmax_t size)
+{
+    if (_blocks != nullptr) {
+        return _blocks->ReplaceRange(offset, length, size);
+    }
+    _size = size;
+    return {};
+}
+
 std::uintmax_t Leaf::GetSize() const
 {
     return _size;
@@ -369,7 +394,9 @@ void Leaf::DropPinsRecursively() noexcept
             }
         }
         current->_selfPin.reset();
-        current->_blocks.DropFetchPin(); // the parent holds it
+        if (current->_blocks != nullptr) {
+            current->_blocks->DropFetchPin(); // the parent holds it
+        }
         for (auto& [name, child] : current->children) {
             queue.push_back(child.get());
         }
@@ -468,7 +495,9 @@ void Leaf::CancelAllPendingJobs()
     while (!queue.empty()) {
         Leaf* current = queue.back();
         queue.pop_back();
-        current->_blocks.CancelPendingJobs();
+        if (current->_blocks != nullptr) {
+            current->_blocks->CancelPendingJobs();
+        }
         for (auto& [name, child] : current->children) {
             queue.push_back(child.get());
         }

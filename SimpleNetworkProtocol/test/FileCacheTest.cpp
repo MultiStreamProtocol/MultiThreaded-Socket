@@ -235,7 +235,7 @@ namespace {
     }
 
     // What the cache file has there.
-    std::string BytesOnDisk(const FileTree& tree, const Leaf& file, off_t offset, std::size_t size)
+    std::string BytesOnDisk(const FileTree& tree, Leaf& file, off_t offset, std::size_t size)
     {
         std::string bytes(size, '\0');
         std::ifstream stream(tree.GetCacheFolder() / file.GetCachePath(), std::ios::binary);

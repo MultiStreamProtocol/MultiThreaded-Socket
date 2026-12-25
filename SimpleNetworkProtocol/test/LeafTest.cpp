@@ -678,8 +678,8 @@ TEST(LeafTest, CacheFileIsPerLeafAndRemovedWithIt)
 
     FastTransport::FileSystem::Leaf& first = root.AddChild("a", std::filesystem::file_type::directory, 0);
     FastTransport::FileSystem::Leaf& second = root.AddChild("b", std::filesystem::file_type::directory, 0);
-    const FastTransport::FileSystem::Leaf& firstBig = first.AddChild("big", std::filesystem::file_type::regular, 0);
-    const FastTransport::FileSystem::Leaf& secondBig = second.AddChild("big", std::filesystem::file_type::regular, 0);
+    FastTransport::FileSystem::Leaf& firstBig = first.AddChild("big", std::filesystem::file_type::regular, 0);
+    FastTransport::FileSystem::Leaf& secondBig = second.AddChild("big", std::filesystem::file_type::regular, 0);
     EXPECT_NE(firstBig.GetCachePath(), secondBig.GetCachePath());
 
     const std::filesystem::path cacheFile = cacheFolder / firstBig.GetCachePath();
@@ -689,6 +689,40 @@ TEST(LeafTest, CacheFileIsPerLeafAndRemovedWithIt)
     EXPECT_FALSE(std::filesystem::exists(cacheFile));
 
     std::filesystem::remove_all(cacheFolder);
+}
+
+// A directory, or a file nobody opened, takes no memory for cached blocks, and what
+// the server tells about its size does not change that.
+TEST(LeafTest, BlockCacheIsMadeWithTheFirstUseOfTheData)
+{
+    const auto file = std::make_shared<Leaf>("file", std::filesystem::file_type::regular, 10, nullptr);
+    EXPECT_TRUE(file->Resize(3 * Leaf::BlockSize).empty());
+    EXPECT_TRUE(file->ReplaceRange(0, 100, 2 * Leaf::BlockSize).empty());
+    EXPECT_EQ(file->GetSize(), 2 * Leaf::BlockSize);
+    EXPECT_TRUE(file->DropBlocks(0, 1).empty());
+    EXPECT_TRUE(file->InvalidateDataCache().empty());
+    EXPECT_TRUE(file->GetData(0, 100).spans.empty());
+    EXPECT_FALSE(file->IsOnDisk(0, 100));
+    EXPECT_FALSE(file->HasPendingWrite(0));
+    EXPECT_FALSE(file->TakeStaleFetch(0).has_value());
+    EXPECT_FALSE(file->HasBlockCache());
+
+    // Made now, for the size the file has by now.
+    EXPECT_TRUE(file->SetInFlight(1));
+    EXPECT_TRUE(file->HasBlockCache());
+    EXPECT_EQ(file->FinishFetch(), file);
+}
+
+// The first thing that happens to the data is a truncate: the bytes past the new end
+// are zeros once the file grows again, whatever the server still has there.
+TEST(LeafTest, TruncateOfAnUnusedFileIsRemembered)
+{
+    Leaf file("file", std::filesystem::file_type::regular, 3 * Leaf::BlockSize, nullptr);
+    EXPECT_TRUE(file.Truncate(Leaf::BlockSize).empty());
+    EXPECT_EQ(file.GetSize(), Leaf::BlockSize);
+    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(0), FastTransport::FileSystem::PieceStatus::NotFound);
+    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(1), FastTransport::FileSystem::PieceStatus::Zero);
+    EXPECT_EQ(file.GetPiecesStatus()->GetStatus(2), FastTransport::FileSystem::PieceStatus::Zero);
 }
 
 // Reading ahead only pays off for a reader that goes through the file in order.

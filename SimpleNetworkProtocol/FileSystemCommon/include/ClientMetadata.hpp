@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <ctime>
 #include <deque>
+#include <memory>
 #include <optional>
 #include <string>
 #include <sys/stat.h>
@@ -103,8 +104,14 @@ public:
     [[nodiscard]] std::uint64_t GetLastRequest() const noexcept { return _lastRequest; }
     // Of those requests, the changes of the file itself: an fsync may have them
     // done ahead of what is about other files.
-    void NoteChange(std::uint64_t request) { _changes.push_back(request); }
-    [[nodiscard]] std::deque<std::uint64_t>& GetChanges() noexcept { return _changes; }
+    void NoteChange(std::uint64_t request) { GetChanges().push_back(request); }
+    [[nodiscard]] std::deque<std::uint64_t>& GetChanges()
+    {
+        if (_changes == nullptr) {
+            _changes = std::make_unique<std::deque<std::uint64_t>>();
+        }
+        return *_changes;
+    }
     // One that must keep its place, as it is about names or other files too.
     void NoteFixedRequest(std::uint64_t request) noexcept { _lastFixedRequest = request; }
     [[nodiscard]] std::uint64_t GetLastFixedRequest() const noexcept { return _lastFixedRequest; }
@@ -140,10 +147,8 @@ private:
     void NoteSizeSent(std::uintmax_t size);
     void NoteSizeAnswered() noexcept;
 
-    // These two are aligned: first, so that they leave no gaps.
-    std::optional<FileAttributes> _attributes;
-    PendingTimes _pendingTimes;
     Leaf& _leaf; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
+    std::optional<FileAttributes> _attributes;
     std::chrono::steady_clock::time_point _attributesReceived;
     // The default value: it may have some.
     std::atomic<std::chrono::steady_clock::time_point> _noXattrsReceived;
@@ -154,7 +159,8 @@ private:
     std::uint64_t _changedAt = 0;
     std::uint64_t _lastRequest = 0;
     std::uint64_t _lastNamesRequest = 0;
-    std::deque<std::uint64_t> _changes;
+    // Made with the first one: an empty deque takes 600 bytes.
+    std::unique_ptr<std::deque<std::uint64_t>> _changes;
     std::uint64_t _lastFixedRequest = 0;
     std::uint64_t _createRequest = 0;
     std::uint64_t _writesInFlight = 0;
@@ -166,8 +172,9 @@ private:
     std::uint64_t _writesSynced = 0;
     // fsyncs on their way, with the writes each covers.
     std::vector<std::pair<std::uint64_t, std::uint64_t>> _syncs;
-    int _writeError = 0;
     std::optional<timespec> _serverMtime;
+    PendingTimes _pendingTimes;
+    int _writeError = 0;
     bool _kernelPagesStale = false;
     bool _openRefused = false;
 };
