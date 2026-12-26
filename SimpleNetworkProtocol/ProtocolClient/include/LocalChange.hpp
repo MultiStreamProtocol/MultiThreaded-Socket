@@ -33,6 +33,9 @@ struct LocalChange {
     bool truncates = false;
     // ClientSession::NextChange when it was made, for ClientMetadata::ChangedSince.
     std::uint64_t changes = 0;
+    // Whatever the kind, None too: the file whose data the request changes. A
+    // server whose system went down may have lost that (NotifySessionJob).
+    std::shared_ptr<FileSystem::Leaf> written;
     // NOLINTEND(misc-non-private-member-variables-in-classes)
 
     [[nodiscard]] bool Empty() const noexcept { return kind == Kind::None; }

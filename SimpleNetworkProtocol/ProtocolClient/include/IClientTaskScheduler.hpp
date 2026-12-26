@@ -2,11 +2,16 @@
 
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <stop_token>
 
 #include "ITaskScheduler.hpp"
 #include "PendingSyncs.hpp"
 #include "SendPool.hpp"
+
+namespace FastTransport::FileSystem {
+class Leaf;
+} // namespace FastTransport::FileSystem
 
 namespace FastTransport::TaskQueue {
 
@@ -32,6 +37,10 @@ public:
     // its last run had done every request up to `done` and begun `begun`
     // (see MessageType::NotifySession).
     virtual void OnServerReady(std::stop_token /*stop*/, std::uint64_t /*done*/, std::uint64_t /*begun*/) { }
+
+    // Main queue, before OnServerReady with the same `done`: the files whose data
+    // is changed by requests the server has done and not answered.
+    [[nodiscard]] virtual std::set<std::shared_ptr<FileSystem::Leaf>> GetUnansweredWrites(std::uint64_t /*done*/) const { return {}; }
 
     // The packets for what is sent to the server, for any thread: a write takes
     // them before it comes to the main queue. Null in tests that send nothing.

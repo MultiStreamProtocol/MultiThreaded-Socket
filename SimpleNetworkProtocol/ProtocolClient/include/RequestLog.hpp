@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <memory>
 #include <set>
 #include <span>
 #include <utility>
@@ -68,6 +69,9 @@ public:
     // A server started anew: the one before had done everything up to `done`.
     // Drops what need not be sent again; the rest will be, in the order of the IDs.
     void DropDone(std::uint64_t done);
+    // The files whose data the unanswered requests up to `done` change. The
+    // server does not do these again.
+    [[nodiscard]] std::set<std::shared_ptr<FileSystem::Leaf>> GetWritten(std::uint64_t done) const;
 
     [[nodiscard]] std::uint64_t GetLastId() const noexcept { return _lastId; }
     [[nodiscard]] bool IsPending(std::uint64_t requestId) const { return _requests.contains(requestId); }
