@@ -46,7 +46,7 @@ FuseReplyJob::Message FuseReplyJob::ExecuteResponse(TaskQueue::ITaskScheduler& s
     ZoneScopedN("FuseReplyJob::ExecuteResponse");
     TRACER() << "Execute request=" << _request;
     PrepareBuffer();
-    FUSE_ASSERT_REPLY(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(_request), _buffer));
+    FUSE_REPLY_SHUTDOWN(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(_request), _buffer));
     scheduler.ReturnFreeDiskPackets(std::move(_packets));
     return {};
 }

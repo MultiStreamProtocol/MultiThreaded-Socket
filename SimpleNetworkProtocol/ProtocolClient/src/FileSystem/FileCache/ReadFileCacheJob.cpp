@@ -43,7 +43,7 @@ TaskQueue::DiskJob::Data ReadFileCacheJob::ExecuteDisk(TaskQueue::ITaskScheduler
         buf.buf[0].flags = std::bit_cast<fuse_buf_flags>(static_cast<unsigned int>(FUSE_BUF_IS_FD) | static_cast<unsigned int>(FUSE_BUF_FD_SEEK));
         buf.buf[0].fd = _file->GetHandle();
         buf.buf[0].pos = _offset;
-        FUSE_ASSERT_REPLY(fuse_reply_data(FUSE_UNTRACK(_request), &buf, FUSE_BUF_SPLICE_MOVE));
+        FUSE_REPLY_SHUTDOWN(fuse_reply_data(FUSE_UNTRACK(_request), &buf, FUSE_BUF_SPLICE_MOVE));
         return std::move(free);
     }
 
@@ -74,7 +74,7 @@ TaskQueue::DiskJob::Data ReadFileCacheJob::ExecuteDisk(TaskQueue::ITaskScheduler
         combined->buf[1 + i] = _appendData->buf[i]; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
     }
 
-    FUSE_ASSERT_REPLY(fuse_reply_data(FUSE_UNTRACK(_request), combined.get(), FUSE_BUF_SPLICE_MOVE));
+    FUSE_REPLY_SHUTDOWN(fuse_reply_data(FUSE_UNTRACK(_request), combined.get(), FUSE_BUF_SPLICE_MOVE));
     // _appendData destructs here: pin unpins Ranges → blocks can now be evicted to disk.
     return std::move(free);
 }

@@ -52,7 +52,7 @@ TaskQueue::DiskJob::Data PrefixDiskReadFileCacheJob::ExecuteDisk(TaskQueue::ITas
     // without passing through user space. NO_SPLICE made libfuse allocate a
     // bounce buffer for the whole reply, pread the disk part into it and memcpy
     // the memory parts after it.
-    FUSE_ASSERT_REPLY(fuse_reply_data(FUSE_UNTRACK(_request), combined.get(), FUSE_BUF_SPLICE_MOVE));
+    FUSE_REPLY_SHUTDOWN(fuse_reply_data(FUSE_UNTRACK(_request), combined.get(), FUSE_BUF_SPLICE_MOVE));
     // _prefixData destructs here: pin unpins Ranges → blocks can now be evicted to disk.
     return std::move(free);
 }

@@ -48,7 +48,7 @@ ResponseInFuseNetworkJob::Message ResponseReadFileInJob::ExecuteResponse(ITaskSc
 
     if (error != 0) {
         if (request != nullptr) {
-            FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
+            FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(request), error));
         } else {
             // A block fetch failed: its block is InFlight with reads waiting on it.
             dynamic_cast<IClientTaskScheduler&>(scheduler).ScheduleCacheTreeJob(std::make_unique<FailBlockCacheJob>(

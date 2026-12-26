@@ -73,7 +73,7 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
         auto bufView = tree.GetData(_inode, _offset, replySize);
         auto buffVector = FileSystem::FileCache::buildPinnedBufVec(std::move(bufView));
         TRACER() << "reply replySize=" << replySize << " buffCount=" << buffVector->count;
-        FUSE_ASSERT_REPLY(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(_request), buffVector.get()));
+        FUSE_REPLY_SHUTDOWN(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(_request), buffVector.get()));
     }
 
     auto pendingJobs = blocks.TakePendingJobs(blockIndex);

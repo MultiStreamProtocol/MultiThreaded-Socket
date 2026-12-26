@@ -181,7 +181,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
     ZoneScopedN("FuseReadFileJob::ExecuteCachedTree");
     if (stop.stop_requested()) {
         TRACER() << "Job cancelled";
-        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), EIO));
+        FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), EIO));
         return;
     }
     TRACER() << "[read]"
@@ -197,7 +197,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
         // At or past EOF: 0 bytes, not an error. Reachable when the kernel's
         // size is ahead of the Leaf's (e.g. the file shrank on the server).
         TRACER() << "offset at or past EOF";
-        FUSE_ASSERT_REPLY(fuse_reply_buf(FUSE_UNTRACK(std::exchange(_request, nullptr)), nullptr, 0));
+        FUSE_REPLY_SHUTDOWN(fuse_reply_buf(FUSE_UNTRACK(std::exchange(_request, nullptr)), nullptr, 0));
         return;
     }
 
@@ -222,17 +222,17 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
     case ReadPlan::Kind::Memory: {
         TriggerPrefetch(leaf, blockIndex, tree, scheduler);
         const auto pinned = buildPinnedBufVec(std::move(plan.memory));
-        FUSE_ASSERT_REPLY(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), pinned.get()));
+        FUSE_REPLY_SHUTDOWN(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), pinned.get()));
         break;
     }
     case ReadPlan::Kind::Zeros:
-        FUSE_ASSERT_REPLY(fuse_reply_buf(FUSE_UNTRACK(std::exchange(_request, nullptr)), ZeroBytes.data(), _size));
+        FUSE_REPLY_SHUTDOWN(fuse_reply_buf(FUSE_UNTRACK(std::exchange(_request, nullptr)), ZeroBytes.data(), _size));
         break;
     case ReadPlan::Kind::ZerosThenMemory:
     case ReadPlan::Kind::MemoryThenZeros: {
         const size_t zeros = _size - plan.memory.TotalSize();
         const auto reply = WithZeros(std::move(plan.memory), zeros, plan.kind == ReadPlan::Kind::ZerosThenMemory);
-        FUSE_ASSERT_REPLY(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), reply.get()));
+        FUSE_REPLY_SHUTDOWN(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), reply.get()));
         break;
     }
     case ReadPlan::Kind::Disk:
