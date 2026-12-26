@@ -2,7 +2,7 @@
 
 What the parts of the project are, which thread runs what, which queue owns which state,
 how the main operations run, what survives a crash, and why it is built this way. What is
-not implemented yet is listed in [status.md](../.claude/skills/architecture/status.md).
+not implemented yet is listed in [status.md](status.md).
 
 **Update this document in the same change** as any change to a module, queue, thread or
 flow.
@@ -363,7 +363,7 @@ sequenceDiagram
 
 - The client can tell the result if it knows the file and the directory
   (`LocalChanges::CanChange`, `FindChangeable`). The other cases in which a change waits
-  for the server are in [status.md](../.claude/skills/architecture/status.md).
+  for the server are in [status.md](status.md).
 - `WhenSafe` replies when the journal has written the change or the server has answered,
   whichever is first. So a slow disk of the client does not hold the application up longer
   than the server does.
@@ -412,7 +412,7 @@ sequenceDiagram
 - `ScheduleFsync` runs on the FUSE thread. So the request can fail even if the main queue is
   blocked because the server is gone.
 - Overtaking saves the wait for the data of other files. When an `fsync` of a file must keep
-  the common order is listed in [status.md](../.claude/skills/architecture/status.md). It
+  the common order is listed in [status.md](status.md). It
   also does so when only its own changes wait: there is nothing to overtake.
 - An `fsync` of a directory overtakes only if the server has done all requests about the
   directory. It never takes changes along.
@@ -611,11 +611,11 @@ tests use them.
 
 | Decision | Reason | Source |
 |---|---|---|
-| Changes are confirmed before the server has them | A file operation is mostly waiting for the server | [SKILL.md, Goal](../.claude/skills/architecture/SKILL.md#goal); "Decided by the user" in [status.md](../.claude/skills/architecture/status.md) |
+| Changes are confirmed before the server has them | A file operation is mostly waiting for the server | [SKILL.md, Goal](../.claude/skills/architecture/SKILL.md#goal); "Decided by the user" in [status.md](status.md) |
 | The cache is a working set, not a copy of the export | The export usually holds far more files than the client needs | The same |
-| If a file changed on both sides, the ranges the client wrote win | A change the client has confirmed must not get lost | [SKILL.md, Goal](../.claude/skills/architecture/SKILL.md#goal); "Decided by the user (2026-12-24)" in [status.md](../.claude/skills/architecture/status.md) |
+| If a file changed on both sides, the ranges the client wrote win | A change the client has confirmed must not get lost | [SKILL.md, Goal](../.claude/skills/architecture/SKILL.md#goal); "Decided by the user (2026-12-24)" in [status.md](status.md) |
 | State belongs to one queue | It needs no lock | [Threads and queues](#threads-and-queues); [SKILL.md, Threads](../.claude/skills/architecture/SKILL.md#extensibility-questions) |
-| The journal is a mapped file, not synced per change | A record survives a crash of the client once it is copied. To survive one of the system is what `fsync` is for | [ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp); [status.md](../.claude/skills/architecture/status.md) |
+| The journal is a mapped file, not synced per change | A record survives a crash of the client once it is copied. To survive one of the system is what `fsync` is for | [ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp); [status.md](status.md) |
 | The journal has its own thread | On a slow disk the copy may take seconds | [ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp) |
 | Changes keep one common order | The recovery relies on it | [RequestOrder](../SimpleNetworkProtocol/FileSystemCommon/include/RequestOrder.hpp) |
 | The server writes files on a thread of its own | The disk may be slow, and the main queue must not wait for it | [RequestLane](../SimpleNetworkProtocol/ProtocolServer/include/RequestLane.hpp) |
@@ -626,12 +626,12 @@ tests use them.
 | Custom UDP instead of TCP or QUIC | Rationale not recorded | - |
 | The server connects, the client accepts | Rationale not recorded | - |
 | A FUSE daemon instead of a kernel module | Rationale not recorded | - |
-| Packets are created only at start | Rationale not recorded | The rule: "File data and packets" in [status.md](../.claude/skills/architecture/status.md) |
+| Packets are created only at start | Rationale not recorded | The rule: "File data and packets" in [status.md](status.md) |
 
 ## Known limitations
 
 Only the lasting ones. The gaps that change as work goes on are in
-[status.md](../.claude/skills/architecture/status.md).
+[status.md](status.md).
 
 - Building the server needs the libfuse headers, though it does not link the library (see
   [Modules and CMake targets](#modules-and-cmake-targets)).

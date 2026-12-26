@@ -19,12 +19,12 @@ minutes. The same holds for metadata: only what the client asked for, for the sa
 N minutes. The export usually holds far more files than the client needs. The target for an operation on cached files is zero waits for
 the server, for writes, creates, renames and unlinks as well as for reads. Today
 writes, and changes of names and attributes, do not wait, unless the client cannot
-tell the result (see `status.md`).
+tell the result (see `docs/status.md`).
 
 Two qualities decide between designs:
 
 1. **Extensibility.** The project is far from complete. A change should leave
-   the missing parts (see [status.md](status.md)) as easy to add as before, or
+   the missing parts (see [docs/status.md](../../../docs/status.md)) as easy to add as before, or
    easier.
 2. **Performance.** The time of a file operation is mostly waiting for the
    server, so a saved round trip usually beats a saved copy or allocation.
@@ -37,7 +37,7 @@ must have some way to become fresh again.
 
 ## How to use this
 
-Read `status.md` first: it lists what is not implemented, and why each gap
+Read `docs/status.md` first: it lists what is not implemented, and why each gap
 matters. It is a snapshot, so check the code before relying on an entry.
 
 - **Designing or implementing:** go through the questions below that the change
@@ -46,13 +46,13 @@ matters. It is a snapshot, so check the code before relying on an entry.
 - **Reviewing:** read the diff and the code around it, and report the problems
   the change adds. Mention a known gap only if the change makes it worse or
   harder to close.
-- **Asked what to do next:** use the order in `status.md`. Say what each step
+- **Asked what to do next:** use the order in `docs/status.md`. Say what each step
   unblocks.
 
 A missing feature is not a reason to widen the current task. Name it, and keep
 the change to what was asked.
 
-When a change closes a gap or opens one, update `status.md` in the same change.
+When a change closes a gap or opens one, update `docs/status.md` in the same change.
 
 ## Extensibility questions
 
