@@ -35,16 +35,17 @@
 #include "MessageWriter.hpp"
 #include "MetadataCacheFixture.hpp"
 #include "PieceStatus.hpp"
+#include "ReadAhead.hpp"
 #include "RemoteFileHandle.hpp"
 #include "SharedData.hpp"
 #include "UDPQueue.hpp"
 
 using FastTransport::FileCache::FuseReadFileJob;
-using FastTransport::FileSystem::BlockCache;
 using FastTransport::FileSystem::CacheIndex;
 using FastTransport::FileSystem::FileTree;
 using FastTransport::FileSystem::Leaf;
 using FastTransport::FileSystem::PieceStatus;
+using FastTransport::FileSystem::ReadAhead;
 using FastTransport::FileSystem::RemoteFileId;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
@@ -427,11 +428,11 @@ TEST_F(MetadataCacheTest, ReadAheadStopsAtTheLimitOfFetches)
         FuseReadFileJob(session.NewRequest(), InodeOf(file), 4096, static_cast<off_t>(block) * Leaf::BlockSize, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
     };
     read(0);
-    EXPECT_EQ(tree.GetCache().GetFetches(), 1 + static_cast<int>(BlockCache::MinReadAhead));
+    EXPECT_EQ(tree.GetCache().GetFetches(), 1 + static_cast<int>(ReadAhead::Min));
     for (std::size_t block = 1; block < 150; ++block) {
         read(block);
     }
-    EXPECT_EQ(file.Blocks().GetReadAhead(), 4 * BlockCache::MinReadAhead);
+    EXPECT_EQ(file.Blocks().GetReadAhead().GetBlocks(), 4 * ReadAhead::Min);
     EXPECT_EQ(tree.GetCache().GetFetches(), CacheIndex::MaxFetches);
 
     ReceiveBlock(file, 0, false);

@@ -133,7 +133,7 @@ void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, File
     } else {
         // The reader caught up with the blocks fetched ahead of it.
         if (_sequential) {
-            blocks.NoteReaderWaits(blockIndex);
+            blocks.GetReadAhead().NoteReaderWaits(blockIndex);
             TriggerPrefetch(leaf, blockIndex, tree, scheduler);
         }
         blocks.AddPendingJob(blockIndex, makePendingJob());
@@ -144,13 +144,13 @@ void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex,
 {
     ZoneScopedN("FuseReadFileJob::TriggerPrefetch");
     auto& blocks = leaf.Blocks();
-    // BlockCache::GetReadAhead blocks ahead of a reader that goes through the file in
+    // ReadAhead::GetBlocks ahead of a reader that goes through the file in
     // order, kept that far ahead on every read; nothing for random reads, which would only
     // fetch blocks nobody reads.
     if (!_sequential) {
         return;
     }
-    const size_t ahead = blocks.GetReadAhead();
+    const size_t ahead = blocks.GetReadAhead().GetBlocks();
     for (size_t i = 1; i <= ahead && tree.GetCache().GetFetches() < FileSystem::CacheIndex::MaxFetches; i++) {
         const size_t prefetchBlockIndex = blockIndex + i;
         const auto prefetchOffset = static_cast<off_t>(prefetchBlockIndex * static_cast<size_t>(Leaf::BlockSize));
@@ -206,7 +206,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
         _size = leaf.GetSize() - _offset;
     }
     auto& blocks = leaf.Blocks();
-    _sequential = !_runsAgain && blocks.NoteRead(_offset, _size);
+    _sequential = !_runsAgain && blocks.GetReadAhead().NoteRead(_offset, _size);
     tree.GetCache().NoteDataUsed(leaf, std::chrono::steady_clock::now());
 
     const size_t blockIndex = static_cast<size_t>(_offset) / static_cast<size_t>(Leaf::BlockSize);

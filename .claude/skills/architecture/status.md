@@ -51,7 +51,7 @@ done in the client's tree, answered at once and sent without waiting
   file (`ClientMetadata::NoteForeignChange`). After an own write the kernel still drops them,
   because the new mtime reaches it with the next getattr (`AUTO_INVAL_DATA`).
 - Reading ahead starts at 4 MB and grows to 24 MB while the reader has to wait
-  (`BlockCache::NoteReaderWaits`). `CacheIndex::MaxFetches` limits it for all files together,
+  (`ReadAhead::NoteReaderWaits`). `CacheIndex::MaxFetches` limits it for all files together,
   so that the packets in the pools suffice; one stream is thus limited to about
   26 MB per round trip.
 - A change of names or attributes waits for the server only if the client cannot tell

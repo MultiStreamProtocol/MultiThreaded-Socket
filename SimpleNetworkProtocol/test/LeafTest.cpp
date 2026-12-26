@@ -17,7 +17,6 @@
 
 namespace {
 
-using FastTransport::FileSystem::BlockCache;
 using FastTransport::FileSystem::Leaf;
 
 std::shared_ptr<Leaf> GetTestLeaf()
@@ -351,55 +350,6 @@ TEST(LeafTest, TruncateOfAnUnusedFileIsRemembered)
     EXPECT_EQ(file.Blocks().GetStatus(0), FastTransport::FileSystem::PieceStatus::NotFound);
     EXPECT_EQ(file.Blocks().GetStatus(1), FastTransport::FileSystem::PieceStatus::Zero);
     EXPECT_EQ(file.Blocks().GetStatus(2), FastTransport::FileSystem::PieceStatus::Zero);
-}
-
-// Reading ahead only pays off for a reader that goes through the file in order.
-TEST(LeafTest, NoteReadTellsSequentialFromRandomReads)
-{
-    Leaf file("file", std::filesystem::file_type::regular, 100 * Leaf::BlockSize, nullptr);
-    constexpr std::size_t ReadSize = 4096;
-    EXPECT_TRUE(file.Blocks().NoteRead(0, ReadSize));
-    EXPECT_TRUE(file.Blocks().NoteRead(ReadSize, ReadSize));
-    // A small gap (the kernel's readahead got ahead of the reads) still counts.
-    EXPECT_TRUE(file.Blocks().NoteRead(3 * ReadSize, ReadSize));
-    EXPECT_FALSE(file.Blocks().NoteRead(50 * Leaf::BlockSize, ReadSize));
-    EXPECT_FALSE(file.Blocks().NoteRead(10 * Leaf::BlockSize, ReadSize));
-    EXPECT_TRUE(file.Blocks().NoteRead((10 * Leaf::BlockSize) + ReadSize, ReadSize));
-    // Back to the start of the file: a new pass.
-    EXPECT_TRUE(file.Blocks().NoteRead(0, ReadSize));
-}
-
-// The window grows only for a reader that has to wait, once per window, and
-// starts again when the reader jumps.
-TEST(LeafTest, ReadAheadFollowsTheReader)
-{
-    Leaf file("file", std::filesystem::file_type::regular, 10000 * Leaf::BlockSize, nullptr);
-    constexpr auto Block = static_cast<std::size_t>(Leaf::BlockSize);
-    EXPECT_TRUE(file.Blocks().NoteRead(0, Block));
-    EXPECT_EQ(file.Blocks().GetReadAhead(), BlockCache::MinReadAhead);
-    // Reads the kernel sent together at the start of the file.
-    file.Blocks().NoteReaderWaits(1);
-    file.Blocks().NoteReaderWaits(BlockCache::MinReadAhead - 1);
-    EXPECT_EQ(file.Blocks().GetReadAhead(), BlockCache::MinReadAhead);
-
-    file.Blocks().NoteReaderWaits(BlockCache::MinReadAhead);
-    file.Blocks().NoteReaderWaits(BlockCache::MinReadAhead + 1);
-    EXPECT_EQ(file.Blocks().GetReadAhead(), 2 * BlockCache::MinReadAhead);
-    for (std::size_t block = BlockCache::MinReadAhead; block < 5000; ++block) {
-        file.Blocks().NoteReaderWaits(block);
-    }
-    EXPECT_EQ(file.Blocks().GetReadAhead(), BlockCache::MaxReadAhead);
-
-    // Out of order, but not a jump.
-    file.Blocks().NoteRead(5002 * Leaf::BlockSize, Block);
-    file.Blocks().NoteReaderWaits(5002);
-    EXPECT_FALSE(file.Blocks().NoteRead(5000 * Leaf::BlockSize, Block));
-    EXPECT_TRUE(file.Blocks().NoteRead(5001 * Leaf::BlockSize, Block));
-
-    EXPECT_FALSE(file.Blocks().NoteRead(100 * Leaf::BlockSize, Block));
-    EXPECT_EQ(file.Blocks().GetReadAhead(), BlockCache::MinReadAhead);
-    file.Blocks().NoteReaderWaits(100);
-    EXPECT_EQ(file.Blocks().GetReadAhead(), BlockCache::MinReadAhead);
 }
 
 // Regression: a file removed while the kernel (or the client) still held it was

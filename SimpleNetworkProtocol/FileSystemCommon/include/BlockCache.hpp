@@ -6,13 +6,14 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
-#include <set>
 #include <sys/types.h>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "BlockSize.hpp"
 #include "ByteRanges.hpp"
+#include "DiskBlocks.hpp"
 #include "FileCache/BufferView.hpp"
 #include "FileCache/Range.hpp"
 #include "IPendingJob.hpp"
@@ -20,6 +21,7 @@
 #include "PayloadParts.hpp"
 #include "PieceStatus.hpp"
 #include "PiecesStatus.hpp"
+#include "ReadAhead.hpp"
 
 namespace FastTransport::Protocol {
 class IPacket;
@@ -73,21 +75,7 @@ public:
     // blocks with them are dropped.
     [[nodiscard]] Data ReplaceRange(off_t offset, std::size_t length, std::uintmax_t size);
     [[nodiscard]] bool HasPendingWrite(std::size_t blockIndex) const;
-    // A read of [offset, offset + size) reached the cache. Returns whether it
-    // continues the previous one (at most a block further on, or at the start
-    // of the file): the reader goes through the file in order, so reading
-    // ahead pays off. A read run again after its block arrived does not count.
-    bool NoteRead(off_t offset, std::size_t size);
-    // How many blocks to fetch ahead of a sequential reader. Starts small,
-    // doubles when the reader catches up with the fetches, so that a longer round
-    // trip gets more blocks on their way, and starts again when the reader jumps.
-    static constexpr std::size_t MinReadAhead = 32;
-    static constexpr std::size_t MaxReadAhead = 192;
-    [[nodiscard]] std::size_t GetReadAhead() const noexcept { return _readAhead; }
-    // The reader waits for `blockIndex`, which is being fetched. Doubles at most
-    // once in as many blocks as were read ahead: the kernel sends many reads at
-    // once, and all of them wait.
-    void NoteReaderWaits(std::size_t blockIndex) noexcept;
+    [[nodiscard]] ReadAhead& GetReadAhead() noexcept { return _readAhead; }
     // Whether these bytes, of a block that is not in memory, are in the cache file.
     [[nodiscard]] bool IsOnDisk(off_t offset, std::size_t size) const;
     // The block is in the cache file in part: what the client wrote.
@@ -139,21 +127,15 @@ public:
     // still good. After a failed write it is fetched again, not served from a bad
     // cache file.
     void FinishStore(size_t index, std::uint64_t eviction, bool written);
-    // A reply is about to read [offset, offset + size) from the cache file:
-    // these blocks are not freed while the returned pin lives.
-    [[nodiscard]] std::shared_ptr<const void> PinDisk(off_t offset, std::size_t size);
+    // See DiskBlocks::Pin.
+    [[nodiscard]] std::shared_ptr<const void> PinDisk(off_t offset, std::size_t size) { return _disk.Pin(offset, size); }
     // The blocks that take space in the cache file, also those that were
-    // dropped since. FileTree counts them (NoteBlockOnDisk, FreeDiskBlock).
+    // dropped since. CacheIndex counts them (NoteBlockOnDisk, FreeDiskBlock).
+    [[nodiscard]] const DiskBlocks& GetDiskBlocks() const noexcept { return _disk; }
     // Returns whether the block is new there.
-    bool AddDiskBlock(std::size_t index) { return _diskBlocks.insert(index).second; }
+    bool AddDiskBlock(std::size_t index) { return _disk.Add(index); }
     // Its space was freed: it is NotFound now.
     void RemoveDiskBlock(std::size_t index);
-    [[nodiscard]] std::size_t GetDiskBlockCount() const noexcept { return _diskBlocks.size(); }
-    // The first one no reply reads.
-    [[nodiscard]] std::optional<std::size_t> GetFirstFreeableDiskBlock();
-    // The part of the file to free with the block: offset and size. Goes up to
-    // whole pages where the block's neighbours are free.
-    [[nodiscard]] std::pair<off_t, off_t> GetDiskBlockHole(std::size_t index) const;
     // Deletes the cache file. Its blocks are NotFound.
     void RemoveCacheFile();
     size_t GetFirstBlockIndex() const;
@@ -165,15 +147,8 @@ public:
     // the next read fetches them again. Returns the free packets.
     [[nodiscard]] Data DropBlocks(std::size_t first, std::size_t last);
 
-    // The largest read the kernel sends: the mount sets max_read to it
-    // (FileSystem::Start). Without it the kernel reads up to max_pages (1 MiB
-    // and more with libfuse 3.18).
-    static constexpr std::size_t MaxKernelRead = 128UL * 1024;
-    // The unit the client fetches, caches and evicts: 101 packets of 1300
-    // bytes. It must hold the largest read the kernel sends: the read path
-    // handles a read that spans two blocks, not three.
-    static constexpr ssize_t BlockSize = static_cast<const size_t>(101 * 1300U);
-    static_assert(static_cast<std::size_t>(BlockSize) >= MaxKernelRead);
+    static constexpr std::size_t MaxKernelRead = MaxKernelReadSize;
+    static constexpr ssize_t BlockSize = CacheBlockSize;
 
     // NotFound past the end. It changes only in here.
     [[nodiscard]] PieceStatus GetStatus(std::size_t index) const { return index < _piecesStatus.Size() ? _piecesStatus.GetStatus(index) : PieceStatus::NotFound; }
@@ -247,12 +222,7 @@ private:
     // Blocks on their way to the cache file -> their last ExtractBlock.
     std::unordered_map<size_t, std::uint64_t> _evicting;
     std::uint64_t _lastEviction = 0;
-    // Blocks another thread writes to the cache file now (BeginStore).
-    std::set<std::size_t> _storing;
-    std::set<std::size_t> _diskBlocks;
-    // First and last block of the reads of the cache file (PinDisk).
-    using DiskRead = std::pair<std::size_t, std::size_t>;
-    std::vector<std::weak_ptr<const DiskRead>> _diskReads;
+    DiskBlocks _disk;
     // Fetches on their way (SetInFlight), and what keeps the Leaf until then.
     int _fetches = 0;
     std::shared_ptr<Leaf> _fetchPin;
@@ -267,11 +237,7 @@ private:
     static constexpr std::size_t MaxWrittenRanges = 64;
     // Blocks NotFound or InFlight that are in the cache file in part.
     std::unordered_map<std::size_t, Written> _written;
-    // Where the last read ended (NoteRead).
-    off_t _readEnd = 0;
-    std::size_t _readAhead = MinReadAhead;
-    // The first block whose wait widens it.
-    std::size_t _widenFrom = MinReadAhead;
+    ReadAhead _readAhead;
     // Ranges replaced by newer data while a reply still pointed into them. Out
     // of _data, so never read or evicted; their packets go back to the pool
     // (through AddData's return value or CacheIndex::GetFreeData) once the pins
