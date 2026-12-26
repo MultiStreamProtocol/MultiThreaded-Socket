@@ -56,6 +56,16 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(_data)));
         return;
     }
+    if (_request == nullptr && (_skipped != 0 || std::cmp_less(_size, FileSystem::Leaf::BlockSize))) {
+        // Only a part was asked for (BlockCache::GetMissing), and the rest was
+        // dropped meanwhile: of no use alone.
+        blocks.NoteNoData(blockIndex);
+        for (auto& pendingJob : blocks.TakePendingJobs(blockIndex)) {
+            pendingJob->Execute();
+        }
+        scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(_data)));
+        return;
+    }
 
     auto freePackets = tree.GetCache().AddData(leaf, _offset + _skipped, readed, std::move(_data));
 

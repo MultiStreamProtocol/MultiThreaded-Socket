@@ -93,6 +93,15 @@ FuseReadFileJob::~FuseReadFileJob() // NOLINT(bugprone-exception-escape)
     }
 }
 
+// Asks the server for what the client does not have of a block that is InFlight now.
+void FuseReadFileJob::RequestMissing(FileSystem::Leaf& leaf, size_t blockIndex, TaskQueue::ITaskScheduler& scheduler) const
+{
+    const auto blockOffset = static_cast<off_t>(blockIndex * static_cast<size_t>(Leaf::BlockSize));
+    const auto [begin, end] = leaf.Blocks().GetMissing(blockIndex);
+    scheduler.Schedule(std::make_unique<TaskQueue::RequestReadFileJob>(
+        nullptr, leaf.shared_from_this(), _inode, static_cast<size_t>(end - blockOffset), blockOffset, begin - blockOffset, _remoteFile));
+}
+
 // Requests blockIndex from the network and registers this job as pending so it re-runs
 // when the block arrives. Reads ahead if the read is sequential (TriggerPrefetch).
 // If the block is InCache, it ends before the read does: the file had another size when it
@@ -118,9 +127,7 @@ void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, File
 
     if (blocks.SetInFlight(blockIndex)) {
         blocks.AddPendingJob(blockIndex, makePendingJob());
-        const auto blockOffset = static_cast<off_t>(blockIndex * static_cast<size_t>(Leaf::BlockSize));
-        scheduler.Schedule(std::make_unique<TaskQueue::RequestReadFileJob>(
-            nullptr, leaf.shared_from_this(), _inode, static_cast<size_t>(Leaf::BlockSize), blockOffset, 0, _remoteFile));
+        RequestMissing(leaf, blockIndex, scheduler);
 
         TriggerPrefetch(leaf, blockIndex, tree, scheduler);
     } else {
@@ -150,9 +157,9 @@ void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex,
         if (static_cast<size_t>(prefetchOffset) >= leaf.GetSize()) {
             break;
         }
-        if (blocks.SetInFlight(prefetchBlockIndex)) {
-            scheduler.Schedule(std::make_unique<TaskQueue::RequestReadFileJob>(
-                nullptr, leaf.shared_from_this(), _inode, static_cast<size_t>(Leaf::BlockSize), prefetchOffset, 0, _remoteFile));
+        const auto [begin, end] = blocks.GetMissing(prefetchBlockIndex);
+        if (begin != end && blocks.SetInFlight(prefetchBlockIndex)) {
+            RequestMissing(leaf, prefetchBlockIndex, scheduler);
         }
     }
 }

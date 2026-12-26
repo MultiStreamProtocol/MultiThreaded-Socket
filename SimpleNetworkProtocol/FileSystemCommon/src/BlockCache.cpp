@@ -476,6 +476,17 @@ bool BlockCache::IsOnDisk(off_t offset, std::size_t size) const
     return true;
 }
 
+std::pair<off_t, off_t> BlockCache::GetMissing(std::size_t blockIndex) const
+{
+    const auto begin = static_cast<off_t>(blockIndex) * BlockSize;
+    const auto written = _written.find(blockIndex);
+    if (written == _written.end()) {
+        return { begin, begin + BlockSize };
+    }
+    const auto gaps = written->second.ranges.GetGaps(begin, std::min(begin + BlockSize, static_cast<off_t>(_size.load())));
+    return gaps.empty() ? std::pair { begin, begin } : std::pair { gaps.front().first, gaps.back().second };
+}
+
 std::pair<BlockCache::Merge, off_t> BlockCache::MergeBlock(std::size_t blockIndex, off_t offset, std::size_t size, Data& data)
 {
     // The fetch is over, also if the block is dropped below.

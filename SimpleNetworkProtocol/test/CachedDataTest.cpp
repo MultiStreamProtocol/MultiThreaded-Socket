@@ -14,7 +14,10 @@
 #include <string>
 #include <sys/types.h>
 #include <unistd.h>
+#include <utility>
+#include <vector>
 
+#include "FileCache/ApplyWriteToCacheJob.hpp"
 #include "FileCache/FuseReadFileJob.hpp"
 #include "FileSystem/FlushTimesJob.hpp"
 #include "FileSystem/RequestGetAttrJob.hpp"
@@ -27,6 +30,8 @@
 #include "IPendingJob.hpp"
 #include "InodeOf.hpp"
 #include "Leaf.hpp"
+#include "MessageReader.hpp"
+#include "MessageType.hpp"
 #include "MessageWriter.hpp"
 #include "MetadataCacheFixture.hpp"
 #include "PieceStatus.hpp"
@@ -41,8 +46,10 @@ using FastTransport::FileSystem::FileTree;
 using FastTransport::FileSystem::Leaf;
 using FastTransport::FileSystem::PieceStatus;
 using FastTransport::FileSystem::RemoteFileId;
+using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
 using FastTransport::Protocol::UDPQueue;
+using FastTransport::TaskQueue::ApplyWriteToCacheJob;
 using FastTransport::TaskQueue::FlushTimesJob;
 using FastTransport::TaskQueue::RequestGetAttrJob;
 using FastTransport::TaskQueue::RequestLookupJob;
@@ -433,3 +440,40 @@ TEST_F(MetadataCacheTest, ReadAheadStopsAtTheLimitOfFetches)
 }
 
 #endif // __linux__
+
+// The client has the bytes it wrote: the server sends only what is between the
+// first and the last gap, the rest would be thrown away.
+TEST_F(MetadataCacheTest, OnlyTheMissingPartOfABlockIsRequested)
+{
+    constexpr off_t Block = Leaf::BlockSize;
+    constexpr off_t FirstGap = Block + 60000;
+    constexpr off_t LastGapEnd = Block + 90000;
+    constexpr std::size_t Read = 4096;
+    auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 3 * Block, 1));
+    std::filesystem::create_directories(tree.GetCache().GetCacheFolder());
+    const auto write = [&](off_t begin, off_t end) {
+        const auto data = FastTransport::Test::MakeSharedData(std::vector<std::byte>(static_cast<std::size_t>(end - begin), std::byte { 'w' }));
+        ApplyWriteToCacheJob(leaf.shared_from_this(), InodeOf(leaf), begin, data, nullptr).ExecuteCachedTree(scheduler, {}, tree);
+    };
+    write(Block, FirstGap);
+    write(FirstGap + 10000, LastGapEnd - 10000);
+    write(LastGapEnd, 2 * Block);
+    ASSERT_TRUE(leaf.Blocks().IsOnDisk(Block, static_cast<std::size_t>(FirstGap - Block)));
+    (void)scheduler.TakeRequests();
+
+    FuseReadFileJob(session.NewRequest(), InodeOf(leaf), Read, FirstGap, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    const auto requests = scheduler.TakeRequests();
+    ASSERT_EQ(requests.size(), 1U) << "both gaps with one";
+    ASSERT_TRUE(Send(std::move(*requests.front())));
+    MessageReader reader(std::exchange(sent, {}));
+    MessageType type {};
+    const fuse_req* request = nullptr;
+    fuse_ino_t inode = 0;
+    std::size_t size = 0;
+    off_t offset = 0;
+    off_t skipped = 0;
+    reader >> type >> request >> inode >> size >> offset >> skipped;
+    EXPECT_EQ(offset + skipped, FirstGap);
+    EXPECT_EQ(offset + static_cast<off_t>(size), LastGapEnd);
+    std::filesystem::remove_all(tree.GetCache().GetCacheFolder());
+}

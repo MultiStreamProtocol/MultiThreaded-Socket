@@ -3,12 +3,14 @@
 
 #include <cerrno>
 #include <cstddef>
+#include <memory>
 #include <utility>
 
 #include "FileCache/FuseReplyBufVec.hpp"
 #include "FileCache/PinnedFuseBufVec.hpp"
 #include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
+#include "IPacket.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
 #include "PieceStatus.hpp"
@@ -56,14 +58,24 @@ void EofBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::sto
     // have grown since the server answered.
     const auto stale = blocks.TakeStaleFetch(blockIndex);
     // So does one that waits while the client's own writes to the block are on
-    // their way.
-    const bool written = blocks.HasWrittenRanges(blockIndex);
+    // their way. After that the file ends where the written bytes do, if there is
+    // no gap before them: it shrank.
+    bool again = blocks.HasWrittenRanges(blockIndex);
+    off_t end = eofOffset;
+    if (again && !stale && !blocks.HasPendingWrite(blockIndex)) {
+        Protocol::IPacket::List none;
+        const auto [result, endOfData] = blocks.MergeBlock(blockIndex, eofOffset, 0, none);
+        if (result == FileSystem::BlockCache::Merge::EndsEarly) {
+            again = false;
+            end = endOfData;
+        }
+    }
     auto pendingJobs = blocks.TakePendingJobs(blockIndex);
     for (size_t i = 0; i < pendingJobs.size(); ++i) {
-        if (written || (stale && i >= *stale)) {
+        if (again || (stale && i >= *stale)) {
             pendingJobs[i]->Execute();
         } else {
-            pendingJobs[i]->Eof(eofOffset);
+            pendingJobs[i]->Eof(end);
         }
     }
 }

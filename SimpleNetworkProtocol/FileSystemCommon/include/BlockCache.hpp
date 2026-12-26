@@ -92,6 +92,10 @@ public:
     [[nodiscard]] bool IsOnDisk(off_t offset, std::size_t size) const;
     // The block is in the cache file in part: what the client wrote.
     [[nodiscard]] bool HasWrittenRanges(std::size_t blockIndex) const { return _written.contains(blockIndex); }
+    // What to ask the server for, as [begin, end) in the file: the whole block, or
+    // of one with written ranges what is from the first gap to the last. Empty if
+    // nothing is missing.
+    [[nodiscard]] std::pair<off_t, off_t> GetMissing(std::size_t blockIndex) const;
     // The server's `size` bytes at `offset` for such a block. It may have read
     // them before a write reached it, so they only fill the gaps between the
     // written ranges. `data` stays the caller's.
