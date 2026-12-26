@@ -24,14 +24,14 @@ ResponseFuseNetworkJob::Message ResponseSetXattrJob::ExecuteResponse(std::stop_t
 {
     ZoneScopedN("ResponseSetXattrJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t clientInode = 0;
     fuse_ino_t inode = 0;
     std::string name;
     std::uint8_t sets = 0;
     int flags = 0;
     std::string value;
-    reader >> request;
+    reader >> requestId;
     reader >> clientInode;
     reader >> inode;
     reader >> name;
@@ -40,12 +40,12 @@ ResponseFuseNetworkJob::Message ResponseSetXattrJob::ExecuteResponse(std::stop_t
     reader >> value;
 
     TRACER() << "Execute"
-             << " request: " << request
+             << " request: " << requestId
              << " name: " << name
              << " sets: " << static_cast<int>(sets);
 
     writer << MessageType::ResponseSetXattr;
-    writer << request;
+    writer << requestId;
     writer << clientInode;
 
     if (IsDone()) {

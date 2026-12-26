@@ -31,11 +31,11 @@ FuseNetworkJob::Message RequestOpenDirJob::ExecuteMain(std::stop_token /*stop*/,
     NoteUsed(_inode);
 
     if (GetTree() != nullptr) {
-        GetTree()->GetClientSession().NoteOpenSent(_request, 0, ToServerInode(_inode));
+        GetTree()->GetClientSession().NoteOpenSent(GetRequestId(), 0, ToServerInode(_inode));
     }
     OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
     writer << MessageType::RequestOpenDir;
-    writer << _request;
+    writer << WaitForAnswer(_request);
     writer << ToServerInode(_inode);
     writer << _fileInfo;
 

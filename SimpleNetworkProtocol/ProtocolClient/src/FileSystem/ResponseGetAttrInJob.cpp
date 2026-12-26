@@ -14,6 +14,7 @@
 #include "Leaf.hpp"
 #include "LocalChanges.hpp"
 #include "Logger.hpp"
+#include "MessageType.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseGetAttrInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -58,20 +59,24 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
 {
     ZoneScopedN("ResponseGetAttrInJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     int error = 0;
-    reader >> request;
+    reader >> requestId;
     reader >> error;
 
     TRACER() << "Execute"
-             << " request: " << request;
+             << " request: " << requestId;
 
-    if (request == nullptr) {
+    if (requestId == NoWaitingRequest) {
         TakeLocalAnswer(scheduler, fileTree, error);
         return GetFreeReadPackets();
     }
+    auto* const request = TakeRequest(scheduler, requestId);
+    if (request == nullptr) {
+        return {};
+    }
 
-    const auto sent = fileTree.GetClientSession().TakeSentRequest(request);
+    const auto sent = fileTree.GetClientSession().TakeSentRequest(requestId);
 
     if (error != 0) {
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
@@ -120,7 +125,7 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
     error = FUSE_ASSERT_REPLY(fuse_reply_attr(FUSE_UNTRACK(request), &stbuf, timeout));
 
     TRACER() << "Reply with attributes"
-             << " request: " << request
+             << " request: " << requestId
              << " error: " << error;
 
     return reader.GetPackets();

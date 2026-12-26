@@ -36,7 +36,7 @@ FuseNetworkJob::Message RequestReadFileJob::ExecuteMain(std::stop_token /*stop*/
 
     OvertakeOthers(_leaf.get());
     writer << MessageType::RequestRead;
-    writer << _request;
+    writer << WaitForAnswer(_request);
     writer << _inode;
     writer << _size;
     writer << _offset;

@@ -46,14 +46,14 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
 {
     ZoneScopedN("ResponseCreateJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t parentId = 0;
     std::string name;
     fuse_file_info fileInfo {};
     mode_t mode = 0;
     uid_t uid = 0;
     gid_t gid = 0;
-    reader >> request;
+    reader >> requestId;
     reader >> parentId;
     reader >> name;
     reader >> fileInfo;
@@ -68,10 +68,10 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
     reader >> remoteFile;
     reader >> mtime;
     // The client told the application already that the file is there.
-    const bool clientWaits = request != nullptr;
+    const bool clientWaits = requestId != NoWaitingRequest;
 
     TRACER() << "Execute"
-             << " request: " << request
+             << " request: " << requestId
              << " name: " << name
              << " mode: " << mode
              << " flags: " << fileInfo.flags;
@@ -80,7 +80,7 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
     const std::filesystem::path path = parent.GetFullPath() / name;
 
     writer << MessageType::ResponseCreate;
-    writer << request;
+    writer << requestId;
     writer << parentId;
     writer << name;
 

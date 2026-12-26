@@ -1,6 +1,7 @@
 #include "ResponseOpenDirInJob.hpp"
 #include <Tracy.hpp>
 
+#include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 
@@ -12,19 +13,24 @@
 
 namespace FastTransport::TaskQueue {
 
-ResponseInFuseNetworkJob::Message ResponseOpenDirInJob::ExecuteResponse(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& fileTree)
+ResponseInFuseNetworkJob::Message ResponseOpenDirInJob::ExecuteResponse(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& fileTree)
 {
     ZoneScopedN("ResponseOpenDirInJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = 0;
     int error = 0;
-    reader >> request;
+    reader >> requestId;
     reader >> error;
 
     TRACER() << "Execute"
-             << " request: " << request;
+             << " request: " << requestId;
 
-    const auto sent = fileTree.GetClientSession().TakeSentRequest(request);
+    auto* const request = TakeRequest(scheduler, requestId);
+    if (request == nullptr) {
+        return {};
+    }
+
+    const auto sent = fileTree.GetClientSession().TakeSentRequest(requestId);
     if (error != 0) {
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
         return {};

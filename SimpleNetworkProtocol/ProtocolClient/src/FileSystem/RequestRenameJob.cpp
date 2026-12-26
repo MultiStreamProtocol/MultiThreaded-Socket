@@ -47,7 +47,7 @@ FuseNetworkJob::Message RequestRenameJob::ExecuteMain(std::stop_token /*stop*/, 
     KeepNamesOrder(parent, renamed);
     KeepNamesOrder(newParent, renamed);
     if (renamed) {
-        WriteRequest(writer, nullptr);
+        WriteRequest(writer, NoWaitingRequest);
         LogRequest(writer);
         WhenSafe([waiting = std::exchange(_request, nullptr)] {
             FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(waiting), 0));
@@ -68,7 +68,7 @@ FuseNetworkJob::Message RequestRenameJob::ExecuteMain(std::stop_token /*stop*/, 
     InvalidateAttributes(GetTree(), _names.parent);
     InvalidateAttributes(GetTree(), _names.newParent);
 
-    WriteRequest(writer, _request);
+    WriteRequest(writer, WaitForAnswer(_request));
     return {};
 }
 
@@ -134,10 +134,10 @@ bool RequestRenameJob::RenameLocally()
     return true;
 }
 
-void RequestRenameJob::WriteRequest(Writer& writer, fuse_req_t request) const
+void RequestRenameJob::WriteRequest(Writer& writer, std::uint64_t requestId) const
 {
     writer << MessageType::RequestRename;
-    writer << request;
+    writer << requestId;
     writer << _names.parent;
     writer << ToServerInode(_names.parent);
     writer << _names.name;

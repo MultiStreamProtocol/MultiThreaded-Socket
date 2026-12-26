@@ -17,20 +17,20 @@ ResponseFuseNetworkJob::Message ResponseLookupJob::ExecuteResponse(std::stop_tok
     ZoneScopedN("ResponseLookupJob::ExecuteResponse");
     TRACER() << "Execute";
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t parentId = 0;
     std::string name;
-    reader >> request;
+    reader >> requestId;
     reader >> parentId;
     reader >> name;
 
     TRACER() << "Execute"
-             << " request: " << request;
+             << " request: " << requestId;
 
     Leaf& parent = GetLeaf(parentId, fileTree);
 
     writer << MessageType::ResponseLookup;
-    writer << request;
+    writer << requestId;
     writer << parentId;
     writer << name;
     WriteEntry(writer, parent, name, false, 0);

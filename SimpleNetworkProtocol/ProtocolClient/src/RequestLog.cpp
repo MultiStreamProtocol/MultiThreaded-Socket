@@ -5,7 +5,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <fuse3/fuse_lowlevel.h>
 #include <iterator>
 #include <memory>
 #include <numeric>
@@ -26,12 +25,12 @@ namespace {
     // An open of a file the application did not wait for (RequestOpenJob).
     bool IsSilentOpen(std::span<const std::byte> content)
     {
-        fuse_req_t request = nullptr;
+        std::uint64_t requestId = NoWaitingRequest;
         if (RequestLog::TypeOf(content) != MessageType::RequestOpen) {
             return false;
         }
-        std::memcpy(&request, content.subspan(sizeof(MessageType)).data(), sizeof(request)); // NOLINT(bugprone-multi-level-implicit-pointer-conversion,bugprone-sizeof-expression)
-        return request == nullptr;
+        std::memcpy(&requestId, content.subspan(sizeof(MessageType)).data(), sizeof(requestId));
+        return requestId == NoWaitingRequest;
     }
 } // namespace
 

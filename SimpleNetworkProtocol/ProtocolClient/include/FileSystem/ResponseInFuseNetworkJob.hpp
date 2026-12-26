@@ -46,6 +46,11 @@ public:
     void Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>&& job) override;
 
 protected:
+    // The application's request this message answers; the caller replies to it.
+    // nullptr if none waits under this ID: then the job must do nothing, since
+    // what else the message names may be gone too. So it is asked first.
+    [[nodiscard]] static fuse_req_t TakeRequest(ITaskScheduler& scheduler, std::uint64_t requestId);
+
     Leaf& GetLeaf(std::uint64_t inode, FileTree& fileTree);
     FileHandle& GetFileHandle(fuse_file_info* fileInfo);
     std::uint64_t GetINode(const Leaf& leaf);
@@ -53,7 +58,7 @@ protected:
     // name, error, attributes), binds the name to a client Leaf and takes the
     // kernel lookup reference the reply hands out. Returns 0 with `entry`
     // filled in, or the error to reply with.
-    int ReadEntry(FileTree& fileTree, fuse_req_t request, fuse_entry_param& entry);
+    int ReadEntry(FileTree& fileTree, std::uint64_t requestId, fuse_entry_param& entry);
     // ReadEntry returned ENOENT: the client keeps that too.
     void NoteMissing(FileTree& fileTree);
     // Sends `reply` for an entry ReadEntry filled in. If the client's cache of
@@ -61,7 +66,7 @@ protected:
     // The answer to a create, mkdir or mknod: whether the client did not wait for
     // it (LocalChanges::Create). Then it is read, and the client's file takes
     // what the server says.
-    bool TakeLocalAnswer(ITaskScheduler& scheduler, FileTree& fileTree, fuse_req_t request);
+    bool TakeLocalAnswer(ITaskScheduler& scheduler, FileTree& fileTree, std::uint64_t requestId);
     void ReplyEntry(ITaskScheduler& scheduler, fuse_req_t request, const fuse_entry_param& entry, std::function<int(fuse_req_t)> reply);
 
     // What a file's attributes from the server mean for its cached data.

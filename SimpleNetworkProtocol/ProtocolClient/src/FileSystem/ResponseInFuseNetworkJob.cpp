@@ -22,6 +22,8 @@
 #include "Leaf.hpp"
 #include "LocalChanges.hpp"
 #include "Logger.hpp"
+#include "MessageType.hpp"
+#include "PendingRequests.hpp"
 #include "RemoteFileSystem.hpp"
 
 namespace FastTransport::TaskQueue {
@@ -47,6 +49,15 @@ ResponseInFuseNetworkJob::Reader& ResponseInFuseNetworkJob::GetReader()
 ResponseInFuseNetworkJob::Message ResponseInFuseNetworkJob::GetFreeReadPackets()
 {
     return _reader.GetPackets();
+}
+
+fuse_req_t ResponseInFuseNetworkJob::TakeRequest(ITaskScheduler& scheduler, std::uint64_t requestId)
+{
+    auto* const request = dynamic_cast<IClientTaskScheduler&>(scheduler).GetPendingRequests().Take(requestId);
+    if (request == nullptr) {
+        LOGGER() << "[ResponseInFuseNetworkJob] " << "answer to an unknown request: " << requestId;
+    }
+    return request;
 }
 
 ResponseInFuseNetworkJob::Leaf& ResponseInFuseNetworkJob::GetLeaf(std::uint64_t inode, FileTree& fileTree)
@@ -83,9 +94,9 @@ void ResponseInFuseNetworkJob::ReadAttributes(struct stat& attr)
     _reader >> attr.st_rdev;
 }
 
-bool ResponseInFuseNetworkJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTree& fileTree, fuse_req_t request)
+bool ResponseInFuseNetworkJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTree& fileTree, std::uint64_t requestId)
 {
-    if (request != nullptr) {
+    if (requestId != NoWaitingRequest) {
         return false;
     }
     std::uint64_t parentId = 0;
@@ -139,9 +150,9 @@ bool ResponseInFuseNetworkJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTr
     return true;
 }
 
-int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, fuse_req_t request, fuse_entry_param& entry)
+int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, std::uint64_t requestId, fuse_entry_param& entry)
 {
-    const auto sent = fileTree.GetClientSession().TakeSentRequest(request);
+    const auto sent = fileTree.GetClientSession().TakeSentRequest(requestId);
     auto& reader = GetReader();
     fuse_ino_t parentId = 0;
     std::string name;

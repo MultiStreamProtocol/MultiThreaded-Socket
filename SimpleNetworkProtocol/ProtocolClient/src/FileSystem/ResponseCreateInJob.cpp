@@ -18,18 +18,22 @@ ResponseInFuseNetworkJob::Message ResponseCreateInJob::ExecuteResponse(ITaskSche
 {
     ZoneScopedN("ResponseCreateInJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
-    reader >> request;
+    std::uint64_t requestId = 0;
+    reader >> requestId;
 
     TRACER() << "Execute"
-             << " request: " << request;
+             << " request: " << requestId;
 
-    if (TakeLocalAnswer(scheduler, fileTree, request)) {
+    if (TakeLocalAnswer(scheduler, fileTree, requestId)) {
         return GetFreeReadPackets();
+    }
+    auto* const request = TakeRequest(scheduler, requestId);
+    if (request == nullptr) {
+        return {};
     }
 
     fuse_entry_param entry {};
-    if (const int error = ReadEntry(fileTree, request, entry); error != 0) {
+    if (const int error = ReadEntry(fileTree, requestId, entry); error != 0) {
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
         return GetFreeReadPackets();
     }

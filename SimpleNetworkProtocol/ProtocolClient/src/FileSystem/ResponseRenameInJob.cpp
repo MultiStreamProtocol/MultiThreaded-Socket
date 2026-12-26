@@ -15,23 +15,24 @@
 #include "IClientTaskScheduler.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
+#include "MessageType.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseRenameInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
-ResponseInFuseNetworkJob::Message ResponseRenameInJob::ExecuteResponse(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& fileTree)
+ResponseInFuseNetworkJob::Message ResponseRenameInJob::ExecuteResponse(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& fileTree)
 {
     ZoneScopedN("ResponseRenameInJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t clientParent = 0;
     std::string name;
     fuse_ino_t clientNewParent = 0;
     std::string newName;
     std::uint32_t flags = 0;
     int error = 0;
-    reader >> request;
+    reader >> requestId;
     reader >> clientParent;
     reader >> name;
     reader >> clientNewParent;
@@ -40,18 +41,22 @@ ResponseInFuseNetworkJob::Message ResponseRenameInJob::ExecuteResponse(ITaskSche
     reader >> error;
 
     TRACER() << "Execute"
-             << " request: " << request
+             << " request: " << requestId
              << " name: " << name
              << " newName: " << newName
              << " error: " << error;
 
-    if (request == nullptr) {
+    if (requestId == NoWaitingRequest) {
         // Done on the client already (RequestRenameJob).
         LocalChanges::End(fileTree, GetChange());
         if (error != 0 && !GetChange().Empty()) {
             LocalChanges::Refuse(fileTree, GetChange(), error);
         }
         return GetFreeReadPackets();
+    }
+    auto* const request = TakeRequest(scheduler, requestId);
+    if (request == nullptr) {
+        return {};
     }
 
     if (error == 0) {

@@ -18,6 +18,7 @@
 #include "Inode.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
+#include "MessageType.hpp"
 #include "NativeFile.hpp"
 #include "RemoteFileHandle.hpp"
 #include "RemoteFileHandleRegistry.hpp"
@@ -88,7 +89,7 @@ ResponseFuseNetworkJob::Message ResponseReclaimLeavesJob::ExecuteResponse(std::s
 ResponseFuseNetworkJob::Message ResponseReclaimRenameJob::ExecuteResponse(std::stop_token /*stop*/, Writer& /*writer*/, FileTree& fileTree)
 {
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t clientParent = 0;
     fuse_ino_t parentId = 0;
     std::string name;
@@ -96,7 +97,7 @@ ResponseFuseNetworkJob::Message ResponseReclaimRenameJob::ExecuteResponse(std::s
     fuse_ino_t newParentId = 0;
     std::string newName;
     std::uint32_t flags = 0;
-    reader >> request;
+    reader >> requestId;
     reader >> clientParent;
     reader >> parentId;
     reader >> name;

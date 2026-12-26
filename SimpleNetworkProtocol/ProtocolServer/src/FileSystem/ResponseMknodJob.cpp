@@ -46,14 +46,14 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
 {
     ZoneScopedN("ResponseMknodJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t parentId = 0;
     std::string name;
     mode_t mode = 0;
     dev_t rdev = 0;
     uid_t uid = 0;
     gid_t gid = 0;
-    reader >> request;
+    reader >> requestId;
     reader >> parentId;
     reader >> name;
     reader >> mode;
@@ -69,7 +69,7 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
     reader >> linkTarget;
 
     TRACER() << "Execute"
-             << " request: " << request
+             << " request: " << requestId
              << " name: " << name
              << " mode: " << mode;
 
@@ -77,17 +77,17 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
     const std::filesystem::path path = parent.GetFullPath() / name;
 
     writer << MessageType::ResponseMknod;
-    writer << request;
+    writer << requestId;
     writer << parentId;
     writer << name;
 
     if (IsDone()) {
-        const auto known = request == nullptr ? fileTree.GetServerFiles().FindIssuedLeaf(newInode) : nullptr;
+        const auto known = requestId == NoWaitingRequest ? fileTree.GetServerFiles().FindIssuedLeaf(newInode) : nullptr;
         if (const int error = GetDoneResult(); error != 0) {
             writer << error;
         } else if (known != nullptr) {
             WriteKnownEntry(writer, *known);
-        } else if (request == nullptr) {
+        } else if (requestId == NoWaitingRequest) {
             // Removed again since.
             writer << ENOENT;
         } else {
@@ -101,7 +101,7 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
         const int error = errno;
         // The last run of the server may have done it, or someone else was
         // faster than a client that did not wait: both see one entry.
-        if (error != EEXIST || !IsSame(path, mode, linkTarget) || (!MayBeDone() && request != nullptr)) {
+        if (error != EEXIST || !IsSame(path, mode, linkTarget) || (!MayBeDone() && requestId != NoWaitingRequest)) {
             writer << SetResult(error);
             return {};
         }

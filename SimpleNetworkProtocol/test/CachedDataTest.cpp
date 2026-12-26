@@ -72,14 +72,12 @@ TEST_F(MetadataCacheTest, RefusedTruncateDoesNotTurnLaterDataIntoZeros)
     constexpr off_t Size = 4 * Leaf::BlockSize;
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 0, 1));
 
-    auto* const truncate = session.NewRequest();
-    ASSERT_TRUE(Send(RequestSetAttrJob(truncate, InodeOf(file), Attributes(FileMode, Size, 1), FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid, nullptr)));
-    ReceiveGetAttrError(truncate, ENOSPC);
+    ASSERT_TRUE(Send(RequestSetAttrJob(session.NewRequest(), InodeOf(file), Attributes(FileMode, Size, 1), FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid, nullptr)));
+    ReceiveGetAttrError(lastRequest, ENOSPC);
 
     file.Client().InvalidateAttributes();
-    auto* const getattr = session.NewRequest();
-    ASSERT_TRUE(Send(RequestGetAttrJob(getattr, InodeOf(file), RemoteFileId::Invalid)));
-    ReceiveGetAttr(getattr, file, Attributes(FileMode, Size, 2));
+    ASSERT_TRUE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(file), RemoteFileId::Invalid)));
+    ReceiveGetAttr(lastRequest, file, Attributes(FileMode, Size, 2));
 
     ASSERT_EQ(file.GetSize(), static_cast<std::uintmax_t>(Size));
     EXPECT_NE(file.Blocks().GetStatus(1), PieceStatus::Zero);
@@ -91,9 +89,8 @@ TEST_F(MetadataCacheTest, OwnTruncateIsReadAsZeros)
     constexpr off_t Size = 4 * Leaf::BlockSize;
     const auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 0, 1));
 
-    auto* const truncate = session.NewRequest();
-    ASSERT_TRUE(Send(RequestSetAttrJob(truncate, InodeOf(file), Attributes(FileMode, Size, 1), FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid, nullptr)));
-    ReceiveGetAttr(truncate, file, Attributes(FileMode, Size, 2));
+    ASSERT_TRUE(Send(RequestSetAttrJob(session.NewRequest(), InodeOf(file), Attributes(FileMode, Size, 1), FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid, nullptr)));
+    ReceiveGetAttr(lastRequest, file, Attributes(FileMode, Size, 2));
 
     ASSERT_EQ(file.GetSize(), static_cast<std::uintmax_t>(Size));
     EXPECT_EQ(const_cast<Leaf&>(file).Blocks().GetStatus(1), PieceStatus::Zero); // NOLINT(cppcoreguidelines-pro-type-const-cast)
@@ -223,9 +220,8 @@ TEST_F(MetadataCacheTest, NewMtimeDropsTheData)
 
     fetch();
     file.Client().InvalidateAttributes();
-    auto* const lookup = session.NewRequest();
-    ASSERT_TRUE(Send(RequestLookupJob(lookup, FUSE_ROOT_ID, "file")));
-    ReceiveLookup(lookup, "file", ServerInode, Attributes(FileMode, DataSize, 3));
+    ASSERT_TRUE(Send(RequestLookupJob(session.NewRequest(), FUSE_ROOT_ID, "file")));
+    ReceiveLookup(lastRequest, "file", ServerInode, Attributes(FileMode, DataSize, 3));
     EXPECT_FALSE(HasBlock(file, 0)) << "lookup";
 
     fetch();
@@ -254,9 +250,8 @@ TEST_F(MetadataCacheTest, OwnChangesOfTheMtimeKeepTheData)
     EXPECT_TRUE(HasBlock(file, 0)) << "write";
 
     // touch
-    auto* const touch = session.NewRequest();
-    ASSERT_TRUE(Send(RequestSetAttrJob(touch, InodeOf(file), Attributes(FileMode, DataSize, 3), FUSE_SET_ATTR_MTIME, RemoteFileId::Invalid, nullptr)));
-    ReceiveGetAttr(touch, file, Attributes(FileMode, DataSize, 3));
+    ASSERT_TRUE(Send(RequestSetAttrJob(session.NewRequest(), InodeOf(file), Attributes(FileMode, DataSize, 3), FUSE_SET_ATTR_MTIME, RemoteFileId::Invalid, nullptr)));
+    ReceiveGetAttr(lastRequest, file, Attributes(FileMode, DataSize, 3));
     AskAttributes(file, Attributes(FileMode, DataSize, 3));
     EXPECT_TRUE(HasBlock(file, 0)) << "touch";
 
@@ -280,8 +275,8 @@ TEST_F(MetadataCacheTest, OldMtimeAfterAnOwnWriteKeepsTheData)
     ReceiveBlock(file, 0, false);
 
     file.Client().InvalidateAttributes();
-    auto* const getattr = session.NewRequest();
-    ASSERT_TRUE(Send(RequestGetAttrJob(getattr, InodeOf(file), RemoteFileId::Invalid)));
+    ASSERT_TRUE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(file), RemoteFileId::Invalid)));
+    const auto getattr = lastRequest;
     constexpr std::size_t Length = 100;
     auto* const write = session.NewRequest();
     ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, DataSize, FastTransport::Test::MakeWriteData(Length))));

@@ -49,19 +49,19 @@ ResponseFuseNetworkJob::Message ResponseGetXattrJob::ExecuteResponse(std::stop_t
 {
     ZoneScopedN("ResponseGetXattrJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t inode = 0;
     std::string name;
     std::uint64_t size = 0;
     std::uint8_t listTrusted = 0;
-    reader >> request;
+    reader >> requestId;
     reader >> inode;
     reader >> name;
     reader >> size;
     reader >> listTrusted;
 
     TRACER() << "Execute"
-             << " request: " << request
+             << " request: " << requestId
              << " name: " << name;
 
     std::string value;
@@ -72,7 +72,7 @@ ResponseFuseNetworkJob::Message ResponseGetXattrJob::ExecuteResponse(std::stop_t
     }
 
     writer << MessageType::ResponseGetXattr;
-    writer << request;
+    writer << requestId;
     writer << error;
     if (error != 0) {
         return {};

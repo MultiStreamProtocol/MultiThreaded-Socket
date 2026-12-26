@@ -1,14 +1,10 @@
 #include "ResponseForgetMultiInJob.hpp"
 #include <Tracy.hpp>
 
-#include <fuse3/fuse_lowlevel.h>
+#include <cstdint>
 #include <stop_token>
-#include <sys/types.h>
 
-#include "FuseRequestTracker.hpp"
 #include "Logger.hpp"
-
-#define TRACER() TRACE_LOGGER() << "[ResponseForgetMultiInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
@@ -16,13 +12,11 @@ FuseNetworkJob::Message ResponseForgetMultiInJob::ExecuteMain(std::stop_token /*
 {
     ZoneScopedN("ResponseForgetMultiInJob::ExecuteMain");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
-    reader >> request;
+    std::uint64_t requestId = 0;
+    reader >> requestId;
 
-    TRACER() << "Execute"
-             << " request: " << request;
-
-    fuse_reply_none(FUSE_UNTRACK(request));
+    // A forget never waits for an answer (RequestForgetMultiJob).
+    LOGGER() << "[ResponseForgetMultiInJob] " << "answer to an unknown request: " << requestId;
     return {};
 }
 

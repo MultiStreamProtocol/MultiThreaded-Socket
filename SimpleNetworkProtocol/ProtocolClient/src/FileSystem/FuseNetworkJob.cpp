@@ -1,6 +1,10 @@
 #include "FuseNetworkJob.hpp"
 
+#include <cassert>
+#include <cstdint>
+#include <fuse3/fuse_lowlevel.h>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "FileTree.hpp"
@@ -8,6 +12,8 @@
 #include "ITaskScheduler.hpp"
 #include "Job.hpp"
 #include "Leaf.hpp"
+#include "MessageType.hpp"
+#include "PendingRequests.hpp"
 #include "RequestLog.hpp"
 
 namespace FastTransport::TaskQueue {
@@ -23,17 +29,27 @@ void FuseNetworkJob::Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>&& jo
     dynamic_cast<IClientTaskScheduler&>(scheduler).ScheduleFuseNetworkJob(std::move(fuseNetworkJob));
 }
 
-void FuseNetworkJob::NoteRequestSent(fuse_req_t request)
+std::uint64_t FuseNetworkJob::WaitForAnswer(fuse_req_t request) const
+{
+    if (request == nullptr) {
+        return NoWaitingRequest;
+    }
+    assert(_pendingRequests != nullptr);
+    _pendingRequests->Add(_requestId, request);
+    return _requestId;
+}
+
+void FuseNetworkJob::NoteRequestSent()
 {
     if (_tree != nullptr) {
-        _tree->GetClientSession().NoteRequestSent(request);
+        _tree->GetClientSession().NoteRequestSent(_requestId);
     }
 }
 
-void FuseNetworkJob::NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime)
+void FuseNetworkJob::NoteSetAttrSent(std::optional<std::uintmax_t> truncate, bool setsMtime)
 {
     if (_tree != nullptr) {
-        _tree->GetClientSession().NoteSetAttrSent(request, truncate, setsMtime);
+        _tree->GetClientSession().NoteSetAttrSent(_requestId, truncate, setsMtime);
     }
 }
 

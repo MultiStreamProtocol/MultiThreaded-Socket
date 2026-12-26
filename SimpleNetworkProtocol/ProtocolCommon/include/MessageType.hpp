@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 enum class MessageType {
     None = 0,
@@ -82,3 +83,7 @@ enum class MessageType {
 // So many requests may be done ahead of their order at a time: those an fsync
 // needs (MessageWriter::HurriedBit). The server notes each of them.
 inline constexpr std::size_t MaxHurriedRequests = 1024;
+
+// In place of the request ID that a message carries for its answer: no
+// application waits for the answer. Request IDs start at 1.
+inline constexpr std::uint64_t NoWaitingRequest = 0;

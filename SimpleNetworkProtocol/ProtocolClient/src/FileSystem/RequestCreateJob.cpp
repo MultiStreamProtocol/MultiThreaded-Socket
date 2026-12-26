@@ -65,7 +65,7 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
         NoteCreates(parent, GetChange().leaf.get());
     }
     writer << MessageType::RequestCreate;
-    writer << request;
+    writer << WaitForAnswer(request);
     writer << ToServerInode(_parent);
     writer << _name;
     writer << _fileInfo;

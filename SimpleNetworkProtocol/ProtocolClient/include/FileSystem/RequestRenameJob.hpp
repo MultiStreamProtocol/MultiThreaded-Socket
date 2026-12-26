@@ -26,7 +26,7 @@ private:
     // Whether the client could do it without waiting for the server.
     bool RenameLocally();
     void NoteContext();
-    void WriteRequest(Writer& writer, fuse_req_t request) const;
+    void WriteRequest(Writer& writer, std::uint64_t requestId) const;
 
     fuse_req_t _request;
     Names _names;

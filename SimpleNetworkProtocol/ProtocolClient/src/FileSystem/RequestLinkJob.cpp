@@ -55,13 +55,13 @@ FuseNetworkJob::Message RequestLinkJob::ExecuteMain(std::stop_token /*stop*/, Wr
         // One link more, and the times of the directory.
         InvalidateAttributes(GetTree(), _inode);
         InvalidateAttributes(GetTree(), _parent);
-        NoteRequestSent(_request);
+        NoteRequestSent();
     }
 
     KeepNamesOrder(parent, entry.has_value());
     KeepOrder(leaf);
     writer << MessageType::RequestLink;
-    writer << request;
+    writer << WaitForAnswer(request);
     writer << ToServerInode(_inode);
     writer << ToServerInode(_parent);
     writer << _name;

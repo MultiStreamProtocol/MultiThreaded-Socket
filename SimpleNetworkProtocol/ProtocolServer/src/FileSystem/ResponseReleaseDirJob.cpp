@@ -20,17 +20,17 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
     TRACER() << "Execute";
 
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t inode = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     const FileSystem::FileHandle* fileHandle = nullptr;
-    reader >> request;
+    reader >> requestId;
     reader >> inode;
     reader >> remoteFile;
     reader >> fileHandle;
 
     writer << MessageType::ResponseReleaseDir;
-    writer << request;
+    writer << requestId;
 
     int error = 0;
 

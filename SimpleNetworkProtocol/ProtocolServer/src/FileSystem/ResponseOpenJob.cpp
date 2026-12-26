@@ -21,19 +21,19 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
 {
     ZoneScopedN("ResponseOpenJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t inode = 0;
     fuse_file_info fileInfo {};
     // Chosen by the client if it does not wait; then only a failure is answered.
     auto remoteFile = FileSystem::RemoteFileId::Invalid;
-    reader >> request;
+    reader >> requestId;
     reader >> inode;
     reader >> fileInfo;
     reader >> remoteFile;
     const bool clientWaits = remoteFile == FileSystem::RemoteFileId::Invalid;
 
     TRACER() << "Execute"
-             << " request: " << request;
+             << " request: " << requestId;
 
     const Leaf& leaf = GetLeaf(inode, fileTree);
 
@@ -56,7 +56,7 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
             leaf.NoteOpened(handle);
         } else {
             writer << MessageType::ResponseOpen;
-            writer << request;
+            writer << requestId;
             writer << error;
             writer << inode;
         }
@@ -64,7 +64,7 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
     }
 
     writer << MessageType::ResponseOpen;
-    writer << request;
+    writer << requestId;
     if (error != 0) {
         writer << error;
         return {};

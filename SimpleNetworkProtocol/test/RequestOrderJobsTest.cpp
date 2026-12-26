@@ -47,9 +47,8 @@ protected:
     // Runs a request. Returns whether it may go ahead of others.
     bool Overtakes(FuseNetworkJob&& job) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
     {
-        job.SetRequestId(++last);
-        EXPECT_TRUE(Send(std::move(job)));
-        return job.Overtakes(); // NOLINT(bugprone-use-after-move,hicpp-invalid-access-moved): Send leaves it
+        EXPECT_TRUE(SendAs(++last, job));
+        return job.Overtakes();
     }
     void AnswerAll() { tree.GetClientSession().GetRequestOrder().NoteDone(last); }
     bool LookupOvertakes(fuse_ino_t parent, const std::string& name) { return Overtakes(RequestLookupJob(session.NewRequest(), parent, std::string(name))); }

@@ -33,7 +33,7 @@ FuseNetworkJob::Message RequestReleaseDirJob::ExecuteMain(std::stop_token /*stop
 
     OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
     writer << MessageType::RequestReleaseDir;
-    writer << static_cast<fuse_req_t>(nullptr);
+    writer << NoWaitingRequest;
     writer << ToServerInode(_inode);
     writer << _handle->remoteFile;
     writer << _handle;

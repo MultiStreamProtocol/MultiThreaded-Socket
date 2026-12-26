@@ -78,7 +78,7 @@ FuseNetworkJob::Message RequestUnlinkJob::ExecuteMain(std::stop_token /*stop*/, 
     KeepNamesOrder(parent, request == nullptr);
     KeepOrder(known.get());
     writer << MessageType::RequestUnlink;
-    writer << request;
+    writer << WaitForAnswer(request);
     writer << replyParent;
     writer << ToServerInode(_parent);
     writer << _name;

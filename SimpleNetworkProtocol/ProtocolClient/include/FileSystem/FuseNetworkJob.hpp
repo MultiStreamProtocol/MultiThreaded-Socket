@@ -21,6 +21,7 @@
 namespace FastTransport::FileSystem {
 class FileTree;
 class Leaf;
+class PendingRequests;
 } // namespace FastTransport::FileSystem
 
 namespace FastTransport::TaskQueue {
@@ -55,6 +56,9 @@ public:
     // The requests the server has not answered; null in tests that run a job on
     // its own.
     void AttachRequests(RequestLog& requests) noexcept { _requests = &requests; }
+    // Where the application's request waits for the answer. Needed by every job
+    // that has one.
+    void AttachPendingRequests(FileSystem::PendingRequests& pending) noexcept { _pendingRequests = &pending; }
     // After ExecuteMain: what must arrive before this message, if it overtakes
     // the others (IConnection::SendHurrying).
     [[nodiscard]] std::vector<std::uint64_t> TakeNeededRequests() noexcept { return std::exchange(_needed, {}); }
@@ -83,10 +87,15 @@ public:
     void Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>&& job) override;
 
 protected:
-    // The reply to `request` will tell whether the files changed since now
+    // What the message carries for its answer: its ID, by which the answer finds
+    // `request` again (PendingRequests), or NoWaitingRequest if that is null.
+    // Once per message.
+    [[nodiscard]] std::uint64_t WaitForAnswer(fuse_req_t request) const;
+
+    // The reply to this request will tell whether the files changed since now
     // (ClientSession::SentRequest).
-    void NoteRequestSent(fuse_req_t request);
-    void NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime);
+    void NoteRequestSent();
+    void NoteSetAttrSent(std::optional<std::uintmax_t> truncate, bool setsMtime);
 
     // Requests keep the order they were made in, unless they say otherwise.
     // One that changes files, or that needs what waits to be sent, says which
@@ -132,6 +141,7 @@ protected:
 private:
     FileSystem::FileTree* _tree = nullptr;
     RequestLog* _requests = nullptr;
+    FileSystem::PendingRequests* _pendingRequests = nullptr;
     std::vector<std::uint64_t> _needed;
     std::uint64_t _requestId = 0;
     bool _overtakes = false;

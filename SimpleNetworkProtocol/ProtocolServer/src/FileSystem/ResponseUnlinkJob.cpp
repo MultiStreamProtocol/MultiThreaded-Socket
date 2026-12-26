@@ -20,19 +20,19 @@ ResponseFuseNetworkJob::Message ResponseUnlinkJob::ExecuteResponse(std::stop_tok
 {
     ZoneScopedN("ResponseUnlinkJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t clientParent = 0;
     fuse_ino_t parentId = 0;
     std::string name;
     std::uint8_t directory = 0;
-    reader >> request;
+    reader >> requestId;
     reader >> clientParent;
     reader >> parentId;
     reader >> name;
     reader >> directory;
 
     TRACER() << "Execute"
-             << " request: " << request
+             << " request: " << requestId
              << " name: " << name
              << " directory: " << static_cast<int>(directory);
 
@@ -52,7 +52,7 @@ ResponseFuseNetworkJob::Message ResponseUnlinkJob::ExecuteResponse(std::stop_tok
         SetResult(error);
     }
     // If the client did not wait, it has told this server what is there now.
-    if (error == 0 && (!IsDone() || request != nullptr)) {
+    if (error == 0 && (!IsDone() || requestId != NoWaitingRequest)) {
         fileTree.GetServerFiles().GetOwnChanges().Add(path);
         // The Leaf stays alive while the client still references it; the
         // client's forget releases it (see Leaf).
@@ -60,7 +60,7 @@ ResponseFuseNetworkJob::Message ResponseUnlinkJob::ExecuteResponse(std::stop_tok
     }
 
     writer << MessageType::ResponseUnlink;
-    writer << request;
+    writer << requestId;
     writer << clientParent;
     writer << name;
     writer << error;

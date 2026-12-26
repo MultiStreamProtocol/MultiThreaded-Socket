@@ -77,7 +77,7 @@ void RequestForgetMultiJob::WriteServerForgets(Writer& writer, FileSystem::FileT
     }
     // No request: the server sends no reply.
     writer << MessageType::RequestForgetMulti;
-    writer << static_cast<fuse_req_t>(nullptr);
+    writer << NoWaitingRequest;
     writer << std::span(forgets);
 }
 

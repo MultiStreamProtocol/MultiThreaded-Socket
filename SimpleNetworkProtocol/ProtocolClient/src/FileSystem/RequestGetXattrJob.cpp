@@ -63,7 +63,7 @@ FuseNetworkJob::Message RequestGetXattrJob::ExecuteMain(std::stop_token /*stop*/
     OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
 
     writer << MessageType::RequestGetXattr;
-    writer << _request;
+    writer << WaitForAnswer(_request);
     writer << ToServerInode(_inode);
     writer << _name;
     writer << static_cast<std::uint64_t>(_size);

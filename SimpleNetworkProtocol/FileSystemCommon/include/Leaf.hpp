@@ -133,7 +133,7 @@ public:
     [[nodiscard]] std::chrono::steady_clock::time_point GetLastDataUse() const noexcept { return _lastDataUse; }
     void SetLastDataUse(std::chrono::steady_clock::time_point time) noexcept { _lastDataUse = time; }
     // Cancel all pending jobs in this leaf and all descendant leaves.
-    // Call this before destroying the FUSE session so that held fuse_req_t handles
+    // Call this before destroying the FUSE session so that held FUSE requests
     // receive an EIO reply instead of being abandoned silently.
     void CancelAllPendingJobs();
 

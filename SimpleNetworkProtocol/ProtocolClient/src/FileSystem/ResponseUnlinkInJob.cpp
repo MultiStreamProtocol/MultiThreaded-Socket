@@ -3,6 +3,7 @@
 #include <Tracy.hpp>
 
 #include <cerrno>
+#include <cstdint>
 
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
@@ -12,6 +13,7 @@
 #include "FuseRequestTracker.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
+#include "MessageType.hpp"
 #include "RemoteFileSystem.hpp"
 #include "UnsyncedChanges.hpp"
 
@@ -19,25 +21,25 @@
 
 namespace FastTransport::TaskQueue {
 
-ResponseInFuseNetworkJob::Message ResponseUnlinkInJob::ExecuteResponse(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& fileTree)
+ResponseInFuseNetworkJob::Message ResponseUnlinkInJob::ExecuteResponse(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& fileTree)
 {
     ZoneScopedN("ResponseUnlinkInJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t clientParent = 0;
     std::string name;
     int error = 0;
-    reader >> request;
+    reader >> requestId;
     reader >> clientParent;
     reader >> name;
     reader >> error;
 
     TRACER() << "Execute"
-             << " request: " << request
+             << " request: " << requestId
              << " name: " << name
              << " error: " << error;
 
-    if (request == nullptr) {
+    if (requestId == NoWaitingRequest) {
         // Removed on the client already (RequestUnlinkJob). If the server failed,
         // the name may still be there: forget what the client assumed.
         LocalChanges::End(fileTree, GetChange());
@@ -45,6 +47,10 @@ ResponseInFuseNetworkJob::Message ResponseUnlinkInJob::ExecuteResponse(ITaskSche
             LocalChanges::Refuse(fileTree, GetChange(), error);
         }
         return GetFreeReadPackets();
+    }
+    auto* const request = TakeRequest(scheduler, requestId);
+    if (request == nullptr) {
+        return {};
     }
     if (error == 0) {
         // The kernel holds a reference to the parent for the whole request,

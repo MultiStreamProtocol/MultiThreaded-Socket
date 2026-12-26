@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cerrno>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <stop_token>
 #include <sys/uio.h>
@@ -22,7 +23,7 @@ namespace FastTransport::TaskQueue {
 void ResponseReadFileJob::ReadRequest()
 {
     auto& reader = GetReader();
-    reader >> _request;
+    reader >> _requestId;
     reader >> _inode;
     reader >> _size;
     reader >> _offset;
@@ -38,7 +39,7 @@ std::size_t ResponseReadFileJob::GetWriterPacketsNeeded() const
 ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_token /*stop*/, Writer& writer, FileTree& fileTree)
 {
     ZoneScopedN("ResponseReadFileJob::ExecuteResponse");
-    const fuse_req* const request = _request;
+    const std::uint64_t requestId = _requestId;
     const fuse_ino_t inode = _inode;
     const std::size_t size = _size;
     const off_t offset = _offset;
@@ -46,7 +47,7 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
     const FileSystem::RemoteFileId remoteFile = _remoteFile;
 
     TRACER() << "Execute"
-             << " request=" << request
+             << " request=" << requestId
              << " inode=" << inode
              << " size=" << size
              << " offset=" << offset
@@ -54,7 +55,7 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
              << " remoteFile=" << remoteFile;
 
     writer << MessageType::ResponseRead;
-    writer << request;
+    writer << requestId;
     writer << inode;
     writer << size;
     writer << offset;

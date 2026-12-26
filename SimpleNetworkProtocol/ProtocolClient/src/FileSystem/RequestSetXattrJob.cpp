@@ -56,7 +56,7 @@ FuseNetworkJob::Message RequestSetXattrJob::ExecuteMain(std::stop_token /*stop*/
         KeepOrder(leaf);
     }
     writer << MessageType::RequestSetXattr;
-    writer << _request;
+    writer << WaitForAnswer(_request);
     writer << _inode;
     writer << ToServerInode(_inode);
     writer << _name;
