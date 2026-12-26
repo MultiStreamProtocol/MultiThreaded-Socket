@@ -51,7 +51,7 @@ SimpleNetworkProtocol/
 
 ### Protocol/
 
-Orchestrates network I/O and filesystem operations via a worker queue. Key classes: `Job` (base task), `MainJob` (executable work unit), `TaskScheduler` (dispatcher), `NetworkStream` (I/O wrapper), plus specialized job handlers for filesystem requests and file caching. Bridges `SimpleNetworkProtocolLib` and `FileSystem`.
+Orchestrates network I/O and filesystem operations via a worker queue. Key classes: `Job` (base task), `MainJob` (executable work unit), `TaskScheduler` (dispatcher), `NetworkStream` (I/O wrapper), plus specialized job handlers for filesystem requests and file caching, and `SessionRecovery` (client: what a server started anew is told, and the changes an earlier client left in the journal). Bridges `SimpleNetworkProtocolLib` and `FileSystem`.
 
 ### SimpleNetworkProtocolLib/
 
