@@ -65,6 +65,19 @@ protected:
         std::unique_lock lock(mutex);
         return changed.wait_for(lock, timeout, [&] { return std::ranges::find(events, path) != events.end(); });
     }
+    // The watches of a directory that left end when the watcher has read all events,
+    // which is after it reported the last one.
+    [[nodiscard]] bool WatchEnds(int watch) const
+    {
+        const auto deadline = std::chrono::steady_clock::now() + Timeout;
+        while (watcher->IsWatched(watch)) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                return false;
+            }
+            std::this_thread::sleep_for(1ms);
+        }
+        return true;
+    }
     // Every change made before is reported by now.
     void Sync()
     {
@@ -233,7 +246,7 @@ TEST_F(InotifyWatcherTest, DirectoryMovedOutIsNotWatched)
     std::filesystem::create_directories(root / "dir" / "sub");
     Sync();
 
-    EXPECT_FALSE(watcher->IsWatched(watch));
+    EXPECT_TRUE(WatchEnds(watch));
     watcher->Watch(root / "dir" / "sub");
     Write(outside / "dir" / "sub" / "outside");
     Write(root / "dir" / "sub" / "inside");
