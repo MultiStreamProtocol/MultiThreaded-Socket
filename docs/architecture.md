@@ -1,8 +1,11 @@
 # Architecture
 
-What the parts of the project are, which thread runs what, and which queue owns which
-state. What is not implemented yet is listed in
-[status.md](../.claude/skills/architecture/status.md).
+What the parts of the project are, which thread runs what, which queue owns which state,
+how the main operations run, what survives a crash, and why it is built this way. What is
+not implemented yet is listed in [status.md](../.claude/skills/architecture/status.md).
+
+**Update this document in the same change** as any change to a module, queue, thread or
+flow.
 
 Paths are relative to `SimpleNetworkProtocol/`.
 
@@ -285,6 +288,232 @@ stateDiagram-v2
   `Connection::Restart` begins the next session with the same packets, at `SendingSyn` on
   the connecting side and at `SendingSynAck` on the accepting side.
 
+## Flows
+
+### Read
+
+The kernel answers from its own page cache if it can. The client sees nothing of such a
+read.
+
+```mermaid
+flowchart TD
+    kernel["The kernel asks the client"] --> job["FuseReadFileJob (shard)"]
+    job --> size{"Offset at or past the file size?"}
+    size -->|"yes"| empty(["Reply with 0 bytes"])
+    size -->|"no"| plan{"PlanRead: where is the data?"}
+    plan -->|"in memory, or zeros after a truncate"| memory(["Reply on the shard"])
+    plan -->|"in the cache file, alone or with memory"| opened{"Does the cache file open?"}
+    opened -->|"yes"| disk(["ReadFileCacheJob or PrefixDiskReadFileCacheJob replies on a disk queue"])
+    opened -->|"no"| waits
+    plan -->|"a block is missing"| waits["The read waits in BlockFetches"]
+    waits --> flying{"Is the block on its way already?"}
+    flying -->|"no"| request["RequestReadFileJob (client main queue)"]
+    request --> server["ResponseReadFileJob (server disk queue)"]
+    server --> response["ResponseReadFileInJob (client main queue)"]
+    flying -->|"yes: wait for the same answer"| response
+    response -->|"data"| apply["ApplyBlockCacheJob (shard)"]
+    response -->|"error"| fail["FailBlockCacheJob (shard)"]
+    response -->|"no data"| past["EofBlockCacheJob (shard): the server's file is shorter"]
+    apply -->|"run the read again"| job
+    fail -->|"reads through other handles run again"| job
+    fail -->|"reads through the same handle"| error(["Reply with the error"])
+    past -->|"read only what is before it, or ask again"| job
+    past -->|"nothing is before it"| empty
+```
+
+- `FuseRead` schedules the job straight on the inode's shard, not on the main queue. So a
+  read of cached data does not wait for changes of names or for the server.
+- The read runs again, instead of using the block that came, because another block it needs
+  may have been evicted meanwhile.
+- The request overtakes others if no change of the same file waits
+  (`FuseNetworkJob::OvertakeOthers`). Otherwise it follows that change, so the server
+  reads the new bytes.
+- While a file is read in order, `TriggerPrefetch` asks for the next blocks too. `ReadAhead`
+  tells how many.
+
+### Local change: unlink
+
+```mermaid
+sequenceDiagram
+    participant A as Application
+    participant C as Client main queue
+    participant J as Journal thread
+    participant S as Server main queue
+    A->>C: FuseUnlink schedules FlushTimesJob, then RequestUnlinkJob
+    alt The client can tell the result
+        C->>C: Remove the name from the tree
+        C->>J: LogRequest adds the change
+        par The application is told
+            J->>J: Write the change to the mapped file
+            J-->>A: Success (WhenSafe)
+        and The server is told
+            C->>S: RequestUnlink
+            S->>S: RequestLane runs it after the writes before it
+            S-->>C: ResponseUnlink
+            C->>J: RequestLog::Answered releases the record
+        end
+    else It cannot
+        C->>S: RequestUnlink
+        S->>S: RequestLane runs it after the writes before it
+        S-->>C: ResponseUnlink
+        C->>C: Remove the name from the tree
+        C-->>A: The result
+    end
+```
+
+- The client can tell the result if it knows the file and the directory
+  (`LocalChanges::CanChange`, `FindChangeable`). The other cases in which a change waits
+  for the server are in [status.md](../.claude/skills/architecture/status.md).
+- `WhenSafe` replies when the journal has written the change or the server has answered,
+  whichever is first. So a slow disk of the client does not hold the application up longer
+  than the server does.
+- `FlushTimesJob` goes first because the times of a file must reach it before its name goes.
+- If the server refuses a change the application was told is done, `LocalChanges::Refuse`
+  puts the client's tree right. `fsync` or `close` of the file and `fsync` of the directory
+  report the error once. For an unlink, `ENOENT` is no error: the name is gone.
+
+**What a write adds:**
+
+- `FuseWriteBuf` waits on its FUSE thread for free packets and reads the data into them.
+  They are the message, and the journal and the cache file are written from them too
+  (`SharedPackets`).
+- The reply needs both: `ApplyWriteToCacheJob` has put the bytes into the cache, and the
+  journal has written them or the server has answered.
+- Past `--max-unsynced` the reply is held back (`UnsyncedChanges::AddWrite`) until the
+  server has caught up (`TakeConfirmed`).
+- The server runs writes one after another on its write queue, not on the main queue.
+- `ResponseWriteInJob` ends the write. If it failed after the application was told it
+  succeeded, `ClientMetadata::NoteWriteFailed` keeps the error for `fsync` and `close`.
+
+### fsync
+
+```mermaid
+sequenceDiagram
+    participant A as Application
+    participant C as Client main queue
+    participant S as Server main queue
+    participant D as Server disk queue
+    A->>C: ScheduleFsync notes it in PendingSyncs and schedules RequestFsyncJob
+    alt It overtakes (HurryChanges)
+        C->>S: The waiting changes of the file, then RequestFsync, ahead of other messages
+        S->>S: Take these changes out of the RequestLane
+        S->>D: Run its writes ahead of their order
+        D-->>S: Done
+    else It keeps the common order
+        C->>S: RequestFsync, after everything sent before
+        S->>S: RequestLane finishes everything before it
+    end
+    S->>D: ResponseFsyncJob
+    D->>D: Sync the file, then the directory it is in
+    D-->>C: ResponseFsync
+    C-->>A: An earlier write error, else the result of the sync
+```
+
+- `ScheduleFsync` runs on the FUSE thread. So the request can fail even if the main queue is
+  blocked because the server is gone.
+- Overtaking saves the wait for the data of other files. When an `fsync` of a file must keep
+  the common order is listed in [status.md](../.claude/skills/architecture/status.md). It
+  also does so when only its own changes wait: there is nothing to overtake.
+- An `fsync` of a directory overtakes only if the server has done all requests about the
+  directory. It never takes changes along.
+- Changes other than writes that are taken along, such as a create or a setattr, run on the
+  server's main queue.
+- `ResponseFsyncInJob` asks `ClientMetadata::TakeWriteError` first: each handle that was open
+  when a confirmed write failed reports that once, even if this sync succeeded.
+- If the server is silent for `--server-timeout`, the housekeeper replies `EIO`
+  (`ClientTaskScheduler::FailSyncsIfServerIsGone`). An answer that comes later is ignored.
+
+### Session
+
+```mermaid
+flowchart TD
+    start["The client starts (SessionRecovery::Start)"] --> hello
+    lost["The server was started anew (IsLost, Restart, OnServerRestarted)"] --> hello
+    hello["RequestHello: for the earlier client whose journal is next, else for this one"] --> notify["NotifySession: boot ID, done, begun, share"]
+    notify --> boot{"Has the server's boot ID changed?"}
+    boot -->|"yes"| report["ReportLostWrites"] --> replay
+    boot -->|"no"| replay{"Is a replay pending?"}
+    replay -->|"yes"| share{"Is the share that of the journal?"}
+    share -->|"no"| kept["Share differs: journal kept, not sent"] --> next["Go on with the next earlier client, if any"]
+    share -->|"yes"| all{"Are all its changes done?"}
+    all -->|"yes"| drop["Delete that journal"] --> next
+    all -->|"no"| batch["Send the next batch"] -->|"hear what is done"| hello
+    next --> hello
+    replay -->|"no"| owner["SetOwner: the journal takes the changes of this client"]
+    owner --> held{"Were requests held back?"}
+    held -->|"no"| normal(["Normal work"])
+    held -->|"yes"| recover["Recover"] --> normal
+```
+
+- **Repeated hello:** every hello tells the server whose requests follow, and its answer
+  tells what of them is done. So the client says hello after each batch, and once more for
+  itself.
+- **Requests are held back** during a replay and after a restart of the server. They are in
+  the `RequestLog`, but not sent before `Recover`.
+- **`Recover`** tells the server the files the client knows, the renames that were begun and
+  the open files. Then it sends all unanswered requests again, marked as repeated. The server
+  only answers those it has done already (`RequestProgress`).
+- **Share differs:** the share stands for the exported directory and its computer. It is 0 if
+  the server has forgotten the earlier client. The log tells where the journal is kept.
+- **During a replay** a change the server refuses is only logged: the application that made
+  it is gone.
+- **Unmount:** the client process waits until the server has answered all changes. After 30 s
+  without an answer it gives up: it syncs the journal to the disk and exits with code 1. The
+  next client sends what is left.
+
+## Durability of file writes
+
+What becomes of a write the application was told succeeded, if one of these crashes:
+
+| State of the write | Client process | Client OS | Server process | Server OS |
+|---|---|---|---|---|
+| Journaled, not answered | Kept: the next client sends it, if the share is the same and the server remembers the earlier client | Lost, unless the server had it already | Kept: sent again | Sent again, unless the server had noted it as done. Then it may be lost: `EIO` once |
+| Answered | Kept | Kept | Kept: in the page cache of the server's system | May be lost: `EIO` once |
+| `fsync` succeeded | Kept | Kept | Kept | Kept |
+
+"`EIO` once" means: from `fsync` or `close`, for each handle that is open when the client
+learns of the crash. The client learns it from the boot ID in `NotifySession`.
+
+- **Writes that are not journaled:** those to an open file whose name is gone. They are
+  confirmed all the same, so they are lost with the client process if the server did not get
+  them. If the server process is started anew, such a file is lost, and its `fsync` fails.
+- **If the journal cannot be written** (the disk is full), changes wait for the server.
+- **Past `--max-unsynced`** the application waits, so the write is not confirmed yet and the
+  table does not hold for it. With `--max-unsynced=0K` every write waits for its answer.
+- **Metadata:** answered changes of names and attributes that are lost in a crash of the
+  server's OS are not reported. So a rename or an unlink needs `fsync` of the directory.
+  `fsync` of a file also syncs the directory the file is in, which is enough for a new file,
+  but not those above it, nor the one the file was moved from.
+- **If the client process ends too,** by a crash or an unmount, nobody is left to report what
+  a crash of the server's OS lost. A replay also skips what the server had noted as done,
+  without looking whether it is on the disk.
+
+The states are kept by
+[ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp) and
+[RequestProgress](../SimpleNetworkProtocol/ProtocolServer/include/RequestProgress.hpp);
+[NotifySessionJob](../SimpleNetworkProtocol/ProtocolClient/src/FileSystem/NotifySessionJob.cpp)
+reports what may be lost. Some of the cases are tested in
+[ServerRestartTest](../SimpleNetworkProtocol/test/ServerRestartTest.cpp) and
+[ClientCrashTest](../SimpleNetworkProtocol/test/ClientCrashTest.cpp).
+
+### Suspected: a lost write that fsync does not report
+
+**Found by reading the code, not reproduced.** After a crash of the server's OS a later
+`fsync` may succeed although data written before is missing:
+
+- **The file was closed before the client learned of the crash.** The loss is noted for the
+  file, but a handle opened later reports only what fails after its own open
+  ([RequestOpenJob](../SimpleNetworkProtocol/ProtocolClient/src/FileSystem/RequestOpenFileJob.cpp)).
+  Only the log tells.
+- **The client had dropped the file's metadata.** `FileTree::DropUnusedLeaves` keeps a file
+  with writes on their way, but not one with answered writes that no `fsync` covered
+  ([FileTree](../SimpleNetworkProtocol/FileSystemCommon/src/FileTree.cpp)). Then
+  `ReportLostWrites` does not find the file, not even for a handle opened since, and the log
+  tells nothing. The file must have been unused for `--cache-lifetime` with its data still
+  not on the server's disk, which is unlikely with the default of 30 minutes.
+
+An application that calls `fsync` before it closes the file is not affected.
+
 ## Key abstractions
 
 "Any" means that any thread may use it.
@@ -372,6 +601,44 @@ tests use them.
 | `LockedList` | `MultiList` with a mutex and a condition variable | Any | `LockedList/include/LockedList.hpp` |
 | `LOGGER`, `TRACE_LOGGER` | Lines with a timestamp on stdout, written whole (`std::osyncstream`). `TRACE_LOGGER` is on in Debug builds; `SNP_TRACE=0` or `1` overrides that | Any | `Logger/include/Logger.hpp` |
 | `PoolAllocator` | `std::pmr::memory_resource` with a pool per thread over a common one. Only its test uses it | Any | `Memory/include/PoolAllocator.hpp` |
+
+## Design decisions
+
+"Rationale not recorded" means that neither the code nor the documents give a reason.
+
+| Decision | Reason | Source |
+|---|---|---|
+| Changes are confirmed before the server has them | A file operation is mostly waiting for the server | [SKILL.md, Goal](../.claude/skills/architecture/SKILL.md#goal); "Decided by the user" in [status.md](../.claude/skills/architecture/status.md) |
+| The cache is a working set, not a copy of the export | The export usually holds far more files than the client needs | The same |
+| If a file changed on both sides, the ranges the client wrote win | A change the client has confirmed must not get lost | [SKILL.md, Goal](../.claude/skills/architecture/SKILL.md#goal); "Decided by the user (2026-12-24)" in [status.md](../.claude/skills/architecture/status.md) |
+| State belongs to one queue | It needs no lock | [Threads and queues](#threads-and-queues); [SKILL.md, Threads](../.claude/skills/architecture/SKILL.md#extensibility-questions) |
+| The journal is a mapped file, not synced per change | A record survives a crash of the client once it is copied. To survive one of the system is what `fsync` is for | [ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp); [status.md](../.claude/skills/architecture/status.md) |
+| The journal has its own thread | On a slow disk the copy may take seconds | [ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp) |
+| Changes keep one common order | The recovery relies on it | [RequestOrder](../SimpleNetworkProtocol/FileSystemCommon/include/RequestOrder.hpp) |
+| The server writes files on a thread of its own | The disk may be slow, and the main queue must not wait for it | [RequestLane](../SimpleNetworkProtocol/ProtocolServer/include/RequestLane.hpp) |
+| A journal for another share, or of a client the server has forgotten, is kept but not sent | Changes made twice, or in another directory, could destroy files | [ResponseHelloJob](../SimpleNetworkProtocol/ProtocolServer/src/FileSystem/ResponseHelloJob.cpp) |
+| Kernel notifications have their own thread | The kernel may block them until a job queue has sent a reply | [FuseNotifier](../SimpleNetworkProtocol/FileSystemClient/include/FuseNotifier.hpp) |
+| The kernel's writeback cache is off | With it the kernel ignores the size the server reports. It was also slower: 225 s against 183 s | `FuseInit` in [FileSystem](../SimpleNetworkProtocol/FileSystemClient/src/FileSystem.cpp); [SKILL.md, Measuring](../.claude/skills/architecture/SKILL.md#measuring) |
+| Congestion control follows BBR | Lost packets alone must not slow it down: a radio link loses some at any speed | [SpeedController](../SimpleNetworkProtocol/SimpleNetworkProtocolLib/include/SpeedController.hpp) |
+| Custom UDP instead of TCP or QUIC | Rationale not recorded | - |
+| The server connects, the client accepts | Rationale not recorded | - |
+| A FUSE daemon instead of a kernel module | Rationale not recorded | - |
+| Packets are created only at start | Rationale not recorded | The rule: "File data and packets" in [status.md](../.claude/skills/architecture/status.md) |
+
+## Known limitations
+
+Only the lasting ones. The gaps that change as work goes on are in
+[status.md](../.claude/skills/architecture/status.md).
+
+- Building the server needs the libfuse headers, though it does not link the library (see
+  [Modules and CMake targets](#modules-and-cmake-targets)).
+- It runs only on Linux.
+- One server process serves one client.
+- There is no encryption, no authentication and no protocol version.
+- Messages carry raw structs and the client's `fuse_req_t`, so both sides must be builds with
+  the same layout of these.
+- After a restart the server must have the same address and port.
+- The cached data does not survive a restart of the client.
 
 ## Build
 
