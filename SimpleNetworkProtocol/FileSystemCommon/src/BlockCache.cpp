@@ -35,17 +35,6 @@ BlockCache::BlockCache(Leaf& leaf, std::atomic<std::uintmax_t>& size)
 
 BlockCache::~BlockCache() = default;
 
-void BlockCache::CancelPendingJobs()
-{
-    for (auto& [blockIndex, jobs] : _pendingJobs) {
-        TRACER() << "Cancelling " << jobs.size() << " pending jobs for block index " << blockIndex << " of file " << _leaf.GetFullPath();
-        for (auto& job : jobs) {
-            job->Cancel();
-        }
-    }
-    _pendingJobs.clear();
-}
-
 std::filesystem::path BlockCache::GetCachePath() const
 {
     _hasCacheFile = true;
@@ -58,7 +47,6 @@ BlockCache::Data BlockCache::AddData(off_t offset, size_t size, Data&& data)
     const auto index = static_cast<std::size_t>(offset / BlockSize);
     if (offset % BlockSize != 0 || size == 0 || std::cmp_greater(size, BlockSize) || index >= _piecesStatus.Size()) {
         LOGGER() << "[BlockCache] " << "not a block, file: " << _leaf.GetName() << " offset: " << offset << " size: " << size;
-        NoteNoData(index); // this was the answer
         freePackets.splice(std::move(data));
         return freePackets;
     }
@@ -203,13 +191,6 @@ FileCache::BufferView BlockCache::GetData(off_t offset, size_t size) const
     return { .spans = std::move(spans), .pin = FileCache::RangePin(std::move(pinnedRanges)) };
 }
 
-void BlockCache::NoteNoData(std::size_t index)
-{
-    if (GetStatus(index) == PieceStatus::InFlight) {
-        _piecesStatus.SetStatus(index, PieceStatus::NotFound);
-    }
-}
-
 void BlockCache::ForgetZeros(std::size_t index)
 {
     if (GetStatus(index) == PieceStatus::Zero) {
@@ -217,30 +198,11 @@ void BlockCache::ForgetZeros(std::size_t index)
     }
 }
 
-void BlockCache::MarkFetchStale(std::size_t index)
-{
-    const auto pending = _pendingJobs.find(index);
-    // Dropped twice: the reads after the first change need a new fetch.
-    _staleFetches.try_emplace(index, pending == _pendingJobs.end() ? 0 : pending->second.size());
-}
-
-std::optional<std::size_t> BlockCache::TakeStaleFetch(std::size_t blockIndex)
-{
-    const auto node = _staleFetches.extract(blockIndex);
-    if (node.empty()) {
-        return std::nullopt;
-    }
-    _piecesStatus.SetStatus(blockIndex, PieceStatus::NotFound);
-    return node.mapped();
-}
-
 bool BlockCache::SetInFlight(size_t blockIndex)
 {
     if (GetStatus(blockIndex) == PieceStatus::NotFound && !_evicting.contains(blockIndex)) {
         _piecesStatus.SetStatus(blockIndex, PieceStatus::InFlight);
-        if (++_fetches == 1) {
-            _fetchPin = _leaf.shared_from_this();
-        }
+        _fetches.Begin(_leaf.shared_from_this());
         if (_leaf.GetTree() != nullptr) {
             _leaf.GetTree()->GetCache().NoteFetches(1);
         }
@@ -249,20 +211,19 @@ bool BlockCache::SetInFlight(size_t blockIndex)
     return false;
 }
 
-void BlockCache::AddPendingJob(size_t blockIndex, std::unique_ptr<IPendingJob> job)
+BlockFetches::Finished BlockCache::FinishFetch(std::size_t blockIndex)
 {
-    _pendingJobs[blockIndex].push_back(std::move(job));
-}
-
-std::vector<std::unique_ptr<IPendingJob>> BlockCache::TakePendingJobs(size_t blockIndex)
-{
-    const auto iter = _pendingJobs.find(blockIndex);
-    if (iter == _pendingJobs.end()) {
-        return {};
+    if (_fetches.Any() && _leaf.GetTree() != nullptr) {
+        _leaf.GetTree()->GetCache().NoteFetches(-1);
     }
-    auto result = std::move(iter->second);
-    _pendingJobs.erase(iter);
-    return result;
+    if (GetStatus(blockIndex) == PieceStatus::InFlight) {
+        _piecesStatus.SetStatus(blockIndex, PieceStatus::NotFound);
+    }
+    auto fetch = _fetches.Finish(blockIndex);
+    if (fetch.leaf == nullptr) {
+        fetch.leaf = _leaf.weak_from_this().lock();
+    }
+    return fetch;
 }
 
 BlockCache::Data BlockCache::Resize(std::uintmax_t size)
@@ -433,8 +394,8 @@ bool BlockCache::AddWritten(std::size_t index, off_t begin, off_t end)
     const bool fetching = GetStatus(index) == PieceStatus::InFlight;
     const auto [entry, isNew] = _written.try_emplace(index);
     auto& written = entry->second;
-    if (const auto pending = _pendingJobs.find(index); isNew && fetching && pending != _pendingJobs.end()) {
-        written.readsBefore = pending->second.size();
+    if (isNew && fetching) {
+        written.readsBefore = _fetches.CountReads(index);
     }
     written.ranges.Add(begin, end);
     const auto blockBegin = static_cast<off_t>(index) * BlockSize;
@@ -451,7 +412,7 @@ void BlockCache::DropWritten(std::size_t index)
     const auto written = _written.extract(index);
     if (!written.empty() && GetStatus(index) == PieceStatus::InFlight) {
         // The answer may be older than what is dropped.
-        _staleFetches.try_emplace(index, written.mapped().readsBefore);
+        _fetches.MarkStale(index, written.mapped().readsBefore);
     }
 }
 
@@ -488,8 +449,6 @@ std::pair<off_t, off_t> BlockCache::GetMissing(std::size_t blockIndex) const
 
 std::pair<BlockCache::Merge, off_t> BlockCache::MergeBlock(std::size_t blockIndex, off_t offset, std::size_t size, Data& data)
 {
-    // The fetch is over, also if the block is dropped below.
-    NoteNoData(blockIndex);
     const auto written = _written.find(blockIndex);
     const auto file = _disk.IsStoring(blockIndex) ? nullptr : OpenCacheFile();
     if (written == _written.end() || file == nullptr) {
@@ -563,7 +522,7 @@ BlockCache::Data BlockCache::DropBlocks(std::size_t first, std::size_t last)
         // fetch it again.
         DropWritten(index);
         if (GetStatus(index) == PieceStatus::InFlight) {
-            MarkFetchStale(index);
+            _fetches.MarkStale(index, _fetches.CountReads(index));
         } else {
             _piecesStatus.SetStatus(index, PieceStatus::NotFound);
         }
@@ -588,7 +547,7 @@ BlockCache::Data BlockCache::InvalidateDataCache()
         if (old.GetStatus(index) == PieceStatus::InFlight) {
             _piecesStatus.Grow(index + 1);
             _piecesStatus.SetStatus(index, PieceStatus::InFlight);
-            MarkFetchStale(index);
+            _fetches.MarkStale(index, _fetches.CountReads(index));
         }
     }
     return freePackets;
@@ -622,20 +581,6 @@ void BlockCache::RemoveCacheFile()
     while (const auto index = _disk.GetFirst()) {
         RemoveDiskBlock(*index);
     }
-}
-
-std::shared_ptr<Leaf> BlockCache::FinishFetch()
-{
-    if (_fetches > 0) {
-        --_fetches;
-        if (_leaf.GetTree() != nullptr) {
-            _leaf.GetTree()->GetCache().NoteFetches(-1);
-        }
-        if (_fetches == 0) {
-            return std::move(_fetchPin);
-        }
-    }
-    return _leaf.shared_from_this();
 }
 
 } // namespace FastTransport::FileSystem

@@ -413,7 +413,7 @@ TEST(FileTreeCacheTest, TruncateDataDoesNotZeroBlocksInFlightOrBeingWritten)
     EXPECT_EQ(status.GetStatus(4), PieceStatus::Zero);
     // Until its reply arrives and is thrown away.
     EXPECT_EQ(status.GetStatus(5), PieceStatus::InFlight);
-    EXPECT_TRUE(file.Blocks().TakeStaleFetch(5).has_value());
+    EXPECT_TRUE(file.Blocks().FinishFetch(5).stale);
     EXPECT_EQ(status.GetStatus(5), PieceStatus::NotFound);
     EXPECT_EQ(status.GetStatus(6), PieceStatus::NotFound);
     EXPECT_EQ(status.GetStatus(7), PieceStatus::Zero);
@@ -666,14 +666,13 @@ TEST(LeafCacheTest, StatusFollowsWhatHappenedToTheBlock)
     ASSERT_TRUE(blocks.SetInFlight(0));
     blocks.ForgetZeros(0);
     EXPECT_EQ(blocks.GetStatus(0), PieceStatus::InFlight);
-    const auto fetch = blocks.FinishFetch();
-    blocks.NoteNoData(0);
+    EXPECT_FALSE(blocks.FinishFetch(0).stale);
     EXPECT_EQ(blocks.GetStatus(0), PieceStatus::NotFound);
 
     // Written to the cache file, or not.
     for (const bool written : { false, true }) {
         blocks.AddData(0, 1400, MakePackets(1, 'a'));
-        blocks.NoteNoData(0);
+        (void)blocks.FinishFetch(0);
         EXPECT_EQ(blocks.GetStatus(0), PieceStatus::InCache);
         const auto evicted = blocks.ExtractBlock(0);
         ASSERT_TRUE(blocks.BeginStore(0, evicted.eviction));
@@ -693,7 +692,7 @@ TEST(LeafCacheTest, AddDataTakesOnlyBlocks)
 {
     const auto leaf = std::make_shared<Leaf>("test", std::filesystem::file_type::regular, 2 * Leaf::BlockSize, nullptr);
     ASSERT_TRUE(leaf->Blocks().SetInFlight(0));
-    const auto fetch = leaf->Blocks().FinishFetch();
+    const auto fetch = leaf->Blocks().FinishFetch(0);
 
     EXPECT_EQ(leaf->Blocks().AddData(1400, 1400, MakePackets(1, 'a')).size(), 1U);
     EXPECT_EQ(leaf->Blocks().AddData(0, 100UL * 1400, MakePackets(100, 'a')).size(), 100U); // longer than a block

@@ -48,19 +48,17 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
     const size_t blockIndex = static_cast<size_t>(_offset + _skipped) / static_cast<size_t>(FileSystem::Leaf::BlockSize);
     auto& leaf = GetLeaf(_inode, tree);
     auto& blocks = leaf.Blocks();
-    const auto pin = blocks.FinishFetch();
-    const auto stale = blocks.TakeStaleFetch(blockIndex);
+    auto fetch = blocks.FinishFetch(blockIndex);
 
-    if (!stale && _request == nullptr && blocks.HasWrittenRanges(blockIndex)) {
-        MergeWithWrites(leaf, blockIndex, readed);
+    if (!fetch.stale && _request == nullptr && blocks.HasWrittenRanges(blockIndex)) {
+        MergeWithWrites(leaf, blockIndex, readed, fetch.reads);
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(_data)));
         return;
     }
     if (_request == nullptr && (_skipped != 0 || std::cmp_less(_size, FileSystem::Leaf::BlockSize))) {
         // Only a part was asked for (BlockCache::GetMissing), and the rest was
         // dropped meanwhile: of no use alone.
-        blocks.NoteNoData(blockIndex);
-        for (auto& pendingJob : blocks.TakePendingJobs(blockIndex)) {
+        for (const auto& pendingJob : FileSystem::BlockFetches::TakeAllReads(fetch)) {
             pendingJob->Execute();
         }
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(_data)));
@@ -76,22 +74,20 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
         FUSE_REPLY_SHUTDOWN(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(_request), buffVector.get()));
     }
 
-    auto pendingJobs = blocks.TakePendingJobs(blockIndex);
-    if (stale) {
+    if (fetch.stale) {
         // The file changed while the block was on its way. The reads that
         // waited before that take it now, the later ones fetch it again.
-        for (size_t i = 0; i < std::min(*stale, pendingJobs.size()); ++i) {
-            pendingJobs[i]->ExecuteNow(tree);
+        for (const auto& pendingJob : fetch.readsBefore) {
+            pendingJob->ExecuteNow(tree);
         }
         freePackets.splice(tree.GetCache().DropBlock(leaf, blockIndex));
-        pendingJobs.erase(pendingJobs.begin(), pendingJobs.begin() + static_cast<std::ptrdiff_t>(std::min(*stale, pendingJobs.size())));
     }
     // The server's file ends in this block, before the size the client knows:
     // it shrank. The reads end there too.
     const auto endOffset = _offset + _skipped + static_cast<off_t>(readed);
     const bool endsEarly = readed < static_cast<size_t>(FileSystem::Leaf::BlockSize) && std::cmp_less(endOffset, leaf.GetSize());
-    for (auto& pendingJob : pendingJobs) {
-        if (endsEarly && !stale) {
+    for (const auto& pendingJob : fetch.reads) {
+        if (endsEarly && !fetch.stale) {
             pendingJob->Eof(endOffset);
         } else {
             pendingJob->Execute();
@@ -105,10 +101,10 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
     }
 }
 
-void ApplyBlockCacheJob::MergeWithWrites(FileSystem::Leaf& leaf, std::size_t blockIndex, std::size_t size)
+void ApplyBlockCacheJob::MergeWithWrites(FileSystem::Leaf& leaf, std::size_t blockIndex, std::size_t size, const FileSystem::BlockFetches::Reads& reads)
 {
     const auto [result, end] = leaf.Blocks().MergeBlock(blockIndex, _offset + _skipped, size, _data);
-    for (auto& pendingJob : leaf.Blocks().TakePendingJobs(blockIndex)) {
+    for (const auto& pendingJob : reads) {
         if (result == FileSystem::BlockCache::Merge::EndsEarly) {
             pendingJob->Eof(end);
         } else {
