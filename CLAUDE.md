@@ -72,7 +72,7 @@ SimpleNetworkProtocol/
 └── external/                  # googletest, tracy (git submodules)
 ```
 
-Read [docs/architecture.md](docs/architecture.md) before you change a module, a queue or a thread: it has the modules, the threads with the state each owns, and the key classes with their headers. Update it in the same change.
+Read [docs/architecture.md](docs/architecture.md) before you change a module, a queue, a thread or a flow: it has the modules, the threads with the state each owns, the main flows (read, local change, `fsync`, session), the durability of writes, the key classes with their headers, and the design decisions. Update it in the same change as any change to a module, queue, thread or flow.
 
 ### A new operation
 

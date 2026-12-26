@@ -2,7 +2,7 @@
 
 High-performance custom transport protocol over UDP with a FUSE3-based remote filesystem (Linux). Written in C++23.
 
-[docs/architecture.md](docs/architecture.md) describes the modules, the threads and the key classes.
+[docs/architecture.md](docs/architecture.md) describes the modules, the threads, the main flows, the durability of writes, the key classes and the design decisions.
 
 ## Building with CMake
 
