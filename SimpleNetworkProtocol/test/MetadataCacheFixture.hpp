@@ -2,6 +2,7 @@
 
 #ifdef __linux__
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -23,6 +24,7 @@
 #include <gtest/gtest.h>
 
 #include "CacheTreeJob.hpp"
+#include "DiskJob.hpp"
 #include "FakeSession.hpp"
 #include "FileHandle.hpp"
 #include "FileSystem/NotifySessionJob.hpp"
@@ -74,7 +76,7 @@ public:
     void ScheduleMainReadJob(std::unique_ptr<FastTransport::TaskQueue::MainReadJob>&& /*job*/) override { }
     void ScheduleWriteNetworkJob(std::unique_ptr<FastTransport::TaskQueue::WriteNetworkJob>&& /*job*/) override { }
     void ScheduleReadNetworkJob(std::unique_ptr<FastTransport::TaskQueue::ReadNetworkJob>&& /*job*/) override { }
-    void ScheduleDiskJob(std::unique_ptr<FastTransport::TaskQueue::DiskJob>&& /*job*/) override { }
+    void ScheduleDiskJob(std::unique_ptr<FastTransport::TaskQueue::DiskJob>&& job) override { _diskJobs.push_back(std::move(job)); }
     void ScheduleCacheTreeJob(std::unique_ptr<TaskQueue::CacheTreeJob>&& job) override { _cacheTreeJobs.push_back(std::move(job)); }
     void ReturnFreeDiskPackets(Protocol::IPacket::List&& /*packets*/) override { }
     void ScheduleFuseNetworkJob(std::unique_ptr<TaskQueue::FuseNetworkJob>&& /*job*/) override { }
@@ -98,8 +100,19 @@ public:
         }
     }
 
+    // Returns how many there were.
+    std::size_t RunDiskJobs()
+    {
+        const auto jobs = std::exchange(_diskJobs, {});
+        for (const auto& job : jobs) {
+            (void)job->ExecuteDisk(*this, {});
+        }
+        return jobs.size();
+    }
+
 private:
     std::vector<std::unique_ptr<TaskQueue::CacheTreeJob>> _cacheTreeJobs;
+    std::vector<std::unique_ptr<TaskQueue::DiskJob>> _diskJobs;
 };
 // NOLINTEND(cppcoreguidelines-rvalue-reference-param-not-moved)
 
@@ -155,7 +168,7 @@ protected:
         job.AttachTree(tree);
         Protocol::MessageWriter writer(PacketsOf(job));
         job.ExecuteMain({}, writer);
-        sent = writer.GetWritedPackets();
+        NoteSent(writer.GetWritedPackets());
         return !sent.empty();
     }
 
@@ -246,6 +259,7 @@ protected:
         ReceivePackets(leaf, index, empty ? 0 : static_cast<std::size_t>(FileSystem::Leaf::BlockSize) / FastTransport::Protocol::MaxPayloadSize);
     }
 
+    static constexpr std::byte FetchedByte { 'f' };
     // The block fetched from the server, whose file ends `packets` packets in.
     void ReceivePackets(const FileSystem::Leaf& leaf, std::size_t index, std::size_t packets)
     {
@@ -257,6 +271,7 @@ protected:
             data = Protocol::UDPQueue::CreateBuffers(packets);
             for (auto& packet : data) {
                 packet->SetPayloadSize(FastTransport::Protocol::MaxPayloadSize);
+                std::ranges::fill(packet->GetPayload(), FetchedByte);
             }
         }
         message << std::move(data);
@@ -404,7 +419,16 @@ protected:
     // NOLINTEND(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
 
 private:
+    // The cache may still need the data of a write that was sent: the connection
+    // gives the packets back, it does not delete them.
+    void NoteSent(Protocol::IPacket::List&& packets)
+    {
+        _sentBefore.splice(std::move(sent));
+        sent = std::move(packets);
+    }
+
     std::uint64_t _lastInode = ServerInode + 1000;
+    Protocol::IPacket::List _sentBefore;
 };
 inline constexpr off_t DataSize = 4 * FileSystem::Leaf::BlockSize;
 

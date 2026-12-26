@@ -367,10 +367,17 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
                     // B+1 is not on disk — try to get it from memory.
                     const size_t secondPartSize = static_cast<size_t>(_offset) + _size - blockEnd;
                     auto pinned = blocks.GetData(static_cast<off_t>(blockEnd), secondPartSize);
-                    if (pinned.HasData()) {
+                    if (pinned.TotalSize() == secondPartSize) {
                         // B+1 in memory: disk B (first part) + memory B+1 (second part).
                         scheduler.Schedule(std::make_unique<ReadFileCacheJob>(std::exchange(_request, nullptr), file, _size, _offset,
                             blocks.PinDisk(_offset, _size), buildPinnedBufVec(std::move(pinned))));
+                        return;
+                    }
+
+                    if (pinned.HasData()) {
+                        // B+1 is shorter than the file is now: fetched again.
+                        pinned = {};
+                        FetchBlock(leaf, nextBlockIndex, tree, scheduler);
                         return;
                     }
 

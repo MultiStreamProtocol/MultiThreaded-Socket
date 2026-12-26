@@ -2,6 +2,7 @@
 
 #ifdef __linux__
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstddef>
@@ -111,6 +112,13 @@ public:
     }
     // Bytes in the last reply Replies() saw, without the header.
     [[nodiscard]] std::size_t LastReplySize() const { return _lastReplySize; }
+    // They, as far as they fit into 4 KB with the header.
+    [[nodiscard]] std::string LastReplyText() const
+    {
+        std::string text(std::min(_lastReplySize, _lastReply.size() - sizeof(fuse_out_header)), '\0');
+        std::memcpy(text.data(), std::span(_lastReply).subspan(sizeof(fuse_out_header)).data(), text.size());
+        return text;
+    }
     // 0 or a negative errno.
     [[nodiscard]] int LastError() const
     {

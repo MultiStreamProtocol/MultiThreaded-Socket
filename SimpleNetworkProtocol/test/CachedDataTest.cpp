@@ -7,8 +7,11 @@
 #include <cstdint>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <fuse3/fuse_lowlevel.h>
+#include <ios>
 #include <memory>
+#include <string>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -317,6 +320,79 @@ TEST_F(MetadataCacheTest, ShortCachedBlockIsFetchedAgain)
     ReceivePackets(leaf, 0, 10);
     EXPECT_EQ(session.Replies(), before + 1);
     EXPECT_EQ(session.LastReplySize(), 10 * Packet);
+}
+
+namespace {
+
+// Moves the cached block to the cache file, as an eviction does. Its bytes there
+// are `fill`.
+void MoveToDisk(FileTree& tree, Leaf& leaf, std::size_t index, char fill)
+{
+    const auto path = tree.GetCache().GetCacheFolder() / leaf.Blocks().GetCachePath();
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary | std::ios::app).flush();
+    std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+    file.seekp(static_cast<off_t>(index) * Leaf::BlockSize);
+    file << std::string(static_cast<std::size_t>(Leaf::BlockSize), fill) << std::flush;
+    ASSERT_TRUE(file.good());
+
+    const auto block = leaf.Blocks().ExtractBlock(index);
+    ASSERT_TRUE(leaf.Blocks().BeginStore(index, block.eviction));
+    leaf.Blocks().FinishStore(index, block.eviction, true);
+    ASSERT_EQ(leaf.Blocks().GetStatus(index), PieceStatus::OnDisk);
+}
+
+} // namespace
+
+// The read begins in a block on disk and ends in one in memory that is shorter
+// than the file is now. The missing bytes were read from the cache file, past
+// the block on disk, and the ones in memory came after them.
+TEST_F(MetadataCacheTest, ShortBlockAfterOneOnDiskIsFetchedAgain)
+{
+    constexpr std::size_t Packet = 1000;
+    constexpr std::size_t BlockPackets = static_cast<std::size_t>(Leaf::BlockSize) / FastTransport::Protocol::MaxPayloadSize;
+    auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 3 * Leaf::BlockSize, 1));
+    ReceivePackets(leaf, 0, BlockPackets);
+    ReceivePackets(leaf, 1, 1); // 1300 bytes
+    ReceivePackets(leaf, 2, BlockPackets);
+    MoveToDisk(tree, leaf, 0, 'a');
+    MoveToDisk(tree, leaf, 2, 'c');
+    const int before = session.Replies();
+    const std::string expected = std::string(Packet, 'a') + std::string(2 * Packet, static_cast<char>(FetchedByte));
+
+    FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 3 * Packet, Leaf::BlockSize - static_cast<off_t>(Packet), RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    scheduler.RunCacheTreeJobs(tree);
+    EXPECT_EQ(scheduler.RunDiskJobs(), 0U) << "it would lack a part";
+    if (session.Replies() != before) {
+        FAIL() << "answered with " << session.LastReplySize() << " bytes, right: " << (session.LastReplyText() == expected);
+    }
+    ReceivePackets(leaf, 1, BlockPackets);
+    scheduler.RunCacheTreeJobs(tree);
+    EXPECT_EQ(scheduler.RunDiskJobs(), 1U);
+    EXPECT_EQ(session.Replies(), before + 1);
+    EXPECT_EQ(session.LastReplyText(), expected);
+    std::filesystem::remove_all(tree.GetCache().GetCacheFolder());
+}
+
+// As above, but the file has shrunk on the server: it does end in that block.
+TEST_F(MetadataCacheTest, ReadFromDiskEndsWhereTheServersFileDoes)
+{
+    constexpr std::size_t Part = 1000;
+    constexpr std::size_t Packet = FastTransport::Protocol::MaxPayloadSize;
+    auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 3 * Leaf::BlockSize, 1));
+    ReceivePackets(leaf, 0, static_cast<std::size_t>(Leaf::BlockSize) / Packet);
+    ReceivePackets(leaf, 1, 1);
+    MoveToDisk(tree, leaf, 0, 'a');
+    const int before = session.Replies();
+
+    FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 3 * Part, Leaf::BlockSize - static_cast<off_t>(Part), RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    scheduler.RunCacheTreeJobs(tree);
+    ReceivePackets(leaf, 1, 1);
+    scheduler.RunCacheTreeJobs(tree);
+    EXPECT_EQ(scheduler.RunDiskJobs(), 1U);
+    EXPECT_EQ(session.Replies(), before + 1);
+    EXPECT_EQ(session.LastReplyText(), std::string(Part, 'a') + std::string(Packet, static_cast<char>(FetchedByte)));
+    std::filesystem::remove_all(tree.GetCache().GetCacheFolder());
 }
 
 // The answer names the file by its address. It was freed when it was deleted
