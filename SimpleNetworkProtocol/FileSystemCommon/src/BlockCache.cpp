@@ -478,6 +478,8 @@ bool BlockCache::IsOnDisk(off_t offset, std::size_t size) const
 
 std::pair<BlockCache::Merge, off_t> BlockCache::MergeBlock(std::size_t blockIndex, off_t offset, std::size_t size, Data& data)
 {
+    // The fetch is over, also if the block is dropped below.
+    NoteNoData(blockIndex);
     const auto written = _written.find(blockIndex);
     const auto file = _storing.contains(blockIndex) ? nullptr : OpenCacheFile();
     if (written == _written.end() || file == nullptr) {
@@ -493,9 +495,6 @@ std::pair<BlockCache::Merge, off_t> BlockCache::MergeBlock(std::size_t blockInde
         }
     }
     _leaf.GetTree()->GetCache().NoteBlockOnDisk(_leaf, blockIndex);
-    if (GetStatus(blockIndex) == PieceStatus::InFlight) {
-        _piecesStatus.SetStatus(blockIndex, PieceStatus::NotFound);
-    }
     const auto blockBegin = static_cast<off_t>(blockIndex) * BlockSize;
     const off_t blockEnd = std::min(blockBegin + BlockSize, static_cast<off_t>(_size.load()));
     (void)AddWritten(blockIndex, offset, end);

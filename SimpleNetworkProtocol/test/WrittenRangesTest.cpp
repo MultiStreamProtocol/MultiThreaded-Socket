@@ -5,6 +5,7 @@
 #ifdef __linux__
 
 #include <algorithm>
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -17,6 +18,7 @@
 #include <span>
 #include <stop_token>
 #include <string>
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <unistd.h>
 #include <utility>
@@ -428,6 +430,34 @@ TEST_F(WrittenRangesTest, ShrunkFileEndsTheRead)
     leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(read));
     Drain();
     EXPECT_EQ(read, "end 200");
+}
+
+// No space for the answer in the cache file: the block is fetched again, into
+// memory.
+TEST_F(WrittenRangesTest, ReadGoesOnWhenTheAnswerCannotBeStored)
+{
+    Start(std::string(static_cast<std::size_t>(Block), 's'));
+    Write(100, "written");
+    Drain();
+    ASSERT_TRUE(Fetch(0));
+    std::string read;
+    leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(read));
+    Serve();
+
+    rlimit old {};
+    ASSERT_EQ(getrlimit(RLIMIT_FSIZE, &old), 0);
+    auto* const oldHandler = std::signal(SIGXFSZ, SIG_IGN); // NOLINT(performance-no-int-to-ptr,cppcoreguidelines-pro-type-cstyle-cast)
+    rlimit low = old;
+    low.rlim_cur = 50;
+    ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &low), 0);
+    Answer();
+    ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &old), 0);
+    (void)std::signal(SIGXFSZ, oldHandler);
+
+    EXPECT_EQ(read, "again");
+    ASSERT_TRUE(Fetch(0)) << "nothing else would wake the reads";
+    Drain();
+    EXPECT_TRUE(Has(0, static_cast<std::size_t>(Block)));
 }
 
 // The block was on its way to the disk when it was written: the older bytes
