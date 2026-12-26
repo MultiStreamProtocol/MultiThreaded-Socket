@@ -68,6 +68,7 @@ FuseNetworkJob::Message RequestCopyRangeJob::ExecuteMain(std::stop_token /*stop*
     // copy that needs those of the other.
     KeepOrder(&source);
     KeepOrder(&target);
+    GetChange().written = target.shared_from_this();
     writer << MessageType::RequestCopyRange;
     writer << copyId;
     writer << _from.file;

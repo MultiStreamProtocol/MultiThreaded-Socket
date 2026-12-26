@@ -165,6 +165,38 @@ TEST(ServerRestartTest, WhatWasDoneIsNotDoneTwice)
                                                            });
 }
 
+// The server's system went down after a write was noted as done, but before its
+// data was on the disk or the client had the answer. The new server does not
+// write it again, and fsync succeeded for a file without the data.
+TEST(ServerRestartTest, WriteLostWithTheServersSystemIsReported)
+{
+    RunWithRestartableServer("server_reboot", 52600, {
+                                                         [](RestartSetup& setup) {
+                                                             const int file = OpenNew(setup.mount / "file");
+                                                             const std::string text = Pattern(100000, 4);
+                                                             bool result = Check(file >= 0 && fsync(file) == 0, "before");
+                                                             setup.link.DropAnswers(true);
+                                                             result = Check(WriteAll(file, text, 0), "write") && result;
+                                                             result = Check(WaitFor([&] { return ReadWhole(setup.server / "file") == text; }), "the server wrote it") && result;
+                                                             std::this_thread::sleep_for(300ms); // it notes that just after
+                                                             setup.remote.Stop();
+                                                             std::filesystem::resize_file(setup.server / "file", 0);
+                                                             setup.link.DropAnswers(false);
+                                                             setup.link.FakeReboot(true);
+                                                             setup.remote.Start();
+
+                                                             const int synced = fsync(file);
+                                                             const int error = errno;
+                                                             const bool reported = synced == -1 && error == EIO;
+                                                             result = Check(reported || (synced == 0 && ReadWhole(setup.server / "file") == text), "the data is there or fsync fails") && result;
+                                                             result = Check(WriteAll(file, text, 0) && fsync(file) == 0, "write it again") && result;
+                                                             result = SameContent(ReadWhole(setup.server / "file"), text, "server") && result;
+                                                             close(file);
+                                                             return result;
+                                                         },
+                                                     });
+}
+
 // An fsync had some changes done before earlier ones: only those earlier ones
 // are left for the new server.
 TEST(ServerRestartTest, WhatAnFsyncHurriedIsNotDoneTwice)

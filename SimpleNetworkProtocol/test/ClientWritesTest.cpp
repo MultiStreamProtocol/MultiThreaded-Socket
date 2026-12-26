@@ -24,12 +24,14 @@
 #include "FileSystem/FlushTimesJob.hpp"
 #include "FileSystem/NotifyInvalInodeJob.hpp"
 #include "FileSystem/NotifySessionJob.hpp"
+#include "FileSystem/RequestCopyRangeJob.hpp"
 #include "FileSystem/RequestFlushJob.hpp"
 #include "FileSystem/RequestFsyncJob.hpp"
 #include "FileSystem/RequestGetAttrJob.hpp"
 #include "FileSystem/RequestReleaseDirJob.hpp"
 #include "FileSystem/RequestReleaseJob.hpp"
 #include "FileSystem/RequestRenameJob.hpp"
+#include "FileSystem/RequestSetAttrJob.hpp"
 #include "FileSystem/RequestWriteJob.hpp"
 #include "FileSystem/ResponseFsyncInJob.hpp"
 #include "FileSystem/ResponseOpenInJob.hpp"
@@ -53,11 +55,13 @@ using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
 using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::FlushTimesJob;
+using FastTransport::TaskQueue::RequestCopyRangeJob;
 using FastTransport::TaskQueue::RequestFlushJob;
 using FastTransport::TaskQueue::RequestFsyncJob;
 using FastTransport::TaskQueue::RequestGetAttrJob;
 using FastTransport::TaskQueue::RequestLog;
 using FastTransport::TaskQueue::RequestRenameJob;
+using FastTransport::TaskQueue::RequestSetAttrJob;
 using FastTransport::TaskQueue::RequestWriteJob;
 using FastTransport::TaskQueue::ResponseFsyncInJob;
 using FastTransport::Test::Attributes;
@@ -241,6 +245,73 @@ TEST_F(MetadataCacheTest, UnsyncedWritesAreLostWithTheServersSystem)
     EXPECT_EQ(synced.Client().GetFailedWrites(), 0U);
     boot("third");
     EXPECT_EQ(file.Client().GetFailedWrites(), 1U) << "reported once";
+}
+
+// The new server does not do again what the last one had noted as done, though
+// the data may not have reached the disk. Later requests it does again.
+TEST_F(MetadataCacheTest, UnansweredWritesAreLostWithTheServersSystem)
+{
+    RequestLog log;
+    scheduler.SetRequestLog(&log);
+    const auto add = [&](const std::string& name) -> Leaf& { return AddKnown(name, std::filesystem::file_type::regular, Attributes(FileMode, 100, 1)); };
+    auto& lost = add("lost");
+    auto& twice = add("twice");
+    auto& source = add("source");
+    auto& copied = add("copied");
+    auto& truncated = add("truncated");
+    auto& last = add("last");
+    auto& later = add("later");
+    FileHandle handle;
+    auto& pending = scheduler.GetPendingSyncs();
+    const auto boot = [&](const std::string& bootId, std::uint64_t done) {
+        MessageWriter message(UDPQueue::CreateBuffers(2));
+        message << bootId << done << done << uid_t { 0 } << gid_t { 0 } << DirectoryMode << std::uint64_t { 2 } << std::uint64_t { 1 };
+        Receive(FastTransport::TaskQueue::NotifySessionJob {}, message);
+    };
+    const auto write = [&](Leaf& leaf) {
+        RequestWriteJob job(scheduler, session.NewRequest(), InodeOf(leaf), RemoteFileId::Invalid, 0, FastTransport::Test::MakeWriteData(10));
+        const auto request = SendLogged(log, job);
+        scheduler.RunCacheTreeJobs(tree);
+        return request;
+    };
+    const auto answerSync = [&](std::uint64_t syncId) {
+        MessageWriter message(UDPQueue::CreateBuffers(2));
+        message << syncId << InodeOf(lost) << &handle << 0;
+        Receive(ResponseFsyncInJob {}, message);
+        session.Replies();
+        return session.LastError();
+    };
+    boot("first", 0);
+    write(lost);
+    write(twice);
+    write(twice);
+    RequestCopyRangeJob copy(session.NewRequest(), { .inode = InodeOf(source), .file = RemoteFileId::Invalid, .offset = 0 }, { .inode = InodeOf(copied), .file = RemoteFileId::Invalid, .offset = 0 }, 10);
+    SendLogged(log, copy);
+    RequestSetAttrJob truncate(session.NewRequest(), InodeOf(truncated), Attributes(FileMode, 5, 1), FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid, nullptr);
+    SendLogged(log, truncate);
+    const auto done = write(last);
+    write(later);
+    const auto waiting = pending.Add(session.NewRequest());
+    EXPECT_TRUE(Send(RequestFsyncJob(pending, waiting, InodeOf(lost), &handle, false)));
+
+    boot("first", done);
+    for (const auto* leaf : { &lost, &twice, &source, &copied, &truncated, &last, &later }) {
+        EXPECT_EQ(leaf->Client().GetFailedWrites(), 0U) << "only the server was started anew: " << leaf->GetName();
+    }
+    boot("second", done);
+    for (const auto* leaf : { &lost, &twice, &copied, &truncated, &last }) {
+        EXPECT_EQ(leaf->Client().GetFailedWrites(), 1U) << leaf->GetName();
+    }
+    EXPECT_EQ(source.Client().GetFailedWrites(), 0U);
+    EXPECT_EQ(later.Client().GetFailedWrites(), 0U) << "it is written again";
+
+    // The server answers the write without doing it, and syncs the file.
+    ReceiveWritten(1, 0, 100, 2);
+    EXPECT_EQ(answerSync(waiting), -EIO);
+    const auto next = pending.Add(session.NewRequest());
+    EXPECT_TRUE(Send(RequestFsyncJob(pending, next, InodeOf(lost), &handle, false)));
+    EXPECT_EQ(answerSync(next), 0) << "reported once";
+    scheduler.SetRequestLog(nullptr);
 }
 
 // With no unsynced bytes allowed the write itself gets the server's error.

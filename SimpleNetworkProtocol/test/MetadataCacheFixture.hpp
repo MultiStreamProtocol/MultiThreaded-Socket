@@ -14,6 +14,7 @@
 #include <linux/fuse.h>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stop_token>
 #include <string>
 #include <sys/stat.h>
@@ -82,6 +83,12 @@ public:
     void ScheduleFuseNetworkJob(std::unique_ptr<TaskQueue::FuseNetworkJob>&& job) override { _requests.push_back(std::move(job)); }
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
     void ScheduleFlushTimes() override { }
+    [[nodiscard]] std::set<std::shared_ptr<FileSystem::Leaf>> GetUnansweredWrites(std::uint64_t done) const override
+    {
+        return _requestLog != nullptr ? _requestLog->GetWritten(done) : std::set<std::shared_ptr<FileSystem::Leaf>> {};
+    }
+    // The unanswered requests, for a test that has them.
+    void SetRequestLog(const TaskQueue::RequestLog* log) { _requestLog = log; }
 
     void RunCacheTreeJobs(FileSystem::FileTree& tree)
     {
@@ -117,6 +124,7 @@ private:
     std::vector<std::unique_ptr<TaskQueue::FuseNetworkJob>> _requests;
     std::vector<std::unique_ptr<TaskQueue::CacheTreeJob>> _cacheTreeJobs;
     std::vector<std::unique_ptr<TaskQueue::DiskJob>> _diskJobs;
+    const TaskQueue::RequestLog* _requestLog = nullptr;
 };
 // NOLINTEND(cppcoreguidelines-rvalue-reference-param-not-moved)
 

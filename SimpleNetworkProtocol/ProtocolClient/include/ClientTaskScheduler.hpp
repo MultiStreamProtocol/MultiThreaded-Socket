@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <set>
 #include <thread>
 
 #include "ChangeJournal.hpp"
@@ -37,6 +38,7 @@ public:
     void ScheduleFlushTimes() override;
     [[nodiscard]] std::shared_ptr<Protocol::SendPool> GetSendPool() override { return _sendPool; }
     void OnServerReady(std::stop_token stop, std::uint64_t done, std::uint64_t begun) override;
+    [[nodiscard]] std::set<std::shared_ptr<FileSystem::Leaf>> GetUnansweredWrites(std::uint64_t done) const override;
 
 protected:
     void BeginSession(std::stop_token stop) override;
