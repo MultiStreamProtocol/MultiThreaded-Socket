@@ -105,7 +105,8 @@ done in the client's tree, answered at once and sent without waiting
   - Changes for another server or exported directory, or if the server has forgotten the
     client (`RequestProgress` remembers the last 16): repeating them could destroy
     files, so they stay in the journal and the log tells. Nothing removes or sends
-    them later but a start with the right server.
+    them later but a start with the right server, and only if that server still
+    remembers the client.
 - One client per cache directory: a second one does not start.
 - The client process ends after the unmount only when all changes arrived, or after 30 s
   without an answer, with exit code 1. The journal is synced to the disk then.
