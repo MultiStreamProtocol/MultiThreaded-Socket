@@ -18,7 +18,7 @@ namespace FastTransport::TaskQueue {
 
 // Client, main queue: the requests the server has not answered, as they were
 // sent. When the server was started anew they are sent again
-// (ClientTaskScheduler::Recover). They name files and handles by IDs that
+// (SessionRecovery::Recover). They name files and handles by IDs that
 // the new server is told first, so they still mean the same.
 class RequestLog {
 public:

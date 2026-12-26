@@ -222,7 +222,7 @@ and no packets are created while running.
   connection object and its packets stay.
 - After a restart of the server the client tells it the files and handles it has
   (`RequestReclaimLeaves`, `RequestReclaimFiles`) and repeats the unanswered requests
-  in order (`RequestLog`, `ClientTaskScheduler::Recover`). `RequestLog` keeps each
+  in order (`RequestLog`, `SessionRecovery::Recover`). `RequestLog` keeps each
   unanswered request, writes included, in the journal if it is there.
 - The server notes in a file in its cache directory which request it began and which
   it finished (`RequestProgress`), and tells the client when that says hello
