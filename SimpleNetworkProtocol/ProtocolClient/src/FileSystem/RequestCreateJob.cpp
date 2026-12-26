@@ -1,6 +1,7 @@
 #include "RequestCreateJob.hpp"
 #include <Tracy.hpp>
 
+#include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
 
 #include "ClientLeaf.hpp"
@@ -54,7 +55,10 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
     } else {
         // A new entry changes the directory's times.
         InvalidateAttributes(GetTree(), _parent);
-        newInode = GetTree() != nullptr ? GetTree()->GetClientSession().NewClientInode() : 0;
+        if (GetTree() != nullptr) {
+            newInode = GetTree()->GetClientSession().NewClientInode();
+            GetTree()->GetClientSession().NoteOpenFlags(GetRequestId(), _fileInfo.flags);
+        }
     }
 
     if (entry && nameIsFree) {
@@ -68,7 +72,8 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
     writer << WaitForAnswer(request);
     writer << ToServerInode(_parent);
     writer << _name;
-    writer << _fileInfo;
+    const std::int32_t flags = _fileInfo.flags;
+    writer << flags;
     writer << _params.mode;
     writer << _params.uid;
     writer << _params.gid;

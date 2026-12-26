@@ -325,6 +325,25 @@ TEST_F(ChangeJournalTest, DamagedFilesAreDropped)
     EXPECT_TRUE(Write(*journal, 1, 100));
 }
 
+// Its messages have another format: the server would misread them.
+TEST_F(ChangeJournalTest, JournalOfAnEarlierVersionIsDeleted)
+{
+    auto journal = Open();
+    EXPECT_TRUE(Write(*journal, 1, 100));
+    journal->Abandon(false);
+    journal.reset();
+    ASSERT_EQ(Files(), 1U);
+    for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+        if (entry.path().filename() != "lock") {
+            std::fstream file(entry.path(), std::ios::in | std::ios::out | std::ios::binary);
+            file.write("SNPJRNL1", 8);
+        }
+    }
+    journal = Open();
+    EXPECT_TRUE(journal->GetUnfinished().empty());
+    EXPECT_EQ(Files(), 0U);
+}
+
 TEST_F(ChangeJournalTest, OneClientPerDirectory)
 {
     const auto journal = Open();

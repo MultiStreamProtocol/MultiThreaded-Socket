@@ -38,9 +38,10 @@ ResponseInFuseNetworkJob::Message ResponseLookupInJob::ExecuteResponse(ITaskSche
         return {};
     }
 
+    const auto sent = fileTree.GetClientSession().TakeSentRequest(requestId);
     // Also the reply to mkdir and mknod (see MessageType::ResponseMknod).
     fuse_entry_param entry {};
-    if (const int error = ReadEntry(fileTree, requestId, entry); error != 0) {
+    if (const int error = ReadEntry(fileTree, sent, entry); error != 0) {
         if (error == ENOENT && _notFound == NotFound::CacheNegative) {
             NoteMissing(fileTree);
             // inode 0 with a timeout: the kernel caches that the name is missing.

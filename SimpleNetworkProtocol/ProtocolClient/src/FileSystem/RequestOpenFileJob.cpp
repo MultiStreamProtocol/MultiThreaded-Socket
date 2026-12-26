@@ -52,6 +52,9 @@ FuseNetworkJob::Message RequestOpenJob::ExecuteMain(std::stop_token /*stop*/, Wr
     if (leaf != nullptr) {
         GetTree()->GetClientSession().NoteOpenSent(GetRequestId(), leaf->Client().GetFailedWrites(), leaf->GetServerInode());
     }
+    if (GetTree() != nullptr) {
+        GetTree()->GetClientSession().NoteOpenFlags(GetRequestId(), _fileInfo.flags);
+    }
     WriteRequest(writer, WaitForAnswer(_request), FileSystem::RemoteFileId::Invalid);
     return {};
 }
@@ -61,7 +64,8 @@ void RequestOpenJob::WriteRequest(Writer& writer, std::uint64_t requestId, FileS
     writer << MessageType::RequestOpen;
     writer << requestId;
     writer << ToServerInode(_inode);
-    writer << _fileInfo;
+    const std::int32_t flags = _fileInfo.flags;
+    writer << flags;
     writer << remoteFile;
 }
 

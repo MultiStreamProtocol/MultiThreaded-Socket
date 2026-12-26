@@ -39,6 +39,8 @@ public:
         std::optional<std::uintmax_t> truncate;
         // setattr: it changes the file's mtime.
         bool setsMtime = false;
+        // create, open, opendir: how the application opens it.
+        int flags = 0;
         // open: ClientMetadata::GetFailedWrites.
         std::uint64_t failedWrites = 0;
         // readdirplus: where the page begins.
@@ -55,6 +57,8 @@ public:
     void NoteListingSent(std::uint64_t requestId, off_t offset) { _sentRequests[requestId].offset = offset; }
     void NoteSetAttrSent(std::uint64_t requestId, std::optional<std::uintmax_t> truncate, bool setsMtime);
     void NoteOpenSent(std::uint64_t requestId, std::uint64_t failedWrites, std::uint64_t serverInode);
+    // After NoteOpenSent, if that is called.
+    void NoteOpenFlags(std::uint64_t requestId, int flags) { _sentRequests[requestId].flags = flags; }
     // Called by every reply to a noted request, errors included.
     SentRequest TakeSentRequest(std::uint64_t requestId);
 

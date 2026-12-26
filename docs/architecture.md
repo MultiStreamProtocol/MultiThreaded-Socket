@@ -455,6 +455,8 @@ flowchart TD
   only answers those it has done already (`RequestProgress`).
 - **Share differs:** the share stands for the exported directory and its computer. It is 0 if
   the server has forgotten the earlier client. The log tells where the journal is kept.
+- **A journal of another version** is deleted when the client starts, and logged. It is not
+  converted, so changes in it that the server does not have are lost.
 - **During a replay** a change the server refuses is only logged: the application that made
   it is gone.
 - **Unmount:** the client process waits until the server has answered all changes. After 30 s
@@ -636,8 +638,8 @@ Only the lasting ones. The gaps that change as work goes on are in
 - It runs only on Linux.
 - One server process serves one client.
 - There is no encryption, no authentication and no protocol version.
-- Messages carry raw structs such as `fuse_file_info`, so both sides must be builds with the
-  same layout of these.
+- Messages carry raw structs such as `fuse_forget_data` and `fuse_direntplus`, so both sides
+  must be builds with the same layout of these.
 - After a restart the server must have the same address and port.
 - The cached data does not survive a restart of the client.
 

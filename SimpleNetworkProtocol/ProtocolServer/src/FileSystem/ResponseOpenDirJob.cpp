@@ -21,10 +21,8 @@ ResponseFuseNetworkJob::Message ResponseOpenDirJob::ExecuteResponse(std::stop_to
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t inode = 0;
-    fuse_file_info fileInfo {};
     reader >> requestId;
     reader >> inode;
-    reader >> fileInfo;
 
     TRACER() << "Execute"
              << " request: " << requestId;
@@ -46,7 +44,6 @@ ResponseFuseNetworkJob::Message ResponseOpenDirJob::ExecuteResponse(std::stop_to
 
     leaf.NoteListing(1);
     writer << 0; // No error
-    writer << fileInfo;
     const auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file));
     leaf.NoteOpened(handle);
     writer << fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Register(handle);

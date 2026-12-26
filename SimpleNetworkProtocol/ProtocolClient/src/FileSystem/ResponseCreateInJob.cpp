@@ -32,14 +32,15 @@ ResponseInFuseNetworkJob::Message ResponseCreateInJob::ExecuteResponse(ITaskSche
         return {};
     }
 
+    const auto sent = fileTree.GetClientSession().TakeSentRequest(requestId);
     fuse_entry_param entry {};
-    if (const int error = ReadEntry(fileTree, requestId, entry); error != 0) {
+    if (const int error = ReadEntry(fileTree, sent, entry); error != 0) {
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
         return GetFreeReadPackets();
     }
 
     fuse_file_info fileInfo {};
-    reader >> fileInfo;
+    fileInfo.flags = sent.flags;
     fileInfo.fh = reinterpret_cast<std::uint64_t>(fileTree.GetClientSession().NewFileHandle(FileSystem::RemoteFileId::Invalid, 0)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     reader >> GetFileHandle(&fileInfo).remoteFile;
     if (const auto* leaf = ToClientLeaf(entry.ino); leaf != nullptr) {

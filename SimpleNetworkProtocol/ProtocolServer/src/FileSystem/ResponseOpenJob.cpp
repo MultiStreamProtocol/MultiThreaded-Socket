@@ -2,6 +2,7 @@
 #include <Tracy.hpp>
 
 #include <cerrno>
+#include <cstdint>
 #include <fcntl.h>
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
@@ -23,12 +24,12 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t inode = 0;
-    fuse_file_info fileInfo {};
+    std::int32_t flags = 0;
     // Chosen by the client if it does not wait; then only a failure is answered.
     auto remoteFile = FileSystem::RemoteFileId::Invalid;
     reader >> requestId;
     reader >> inode;
-    reader >> fileInfo;
+    reader >> flags;
     reader >> remoteFile;
     const bool clientWaits = remoteFile == FileSystem::RemoteFileId::Invalid;
 
@@ -41,7 +42,7 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
     // only the access mode matters here. Writes come at explicit offsets, so
     // O_APPEND is not used either (the kernel computes the append offset).
     auto file = std::make_unique<FileSystem::NativeFile>(leaf.GetFullPath());
-    file->Open((fileInfo.flags & O_ACCMODE) | O_NOFOLLOW); // NOLINT(bugprone-signed-bitwise)
+    file->Open((flags & O_ACCMODE) | O_NOFOLLOW); // NOLINT(bugprone-signed-bitwise)
     const int error = file->IsOpened() ? 0 : errno;
 
     if (!clientWaits) {
@@ -73,7 +74,6 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
     leaf.AddRef();
 
     writer << error;
-    writer << fileInfo;
     // The registry owns the handle; a never-reused RemoteFileId goes on the
     // wire. See RemoteFileHandleRegistry.hpp for the hazards this avoids.
     auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file));

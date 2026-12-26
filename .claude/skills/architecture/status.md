@@ -98,6 +98,9 @@ done in the client's tree, answered at once and sent without waiting
   `LogRequest` before it answers the application, answer with `WhenSafe`, and set
   `GetContext()` to what a server that knows nothing of the client must be told first.
   If the journal cannot be written (disk full), changes wait for the server.
+- A journal file with another `Magic` (`ChangeJournal.cpp`), e.g. of an earlier version,
+  is deleted and logged, not converted: its changes are lost. Raise `Magic` whenever the
+  content of a journaled message changes.
 - What the journal does not cover:
   - Writes to an open file whose name is gone, also if it has another hard link.
   - File times set locally in the last second (`FlushTimesJob`).
@@ -207,8 +210,8 @@ and no packets are created while running.
   know stands for a file that does not exist (`GetStaleLeaf`).
 - Requests carry their ID instead of the client's `fuse_req_t`, or `NoWaitingRequest` if
   no application waits. The client looks the ID of an answer up in `PendingRequests`; an
-  unknown one is logged and ignored. Create, open and opendir still carry a raw
-  `fuse_file_info`, and release, releasedir and `fsync` the client's `FileHandle*`.
+  unknown one is logged and ignored. Release, releasedir and `fsync` still carry the
+  client's `FileHandle*`.
 - A message carries the ID of its request (`MessageWriter::HeaderSize`), and
   `RepeatedBit` if the request is sent again.
 - No protocol version, no authentication, no encryption.
