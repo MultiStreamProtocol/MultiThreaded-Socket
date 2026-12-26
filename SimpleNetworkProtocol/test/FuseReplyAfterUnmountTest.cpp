@@ -9,6 +9,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <filesystem>
+#include <fstream>
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <mutex>
@@ -20,6 +21,7 @@
 #include <thread>
 #include <unistd.h>
 
+#include "FileCache/ReadFileCacheJob.hpp"
 #include "FileHandle.hpp"
 #include "FileSystem/ResponseReleaseDirInJob.hpp"
 #include "FileSystem/ResponseReleaseInJob.hpp"
@@ -27,6 +29,7 @@
 #include "ITaskScheduler.hpp"
 #include "MessageReader.hpp"
 #include "MessageWriter.hpp"
+#include "NativeFile.hpp"
 #include "Packet.hpp"
 
 // The kernel sends RELEASE/RELEASEDIR asynchronously, after close() has
@@ -37,6 +40,8 @@
 // assert. This reproduces CI crashes in RemoteFileSystemTest teardown:
 //   FuseRequestTracker: 1 unreplied request(s) at session exit: op=releasedir
 //   ResponseReleaseDirInJob ... Assertion `result == 0' failed.
+// The same holds for a READ of the kernel's own read-ahead: no process waits
+// for it.
 
 namespace {
 
@@ -51,6 +56,7 @@ using FastTransport::TaskQueue::ITaskScheduler;
 constexpr fuse_ino_t RootInode = FUSE_ROOT_ID;
 constexpr fuse_ino_t FileInode = 2;
 constexpr const char* FileName = "file";
+constexpr off_t FileSize = 4096;
 
 // NOLINTBEGIN(cppcoreguidelines-rvalue-reference-param-not-moved)
 class StubScheduler : public ITaskScheduler {
@@ -74,6 +80,7 @@ struct HeldReleases {
     std::condition_variable changed;
     fuse_req_t dir { nullptr };
     fuse_req_t file { nullptr };
+    fuse_req_t read { nullptr };
 } __attribute__((aligned(128)));
 
 HeldReleases& Held(fuse_req_t request)
@@ -91,6 +98,7 @@ void FillAttr(fuse_ino_t inode, struct stat& attr)
     } else {
         attr.st_mode = S_IFREG | 0444; // NOLINT(bugprone-signed-bitwise)
         attr.st_nlink = 1;
+        attr.st_size = FileSize;
     }
 }
 
@@ -120,6 +128,14 @@ void GetAttr(fuse_req_t request, fuse_ino_t inode, fuse_file_info* /*fileInfo*/)
 void Open(fuse_req_t request, fuse_ino_t /*inode*/, fuse_file_info* fileInfo) // NOLINT(misc-const-correctness): the type of a FUSE callback
 {
     fuse_reply_open(request, fileInfo);
+}
+
+void Read(fuse_req_t request, fuse_ino_t /*inode*/, size_t /*size*/, off_t /*offset*/, fuse_file_info* /*fileInfo*/)
+{
+    auto& held = Held(request);
+    const std::scoped_lock lock(held.mutex);
+    held.read = request;
+    held.changed.notify_all();
 }
 
 void Release(fuse_req_t request, fuse_ino_t /*inode*/, fuse_file_info* /*fileInfo*/)
@@ -180,6 +196,7 @@ public:
         _operations.lookup = Lookup;
         _operations.getattr = GetAttr;
         _operations.open = Open;
+        _operations.read = Read;
         _operations.release = Release;
         _operations.opendir = Open;
         _operations.releasedir = ReleaseDir;
@@ -281,6 +298,32 @@ TEST(FuseReplyAfterUnmountTest, ReleaseResponseAfterUnmount)
     mount.UnmountAndStopLoop();
 
     ReplyFromNetwork<FastTransport::TaskQueue::ResponseReleaseInJob>(request);
+}
+
+TEST(FuseReplyAfterUnmountTest, ReadReplyAfterUnmount)
+{
+    constexpr const char* MountPoint = "/tmp/mnt_reply_after_unmount_read";
+    constexpr const char* CacheFile = "/tmp/reply_after_unmount_cache";
+    std::ofstream(CacheFile) << std::string(FileSize, 'x');
+    HeldReleaseMount mount(MountPoint);
+
+    const std::string path = std::string(MountPoint) + "/" + FileName;
+    const int fileDescriptor = open(path.c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    ASSERT_GE(fileDescriptor, 0) << std::strerror(errno); // NOLINT(concurrency-mt-unsafe)
+    ASSERT_EQ(posix_fadvise(fileDescriptor, 0, FileSize, POSIX_FADV_WILLNEED), 0);
+    close(fileDescriptor);
+
+    fuse_req_t request = mount.WaitHeld(&HeldReleases::read);
+    ASSERT_NE(request, nullptr) << "kernel never sent READ";
+
+    mount.UnmountAndStopLoop();
+
+    const auto file = std::make_shared<FastTransport::FileSystem::NativeFile>(CacheFile);
+    file->Open();
+    ASSERT_TRUE(file->IsOpened());
+    StubScheduler scheduler;
+    FastTransport::FileCache::ReadFileCacheJob(request, file, FileSize, 0, nullptr).ExecuteDisk(scheduler, {});
+    std::filesystem::remove(CacheFile);
 }
 
 #endif // __linux__

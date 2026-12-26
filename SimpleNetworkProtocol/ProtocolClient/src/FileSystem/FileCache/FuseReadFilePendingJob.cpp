@@ -63,7 +63,7 @@ void FuseReadFilePendingJob::Fail(int error)
 {
     if (_request != nullptr) {
         LOGGER() << "FuseReadFilePendingJob: block fetch failed, error=" << error;
-        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), error));
+        FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), error));
     }
 }
 
@@ -74,7 +74,7 @@ void FuseReadFilePendingJob::Eof(off_t eofOffset)
     }
     if (eofOffset <= _offset) {
         LOGGER() << "FuseReadFilePendingJob: read at or past server EOF " << eofOffset << ", replying 0 bytes";
-        FUSE_ASSERT_REPLY(fuse_reply_buf(FUSE_UNTRACK(std::exchange(_request, nullptr)), nullptr, 0));
+        FUSE_REPLY_SHUTDOWN(fuse_reply_buf(FUSE_UNTRACK(std::exchange(_request, nullptr)), nullptr, 0));
         return;
     }
     // Part of the read lies before EOF (in blocks before the awaited one):

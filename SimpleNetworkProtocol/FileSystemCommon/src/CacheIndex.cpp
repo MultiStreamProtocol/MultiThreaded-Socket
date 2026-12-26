@@ -346,13 +346,13 @@ bool CacheIndex::FreeDiskBlock(std::size_t shardIdx)
             continue;
         }
         auto& blocks = leaf->Blocks();
-        const auto block = blocks.GetFirstFreeableDiskBlock();
+        const auto block = blocks.GetDiskBlocks().GetFirstFreeable();
         if (!block) {
             continue; // every block is being read
         }
         const auto file = OpenCacheFile(blocks);
-        if (blocks.GetDiskBlockCount() > 1 && file != nullptr) {
-            const auto [offset, size] = blocks.GetDiskBlockHole(*block);
+        if (blocks.GetDiskBlocks().Count() > 1 && file != nullptr) {
+            const auto [offset, size] = blocks.GetDiskBlocks().GetHole(*block);
             if (file->PunchHole(offset, size)) {
                 blocks.RemoveDiskBlock(*block);
                 NoteCacheFileRemoved(1);

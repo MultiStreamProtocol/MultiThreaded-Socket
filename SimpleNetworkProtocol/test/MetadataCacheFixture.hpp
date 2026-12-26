@@ -79,7 +79,7 @@ public:
     void ScheduleDiskJob(std::unique_ptr<FastTransport::TaskQueue::DiskJob>&& job) override { _diskJobs.push_back(std::move(job)); }
     void ScheduleCacheTreeJob(std::unique_ptr<TaskQueue::CacheTreeJob>&& job) override { _cacheTreeJobs.push_back(std::move(job)); }
     void ReturnFreeDiskPackets(Protocol::IPacket::List&& /*packets*/) override { }
-    void ScheduleFuseNetworkJob(std::unique_ptr<TaskQueue::FuseNetworkJob>&& /*job*/) override { }
+    void ScheduleFuseNetworkJob(std::unique_ptr<TaskQueue::FuseNetworkJob>&& job) override { _requests.push_back(std::move(job)); }
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
     void ScheduleFlushTimes() override { }
 
@@ -110,7 +110,11 @@ public:
         return jobs.size();
     }
 
+    // The requests to the server scheduled since the last call.
+    std::vector<std::unique_ptr<TaskQueue::FuseNetworkJob>> TakeRequests() { return std::exchange(_requests, {}); }
+
 private:
+    std::vector<std::unique_ptr<TaskQueue::FuseNetworkJob>> _requests;
     std::vector<std::unique_ptr<TaskQueue::CacheTreeJob>> _cacheTreeJobs;
     std::vector<std::unique_ptr<TaskQueue::DiskJob>> _diskJobs;
 };

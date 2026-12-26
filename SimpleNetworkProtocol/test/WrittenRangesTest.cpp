@@ -5,6 +5,7 @@
 #ifdef __linux__
 
 #include <algorithm>
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -17,6 +18,7 @@
 #include <span>
 #include <stop_token>
 #include <string>
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <unistd.h>
 #include <utility>
@@ -173,14 +175,16 @@ protected:
         if (!leaf->Blocks().SetInFlight(block)) {
             return false;
         }
-        requests.emplace_back([this, block] {
-            const auto offset = block * static_cast<std::size_t>(Block);
-            const std::string data = offset < server.size() ? server.substr(offset, static_cast<std::size_t>(Block)) : std::string();
-            answers.emplace_back([this, offset, data] {
+        const auto [begin, end] = leaf->Blocks().GetMissing(block);
+        requests.emplace_back([this, block, begin, end] {
+            const off_t offset = static_cast<off_t>(block) * Block;
+            const auto from = static_cast<std::size_t>(begin);
+            const std::string data = from < server.size() ? server.substr(from, static_cast<std::size_t>(end - begin)) : std::string();
+            answers.emplace_back([this, offset, begin, end, data] {
                 if (data.empty()) {
-                    FastTransport::TaskQueue::EofBlockCacheJob(nullptr, inode, static_cast<off_t>(offset), 0).ExecuteCachedTree(scheduler, {}, tree);
+                    FastTransport::TaskQueue::EofBlockCacheJob(nullptr, inode, offset, begin - offset).ExecuteCachedTree(scheduler, {}, tree);
                 } else {
-                    FastTransport::TaskQueue::ApplyBlockCacheJob(nullptr, inode, static_cast<std::size_t>(Block), static_cast<off_t>(offset), 0, ToPackets(data)).ExecuteCachedTree(scheduler, {}, tree);
+                    FastTransport::TaskQueue::ApplyBlockCacheJob(nullptr, inode, static_cast<std::size_t>(end - offset), offset, begin - offset, ToPackets(data)).ExecuteCachedTree(scheduler, {}, tree);
                 }
             });
         });
@@ -428,6 +432,90 @@ TEST_F(WrittenRangesTest, ShrunkFileEndsTheRead)
     leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(read));
     Drain();
     EXPECT_EQ(read, "end 200");
+}
+
+// No space for the answer in the cache file: the block is fetched again, into
+// memory.
+TEST_F(WrittenRangesTest, ReadGoesOnWhenTheAnswerCannotBeStored)
+{
+    Start(std::string(static_cast<std::size_t>(Block), 's'));
+    Write(100, "written");
+    Drain();
+    ASSERT_TRUE(Fetch(0));
+    std::string read;
+    leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(read));
+    Serve();
+
+    rlimit old {};
+    ASSERT_EQ(getrlimit(RLIMIT_FSIZE, &old), 0);
+    auto* const oldHandler = std::signal(SIGXFSZ, SIG_IGN); // NOLINT(performance-no-int-to-ptr,cppcoreguidelines-pro-type-cstyle-cast)
+    rlimit low = old;
+    low.rlim_cur = 50;
+    ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &low), 0);
+    Answer();
+    ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &old), 0);
+    (void)std::signal(SIGXFSZ, oldHandler);
+
+    EXPECT_EQ(read, "again");
+    ASSERT_TRUE(Fetch(0)) << "nothing else would wake the reads";
+    Drain();
+    EXPECT_TRUE(Has(0, static_cast<std::size_t>(Block)));
+}
+
+// As above, but nothing is left of the part that was asked for: a read that
+// asked again would do so until the client learns the new size.
+TEST_F(WrittenRangesTest, FileThatShrankToTheWrittenPartEndsTheRead)
+{
+    Start(std::string(1000, 's'));
+    Write(0, std::string(200, 'w'));
+    server.resize(200);
+    ASSERT_TRUE(Fetch(0));
+    std::string during;
+    leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(during));
+    // The fetch is answered first: the server may not have the write yet.
+    std::swap(requests.front(), requests.back());
+    Serve();
+    Answer();
+    EXPECT_EQ(during, "again");
+
+    Drain();
+    server.resize(200);
+    ASSERT_TRUE(Fetch(0));
+    std::string read;
+    leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(read));
+    Drain();
+    EXPECT_EQ(read, "end 200");
+}
+
+// The rest of the block was dropped while the missing part was on its way.
+TEST_F(WrittenRangesTest, PartOfADroppedBlockIsNotUsed)
+{
+    Start(std::string(static_cast<std::size_t>(Block), 's'));
+    // The missing part at the end of the block, then at its start.
+    for (const off_t written : { off_t { 0 }, off_t { 50000 } }) {
+        (void)tree.GetCache().InvalidateData(*leaf);
+        Write(written, std::string(static_cast<std::size_t>(Block) - 50000, 'w'));
+        Drain();
+        ASSERT_TRUE(Fetch(0));
+        std::string read;
+        leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(read));
+        (void)tree.GetCache().InvalidateData(*leaf);
+        Drain();
+        EXPECT_EQ(read, "again");
+        EXPECT_FALSE(Has(0, 100));
+        ASSERT_TRUE(Fetch(0));
+        Drain();
+        EXPECT_TRUE(Has(0, static_cast<std::size_t>(Block)));
+    }
+}
+
+// Read ahead: no request for a block that is there up to the end of the file.
+TEST_F(WrittenRangesTest, NothingIsMissingOfAWrittenEnd)
+{
+    Start("");
+    Write(0, "all of the file");
+    const auto [begin, end] = leaf->Blocks().GetMissing(0);
+    EXPECT_EQ(begin, end);
 }
 
 // The block was on its way to the disk when it was written: the older bytes

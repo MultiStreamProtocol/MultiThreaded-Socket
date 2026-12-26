@@ -28,6 +28,7 @@ private:
     void FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, FileTree& tree, TaskQueue::ITaskScheduler& scheduler);
     // Disk, DiskThenMemory or MemoryThenDisk.
     void ReadFromDisk(FileSystem::Leaf& leaf, ReadPlan& plan, FileTree& tree, TaskQueue::ITaskScheduler& scheduler);
+    void RequestMissing(FileSystem::Leaf& leaf, size_t blockIndex, TaskQueue::ITaskScheduler& scheduler) const;
     void TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex, const FileTree& tree, TaskQueue::ITaskScheduler& scheduler);
     static FileSystem::NativeFile::Ptr OpenCacheFile(FileSystem::Leaf& leaf, size_t blockIndex, FileTree& tree);
     fuse_req_t _request;

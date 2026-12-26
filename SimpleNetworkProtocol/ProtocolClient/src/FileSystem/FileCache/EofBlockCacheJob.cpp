@@ -3,12 +3,14 @@
 
 #include <cerrno>
 #include <cstddef>
+#include <memory>
 #include <utility>
 
 #include "FileCache/FuseReplyBufVec.hpp"
 #include "FileCache/PinnedFuseBufVec.hpp"
 #include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
+#include "IPacket.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
 #include "PieceStatus.hpp"
@@ -41,11 +43,11 @@ void EofBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::sto
     TRACER() << "inode=" << _inode << " blockIndex=" << blockIndex << " eofOffset=" << eofOffset;
 
     if (_request != nullptr && _skipped == 0) {
-        FUSE_ASSERT_REPLY(fuse_reply_buf(FUSE_UNTRACK(std::exchange(_request, nullptr)), nullptr, 0));
+        FUSE_REPLY_SHUTDOWN(fuse_reply_buf(FUSE_UNTRACK(std::exchange(_request, nullptr)), nullptr, 0));
     } else if (_request != nullptr) {
         // Only the `skipped` bytes the client already had lie before EOF.
         const auto buffVector = FileSystem::FileCache::buildPinnedBufVec(tree.GetData(_inode, _offset, static_cast<size_t>(_skipped)));
-        FUSE_ASSERT_REPLY(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), buffVector.get()));
+        FUSE_REPLY_SHUTDOWN(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), buffVector.get()));
     }
 
     auto& blocks = GetLeaf(_inode, tree).Blocks();
@@ -56,14 +58,24 @@ void EofBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::sto
     // have grown since the server answered.
     const auto stale = blocks.TakeStaleFetch(blockIndex);
     // So does one that waits while the client's own writes to the block are on
-    // their way.
-    const bool written = blocks.HasWrittenRanges(blockIndex);
+    // their way. After that the file ends where the written bytes do, if there is
+    // no gap before them: it shrank.
+    bool again = blocks.HasWrittenRanges(blockIndex);
+    off_t end = eofOffset;
+    if (again && !stale && !blocks.HasPendingWrite(blockIndex)) {
+        Protocol::IPacket::List none;
+        const auto [result, endOfData] = blocks.MergeBlock(blockIndex, eofOffset, 0, none);
+        if (result == FileSystem::BlockCache::Merge::EndsEarly) {
+            again = false;
+            end = endOfData;
+        }
+    }
     auto pendingJobs = blocks.TakePendingJobs(blockIndex);
     for (size_t i = 0; i < pendingJobs.size(); ++i) {
-        if (written || (stale && i >= *stale)) {
+        if (again || (stale && i >= *stale)) {
             pendingJobs[i]->Execute();
         } else {
-            pendingJobs[i]->Eof(eofOffset);
+            pendingJobs[i]->Eof(end);
         }
     }
 }

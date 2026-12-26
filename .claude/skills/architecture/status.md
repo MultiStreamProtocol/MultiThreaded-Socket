@@ -51,7 +51,7 @@ done in the client's tree, answered at once and sent without waiting
   file (`ClientMetadata::NoteForeignChange`). After an own write the kernel still drops them,
   because the new mtime reaches it with the next getattr (`AUTO_INVAL_DATA`).
 - Reading ahead starts at 4 MB and grows to 24 MB while the reader has to wait
-  (`BlockCache::NoteReaderWaits`). `CacheIndex::MaxFetches` limits it for all files together,
+  (`ReadAhead::NoteReaderWaits`). `CacheIndex::MaxFetches` limits it for all files together,
   so that the packets in the pools suffice; one stream is thus limited to about
   26 MB per round trip.
 - A change of names or attributes waits for the server only if the client cannot tell
@@ -68,8 +68,10 @@ done in the client's tree, answered at once and sent without waiting
   the server owns them. `ctime` cannot be set: it changes to the server's later.
 - Data just written is read without the server. It goes to the cache file, after the
   rest of its block if that is in memory, and `BlockCache::_written` tells which bytes of the block
-  are good there (`BlockCache::IsOnDisk`). A block fetched later only fills the gaps
-  (`BlockCache::MergeBlock`). Past `BlockCache::MaxWrittenRanges` (64) pieces a block is
+  are good there (`BlockCache::IsOnDisk`). A later fetch asks only for what is from the
+  first gap to the last (`BlockCache::GetMissing`) and fills the gaps
+  (`BlockCache::MergeBlock`). A block that is short because the file has grown since is
+  still fetched whole: the client cannot tell whether its start changed too. Past `BlockCache::MaxWrittenRanges` (64) pieces a block is
   dropped and fetched again. Each such write costs a `pwrite` on the client.
 - `fsync` of a file takes along only the changes of that file that wait
   (`FuseNetworkJob::HurryChanges`, `IConnection::SendHurrying`), and the server does
