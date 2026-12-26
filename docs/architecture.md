@@ -1,0 +1,386 @@
+# Architecture
+
+What the parts of the project are, which thread runs what, and which queue owns which
+state. What is not implemented yet is listed in
+[status.md](../.claude/skills/architecture/status.md).
+
+Paths are relative to `SimpleNetworkProtocol/`.
+
+## System context
+
+The client mounts a directory of another computer. Applications use it like a local one:
+the client answers from its cache or asks the server, which works on the exported
+directory.
+
+```mermaid
+flowchart LR
+    subgraph clientHost["Client computer"]
+        app["Application"]
+        kernel["Kernel (FUSE)"]
+        client["SimpleNetworkProtocolClient"]
+        clientCache[("Cache directory: cache files, journal")]
+    end
+    subgraph serverHost["Server computer"]
+        server["SimpleNetworkProtocolServer"]
+        share[("Exported directory")]
+        serverCache[("Cache directory: progress")]
+    end
+    app -->|"system calls"| kernel
+    kernel <-->|"/dev/fuse"| client
+    client --- clientCache
+    server -->|"connects (SYN)"| client
+    client <-->|"requests and answers over UDP"| server
+    server --- share
+    server --- serverCache
+```
+
+**The server connects, the client accepts.** This is the reverse of what the names
+suggest: `main_server.cpp` calls `FastTransportContext::Connect` with the client's address
+from its command line, and `main_client.cpp` calls `Accept`. So:
+
+- The client must be reachable at the address and port given to the server.
+- The server repeats its SYN every second until it gets an answer, so either may be
+  started first. The client mounts the directory only after the server has connected.
+- One server process serves one client.
+
+Each side uses four consecutive UDP ports, beginning with the one it binds to
+(`FastTransportContext::ThreadCount`, `UDPQueue::Init`). A firewall has to let all four
+through.
+
+Requests go from the client to the server. The server sends messages of its own accord
+only to tell the client that something changed in the exported directory.
+
+## Modules and CMake targets
+
+Each directory with a `CMakeLists.txt` is one target of the same name. An arrow means
+"links to".
+
+```mermaid
+flowchart TD
+    Server["SimpleNetworkProtocolServer"]
+    Client["SimpleNetworkProtocolClient"]
+
+    Server --> ProtocolServer
+    Server --> ProtocolCommon
+    Server --> FileSystemServer
+    Server --> FileSystemCommon
+    Server --> Lib["SimpleNetworkProtocolLib"]
+    Client --> ProtocolClient
+    Client --> ProtocolCommon
+    Client --> FileSystemClient
+    Client --> FileSystemCommon
+    Client --> Lib
+
+    ProtocolServer --> ProtocolCommon
+    ProtocolServer --> FileSystemServer
+    ProtocolClient --> ProtocolCommon
+    ProtocolClient --> FileSystemClient
+    ProtocolCommon --> FileSystemCommon
+    ProtocolCommon --> Lib
+    ProtocolCommon --> LockedList
+
+    FileSystemServer --> FileSystemCommon
+    FileSystemClient --> FileSystemCommon
+    FileSystemClient --> fuse3(["fuse3"])
+    FileSystemCommon --> Packet
+    FileSystemCommon --> Logger
+    FileSystemCommon --> Thread
+
+    Lib --> Packet
+    Lib --> LockedList
+    Lib --> Logger
+    Lib --> Memory
+    Packet --> LockedList
+    Memory --> Logger
+    Memory --> Thread
+    LockedList --> Thread
+```
+
+| Target | Contents |
+|---|---|
+| `ProtocolCommon` | Jobs, queues, message types and the scheduler's base, used by both sides |
+| `ProtocolClient` | Jobs for FUSE requests and for the server's answers, block cache jobs, journal, recovery |
+| `ProtocolServer` | Jobs that answer requests, the order of requests, inotify events |
+| `FileSystemCommon` | File tree, block cache, sessions, file handles |
+| `FileSystemClient` | FUSE daemon and kernel notifications |
+| `FileSystemServer` | inotify watcher |
+| `SimpleNetworkProtocolLib` | Reliable transport over UDP; knows nothing about files |
+| `Packet` | `IPacket` and the pool of packets to send |
+| `LockedList` | List with constant-time splice, and its variant with a lock |
+| `Memory`, `Logger`, `Thread` | Pool allocators, logging, `SpinLock` |
+
+- `FileSystemCommon`, `Packet` and `SimpleNetworkProtocolLib` also link Tracy, and some
+  targets link pthread. Both are left out of the diagram.
+- The server does not link libfuse, but sources it is built from include the fuse3 headers
+  for their structs. Building it needs the headers.
+- Only Linux builds: `CMakeLists.txt` adds the modules under `if(LINUX)`. The `WIN32`
+  branches in some modules are leftovers.
+
+## Threads and queues
+
+Work is split into jobs, and each kind of job runs on one kind of queue. A `TaskQueue`
+(`ProtocolCommon/include/Queue.hpp`) is one thread that runs its jobs first in, first out.
+State belongs to one queue, so it needs no lock: a job that needs state of another queue
+schedules a job there.
+
+### Client
+
+```mermaid
+flowchart LR
+    fuse["FUSE threads"]
+    main["Main queue"]
+    shards["cacheTreeQueue x4"]
+    disk["Disk queues x4"]
+    journal["Journal"]
+    house["Housekeeper"]
+    notifier["FuseNotifier"]
+    write["Network write queue"]
+    read["Network read queue"]
+    transport["Transport threads"]
+    kernel(["Kernel"])
+
+    kernel --> fuse
+    fuse --> main
+    fuse -->|"reads of files"| shards
+    main <--> shards
+    shards <--> disk
+    main --> journal
+    main --> write
+    write --> transport
+    transport --> read
+    read --> main
+    house --> main
+    house --> shards
+    main --> notifier
+    shards --> notifier
+    notifier -->|"invalidations"| kernel
+```
+
+### Server
+
+```mermaid
+flowchart LR
+    transport["Transport threads"]
+    read["Network read queue"]
+    main["Main queue"]
+    writes["Server write queue"]
+    disk["Disk queues x4"]
+    inotify["Server inotify queue"]
+    write["Network write queue"]
+
+    transport --> read
+    read --> main
+    main -->|"writes, copies"| writes
+    main -->|"reads, fsync"| disk
+    writes -->|"done"| main
+    disk -->|"done ahead of order"| main
+    inotify --> main
+    main --> write
+    writes --> write
+    disk --> write
+    write --> transport
+```
+
+Left out of both diagrams: every queue gives received packets back through the network
+read queue (`FreeRecvPacketsJob`).
+
+### Transport, both sides
+
+```mermaid
+flowchart LR
+    write["Network write queue"]
+    send["SendThread"]
+    writers["WriteThread x4"]
+    readers["ReadThread x4"]
+    recv["RecvThread"]
+    read["Network read queue"]
+    net(["Network"])
+
+    write -->|"IConnection"| send
+    send -->|"UDPQueue"| writers
+    writers -->|"sent packets"| send
+    writers --> net
+    net --> readers
+    readers -->|"UDPQueue"| recv
+    recv -->|"RecvQueue"| read
+    recv -->|"acknowledgements"| send
+```
+
+### Who owns what
+
+| Thread | Side | Owns | Order | Must not block on |
+|---|---|---|---|---|
+| FUSE threads, up to 100 (`FileSystem::Start`) | Client | Nothing: they make jobs, and answer a few requests themselves | None between threads. It begins at the queue the job goes to | The server. A write may wait here for free packets (`RemoteFileSystem::FuseWriteBuf`) |
+| `FuseNotifier` | Client | Its queue of notifications | As they were queued | May block in the kernel; that is why it exists. No job queue may make these calls itself |
+| Main queue | Client | `Leaf` tree, `ClientMetadata`, `ClientSession`, `SessionRecovery`, `RequestLog` | As scheduled. This is the order in which changes get their request IDs | Kernel notifications, file data on the disk, packets that only a later job of this queue gives back |
+| Main queue | Server | `Leaf` tree, `ServerFiles`, `RequestLane` | As scheduled; the lane keeps the client's order | File data on the disk, packets that only a later job of this queue gives back |
+| `cacheTreeQueue`, 4 shards | Client | `BlockCache` with its parts and the entries of `CacheIndex`, for the inodes of the shard | As scheduled for one inode; none between shards | The server. It does write the client's own bytes to the cache file |
+| Disk queues, 4 | Both | Each its own free disk packets | None: jobs are dealt out in turn | May block on the disk, but must not wait for the main queue |
+| Network write queue | Both | Nothing | As messages were scheduled. Urgent ones overtake later, in `SendQueue` | The disk |
+| Network read queue | Both | The message received in part | As messages arrived | Waits for messages (`IConnection::Recv`) and for the other side to come back (`Restart`), but not for the disk |
+| Journal (`ChangeJournal`) | Client | The journal's segments | As added (`Add`) | May block on the disk. It also runs the replies that wait for it (`WhenSafe`) |
+| Housekeeper (`ClientTaskScheduler`) | Client | Nothing; wakes up each second | None | The main queue: it fails `fsync` calls when the server is gone, and the main queue may be blocked then |
+| Server write queue | Server | The write it is running | As the client sent the writes, save for those an `fsync` takes ahead | May block on the disk, but must not wait for the main queue |
+| Server inotify queue | Server | The watcher's event loop | As events arrived | The tree: it only schedules jobs for the main queue |
+| `SendThread` | Both | `SendQueue`, `SpeedController`, `InFlightQueue` except the acknowledgements that come in | Per connection | The application, the disk |
+| `RecvThread` | Both | The transport's free receive packets; fills `RecvQueue` | Restores the order of the packets | The application, the disk |
+| `WriteThread` x4, `ReadThread` x4 | Both | Each uses one socket | None between threads | Anything but the socket and `UDPQueue` |
+
+Known exceptions and oddities:
+
+- The main queue of both sides waits for free packets to send. They come back from the
+  transport when the other side has acknowledged them, without a job of the main queue.
+- The server's main queue makes the system calls for names and attributes, so a slow disk
+  delays the other requests.
+- The scheduler's base creates the `cacheTreeQueue` shards on the server too, but nothing
+  in the server uses them outside of tests.
+- `RequestProgress`, `SendPool`, `FileCache`, `PendingSyncs` and `OwnChanges` are used by
+  several threads and lock.
+
+## Data path
+
+**Sending:** `MessageWriter` → `SendMessageJob` (network write queue) → `IConnection` →
+`SendQueue` → `UDPQueue` → `Socket`.
+
+A job writes its message straight into free packets. `SendQueue` numbers the packets when
+they are sent. After the socket has taken them they come back from the `UDPQueue`
+and wait in `InFlightQueue` until they are acknowledged or sent again. Then they are free,
+and return to the `SendPool`.
+
+**Receiving:** `Socket` → `UDPQueue` → `RecvQueue` → `IConnection::Recv` →
+`MessageTypeReadJob` (network read queue) → `MessageReader` → the job for the message.
+
+The job gives the packets back when it has read them. The window the receiver announces
+follows the packets given back, so a slow application stops the sender.
+
+A file operation is a chain of jobs, e.g. for create: `RequestCreateJob` (client, sends) →
+`ResponseCreateJob` (server, does it and answers) → `ResponseCreateInJob` (client, applies
+the answer).
+
+## Connection states
+
+```mermaid
+stateDiagram-v2
+    state "Connecting side (server)" as connecting {
+        state "Data" as Data1
+        [*] --> SendingSyn
+        SendingSyn --> WaitingSynAck
+        WaitingSynAck --> SendingSyn: 1 s without an answer
+        WaitingSynAck --> Data1: SYN-ACK, or a packet of the connection
+    }
+    state "Accepting side (client)" as accepting {
+        state "Data" as Data2
+        [*] --> WaitingSyn
+        WaitingSyn --> SendingSynAck: SYN
+        SendingSynAck --> Data2
+        Data2 --> SendingSynAck: the SYN again
+    }
+```
+
+- Silence does not end a connection. An idle one sends a packet every 3 s
+  (`IConnection::KeepAliveInterval`), and `GetSilence` tells how long nothing came.
+- Closing is a flag (`Connection::Close`), not a state. `ClosingState` and `ClosedState`
+  are declared, but no connection enters them.
+- When the other side was started anew, the connection is lost (`IsLost`).
+  `Connection::Restart` begins the next session with the same packets, at `SendingSyn` on
+  the connecting side and at `SendingSynAck` on the accepting side.
+
+## Key abstractions
+
+"Any" means that any thread may use it.
+
+### Jobs and schedulers
+
+| Class | Role | Queue | Header |
+|---|---|---|---|
+| `Job` | Base of all jobs. `Accept` hands it to the right queue | - | `ProtocolCommon/include/Job.hpp` |
+| `TaskQueue` | One thread and its jobs | - | `ProtocolCommon/include/Queue.hpp` |
+| `TaskSchedulerBase` | The queues both sides have | Any | `ProtocolCommon/include/TaskScheduler.hpp` |
+| `ClientTaskScheduler` | Adds the client's jobs and the housekeeper; owns `RequestLog` and `SessionRecovery` | Any | `ProtocolClient/include/ClientTaskScheduler.hpp` |
+| `ServerTaskScheduler` | Adds the server's jobs, the write queue and the inotify queue; owns `RequestLane` and `RequestProgress` | Any | `ProtocolServer/include/ServerTaskScheduler.hpp` |
+| `FuseNetworkJob` | Client: a FUSE request. Answers it, sends a message to the server, or both | Main | `ProtocolClient/include/FileSystem/FuseNetworkJob.hpp` |
+| `ResponseFuseNetworkJob` | Server: does a request and writes the answer | Main | `ProtocolServer/include/FileSystem/ResponseFuseNetworkJob.hpp` |
+| `ResponseDiskJob` | Server: the same for a request that may block on the disk | Disk, or the write queue if it changes files | `ProtocolServer/include/FileSystem/ResponseDiskJob.hpp` |
+| `ResponseInFuseNetworkJob` | Client: applies a message of the server | Main | `ProtocolClient/include/FileSystem/ResponseInFuseNetworkJob.hpp` |
+| `CacheTreeJob` | Works on the cached data of one file | The inode's `cacheTreeQueue` shard | `ProtocolCommon/include/FileSystem/FileCache/CacheTreeJob.hpp` |
+| `DiskJob` | Reads or writes a file | Disk | `ProtocolCommon/include/DiskJob.hpp` |
+| `MessageTypeReadJob` | Takes a message from the connection and makes the job for it; one subclass per side | Network read | `ProtocolCommon/include/MessageTypeReadJob.hpp` |
+| `SendMessageJob` | Gives a message to the connection | Network write | `ProtocolCommon/include/SendMessageJob.hpp` |
+
+### Tree and cache
+
+| Class | Role | Queue | Header |
+|---|---|---|---|
+| `FileTree` | The files one side knows; holds `CacheIndex`, `ServerFiles` and `ClientSession` | Main | `FileSystemCommon/include/FileTree.hpp` |
+| `Leaf` | A file or directory in the tree: names, children, who refers to it | Main | `FileSystemCommon/include/Leaf.hpp` |
+| `ClientMetadata` | Client: a file's attributes and the own changes the server has not confirmed | Main | `FileSystemCommon/include/ClientMetadata.hpp` |
+| `ClientSession` | Client: requests on their way, open files, unsynced changes | Main | `FileSystemCommon/include/ClientSession.hpp` |
+| `ServerFiles` | Server: which file a `Leaf` is, the IDs given to the client, what the client holds | Main | `FileSystemCommon/include/ServerFiles.hpp` |
+| `BlockCache` | Client: the data of one file, in memory, in the cache file and on its way | Shard | `FileSystemCommon/include/BlockCache.hpp` |
+| `BlockFetches` | Part of `BlockCache`: the blocks on their way and the reads that wait | Shard | `FileSystemCommon/include/BlockFetches.hpp` |
+| `ReadAhead` | Part of `BlockCache`: how far ahead of the reader to fetch | Shard | `FileSystemCommon/include/ReadAhead.hpp` |
+| `DiskBlocks` | Part of `BlockCache`: the space in the cache file and who uses it | Shard | `FileSystemCommon/include/DiskBlocks.hpp` |
+| `CacheIndex` | Client: which files have cached data, the limits, and what to evict | Shard; the limits any | `FileSystemCommon/include/CacheIndex.hpp` |
+| `FileCache` | Client: keeps the cache files open, at most about 100 | Any | `FileSystemCommon/include/FileCache/FileCache.hpp` |
+
+### Client
+
+| Class | Role | Queue | Header |
+|---|---|---|---|
+| `FileSystem` | FUSE daemon: mounts the given directory and runs the FUSE threads | - | `FileSystemClient/include/FileSystem.hpp` |
+| `RemoteFileSystem` | Its operations: each makes a job | FUSE threads | `ProtocolClient/include/FileSystem/RemoteFileSystem.hpp` |
+| `FuseNotifier` | Tells the kernel what to drop from its caches | Own thread; any may queue | `FileSystemClient/include/FuseNotifier.hpp` |
+| `LocalChanges` | Changes of names and attributes made in the client's tree, without waiting | Main | `ProtocolClient/include/LocalChanges.hpp` |
+| `RequestLog` | The requests the server has not answered, to send them again | Main | `ProtocolClient/include/RequestLog.hpp` |
+| `ChangeJournal` | The confirmed changes the server has not answered, in files that outlive the process | Main adds, own thread writes | `ProtocolClient/include/ChangeJournal.hpp` |
+| `SessionRecovery` | How a session begins: what a server started anew is told, and the changes an earlier client left in the journal | Main | `ProtocolClient/include/SessionRecovery.hpp` |
+
+### Server
+
+| Class | Role | Queue | Header |
+|---|---|---|---|
+| `RequestLane` | Keeps the order of the client's requests while writes run on their own thread | Main; the write queue takes its writes | `ProtocolServer/include/RequestLane.hpp` |
+| `RequestProgress` | Which requests were done, in a file that outlives the process | Any | `ProtocolServer/include/RequestProgress.hpp` |
+| `InotifyWatcher` | Watches the directories the client uses | Inotify | `FileSystemServer/include/InotifyWatcher.hpp` |
+
+### Transport
+
+| Class | Role | Thread | Header |
+|---|---|---|---|
+| `IConnection` | What the application sees of the transport | Any | `SimpleNetworkProtocolLib/include/IConnection.hpp` |
+| `FastTransportContext` | Owns the connections, the sockets and the transport threads | Any | `SimpleNetworkProtocolLib/include/FastTransportProtocol.hpp` |
+| `Connection` | State machine of one connection, with the three queues below | `SendThread`, `RecvThread` | `SimpleNetworkProtocolLib/include/Connection.hpp` |
+| `SendQueue` | Messages and packets that wait to be sent | `SendThread` | `SimpleNetworkProtocolLib/include/SendQueue.hpp` |
+| `InFlightQueue` | Packets sent and not acknowledged | `SendThread`; acknowledgements come on `RecvThread` | `SimpleNetworkProtocolLib/include/InFlightQueue.hpp` |
+| `RecvQueue` | Puts received packets in order; its window follows the packets given back | `RecvThread` | `SimpleNetworkProtocolLib/include/RecvQueue.hpp` |
+| `SpeedController` | Congestion control after BBR: how many packets may go now, and which are lost | `SendThread` | `SimpleNetworkProtocolLib/include/SpeedController.hpp` |
+| `UDPQueue` | The sockets and their threads | `SendThread`, `RecvThread` | `SimpleNetworkProtocolLib/include/UDPQueue.hpp` |
+| `MessageWriter`, `MessageReader` | `<<` and `>>` over the packets of a message | The job that has it | `SimpleNetworkProtocolLib/include/MessageWriter.hpp`, `MessageReader.hpp` |
+
+`ConnectionWriter` and `ConnectionReader` are blocking streams over a connection. Only
+tests use them.
+
+### Packets and basics
+
+| Class | Role | Thread | Header |
+|---|---|---|---|
+| `IPacket` | The unit of the network: header (type, connection IDs, sequence and acknowledgement numbers) and payload | One holder at a time | `Packet/include/IPacket.hpp` |
+| `PacketPools` | The packets an application gives its connection, created at start | At start | `SimpleNetworkProtocolLib/include/PacketPools.hpp` |
+| `SendPool` | The free packets for what the application sends | Any | `Packet/include/SendPool.hpp` |
+| `SharedPackets` | Packets of a message whose data is needed for more than sending it | Any | `Packet/include/SharedPackets.hpp` |
+| `MultiList` | List with constant-time splice, for handing over packets. Its nodes come from `NodeAllocator`: each thread keeps those it freed | One holder at a time | `LockedList/include/MultiList.hpp` |
+| `LockedList` | `MultiList` with a mutex and a condition variable | Any | `LockedList/include/LockedList.hpp` |
+| `LOGGER`, `TRACE_LOGGER` | Lines with a timestamp on stdout, written whole (`std::osyncstream`). `TRACE_LOGGER` is on in Debug builds; `SNP_TRACE=0` or `1` overrides that | Any | `Logger/include/Logger.hpp` |
+| `PoolAllocator` | `std::pmr::memory_resource` with a pool per thread over a common one. Only its test uses it | Any | `Memory/include/PoolAllocator.hpp` |
+
+## Build
+
+CMake builds three executables:
+
+- `SimpleNetworkProtocolServer`
+- `SimpleNetworkProtocolClient`
+- `SimpleNetworkProtocolTest`, if `ENABLE_TESTS` is on. It links the modules of both sides.
+
+The reference toolchain is the Docker image defined in
+[clang-tidy-docker/Dockerfile](../clang-tidy-docker/Dockerfile). The commands, the CMake
+options and the arguments of the executables are in the [README](../README.md).

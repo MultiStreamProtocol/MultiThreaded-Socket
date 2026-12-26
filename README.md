@@ -2,13 +2,15 @@
 
 High-performance custom transport protocol over UDP with a FUSE3-based remote filesystem (Linux). Written in C++23.
 
+[docs/architecture.md](docs/architecture.md) describes the modules, the threads and the key classes.
+
 ## Building with CMake
 
 The CMake project lives in `SimpleNetworkProtocol/`. All paths below are relative to the repository root.
 
 ### Requirements
 
-- A C++23 compiler: Clang or GCC (the reference Docker image uses Fedora 44 packages `clang` and `gcc-c++`)
+- A C++23 compiler: Clang or GCC (the reference versions are those of the Docker image, see `clang-tidy-docker/Dockerfile`)
 - CMake 3.25 or newer
 - Ninja (the project scripts use the `Ninja` generator)
 - `lld` (Release/RelWithDebInfo builds link with `-fuse-ld=lld` and ThinLTO)
@@ -52,7 +54,18 @@ CC=clang CXX=clang++ cmake -S SimpleNetworkProtocol -B SimpleNetworkProtocol/bui
 cmake --build SimpleNetworkProtocol/build
 ```
 
-This produces `SimpleNetworkProtocol/build/SimpleNetworkProtocol`. When tests are on, it also produces `SimpleNetworkProtocol/build/SimpleNetworkProtocolTest`.
+This produces two binaries in `SimpleNetworkProtocol/build/`: `SimpleNetworkProtocolServer` and `SimpleNetworkProtocolClient`. When tests are on, it also produces `SimpleNetworkProtocolTest` there.
+
+### Run
+
+The server exports a directory, the client mounts it:
+
+```
+SimpleNetworkProtocolServer <bind_addr> <bind_port> <dst_addr> <dst_port> <share_dir> <cache_dir>
+SimpleNetworkProtocolClient <bind_addr> <bind_port> <mount_point> <cache_dir> [fuse_options] [options]
+```
+
+The server connects to the client, so `<dst_addr>` and `<dst_port>` are the address and port the client binds to. Each side uses four consecutive UDP ports, beginning with `<bind_port>`. Run the client without arguments to see its options.
 
 ### Run tests
 
