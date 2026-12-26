@@ -11,14 +11,18 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <new>
 #include <optional>
 #include <random>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <sys/mman.h>
 #include <sys/types.h>
 #include <thread>
 #include <unistd.h>
@@ -58,7 +62,22 @@ using FastTransport::Test::PrepareTestDirectories;
 using FastTransport::Test::RunServer;
 using FastTransport::Test::UnmountAt;
 
+// GCC defines the macros, Clang has the features.
+#if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
+#define SNP_UNDER_SANITIZER
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer)
+#define SNP_UNDER_SANITIZER
+#endif
+#endif
+
 namespace {
+
+#ifdef SNP_UNDER_SANITIZER
+constexpr bool UnderSanitizer = true;
+#else
+constexpr bool UnderSanitizer = false;
+#endif
 
 constexpr uint16_t ServerPort = 31100;
 constexpr uint16_t ClientPort = 31200;
@@ -85,10 +104,65 @@ constexpr const char* CacheDir3 = "/tmp/rfs_test_cache3";
 //   ├── subdir_b/
 //   │   └── file_b.bin   (300 MB)
 //   └── file_root.bin    (300 MB)
+// A sanitizer makes the reads many times slower: the files are a quarter of that
+// then. Each is still several times what the cache keeps in memory
+// (CacheIndex::MaxCachePackets) and ends in a partial block.
 constexpr const char* TestTreeRoot = "/tmp/rfs_test_tree";
-constexpr size_t FileASize = 600ULL * 1024 * 1024;
-constexpr size_t FileBSize = 300ULL * 1024 * 1024;
-constexpr size_t FileRootSize = 300ULL * 1024 * 1024;
+constexpr size_t TreeSizeDivisor = UnderSanitizer ? 4 : 1;
+constexpr size_t FileASize = 600ULL * 1024 * 1024 / TreeSizeDivisor;
+constexpr size_t FileBSize = 300ULL * 1024 * 1024 / TreeSizeDivisor;
+constexpr size_t FileRootSize = 300ULL * 1024 * 1024 / TreeSizeDivisor;
+constexpr int ListIterations = 10;
+constexpr int ReadIterations = 5;
+
+// The children of the multi-process test count as hung when none of them got
+// further for this long. Not scaled: even a slow machine reads a chunk in that time.
+constexpr std::chrono::seconds StallLimit = 60s;
+
+// How long they may take in all. Not scaled under a sanitizer: the rest of the
+// tests must fit into the 30 minutes of the CI job too.
+std::chrono::steady_clock::duration ParallelReadCap()
+{
+    return UnderSanitizer ? 600s : FastTransport::Test::TimeLimit(300s);
+}
+
+// What the children of the multi-process test have done so far. They are
+// processes, so the counters are in memory shared with them.
+class SharedProgress {
+public:
+    SharedProgress()
+        : _counters(Map())
+    {
+    }
+    SharedProgress(const SharedProgress&) = delete;
+    SharedProgress(SharedProgress&&) = delete;
+    SharedProgress& operator=(const SharedProgress&) = delete;
+    SharedProgress& operator=(SharedProgress&&) = delete;
+    ~SharedProgress() { munmap(_counters, sizeof(Counters)); }
+
+    void AddBytes(uint64_t bytes) noexcept { _counters->bytes.fetch_add(bytes, std::memory_order_relaxed); }
+    void AddListing() noexcept { _counters->listings.fetch_add(1, std::memory_order_relaxed); }
+    [[nodiscard]] uint64_t GetBytes() const noexcept { return _counters->bytes.load(std::memory_order_relaxed); }
+    [[nodiscard]] uint64_t GetListings() const noexcept { return _counters->listings.load(std::memory_order_relaxed); }
+
+private:
+    struct Counters {
+        std::atomic<uint64_t> bytes { 0 };
+        std::atomic<uint64_t> listings { 0 };
+    };
+    static_assert(std::atomic<uint64_t>::is_always_lock_free);
+
+    static Counters* Map()
+    {
+        void* memory = mmap(nullptr, sizeof(Counters), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); // NOLINT(misc-const-correctness,bugprone-signed-bitwise)
+        if (memory == MAP_FAILED) {
+            throw std::runtime_error("mmap of the shared progress failed");
+        }
+        return new (memory) Counters; // NOLINT(cppcoreguidelines-owning-memory)
+    }
+
+    Counters* _counters;
+};
 
 void CreateTestFile()
 {
@@ -180,7 +254,8 @@ bool CompareFiles(const std::string& path1, const std::string& path2, size_t tot
     return totalRead == totalSize;
 }
 
-bool CompareFiles(const std::string& path1, const std::string& path2, size_t totalSize, jprocess::stop_token stop)
+bool CompareFiles(const std::string& path1, const std::string& path2, size_t totalSize,
+    SharedProgress& progress, jprocess::stop_token stop)
 {
     constexpr size_t ChunkSize = 1024UL * 1024UL;
     std::ifstream file1(path1, std::ios::binary);
@@ -204,6 +279,7 @@ bool CompareFiles(const std::string& path1, const std::string& path2, size_t tot
             return false;
         }
         totalRead += static_cast<size_t>(toRead);
+        progress.AddBytes(static_cast<uint64_t>(toRead));
     }
     return totalRead == totalSize;
 }
@@ -307,10 +383,9 @@ bool ListDirectoriesIterative(const std::string& root)
 
 // Loop helpers: intended to run inside a jprocess child.
 
-bool ListDirectoriesLoop(const std::string& root, jprocess::stop_token stop)
+bool ListDirectoriesLoop(const std::string& root, SharedProgress& progress, jprocess::stop_token stop)
 {
-    constexpr int NumIterations = 10;
-    for (int iteration = 0; iteration < NumIterations; ++iteration) {
+    for (int iteration = 0; iteration < ListIterations; ++iteration) {
         if (stop.stop_requested()) {
             std::cerr << "[test] listProcess stopped at iteration " << iteration << "\n";
             return false;
@@ -319,26 +394,26 @@ bool ListDirectoriesLoop(const std::string& root, jprocess::stop_token stop)
             std::cerr << "[test] listProcess failed at iteration " << iteration << "\n";
             return false;
         }
+        progress.AddListing();
     }
-    std::cerr << "[test] listProcess completed " << NumIterations << " iterations\n";
+    std::cerr << "[test] listProcess completed " << ListIterations << " iterations\n";
     return true;
 }
 
 bool ReadFileComparisonLoop(const std::string& orig, const std::string& mnt,
-    size_t size, const char* name, jprocess::stop_token stop)
+    size_t size, const char* name, SharedProgress& progress, jprocess::stop_token stop)
 {
-    constexpr int NumIterations = 5;
-    for (int iteration = 0; iteration < NumIterations; ++iteration) {
+    for (int iteration = 0; iteration < ReadIterations; ++iteration) {
         if (stop.stop_requested()) {
             std::cerr << "[test] " << name << " stopped at iteration " << iteration << "\n";
             return false;
         }
-        if (!CompareFiles(orig, mnt, size, stop)) {
+        if (!CompareFiles(orig, mnt, size, progress, stop)) {
             std::cerr << "[test] " << name << " comparison failed at iteration " << iteration << "\n";
             return false;
         }
     }
-    std::cerr << "[test] " << name << " completed " << NumIterations << " iterations\n";
+    std::cerr << "[test] " << name << " completed " << ReadIterations << " iterations\n";
     return true;
 }
 
@@ -488,6 +563,8 @@ TEST(RemoteFileSystemTest, ParallelListAndReadFiles) // NOLINT(readability-funct
     PrepareTestDirectories(MountPoint3, CacheDir3);
     CreateTestTree();
 
+    SharedProgress progress;
+    std::string waitReport = "the children were not waited for"; // Written by clientThread, read after its join.
     std::atomic<bool> testResult { false };
     std::stop_source stopSource;
 
@@ -497,7 +574,7 @@ TEST(RemoteFileSystemTest, ParallelListAndReadFiles) // NOLINT(readability-funct
 
     std::this_thread::sleep_for(10ms);
 
-    std::jthread clientThread([&testResult, &stopSource](std::stop_token stop) {
+    std::jthread clientThread([&testResult, &stopSource, &progress, &waitReport](std::stop_token stop) {
         FastTransportContext dst(ConnectionAddr("127.0.0.1", ClientPort3));
         const IConnection::Ptr dstConnection = dst.Connect(ConnectionAddr("127.0.0.1", ServerPort3));
         dstConnection->AddFreeRecvPackets(UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount));
@@ -519,17 +596,17 @@ TEST(RemoteFileSystemTest, ParallelListAndReadFiles) // NOLINT(readability-funct
         const std::string mntRootFile = mntRoot + "/file_root.bin";
 
         // Each operation runs in its own child process so all proceed in parallel.
-        jprocess procList([&mntRoot](jprocess::stop_token stop) -> bool {
-            return ListDirectoriesLoop(mntRoot, stop);
+        jprocess procList([&mntRoot, &progress](jprocess::stop_token stop) -> bool {
+            return ListDirectoriesLoop(mntRoot, progress, stop);
         });
-        jprocess procFileA([&origA, &mntA](jprocess::stop_token stop) -> bool {
-            return ReadFileComparisonLoop(origA, mntA, FileASize, "file_a.bin", stop);
+        jprocess procFileA([&origA, &mntA, &progress](jprocess::stop_token stop) -> bool {
+            return ReadFileComparisonLoop(origA, mntA, FileASize, "file_a.bin", progress, stop);
         });
-        jprocess procFileB([&origB, &mntB](jprocess::stop_token stop) -> bool {
-            return ReadFileComparisonLoop(origB, mntB, FileBSize, "file_b.bin", stop);
+        jprocess procFileB([&origB, &mntB, &progress](jprocess::stop_token stop) -> bool {
+            return ReadFileComparisonLoop(origB, mntB, FileBSize, "file_b.bin", progress, stop);
         });
-        jprocess procRoot([&origRootFile, &mntRootFile](jprocess::stop_token stop) -> bool {
-            return ReadFileComparisonLoop(origRootFile, mntRootFile, FileRootSize, "file_root.bin", stop);
+        jprocess procRoot([&origRootFile, &mntRootFile, &progress](jprocess::stop_token stop) -> bool {
+            return ReadFileComparisonLoop(origRootFile, mntRootFile, FileRootSize, "file_root.bin", progress, stop);
         });
 
         std::cerr << "[shutdown] child pids: procList=" << procList.pid()
@@ -538,14 +615,17 @@ TEST(RemoteFileSystemTest, ParallelListAndReadFiles) // NOLINT(readability-funct
                   << " procRoot=" << procRoot.pid() << "\n";
 
         // All processes run a fixed number of iterations and exit on their own.
-        // Wait for all four to complete (with a safety timeout).
-        static constexpr auto TestTimeout = std::chrono::seconds(300);
+        // Wait for all four to complete, as long as they get further: a slow
+        // machine is not an error, a stall is.
         std::optional<bool> listResult;
         std::optional<bool> fileAResult;
         std::optional<bool> fileBResult;
         std::optional<bool> fileRootResult;
-        const auto testDeadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(TestTimeout);
-        while (std::chrono::steady_clock::now() < testDeadline) {
+        std::string outcome = "all children exited";
+        const auto waitStart = std::chrono::steady_clock::now();
+        auto lastProgress = waitStart;
+        uint64_t lastSteps = 0;
+        while (true) {
             if (!listResult) {
                 listResult = procList.tryJoin();
             }
@@ -561,10 +641,36 @@ TEST(RemoteFileSystemTest, ParallelListAndReadFiles) // NOLINT(readability-funct
             if (listResult && fileAResult && fileBResult && fileRootResult) {
                 break;
             }
+            const auto now = std::chrono::steady_clock::now();
+            const uint64_t steps = progress.GetBytes() + progress.GetListings();
+            if (steps != lastSteps) {
+                lastSteps = steps;
+                lastProgress = now;
+            } else if (now - lastProgress >= StallLimit) {
+                outcome = std::format("stalled, no progress for {} s", StallLimit.count());
+                break;
+            }
+            if (now - waitStart >= ParallelReadCap()) {
+                outcome = "hard cap exceeded while still progressing";
+                break;
+            }
             std::this_thread::sleep_for(50ms);
         }
 
-        const bool anyStuck = !listResult || !fileAResult || !fileBResult || !fileRootResult;
+        std::string unfinished;
+        unfinished += !listResult ? " procList" : "";
+        unfinished += !fileAResult ? " procFileA" : "";
+        unfinished += !fileBResult ? " procFileB" : "";
+        unfinished += !fileRootResult ? " procRoot" : "";
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - waitStart).count();
+        const double readMegabytes = static_cast<double>(progress.GetBytes()) / (1024 * 1024);
+        constexpr size_t ExpectedMegabytes = ReadIterations * (FileASize + FileBSize + FileRootSize) / (1024 * 1024);
+        waitReport = std::format("{}; read {:.0f} of {} MB in {:.1f} s ({:.1f} MB/s), {} of {} listings; unfinished:{}",
+            outcome, readMegabytes, ExpectedMegabytes, seconds, readMegabytes / seconds,
+            progress.GetListings(), ListIterations, unfinished.empty() ? " none" : unfinished);
+        std::cerr << "[test] " << waitReport << "\n";
+
+        const bool anyStuck = !unfinished.empty();
         if (anyStuck) {
             // A process is stuck in a FUSE syscall (e.g. read waiting for a block that
             // never arrives). The stop flag cannot unblock a process waiting inside the
@@ -572,12 +678,7 @@ TEST(RemoteFileSystemTest, ParallelListAndReadFiles) // NOLINT(readability-funct
             //
             // Order matters: stop FUSE callbacks first so they don't race with scheduler
             // teardown, then drain the scheduler, cancel pending requests, destroy the fd.
-            std::cerr << "[shutdown] stuck:"
-                      << (!listResult ? " procList" : "")
-                      << (!fileAResult ? " procFileA" : "")
-                      << (!fileBResult ? " procFileB" : "")
-                      << (!fileRootResult ? " procRoot" : "")
-                      << " — forcing shutdown\n";
+            std::cerr << "[shutdown] stuck:" << unfinished << " — forcing shutdown\n";
             // Signal stuck processes to exit via stop token before we tear down FUSE.
             std::cerr << "[shutdown] step: request_stop on all children\n";
             procList.request_stop();
@@ -644,8 +745,8 @@ TEST(RemoteFileSystemTest, ParallelListAndReadFiles) // NOLINT(readability-funct
         }
     });
 
-    // Longer than TestTimeout: this one ends the session under the children.
-    const auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(360s);
+    // Longer than ParallelReadCap(): this one ends the session under the children.
+    const auto deadline = std::chrono::steady_clock::now() + ParallelReadCap() + FastTransport::Test::TimeLimit(60s);
     while (!stopSource.stop_requested() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
@@ -688,7 +789,7 @@ TEST(RemoteFileSystemTest, ParallelListAndReadFiles) // NOLINT(readability-funct
         std::cerr << "[shutdown] OUTER: serverThread joined (after " << total.count() << "ms)\n";
     }
 
-    EXPECT_TRUE(testResult) << "Parallel list/read test had failures";
+    EXPECT_TRUE(testResult) << "Parallel list/read test had failures: " << waitReport;
 }
 
 #endif // __linux__
