@@ -22,12 +22,12 @@ void ClientSession::NoteRequestSent(std::uint64_t requestId)
 
 void ClientSession::NoteOpenSent(std::uint64_t requestId, std::uint64_t failedWrites, std::uint64_t serverInode)
 {
-    _sentRequests.insert_or_assign(requestId, SentRequest { .changes = _changes, .truncate = std::nullopt, .setsMtime = false, .failedWrites = failedWrites, .offset = -1, .serverInode = serverInode, .done = NotOvertaking });
+    _sentRequests.insert_or_assign(requestId, SentRequest { .changes = _changes, .truncate = std::nullopt, .setsMtime = false, .flags = 0, .failedWrites = failedWrites, .offset = -1, .serverInode = serverInode, .done = NotOvertaking });
 }
 
 void ClientSession::NoteSetAttrSent(std::uint64_t requestId, std::optional<std::uintmax_t> truncate, bool setsMtime)
 {
-    _sentRequests.insert_or_assign(requestId, SentRequest { .changes = _changes, .truncate = truncate, .setsMtime = setsMtime, .failedWrites = 0, .offset = -1, .serverInode = 0, .done = NotOvertaking });
+    _sentRequests.insert_or_assign(requestId, SentRequest { .changes = _changes, .truncate = truncate, .setsMtime = setsMtime, .flags = 0, .failedWrites = 0, .offset = -1, .serverInode = 0, .done = NotOvertaking });
 }
 
 ClientSession::SentRequest ClientSession::TakeSentRequest(std::uint64_t requestId)

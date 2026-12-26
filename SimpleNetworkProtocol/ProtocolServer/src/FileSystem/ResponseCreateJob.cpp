@@ -2,6 +2,7 @@
 #include <Tracy.hpp>
 
 #include <cerrno>
+#include <cstdint>
 #include <fcntl.h>
 #include <filesystem>
 #include <fuse3/fuse_lowlevel.h>
@@ -49,14 +50,14 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
     std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t parentId = 0;
     std::string name;
-    fuse_file_info fileInfo {};
+    std::int32_t clientFlags = 0;
     mode_t mode = 0;
     uid_t uid = 0;
     gid_t gid = 0;
     reader >> requestId;
     reader >> parentId;
     reader >> name;
-    reader >> fileInfo;
+    reader >> clientFlags;
     reader >> mode;
     reader >> uid;
     reader >> gid;
@@ -74,7 +75,7 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
              << " request: " << requestId
              << " name: " << name
              << " mode: " << mode
-             << " flags: " << fileInfo.flags;
+             << " flags: " << clientFlags;
 
     Leaf& parent = GetLeaf(parentId, fileTree);
     const std::filesystem::path path = parent.GetFullPath() / name;
@@ -93,13 +94,12 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
         }
         if (known != nullptr) {
             WriteKnownEntry(writer, *known);
-            writer << fileInfo;
             writer << remoteFile;
             return {};
         }
     }
 
-    int flags = fileInfo.flags;
+    int flags = clientFlags;
     if (IsDone() || MayBeDone() || !clientWaits) {
         flags &= ~O_EXCL; // NOLINT(bugprone-signed-bitwise)
     }
@@ -116,7 +116,7 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
     auto file = std::make_unique<FileSystem::NativeFile>(path);
     if (error == 0) {
         // Before the mode is set: it may forbid what this open may do.
-        file->Open((fileInfo.flags & O_ACCMODE) | O_NOFOLLOW); // NOLINT(bugprone-signed-bitwise)
+        file->Open((clientFlags & O_ACCMODE) | O_NOFOLLOW); // NOLINT(bugprone-signed-bitwise)
         error = file->IsOpened() ? 0 : errno;
         if (created || MayBeDone()) {
             SetCreatorAttributes(path, mode, uid, gid, mtime);
@@ -140,7 +140,6 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
     }
     // The open handle holds its own reference; ResponseReleaseJob drops it.
     leaf->AddRef();
-    writer << fileInfo;
     auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file));
     leaf->NoteOpened(handle);
     if (remoteFile == FileSystem::RemoteFileId::Invalid) {

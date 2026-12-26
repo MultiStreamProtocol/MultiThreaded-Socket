@@ -54,7 +54,7 @@ ResponseInFuseNetworkJob::Message ResponseOpenInJob::ExecuteResponse(ITaskSchedu
     }
 
     fuse_file_info fileInfo {};
-    reader >> fileInfo;
+    fileInfo.flags = sent.flags;
     fileInfo.fh = reinterpret_cast<std::uint64_t>(fileTree.GetClientSession().NewFileHandle(FileSystem::RemoteFileId::Invalid, 0)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     reader >> GetFileHandle(&fileInfo).remoteFile;
     GetFileHandle(&fileInfo).failedWritesSeen = sent.failedWrites;

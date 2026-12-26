@@ -150,9 +150,8 @@ bool ResponseInFuseNetworkJob::TakeLocalAnswer(ITaskScheduler& scheduler, FileTr
     return true;
 }
 
-int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, std::uint64_t requestId, fuse_entry_param& entry)
+int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, const FileSystem::ClientSession::SentRequest& sent, fuse_entry_param& entry)
 {
-    const auto sent = fileTree.GetClientSession().TakeSentRequest(requestId);
     auto& reader = GetReader();
     fuse_ino_t parentId = 0;
     std::string name;

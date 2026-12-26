@@ -22,6 +22,7 @@
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
 #include "MessageWriter.hpp"
+#include "RemoteFileHandle.hpp"
 #include "RequestProgress.hpp"
 #include "ServerJobHelpers.hpp"
 
@@ -43,10 +44,9 @@ constexpr std::uint64_t ClientInode = (1ULL << 63U) | 77U;
 std::pair<int, std::uint64_t> RunCreate(FileTree& tree, FastTransport::TaskQueue::RequestProgress& progress, Repeat repeat, const std::string& name)
 {
     constexpr mode_t Mode = S_IFREG | 0640; // NOLINT(bugprone-signed-bitwise)
-    fuse_file_info fileInfo {};
-    fileInfo.flags = O_RDWR | O_CREAT | O_TRUNC; // NOLINT(bugprone-signed-bitwise)
+    constexpr std::int32_t Flags = O_RDWR | O_CREAT | O_TRUNC; // NOLINT(bugprone-signed-bitwise)
     MessageWriter request(MakeFreePackets(4));
-    request << static_cast<fuse_req_t>(nullptr) << std::uint64_t { FastTransport::FileSystem::RootInode } << name << fileInfo << Mode << getuid() << getgid() << ClientInode << ClientFile << timespec { .tv_sec = 1234, .tv_nsec = 0 };
+    request << static_cast<fuse_req_t>(nullptr) << std::uint64_t { FastTransport::FileSystem::RootInode } << name << Flags << Mode << getuid() << getgid() << ClientInode << ClientFile << timespec { .tv_sec = 1234, .tv_nsec = 0 };
     FastTransport::TaskQueue::ResponseCreateJob job;
     job.InitReader(MessageReader(request.GetWritedPackets()));
     job.SetProgress(progress, repeat);
@@ -61,7 +61,11 @@ std::pair<int, std::uint64_t> RunCreate(FileTree& tree, FastTransport::TaskQueue
     std::uint64_t inode = 0;
     reader >> type >> ignored >> parent >> answered >> error;
     if (error == 0) {
-        reader >> inode;
+        struct stat attr {};
+        auto remoteFile = FastTransport::FileSystem::RemoteFileId::Invalid;
+        reader >> inode >> attr.st_mode >> attr.st_nlink >> attr.st_size >> attr.st_uid >> attr.st_gid >> attr.st_mtim >> attr.st_atim >> attr.st_ctim >> attr.st_rdev;
+        reader >> remoteFile;
+        EXPECT_EQ(remoteFile, ClientFile);
     }
     return { error, inode };
 }
@@ -113,6 +117,16 @@ TEST(LocalCreateTest, WhatWasDoneIsOnlyAnswered)
     FastTransport::TaskQueue::RequestProgress progress(dir.Path() / "progress");
     EXPECT_EQ(RunCreate(tree, progress, Repeat::Done, "gone").first, ENOENT);
     EXPECT_FALSE(std::filesystem::exists(dir.Path() / "gone"));
+}
+
+// The same while the server still knows the file.
+TEST(LocalCreateTest, WhatIsKnownIsAnsweredAgain)
+{
+    const TempDir dir;
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    FastTransport::TaskQueue::RequestProgress progress(dir.Path() / "progress");
+    EXPECT_EQ(RunCreate(tree, progress, Repeat::No, "file"), std::make_pair(0, ClientInode));
+    EXPECT_EQ(RunCreate(tree, progress, Repeat::Done, "file"), std::make_pair(0, ClientInode));
 }
 
 // An fsync had it done before earlier requests. The next run of the server was

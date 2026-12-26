@@ -69,6 +69,32 @@ TEST(RemoteFileHandleRegistryTest, OpenUnderTheClientsIdIsNotAnswered)
     EXPECT_EQ(leaf.GetNlookup(), 1U);
 }
 
+// The client waits: the answer is the ID of the file and nothing else.
+TEST(RemoteFileHandleRegistryTest, OpenIsAnsweredWithTheIdOfTheFile)
+{
+    const TempDir dir;
+    (void)dir.WriteFile("file", "data");
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    const auto& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 4);
+    leaf.AddRef();
+
+    MessageReader reader(RunOpen(tree, leaf, O_RDWR, RemoteFileId::Invalid));
+    MessageType type {};
+    std::uint64_t request = 1;
+    int error = -1;
+    auto remoteFile = RemoteFileId::Invalid;
+    reader >> type >> request >> error >> remoteFile;
+    EXPECT_EQ(type, MessageType::ResponseOpen);
+    EXPECT_EQ(request, 0U);
+    EXPECT_EQ(error, 0);
+    EXPECT_NE(tree.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(remoteFile), nullptr);
+    EXPECT_EQ(RunWrite(tree, remoteFile), 0) << "opened with the flags of the request";
+
+    const FileHandle handle;
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), remoteFile, &handle).error, 0);
+    EXPECT_EQ(leaf.GetNlookup(), 1U);
+}
+
 // Regression: the release of a reader marked the path as changed by the client,
 // so a change someone made on the server at that moment never reached it.
 TEST(RemoteFileHandleRegistryTest, OnlyAWritersReleaseIsAnOwnChange)

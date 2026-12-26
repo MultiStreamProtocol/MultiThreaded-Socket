@@ -174,16 +174,15 @@ protected:
     RemoteFileId OpenDirectory(std::uint64_t inode)
     {
         MessageWriter request(UDPQueue::CreateBuffers(2));
-        request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(inode) << fuse_file_info {};
+        request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(inode);
         auto reply = Run(ResponseOpenDirJob {}, request);
         MessageType type {};
         fuse_req_t fuseRequest = nullptr;
         int error = 0;
-        fuse_file_info info {};
         RemoteFileId file = RemoteFileId::Invalid;
         reply >> type >> fuseRequest >> error;
         EXPECT_EQ(error, 0);
-        reply >> info >> file;
+        reply >> file;
         return file;
     }
 

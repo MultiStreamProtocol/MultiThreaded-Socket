@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "ClientSession.hpp"
 #include "FileHandle.hpp"
 #include "IPacket.hpp"
 #include "Job.hpp"
@@ -57,8 +58,9 @@ protected:
     // Reads the entry part of a ResponseLookup/ResponseCreate message (parent,
     // name, error, attributes), binds the name to a client Leaf and takes the
     // kernel lookup reference the reply hands out. Returns 0 with `entry`
-    // filled in, or the error to reply with.
-    int ReadEntry(FileTree& fileTree, std::uint64_t requestId, fuse_entry_param& entry);
+    // filled in, or the error to reply with. `sent` is what was noted of the
+    // request (ClientSession::TakeSentRequest).
+    int ReadEntry(FileTree& fileTree, const FileSystem::ClientSession::SentRequest& sent, fuse_entry_param& entry);
     // ReadEntry returned ENOENT: the client keeps that too.
     void NoteMissing(FileTree& fileTree);
     // Sends `reply` for an entry ReadEntry filled in. If the client's cache of

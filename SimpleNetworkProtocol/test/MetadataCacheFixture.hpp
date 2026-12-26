@@ -399,8 +399,10 @@ protected:
         Protocol::MessageReader reader(std::move(sent));
         MessageType type {};
         std::uint64_t inode = 0;
-        reader >> type >> opened.request >> inode >> fileInfo >> opened.remoteFile;
+        std::int32_t sentFlags = 0;
+        reader >> type >> opened.request >> inode >> sentFlags >> opened.remoteFile;
         EXPECT_EQ(type, MessageType::RequestOpen);
+        EXPECT_EQ(sentFlags, flags);
         EXPECT_EQ(inode, leaf.GetServerInode());
         if (opened.answered) {
             EXPECT_EQ(session.LastError(), 0);

@@ -34,7 +34,9 @@
 namespace FastTransport::TaskQueue {
 
 namespace {
-    constexpr std::uint64_t Magic = 0x314C4E524A504E53ULL; // "SNPJRNL1"
+    // Raise it whenever the content of a journaled message changes: an old journal
+    // must not be sent as the new format.
+    constexpr std::uint64_t Magic = 0x324C4E524A504E53ULL; // "SNPJRNL2"
     constexpr std::uint32_t Free = 0;
     constexpr std::uint32_t Waiting = 1;
     constexpr std::uint32_t Done = 2;
@@ -483,6 +485,8 @@ void ChangeJournal::ReadFile(const std::filesystem::path& file)
             }
             offset += Align(sizeof(RecordHeader) + record.contextSize + record.contentSize);
         }
+    } else {
+        LOGGER() << "[ChangeJournal] " << "not a journal of this version, deleted: " << file;
     }
     const bool lost = header.boot != _boot && header.closed == 0;
     if (lost && !records.empty()) {

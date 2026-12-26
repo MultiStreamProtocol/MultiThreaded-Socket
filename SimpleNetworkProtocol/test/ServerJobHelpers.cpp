@@ -63,10 +63,9 @@ MessageReader EncodeRelease(std::uint64_t inode, RemoteFileId remoteFile, const 
 
 IPacket::List RunOpen(FileTree& tree, const Leaf& leaf, int flags, RemoteFileId remoteFile)
 {
-    fuse_file_info fileInfo {};
-    fileInfo.flags = flags;
+    const std::int32_t sentFlags = flags;
     MessageWriter request(MakeFreePackets(4));
-    request << static_cast<fuse_req_t>(nullptr) << InodeOf(leaf) << fileInfo << remoteFile;
+    request << static_cast<fuse_req_t>(nullptr) << InodeOf(leaf) << sentFlags << remoteFile;
     FastTransport::TaskQueue::ResponseOpenJob job;
     job.InitReader(MessageReader(request.GetWritedPackets()));
     MessageWriter writer(MakeFreePackets(4));
