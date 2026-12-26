@@ -8,12 +8,14 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <netinet/in.h>
 #include <poll.h>
 #include <ratio>
 #include <span>
 #include <stdexcept>
 #include <stop_token>
+#include <string>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
@@ -70,6 +72,9 @@ public:
     // While set, the server cannot say that it is a new one: only its other
     // packets reach the client.
     void DropSyns(bool drop) { _dropSyns = drop; }
+    // While set, the server tells the client another boot ID, as if its system had
+    // been started anew.
+    void FakeReboot(bool fake) { _fakeReboot = fake; }
     // Forgets what is held.
     void DropHeld() { _dropHeld = true; }
 
@@ -100,6 +105,22 @@ private:
         }
         std::memcpy(&type, data.subspan(sizeof(Protocol::MagicNumber)).data(), sizeof(type));
         return type == Protocol::PacketType::Syn;
+    }
+
+    static std::string ReadBootId()
+    {
+        std::string boot;
+        std::getline(std::ifstream("/proc/sys/kernel/random/boot_id"), boot);
+        return boot;
+    }
+
+    // Only the first message of a session has it (MessageType::NotifySession).
+    void ChangeBootId(std::span<std::byte> answer) const
+    {
+        const auto found = std::ranges::search(answer, std::as_bytes(std::span(_bootId)));
+        if (!found.empty()) {
+            found.front() = std::byte { 'x' };
+        }
     }
 
     void Run(std::stop_token stop)
@@ -144,6 +165,9 @@ private:
             if (!fromClient && IsDropped(data)) {
                 continue;
             }
+            if (!fromClient && _fakeReboot) {
+                ChangeBootId(data);
+            }
             auto sent = Clock::now();
             if (const auto rate = _rate.load(); fromClient && rate != 0) {
                 sent = std::max(sent, busyUntil) + std::chrono::nanoseconds(data.size() * std::nano::den / rate);
@@ -174,6 +198,8 @@ private:
     std::atomic<bool> _dropAnswers { false };
     std::atomic<bool> _dropSyns { false };
     std::atomic<bool> _dropHeld { false };
+    std::atomic<bool> _fakeReboot { false };
+    const std::string _bootId = ReadBootId(); // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
     std::jthread _thread;
 };
 

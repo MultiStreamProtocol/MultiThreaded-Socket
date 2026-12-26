@@ -79,6 +79,9 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode);
     if (leaf != nullptr && leaf->GetType() == std::filesystem::file_type::regular) {
         KeepFileOrder(*leaf);
+        if (truncates) {
+            GetChange().written = leaf->shared_from_this();
+        }
     } else {
         KeepOrder(leaf);
     }

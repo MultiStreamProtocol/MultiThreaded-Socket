@@ -12,6 +12,7 @@
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stop_token>
 #include <thread>
 #include <utility>
@@ -187,6 +188,13 @@ void ClientTaskScheduler::BeginSession(std::stop_token stop)
 void ClientTaskScheduler::OnServerReady(std::stop_token stop, std::uint64_t done, std::uint64_t begun)
 {
     _recovery.OnServerReady(stop, done, begun);
+}
+
+std::set<std::shared_ptr<FileSystem::Leaf>> ClientTaskScheduler::GetUnansweredWrites(std::uint64_t done) const
+{
+    // During a replay `done` counts the requests of the earlier client; those of
+    // this one were not sent yet.
+    return _recovery.IsReplaying() ? std::set<std::shared_ptr<FileSystem::Leaf>> {} : _requestLog.GetWritten(done);
 }
 
 void ClientTaskScheduler::FailSyncsIfServerIsGone()

@@ -10,6 +10,7 @@
 #include <memory>
 #include <numeric>
 #include <random>
+#include <set>
 #include <span>
 #include <utility>
 #include <vector>
@@ -153,6 +154,20 @@ void RequestLog::DropDone(std::uint64_t done)
     std::ranges::merge(_silent, _silentOvertaking, std::back_inserter(silent));
     _silent = std::move(silent);
     _silentOvertaking.clear();
+}
+
+std::set<std::shared_ptr<FileSystem::Leaf>> RequestLog::GetWritten(std::uint64_t done) const
+{
+    std::set<std::shared_ptr<FileSystem::Leaf>> written;
+    for (const auto& [requestId, request] : _requests) {
+        if (requestId > done) {
+            break;
+        }
+        if (request.change.written != nullptr) {
+            written.insert(request.change.written);
+        }
+    }
+    return written;
 }
 
 void RequestLog::DropSilent(std::deque<std::uint64_t>& silent, std::uint64_t end)

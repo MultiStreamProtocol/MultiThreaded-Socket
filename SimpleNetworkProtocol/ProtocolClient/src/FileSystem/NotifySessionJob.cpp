@@ -2,6 +2,8 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <memory>
+#include <set>
 #include <stop_token>
 #include <string>
 #include <utility>
@@ -31,27 +33,32 @@ ResponseInFuseNetworkJob::Message NotifySessionJob::ExecuteResponse(ITaskSchedul
     reader >> identity.rootLinks;
     reader >> identity.share;
     fileTree.GetClientSession().SetServerIdentity(identity);
+    auto& clientScheduler = dynamic_cast<IClientTaskScheduler&>(scheduler);
     if (fileTree.GetClientSession().NoteServerBoot(std::move(boot))) {
-        ReportLostWrites(fileTree);
+        // Before the requests are sent again: their answers would hide the loss.
+        ReportLostWrites(fileTree, clientScheduler.GetUnansweredWrites(done));
     }
-    dynamic_cast<IClientTaskScheduler&>(scheduler).OnServerReady(std::move(stop), done, begun);
+    clientScheduler.OnServerReady(std::move(stop), done, begun);
     return {};
 }
 
-void NotifySessionJob::ReportLostWrites(FileTree& fileTree)
+void NotifySessionJob::ReportLostWrites(FileTree& fileTree, std::set<std::shared_ptr<Leaf>> lost)
 {
     std::vector<Leaf*> leaves { &fileTree.GetRoot() };
     while (!leaves.empty()) {
         Leaf* const leaf = leaves.back();
         leaves.pop_back();
         if (leaf->Client().HasUnsyncedWrites()) {
-            LOGGER() << "[NotifySessionJob] " << "the server's system was started anew, writes may be lost: " << leaf->GetFullPath();
-            leaf->Client().NoteWriteFailed(EIO);
-            leaf->Client().NoteAllSynced();
+            lost.insert(leaf->shared_from_this());
         }
         for (const auto& [name, child] : leaf->GetChildren()) {
             leaves.push_back(child.get());
         }
+    }
+    for (const auto& leaf : lost) {
+        LOGGER() << "[NotifySessionJob] " << "the server's system was started anew, writes may be lost: " << leaf->GetFullPath();
+        leaf->Client().NoteWriteFailed(EIO);
+        leaf->Client().NoteAllSynced();
     }
 }
 
