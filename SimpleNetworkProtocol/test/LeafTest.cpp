@@ -337,7 +337,7 @@ TEST(LeafTest, BlockCacheIsMadeWithTheFirstUseOfTheData)
     // Made now, for the size the file has by now.
     EXPECT_TRUE(file->Blocks().SetInFlight(1));
     EXPECT_NE(file->FindBlocks(), nullptr);
-    EXPECT_EQ(file->Blocks().FinishFetch(), file);
+    EXPECT_EQ(file->Blocks().FinishFetch(1).leaf, file);
 }
 
 // The first thing that happens to the data is a truncate: the bytes past the new end

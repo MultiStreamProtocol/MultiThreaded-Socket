@@ -3,6 +3,7 @@
 #include <fuse3/fuse_lowlevel.h>
 #include <sys/types.h>
 
+#include "BlockFetches.hpp"
 #include "CacheTreeJob.hpp"
 #include "IPacket.hpp"
 
@@ -24,7 +25,7 @@ public:
 
 private:
     // The client wrote parts of the block that are not in memory.
-    void MergeWithWrites(FileSystem::Leaf& leaf, std::size_t blockIndex, std::size_t size);
+    void MergeWithWrites(FileSystem::Leaf& leaf, std::size_t blockIndex, std::size_t size, const FileSystem::BlockFetches::Reads& reads);
 
     fuse_req_t _request;
     fuse_ino_t _inode;

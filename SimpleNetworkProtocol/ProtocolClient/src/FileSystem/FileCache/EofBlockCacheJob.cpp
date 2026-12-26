@@ -51,18 +51,13 @@ void EofBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::sto
     }
 
     auto& blocks = GetLeaf(_inode, tree).Blocks();
-    const auto pin = blocks.FinishFetch();
-    blocks.NoteNoData(blockIndex);
-
-    // A read that came after a change of the file asks again: the file may
-    // have grown since the server answered.
-    const auto stale = blocks.TakeStaleFetch(blockIndex);
-    // So does one that waits while the client's own writes to the block are on
-    // their way. After that the file ends where the written bytes do, if there is
+    const auto fetch = blocks.FinishFetch(blockIndex);
+    // A read that waits while the client's own writes to the block are on their way
+    // asks again. After that the file ends where the written bytes do, if there is
     // no gap before them: it shrank.
     bool again = blocks.HasWrittenRanges(blockIndex);
     off_t end = eofOffset;
-    if (again && !stale && !blocks.HasPendingWrite(blockIndex)) {
+    if (again && !fetch.stale && !blocks.HasPendingWrite(blockIndex)) {
         Protocol::IPacket::List none;
         const auto [result, endOfData] = blocks.MergeBlock(blockIndex, eofOffset, 0, none);
         if (result == FileSystem::BlockCache::Merge::EndsEarly) {
@@ -70,14 +65,19 @@ void EofBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::sto
             end = endOfData;
         }
     }
-    auto pendingJobs = blocks.TakePendingJobs(blockIndex);
-    for (size_t i = 0; i < pendingJobs.size(); ++i) {
-        if (again || (stale && i >= *stale)) {
-            pendingJobs[i]->Execute();
-        } else {
-            pendingJobs[i]->Eof(end);
+    const auto goOn = [end](const FileSystem::BlockFetches::Reads& reads, bool askAgain) {
+        for (const auto& read : reads) {
+            if (askAgain) {
+                read->Execute();
+            } else {
+                read->Eof(end);
+            }
         }
-    }
+    };
+    goOn(fetch.readsBefore, again);
+    // So does one that came after a change of the file: it may have grown since
+    // the server answered.
+    goOn(fetch.reads, again || fetch.stale);
 }
 
 } // namespace FastTransport::TaskQueue

@@ -26,12 +26,9 @@ void FailBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::st
     const size_t blockIndex = static_cast<size_t>(_offset) / static_cast<size_t>(Leaf::BlockSize);
     LOGGER() << "[FailBlockCacheJob] " << "inode=" << _inode << " blockIndex=" << blockIndex << " error=" << _error << " remoteFile=" << _remoteFile;
 
-    auto& blocks = GetLeaf(_inode, tree).Blocks();
-    const auto pin = blocks.FinishFetch();
-    (void)blocks.TakeStaleFetch(blockIndex); // no data came, stale or not
-    blocks.NoteNoData(blockIndex);
-
-    for (auto& pendingJob : blocks.TakePendingJobs(blockIndex)) {
+    // No data came, stale or not.
+    auto fetch = GetLeaf(_inode, tree).Blocks().FinishFetch(blockIndex);
+    for (const auto& pendingJob : FileSystem::BlockFetches::TakeAllReads(fetch)) {
         // The error may be the handle's: closed, or its open was refused.
         if (pendingJob->GetRemoteFile() != _remoteFile) {
             pendingJob->Execute();

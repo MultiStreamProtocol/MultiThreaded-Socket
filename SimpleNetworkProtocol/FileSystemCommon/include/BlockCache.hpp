@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "BlockFetches.hpp"
 #include "BlockSize.hpp"
 #include "ByteRanges.hpp"
 #include "DiskBlocks.hpp"
@@ -152,42 +153,32 @@ public:
 
     // NotFound past the end. It changes only in here.
     [[nodiscard]] PieceStatus GetStatus(std::size_t index) const { return index < _piecesStatus.Size() ? _piecesStatus.GetStatus(index) : PieceStatus::NotFound; }
-    // The fetch of the block brought no data: it may be asked for again.
-    void NoteNoData(std::size_t index);
     // A Zero block is to be read from the server like the others.
     void ForgetZeros(std::size_t index);
 
-    // The Leaf stays alive until FinishFetch, also when the file is deleted and
-    // forgotten meanwhile: the answer names it by its address.
+    // The block is about to be asked for. The Leaf stays alive until FinishFetch,
+    // also when the file is deleted and forgotten meanwhile.
     // False if the block need not be asked for: it is here, was asked for, or is
     // on its way to the cache file. In the last two cases a pending job runs
     // when it has arrived.
     bool SetInFlight(size_t blockIndex);
-    // The answer came. Hold the result while the Leaf is used.
-    [[nodiscard]] std::shared_ptr<Leaf> FinishFetch();
-    // The fetch of the block was answered. If the block was dropped while the
-    // fetch was on its way, the answer may predate the change: returns how
-    // many of its pending jobs, the first ones, had been waiting before the
-    // drop and may still have that data. The block must not stay in the cache
-    // and is NotFound now. Otherwise nullopt.
-    // A dropped block stays InFlight until then, so a block has one fetch at
-    // a time and the answer is known to be that one's.
-    [[nodiscard]] std::optional<std::size_t> TakeStaleFetch(std::size_t blockIndex);
-    void AddPendingJob(size_t blockIndex, std::unique_ptr<IPendingJob> job);
-    std::vector<std::unique_ptr<IPendingJob>> TakePendingJobs(size_t blockIndex);
+    // The answer came, with or without data. The block is NotFound now and may be
+    // asked for again, unless the data is added (AddData, MergeBlock).
+    [[nodiscard]] BlockFetches::Finished FinishFetch(std::size_t blockIndex);
+    void AddPendingJob(size_t blockIndex, std::unique_ptr<IPendingJob> job) { _fetches.AddRead(blockIndex, std::move(job)); }
+    // Those that wait for the block to be stored in the cache file.
+    [[nodiscard]] BlockFetches::Reads TakePendingJobs(size_t blockIndex) { return _fetches.TakeReads(blockIndex); }
     // Drops all cached data. Returns the packets that are free now; the caller
     // must give them back to the receive pool, or the pool shrinks and the
     // client stops receiving. Ranges a reply still points into are retired
     // instead (see _retiredRanges).
     [[nodiscard]] Data InvalidateDataCache();
     // The reads that wait for a block get EIO.
-    void CancelPendingJobs();
+    void CancelPendingJobs() { _fetches.CancelReads(); }
     // At shutdown: no answer will come (FinishFetch).
-    void DropFetchPin() noexcept { _fetchPin.reset(); }
+    void DropFetchPin() noexcept { _fetches.DropPin(); }
 
 private:
-    // The block is InFlight and was dropped: see TakeStaleFetch.
-    void MarkFetchStale(std::size_t index);
     [[nodiscard]] std::shared_ptr<NativeFile> OpenCacheFile();
     // The file grows to `size` with a write at `offset`.
     [[nodiscard]] Data Extend(off_t offset, std::uintmax_t size);
@@ -216,22 +207,18 @@ private:
     // Block index -> its data.
     std::unordered_map<size_t, std::shared_ptr<FileCache::Range>> _data;
     PiecesStatus _piecesStatus;
-    std::unordered_map<size_t, std::vector<std::unique_ptr<IPendingJob>>> _pendingJobs;
-    // Block index -> its pending jobs when it was dropped (TakeStaleFetch).
-    std::unordered_map<size_t, std::size_t> _staleFetches;
+    // Of the blocks InFlight.
+    BlockFetches _fetches;
     // Blocks on their way to the cache file -> their last ExtractBlock.
     std::unordered_map<size_t, std::uint64_t> _evicting;
     std::uint64_t _lastEviction = 0;
     DiskBlocks _disk;
-    // Fetches on their way (SetInFlight), and what keeps the Leaf until then.
-    int _fetches = 0;
-    std::shared_ptr<Leaf> _fetchPin;
     // Block index -> writes sent to the server and not answered yet.
     std::unordered_map<size_t, int> _pendingWrites;
     struct Written {
         ByteRanges ranges;
         // The reads that waited for the block before the first of these writes
-        // (TakeStaleFetch), if it was being fetched.
+        // (BlockFetches::MarkStale), if it was being fetched.
         std::size_t readsBefore = 0;
     } __attribute__((aligned(64)));
     static constexpr std::size_t MaxWrittenRanges = 64;
