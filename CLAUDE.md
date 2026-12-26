@@ -38,7 +38,7 @@ Run `/tidy` before committing — it auto-fixes clang-tidy warnings and applies 
 
 ## Rules
 
-Read `.claude/skills/architecture/SKILL.md` before you plan, implement or review a change to the protocol, jobs, client cache, server tree or transport, and `status.md` beside it for the known gaps. In every change:
+Read `.claude/skills/architecture/SKILL.md` before you plan, implement or review a change to the protocol, jobs, client cache, server tree or transport, and `docs/status.md` for the known gaps. In every change:
 
 - **Each bug fix has a regression test** that fails without the fix. Do not make a test pass with a longer timeout, a sleep or a weaker check.
 - **Each FUSE request gets exactly one reply**, on errors and during unmount too. Reads that wait for a block are always answered or asked again.
