@@ -65,7 +65,7 @@ using FastTransport::Test::UnmountAt;
 // GCC defines the macros, Clang has the features.
 #if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
 #define SNP_UNDER_SANITIZER
-#elif defined(__has_feature)
+#elifdef __has_feature
 #if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer)
 #define SNP_UNDER_SANITIZER
 #endif
@@ -146,7 +146,7 @@ public:
     [[nodiscard]] uint64_t GetListings() const noexcept { return _counters->listings.load(std::memory_order_relaxed); }
 
 private:
-    struct Counters {
+    struct alignas(16) Counters {
         std::atomic<uint64_t> bytes { 0 };
         std::atomic<uint64_t> listings { 0 };
     };
@@ -664,7 +664,7 @@ TEST(RemoteFileSystemTest, ParallelListAndReadFiles) // NOLINT(readability-funct
         unfinished += !fileRootResult ? " procRoot" : "";
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - waitStart).count();
         const double readMegabytes = static_cast<double>(progress.GetBytes()) / (1024 * 1024);
-        constexpr size_t ExpectedMegabytes = ReadIterations * (FileASize + FileBSize + FileRootSize) / (1024 * 1024);
+        constexpr size_t ExpectedMegabytes = ReadIterations * (FileASize + FileBSize + FileRootSize) / (1024ULL * 1024);
         waitReport = std::format("{}; read {:.0f} of {} MB in {:.1f} s ({:.1f} MB/s), {} of {} listings; unfinished:{}",
             outcome, readMegabytes, ExpectedMegabytes, seconds, readMegabytes / seconds,
             progress.GetListings(), ListIterations, unfinished.empty() ? " none" : unfinished);
