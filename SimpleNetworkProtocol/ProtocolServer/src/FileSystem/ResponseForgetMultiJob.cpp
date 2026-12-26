@@ -17,22 +17,22 @@ ResponseFuseNetworkJob::Message ResponseForgetMultiJob::ExecuteResponse(std::sto
 {
     ZoneScopedN("ResponseForgetMultiJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     std::vector<fuse_forget_data> forgets;
-    reader >> request;
+    reader >> requestId;
     reader >> forgets;
 
     TRACER() << "Execute"
-             << " request: " << request;
+             << " request: " << requestId;
 
     for (const auto& forget : forgets) {
         fileTree.GetServerFiles().ReleaseReferences(GetLeaf(forget.ino, fileTree), forget.nlookup);
     }
 
     // The client ends forgets itself and sends them without a request.
-    if (request != nullptr) {
+    if (requestId != NoWaitingRequest) {
         writer << MessageType::ResponseForgetMulti;
-        writer << request;
+        writer << requestId;
     }
 
     return {};

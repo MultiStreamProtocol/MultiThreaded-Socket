@@ -1,6 +1,7 @@
 #include "ResponseSetXattrInJob.hpp"
 #include <Tracy.hpp>
 
+#include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 
@@ -12,20 +13,25 @@
 
 namespace FastTransport::TaskQueue {
 
-ResponseInFuseNetworkJob::Message ResponseSetXattrInJob::ExecuteResponse(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& fileTree)
+ResponseInFuseNetworkJob::Message ResponseSetXattrInJob::ExecuteResponse(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& fileTree)
 {
     ZoneScopedN("ResponseSetXattrInJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = 0;
     fuse_ino_t inode = 0;
     int error = 0;
-    reader >> request;
+    reader >> requestId;
     reader >> inode;
     reader >> error;
 
     TRACER() << "Execute"
-             << " request: " << request
+             << " request: " << requestId
              << " error: " << error;
+
+    auto* const request = TakeRequest(scheduler, requestId);
+    if (request == nullptr) {
+        return {};
+    }
 
     // Again: the answer to an earlier request may have brought the old ctime.
     // The kernel holds the inode for the whole request.

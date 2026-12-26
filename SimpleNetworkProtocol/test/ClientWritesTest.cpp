@@ -85,8 +85,8 @@ TEST_F(MetadataCacheTest, OlderRepliesShowConfirmedWrites)
     write(100);
     EXPECT_EQ(session.Replies(), 1) << "confirmed without the server";
     EXPECT_EQ(file.GetSize(), 200U);
-    auto* const getattr = session.NewRequest();
-    ASSERT_TRUE(Send(RequestGetAttrJob(getattr, InodeOf(file), RemoteFileId::Invalid)));
+    ASSERT_TRUE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(file), RemoteFileId::Invalid)));
+    const auto getattr = lastRequest;
     write(200);
 
     ReceiveWritten(1, 0, 200, 2);
@@ -379,7 +379,7 @@ TEST_F(MetadataCacheTest, KnownFileIsOpenedWithoutWaiting)
 
     const auto reader = Open(file, O_RDONLY);
     EXPECT_TRUE(reader.answered);
-    EXPECT_EQ(reader.request, nullptr) << "the server must not answer a request that has its reply";
+    EXPECT_EQ(reader.request, NoWaitingRequest) << "the server must not answer a request that has its reply";
     EXPECT_NE(reader.flags & FOPEN_KEEP_CACHE, 0U);
     EXPECT_NE(reader.flags & FOPEN_NOFLUSH, 0U);
 
@@ -396,7 +396,7 @@ TEST_F(MetadataCacheTest, UnknownOrDeletedFileIsOpenedByTheServer)
     const auto& unknown = tree.GetRoot().AddOrReplaceChild("unknown", std::filesystem::file_type::regular, 1, ServerInode + 1);
     const auto opened = Open(unknown, O_RDONLY);
     EXPECT_FALSE(opened.answered);
-    EXPECT_NE(opened.request, nullptr);
+    EXPECT_NE(opened.request, NoWaitingRequest);
     EXPECT_EQ(opened.remoteFile, RemoteFileId::Invalid);
 
     const auto deleted = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1)).shared_from_this();

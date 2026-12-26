@@ -3,6 +3,7 @@
 
 #include <bit>
 #include <cstddef>
+#include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 
@@ -14,17 +15,22 @@
 
 namespace FastTransport::TaskQueue {
 
-ResponseInFuseNetworkJob::Message ResponseReadDirInJob::ExecuteResponse(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& /*fileTree*/)
+ResponseInFuseNetworkJob::Message ResponseReadDirInJob::ExecuteResponse(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& /*fileTree*/)
 {
     ZoneScopedN("ResponseReadDirInJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = 0;
     Message data;
 
-    reader >> request;
+    reader >> requestId;
 
     TRACER() << "Execute"
-             << " request: " << request;
+             << " request: " << requestId;
+
+    auto* const request = TakeRequest(scheduler, requestId);
+    if (request == nullptr) {
+        return {};
+    }
 
     reader >> data;
 

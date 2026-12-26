@@ -21,17 +21,17 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
     TRACER() << "Execute";
 
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t clientInode = 0;
     fuse_ino_t inode = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
-    reader >> request;
+    reader >> requestId;
     reader >> clientInode;
     reader >> inode;
     reader >> remoteFile;
 
     writer << MessageType::ResponseGetAttr;
-    writer << request;
+    writer << requestId;
 
     int error = 0;
     struct stat stbuf {};

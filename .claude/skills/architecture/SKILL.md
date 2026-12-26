@@ -57,8 +57,8 @@ When a change closes a gap or opens one, update `status.md` in the same change.
 ## Extensibility questions
 
 **Wire protocol**
-- Does the message carry a process address (`Leaf*`, `fuse_req_t`, a handle
-  pointer)? Existing messages do, and this blocks reconnect, server restart and
+- Does the message carry a process address (`Leaf*`, a handle
+  pointer)? Some existing messages do, and this blocks reconnect, server restart and
   safe multi-client use. New fields should use IDs that are never reused and are
   looked up in a registry, as `RemoteFileId` in `RemoteFileHandleRegistry` is.
 - Does it send a libc or libfuse struct as raw bytes? Its layout then becomes

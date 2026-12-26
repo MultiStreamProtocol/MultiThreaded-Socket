@@ -19,21 +19,21 @@ ResponseFuseNetworkJob::Message ResponseOpenDirJob::ExecuteResponse(std::stop_to
 {
     ZoneScopedN("ResponseOpenDirJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t inode = 0;
     fuse_file_info fileInfo {};
-    reader >> request;
+    reader >> requestId;
     reader >> inode;
     reader >> fileInfo;
 
     TRACER() << "Execute"
-             << " request: " << request;
+             << " request: " << requestId;
 
     Leaf& leaf = GetLeaf(inode, fileTree);
     leaf.AddRef();
 
     writer << MessageType::ResponseOpenDir;
-    writer << request;
+    writer << requestId;
 
     auto file = std::make_unique<FileSystem::NativeFile>(leaf.GetFullPath());
     file->Open();

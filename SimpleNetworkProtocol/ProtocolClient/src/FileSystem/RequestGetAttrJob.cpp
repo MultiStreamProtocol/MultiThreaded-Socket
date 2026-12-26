@@ -46,9 +46,9 @@ FuseNetworkJob::Message RequestGetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     }
 
     OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
-    NoteRequestSent(_request);
+    NoteRequestSent();
     writer << MessageType::RequestGetAttr;
-    writer << _request;
+    writer << WaitForAnswer(_request);
     writer << _inode;
     writer << ToServerInode(_inode);
     writer << _remoteFile;

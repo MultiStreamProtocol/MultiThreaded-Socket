@@ -1,6 +1,7 @@
 #include "ResponseReadFileInJob.hpp"
 #include <Tracy.hpp>
 
+#include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <stop_token>
@@ -13,6 +14,7 @@
 #include "IClientTaskScheduler.hpp"
 #include "ITaskScheduler.hpp"
 #include "Logger.hpp"
+#include "MessageType.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseReadFileInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -22,14 +24,14 @@ ResponseInFuseNetworkJob::Message ResponseReadFileInJob::ExecuteResponse(ITaskSc
 {
     ZoneScopedN("ResponseReadFileInJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     int error = 0;
     fuse_ino_t inode = 0;
     size_t size = 0;
     off_t offset = 0;
     off_t skipped = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
-    reader >> request;
+    reader >> requestId;
     reader >> inode;
     reader >> size;
     reader >> offset;
@@ -38,13 +40,22 @@ ResponseInFuseNetworkJob::Message ResponseReadFileInJob::ExecuteResponse(ITaskSc
     reader >> error;
 
     TRACER() << "Execute"
-             << " request=" << request
+             << " request=" << requestId
              << " inode=" << inode
              << " size=" << size
              << " offset=" << offset
              << " skipped=" << skipped
              << " remoteFile=" << remoteFile
              << " error=" << error;
+
+    // Null for a block fetch: the reads that need it wait on the block.
+    fuse_req_t request = nullptr;
+    if (requestId != NoWaitingRequest) {
+        request = TakeRequest(scheduler, requestId);
+        if (request == nullptr) {
+            return {};
+        }
+    }
 
     if (error != 0) {
         if (request != nullptr) {

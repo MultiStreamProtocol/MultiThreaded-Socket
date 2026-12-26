@@ -1,11 +1,13 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 #include <sys/types.h>
 
 #include "MessageReader.hpp"
+#include "MessageType.hpp"
 #include "RemoteFileHandle.hpp"
 #include "ResponseDiskJob.hpp"
 
@@ -21,7 +23,7 @@ public:
     ResponseFuseNetworkJob::Message ExecuteResponse(std::stop_token stop, Writer& writer, FileTree& fileTree) override;
 
 private:
-    fuse_req_t _request = nullptr;
+    std::uint64_t _requestId = NoWaitingRequest;
     fuse_ino_t _inode = 0;
     std::size_t _size = 0;
     off_t _offset = 0;

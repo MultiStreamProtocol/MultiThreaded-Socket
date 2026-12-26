@@ -43,23 +43,23 @@ FuseNetworkJob::Message RequestOpenJob::ExecuteMain(std::stop_token /*stop*/, Wr
             KeepFileOrder(*leaf);
         }
         const auto remoteFile = GetTree()->GetClientSession().NewClientFileId();
-        WriteRequest(writer, nullptr, remoteFile);
+        WriteRequest(writer, NoWaitingRequest, remoteFile);
         GetTree()->GetClientSession().NoteFileOpened(remoteFile, { .serverInode = leaf->GetServerInode(), .flags = _fileInfo.flags, .directory = false, .request = GetRequestId() });
         ReplyLocally(*leaf, remoteFile);
         return {};
     }
 
     if (leaf != nullptr) {
-        GetTree()->GetClientSession().NoteOpenSent(_request, leaf->Client().GetFailedWrites(), leaf->GetServerInode());
+        GetTree()->GetClientSession().NoteOpenSent(GetRequestId(), leaf->Client().GetFailedWrites(), leaf->GetServerInode());
     }
-    WriteRequest(writer, _request, FileSystem::RemoteFileId::Invalid);
+    WriteRequest(writer, WaitForAnswer(_request), FileSystem::RemoteFileId::Invalid);
     return {};
 }
 
-void RequestOpenJob::WriteRequest(Writer& writer, fuse_req_t request, FileSystem::RemoteFileId remoteFile) const
+void RequestOpenJob::WriteRequest(Writer& writer, std::uint64_t requestId, FileSystem::RemoteFileId remoteFile) const
 {
     writer << MessageType::RequestOpen;
-    writer << request;
+    writer << requestId;
     writer << ToServerInode(_inode);
     writer << _fileInfo;
     writer << remoteFile;

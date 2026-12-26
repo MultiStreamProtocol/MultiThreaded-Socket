@@ -24,19 +24,19 @@ ResponseFuseNetworkJob::Message ResponseLinkJob::ExecuteResponse(std::stop_token
 {
     ZoneScopedN("ResponseLinkJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t inode = 0;
     fuse_ino_t parentId = 0;
     std::string name;
-    reader >> request;
+    reader >> requestId;
     reader >> inode;
     reader >> parentId;
     reader >> name;
     // The client told the application already that it is done.
-    const bool clientWaits = request != nullptr;
+    const bool clientWaits = requestId != NoWaitingRequest;
 
     TRACER() << "Execute"
-             << " request: " << request
+             << " request: " << requestId
              << " name: " << name;
 
     Leaf& leaf = GetLeaf(inode, fileTree);
@@ -44,7 +44,7 @@ ResponseFuseNetworkJob::Message ResponseLinkJob::ExecuteResponse(std::stop_token
     const std::filesystem::path path = parent.GetFullPath() / name;
 
     writer << MessageType::ResponseMknod;
-    writer << request;
+    writer << requestId;
     writer << parentId;
     writer << name;
 

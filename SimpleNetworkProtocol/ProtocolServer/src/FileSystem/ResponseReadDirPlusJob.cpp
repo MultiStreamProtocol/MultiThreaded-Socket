@@ -21,13 +21,13 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
 {
     ZoneScopedN("ResponseReadDirPlusJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t clientInode = 0;
     fuse_ino_t inode = 0;
     size_t size = 0;
     off_t offset = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
-    reader >> request;
+    reader >> requestId;
     reader >> clientInode;
     reader >> inode;
     reader >> size;
@@ -35,14 +35,14 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
     reader >> remoteFile;
 
     TRACER() << "Execute"
-             << " request: " << request
+             << " request: " << requestId
              << " inode: " << inode
              << " size: " << size
              << " offset: " << offset
              << " file: " << remoteFile;
 
     writer << MessageType::ResponseReadDirPlus;
-    writer << request;
+    writer << requestId;
     writer << clientInode;
 
     Protocol::DirectoryEntryWriter direcotoryWriter(writer.GetDataPackets(99));

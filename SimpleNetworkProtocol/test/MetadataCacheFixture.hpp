@@ -164,8 +164,10 @@ protected:
     {
         job.AttachTree(tree);
         job.AttachRequests(log);
+        job.AttachPendingRequests(scheduler.GetPendingRequests());
         const auto requestId = log.NextId();
         job.SetRequestId(requestId);
+        lastRequest = requestId;
         job.SetLog([&](Protocol::MessageWriter& message) { log.Add(message, job.TakeChange(), {}, nullptr, job.Overtakes()); });
         Protocol::MessageWriter writer(PacketsOf(job));
         job.ExecuteMain({}, writer);
@@ -177,7 +179,14 @@ protected:
     // message to the server.
     bool Send(TaskQueue::FuseNetworkJob&& job) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
     {
+        return SendAs(++_lastId, job);
+    }
+    bool SendAs(std::uint64_t requestId, TaskQueue::FuseNetworkJob& job)
+    {
         job.AttachTree(tree);
+        job.AttachPendingRequests(scheduler.GetPendingRequests());
+        job.SetRequestId(requestId);
+        lastRequest = requestId;
         Protocol::MessageWriter writer(PacketsOf(job));
         job.ExecuteMain({}, writer);
         NoteSent(writer.GetWritedPackets());
@@ -197,10 +206,10 @@ protected:
         message << attr.st_mode << attr.st_nlink << attr.st_size << attr.st_uid << attr.st_gid << attr.st_mtim << attr.st_atim << attr.st_ctim << attr.st_rdev;
     }
 
-    void ReceiveGetAttr(fuse_req_t request, const FileSystem::Leaf& leaf, const struct stat& attr)
+    void ReceiveGetAttr(std::uint64_t requestId, const FileSystem::Leaf& leaf, const struct stat& attr)
     {
         Protocol::MessageWriter message(Protocol::UDPQueue::CreateBuffers(2));
-        message << request << 0 << InodeOf(leaf);
+        message << requestId << 0 << InodeOf(leaf);
         WriteAttributes(message, attr);
         Receive(TaskQueue::ResponseGetAttrInJob {}, message);
     }
@@ -214,17 +223,17 @@ protected:
         }
         Receive(TaskQueue::ResponseWriteInJob {}, message);
     }
-    void ReceiveGetAttrError(fuse_req_t request, int error)
+    void ReceiveGetAttrError(std::uint64_t requestId, int error)
     {
         Protocol::MessageWriter message(Protocol::UDPQueue::CreateBuffers(2));
-        message << request << error;
+        message << requestId << error;
         Receive(TaskQueue::ResponseGetAttrInJob {}, message);
     }
 
-    void ReceiveLookup(fuse_req_t request, const std::string& name, std::uint64_t serverInode, const struct stat& attr)
+    void ReceiveLookup(std::uint64_t requestId, const std::string& name, std::uint64_t serverInode, const struct stat& attr)
     {
         Protocol::MessageWriter message(Protocol::UDPQueue::CreateBuffers(2));
-        message << request << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << name << 0 << static_cast<fuse_ino_t>(serverInode);
+        message << requestId << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << name << 0 << static_cast<fuse_ino_t>(serverInode);
         WriteAttributes(message, attr);
         Receive(TaskQueue::ResponseLookupInJob(TaskQueue::ResponseLookupInJob::NotFound::CacheNegative), message);
     }
@@ -247,12 +256,11 @@ protected:
         std::memcpy(payload.data(), &entry, sizeof(entry));
         std::memcpy(payload.data() + FUSE_NAME_OFFSET_DIRENTPLUS, name.data(), name.size()); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
 
-        auto* const request = session.NewRequest();
-        ASSERT_TRUE(Send(TaskQueue::RequestReadDirPlusJob(request, FUSE_ROOT_ID, 4096, 0, FileSystem::RemoteFileId::Invalid)));
+        ASSERT_TRUE(Send(TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, FileSystem::RemoteFileId::Invalid)));
         Protocol::IPacket::List data = Protocol::UDPQueue::CreateBuffers(1);
         data.front()->SetPayload(payload);
         Protocol::MessageWriter message(Protocol::UDPQueue::CreateBuffers(2));
-        message << request << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::move(data);
+        message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::move(data);
         Receive(TaskQueue::ResponseReadDirPlusInJob {}, message);
     }
 
@@ -260,9 +268,8 @@ protected:
     void AskAttributes(FileSystem::Leaf& leaf, const struct stat& attr)
     {
         leaf.Client().InvalidateAttributes();
-        auto* const request = session.NewRequest();
-        ASSERT_TRUE(Send(TaskQueue::RequestGetAttrJob(request, InodeOf(leaf), FileSystem::RemoteFileId::Invalid)));
-        ReceiveGetAttr(request, leaf, attr);
+        ASSERT_TRUE(Send(TaskQueue::RequestGetAttrJob(session.NewRequest(), InodeOf(leaf), FileSystem::RemoteFileId::Invalid)));
+        ReceiveGetAttr(lastRequest, leaf, attr);
     }
 
     // The block fetched from the server; empty: the server is at EOF there.
@@ -378,7 +385,7 @@ protected:
     struct Opened {
         bool answered; // before the server
         std::uint32_t flags; // FOPEN_*
-        fuse_req_t request; // sent to the server
+        std::uint64_t request; // the ID sent to the server
         FileSystem::RemoteFileId remoteFile;
     } __attribute__((aligned(32)));
 
@@ -388,7 +395,7 @@ protected:
         fuse_file_info fileInfo {};
         fileInfo.flags = flags;
         EXPECT_TRUE(Send(FastTransport::TaskQueue::RequestOpenJob(session.NewRequest(), InodeOf(leaf), &fileInfo)));
-        Opened opened { .answered = session.Replies() > before, .flags = 0, .request = nullptr, .remoteFile = FileSystem::RemoteFileId::Invalid };
+        Opened opened { .answered = session.Replies() > before, .flags = 0, .request = NoWaitingRequest, .remoteFile = FileSystem::RemoteFileId::Invalid };
         Protocol::MessageReader reader(std::move(sent));
         MessageType type {};
         std::uint64_t inode = 0;
@@ -428,6 +435,7 @@ protected:
     FileSystem::FileTree tree { "/tmp/test_metadata_cache", "/tmp/test_metadata_cache/cache" };
     ClientScheduler scheduler;
     Protocol::IPacket::List sent; // the last message Send sent
+    std::uint64_t lastRequest = 0; // the ID of the last request sent
     // NOLINTEND(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
 
 private:
@@ -440,6 +448,8 @@ private:
     }
 
     std::uint64_t _lastInode = ServerInode + 1000;
+    // Apart from the IDs a RequestLog gives.
+    std::uint64_t _lastId = 1'000'000;
     Protocol::IPacket::List _sentBefore;
 };
 inline constexpr off_t DataSize = 4 * FileSystem::Leaf::BlockSize;

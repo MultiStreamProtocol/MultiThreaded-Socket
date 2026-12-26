@@ -204,9 +204,11 @@ and no packets are created while running.
 - The inode on the wire is an ID the server issues and looks up
   (`ServerFiles::IssueServerInode`, `ResponseFuseNetworkJob::GetLeaf`), or the client for a
   file it creates (`ClientSession::NewClientInode`, bit 63 and a random epoch); one it does not
-  know stands for a file that does not exist (`GetStaleLeaf`). Requests still carry
-  the client's `fuse_req_t`, and replies bring it back unchecked. Only `fsync` uses
-  an ID.
+  know stands for a file that does not exist (`GetStaleLeaf`).
+- Requests carry their ID instead of the client's `fuse_req_t`, or `NoWaitingRequest` if
+  no application waits. The client looks the ID of an answer up in `PendingRequests`; an
+  unknown one is logged and ignored. Create, open and opendir still carry a raw
+  `fuse_file_info`, and release, releasedir and `fsync` the client's `FileHandle*`.
 - A message carries the ID of its request (`MessageWriter::HeaderSize`), and
   `RepeatedBit` if the request is sent again.
 - No protocol version, no authentication, no encryption.

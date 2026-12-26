@@ -76,12 +76,12 @@ ResponseFuseNetworkJob::Message ResponseSetAttrJob::ExecuteResponse(std::stop_to
 {
     ZoneScopedN("ResponseSetAttrJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t clientInode = 0;
     fuse_ino_t inode = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     Attributes attr {};
-    reader >> request;
+    reader >> requestId;
     reader >> clientInode;
     reader >> inode;
     reader >> remoteFile;
@@ -94,7 +94,7 @@ ResponseFuseNetworkJob::Message ResponseSetAttrJob::ExecuteResponse(std::stop_to
     reader >> attr.mtime;
 
     TRACER() << "Execute"
-             << " request: " << request
+             << " request: " << requestId
              << " toSet: " << attr.toSet;
 
     const Leaf& leaf = GetLeaf(inode, fileTree);
@@ -104,7 +104,7 @@ ResponseFuseNetworkJob::Message ResponseSetAttrJob::ExecuteResponse(std::stop_to
 
     // Same message as a getattr: the client handles both the same way.
     writer << MessageType::ResponseGetAttr;
-    writer << request;
+    writer << requestId;
 
     int error = IsDone() ? GetDoneResult() : SetResult(ApplyAttributes(path, FollowsLinks(leaf), attr));
     if (!leaf.IsDetached() && !IsDone()) {

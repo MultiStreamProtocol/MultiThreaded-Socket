@@ -6,6 +6,7 @@
 #include <stop_token>
 
 #include "ITaskScheduler.hpp"
+#include "PendingRequests.hpp"
 #include "PendingSyncs.hpp"
 #include "SendPool.hpp"
 
@@ -47,9 +48,12 @@ public:
     [[nodiscard]] virtual std::shared_ptr<Protocol::SendPool> GetSendPool() { return nullptr; }
 
     [[nodiscard]] FileSystem::PendingSyncs& GetPendingSyncs() noexcept { return _pendingSyncs; }
+    // Main queue.
+    [[nodiscard]] FileSystem::PendingRequests& GetPendingRequests() noexcept { return _pendingRequests; }
 
 private:
     FileSystem::PendingSyncs _pendingSyncs;
+    FileSystem::PendingRequests _pendingRequests;
 };
 
 } // namespace FastTransport::TaskQueue

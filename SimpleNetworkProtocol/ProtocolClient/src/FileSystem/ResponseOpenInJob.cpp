@@ -1,6 +1,7 @@
 #include "ResponseOpenInJob.hpp"
 #include <Tracy.hpp>
 
+#include <cstdint>
 #include <fcntl.h>
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
@@ -9,24 +10,25 @@
 #include "FuseRequestTracker.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
+#include "MessageType.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseOpenInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
-ResponseInFuseNetworkJob::Message ResponseOpenInJob::ExecuteResponse(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& fileTree)
+ResponseInFuseNetworkJob::Message ResponseOpenInJob::ExecuteResponse(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& fileTree)
 {
     ZoneScopedN("ResponseOpenInJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     int error = 0;
-    reader >> request;
+    reader >> requestId;
     reader >> error;
 
     TRACER() << "Execute"
-             << " request: " << request;
+             << " request: " << requestId;
 
-    if (request == nullptr) {
+    if (requestId == NoWaitingRequest) {
         // The application did not wait for this open (RequestOpenJob), and it
         // failed. Its reads, writes and fsync get the error.
         std::uint64_t serverInode = 0;
@@ -40,8 +42,12 @@ ResponseInFuseNetworkJob::Message ResponseOpenInJob::ExecuteResponse(ITaskSchedu
         }
         return {};
     }
+    auto* const request = TakeRequest(scheduler, requestId);
+    if (request == nullptr) {
+        return {};
+    }
 
-    const auto sent = fileTree.GetClientSession().TakeSentRequest(request);
+    const auto sent = fileTree.GetClientSession().TakeSentRequest(requestId);
     if (error != 0) {
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
         return {};

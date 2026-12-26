@@ -2,6 +2,7 @@
 #include <Tracy.hpp>
 
 #include <cerrno>
+#include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 #include <sys/stat.h>
@@ -26,16 +27,20 @@ ResponseInFuseNetworkJob::Message ResponseLookupInJob::ExecuteResponse(ITaskSche
     TRACER() << "Execute";
 
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
-    reader >> request;
+    std::uint64_t requestId = 0;
+    reader >> requestId;
 
-    if (_notFound == NotFound::Error && TakeLocalAnswer(scheduler, fileTree, request)) {
+    if (_notFound == NotFound::Error && TakeLocalAnswer(scheduler, fileTree, requestId)) {
+        return {};
+    }
+    auto* const request = TakeRequest(scheduler, requestId);
+    if (request == nullptr) {
         return {};
     }
 
     // Also the reply to mkdir and mknod (see MessageType::ResponseMknod).
     fuse_entry_param entry {};
-    if (const int error = ReadEntry(fileTree, request, entry); error != 0) {
+    if (const int error = ReadEntry(fileTree, requestId, entry); error != 0) {
         if (error == ENOENT && _notFound == NotFound::CacheNegative) {
             NoteMissing(fileTree);
             // inode 0 with a timeout: the kernel caches that the name is missing.

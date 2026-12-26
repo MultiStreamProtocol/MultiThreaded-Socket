@@ -37,9 +37,9 @@ FuseNetworkJob::Message RequestReadlinkJob::ExecuteMain(std::stop_token /*stop*/
     }
 
     OvertakeOthers(leaf);
-    NoteRequestSent(_request);
+    NoteRequestSent();
     writer << MessageType::RequestReadlink;
-    writer << _request;
+    writer << WaitForAnswer(_request);
     writer << _inode;
     writer << ToServerInode(_inode);
 

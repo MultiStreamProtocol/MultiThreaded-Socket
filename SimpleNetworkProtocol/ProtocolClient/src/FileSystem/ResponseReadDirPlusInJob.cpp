@@ -117,16 +117,21 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
 {
     ZoneScopedN("ResponseReadDirPlusInJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = 0;
     fuse_ino_t clientInode = 0;
     Message data;
 
-    reader >> request;
+    reader >> requestId;
     reader >> clientInode;
-    const auto sent = fileTree.GetClientSession().TakeSentRequest(request);
 
     TRACER() << "Execute"
-             << " request: " << request;
+             << " request: " << requestId;
+
+    auto* const request = TakeRequest(scheduler, requestId);
+    if (request == nullptr) {
+        return {};
+    }
+    const auto sent = fileTree.GetClientSession().TakeSentRequest(requestId);
 
     reader >> data;
 

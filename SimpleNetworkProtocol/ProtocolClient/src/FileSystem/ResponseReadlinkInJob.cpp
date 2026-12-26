@@ -1,6 +1,7 @@
 #include "ResponseReadlinkInJob.hpp"
 #include <Tracy.hpp>
 
+#include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 #include <string>
@@ -14,21 +15,26 @@
 
 namespace FastTransport::TaskQueue {
 
-ResponseInFuseNetworkJob::Message ResponseReadlinkInJob::ExecuteResponse(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& fileTree)
+ResponseInFuseNetworkJob::Message ResponseReadlinkInJob::ExecuteResponse(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& fileTree)
 {
     ZoneScopedN("ResponseReadlinkInJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = 0;
     fuse_ino_t inode = 0;
     int error = 0;
-    reader >> request;
+    reader >> requestId;
     reader >> inode;
     reader >> error;
-    const auto sent = fileTree.GetClientSession().TakeSentRequest(request);
 
     TRACER() << "Execute"
-             << " request: " << request
+             << " request: " << requestId
              << " error: " << error;
+
+    auto* const request = TakeRequest(scheduler, requestId);
+    if (request == nullptr) {
+        return {};
+    }
+    const auto sent = fileTree.GetClientSession().TakeSentRequest(requestId);
 
     if (error != 0) {
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));

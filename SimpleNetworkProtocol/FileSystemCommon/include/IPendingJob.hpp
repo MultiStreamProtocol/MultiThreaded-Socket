@@ -24,7 +24,7 @@ public:
     virtual void ExecuteNow(FileTree& /*tree*/) { Execute(); }
     // Called instead of Execute() when the scheduler is shutting down and the
     // awaited block will never arrive. Implementations should send an error reply
-    // to any held fuse_req_t so the FUSE kernel can unblock the calling process.
+    // to any held FUSE request so the FUSE kernel can unblock the calling process.
     virtual void Cancel() { }
     // Called instead of Execute() when fetching the awaited block failed with
     // `error` (an errno value). Implementations should reply with it.

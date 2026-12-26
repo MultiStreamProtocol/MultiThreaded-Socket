@@ -85,6 +85,8 @@ ClientTaskScheduler::~ClientTaskScheduler() // NOLINT(bugprone-exception-escape)
     // ~TaskSchedulerBase happens with no live workers that could observe a
     // half-changed vtable via virtual dispatch on `*this`.
     ShutdownCommonQueues();
+    // No answer will come now, and the FUSE session is still there.
+    GetPendingRequests().FailAll(EIO);
     if (_journal != nullptr) {
         // It still replies to applications.
         _journal->Drain();
@@ -114,6 +116,7 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         job->SetRequestId(requestId);
         job->AttachTree(Tree());
         job->AttachRequests(_requestLog);
+        job->AttachPendingRequests(GetPendingRequests());
         if (_journal != nullptr) {
             Tree().GetClientSession().GetUnsyncedChanges().SetDurable(_journal->IsReady());
             job->SetGate([journal = _journal, requestId](FuseNetworkJob::Reply reply) { journal->WhenSafe(requestId, std::move(reply)); });

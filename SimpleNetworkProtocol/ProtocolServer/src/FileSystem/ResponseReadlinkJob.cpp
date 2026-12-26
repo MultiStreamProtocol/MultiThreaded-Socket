@@ -17,20 +17,20 @@ ResponseFuseNetworkJob::Message ResponseReadlinkJob::ExecuteResponse(std::stop_t
 {
     ZoneScopedN("ResponseReadlinkJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     fuse_ino_t clientInode = 0;
     fuse_ino_t inode = 0;
-    reader >> request;
+    reader >> requestId;
     reader >> clientInode;
     reader >> inode;
 
     TRACER() << "Execute"
-             << " request: " << request;
+             << " request: " << requestId;
 
     std::error_code error;
     const auto target = std::filesystem::read_symlink(GetLeaf(inode, fileTree).GetFullPath(), error);
     writer << MessageType::ResponseReadlink;
-    writer << request;
+    writer << requestId;
     writer << clientInode;
     writer << error.value();
     if (!error) {

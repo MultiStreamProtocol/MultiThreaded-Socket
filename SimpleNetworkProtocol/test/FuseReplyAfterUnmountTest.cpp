@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
@@ -26,7 +27,7 @@
 #include "FileSystem/ResponseReleaseDirInJob.hpp"
 #include "FileSystem/ResponseReleaseInJob.hpp"
 #include "FileTree.hpp"
-#include "ITaskScheduler.hpp"
+#include "IClientTaskScheduler.hpp"
 #include "MessageReader.hpp"
 #include "MessageWriter.hpp"
 #include "NativeFile.hpp"
@@ -51,7 +52,6 @@ using FastTransport::Protocol::IPacket;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
 using FastTransport::Protocol::Packet;
-using FastTransport::TaskQueue::ITaskScheduler;
 
 constexpr fuse_ino_t RootInode = FUSE_ROOT_ID;
 constexpr fuse_ino_t FileInode = 2;
@@ -59,7 +59,7 @@ constexpr const char* FileName = "file";
 constexpr off_t FileSize = 4096;
 
 // NOLINTBEGIN(cppcoreguidelines-rvalue-reference-param-not-moved)
-class StubScheduler : public ITaskScheduler {
+class StubScheduler : public FastTransport::TaskQueue::IClientTaskScheduler { // NOLINT(fuchsia-multiple-inheritance,misc-multiple-inheritance)
 public:
     void Schedule(std::unique_ptr<FastTransport::TaskQueue::Job>&& /*job*/) override { }
     void Wait(std::stop_token /*stop*/) override { }
@@ -70,6 +70,9 @@ public:
     void ScheduleDiskJob(std::unique_ptr<FastTransport::TaskQueue::DiskJob>&& /*job*/) override { }
     void ScheduleCacheTreeJob(std::unique_ptr<FastTransport::TaskQueue::CacheTreeJob>&& /*job*/) override { }
     void ReturnFreeDiskPackets(IPacket::List&& /*packets*/) override { }
+    void ScheduleFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::FuseNetworkJob>&& /*job*/) override { }
+    void ScheduleResponseInFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
+    void ScheduleFlushTimes() override { }
 };
 // NOLINTEND(cppcoreguidelines-rvalue-reference-param-not-moved)
 
@@ -170,14 +173,14 @@ void Unmount(const char* mountPoint)
     waitpid(pid, nullptr, 0);
 }
 
-MessageReader EncodeReleaseResponse(fuse_req_t request, FileHandle* handle)
+MessageReader EncodeReleaseResponse(std::uint64_t requestId, FileHandle* handle)
 {
     IPacket::List packets;
     for (int i = 0; i < 4; i++) {
         packets.push_back(std::make_unique<Packet>(1500));
     }
     MessageWriter writer(std::move(packets));
-    writer << request;
+    writer << requestId;
     writer << 0; // error
     writer << handle;
     return MessageReader(writer.GetWritedPackets());
@@ -254,9 +257,11 @@ void ReplyFromNetwork(fuse_req_t request)
 {
     FileTree tree("/tmp/test", "/tmp/test/cache");
     StubScheduler scheduler;
+    constexpr std::uint64_t RequestId = 1;
+    scheduler.GetPendingRequests().Add(RequestId, request);
     const std::stop_source stopSource;
     Job job;
-    job.InitReader(EncodeReleaseResponse(request, tree.GetClientSession().NewFileHandle(FastTransport::FileSystem::RemoteFileId::Invalid, 0)));
+    job.InitReader(EncodeReleaseResponse(RequestId, tree.GetClientSession().NewFileHandle(FastTransport::FileSystem::RemoteFileId::Invalid, 0)));
     job.ExecuteResponse(scheduler, stopSource.get_token(), tree);
 }
 

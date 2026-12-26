@@ -4,7 +4,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <fuse3/fuse_lowlevel.h>
 #include <limits>
 #include <map>
 #include <memory>
@@ -50,14 +49,14 @@ public:
         // were done by then (RequestOrder).
         std::uint64_t done = NotOvertaking;
     } __attribute__((aligned(64)));
-    void NoteRequestSent(fuse_req_t request);
+    void NoteRequestSent(std::uint64_t requestId);
     // After NoteRequestSent.
-    void NoteOvertakes(fuse_req_t request) { _sentRequests[request].done = _requestOrder.GetDone(); }
-    void NoteListingSent(fuse_req_t request, off_t offset) { _sentRequests[request].offset = offset; }
-    void NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime);
-    void NoteOpenSent(fuse_req_t request, std::uint64_t failedWrites, std::uint64_t serverInode);
+    void NoteOvertakes(std::uint64_t requestId) { _sentRequests[requestId].done = _requestOrder.GetDone(); }
+    void NoteListingSent(std::uint64_t requestId, off_t offset) { _sentRequests[requestId].offset = offset; }
+    void NoteSetAttrSent(std::uint64_t requestId, std::optional<std::uintmax_t> truncate, bool setsMtime);
+    void NoteOpenSent(std::uint64_t requestId, std::uint64_t failedWrites, std::uint64_t serverInode);
     // Called by every reply to a noted request, errors included.
-    SentRequest TakeSentRequest(fuse_req_t request);
+    SentRequest TakeSentRequest(std::uint64_t requestId);
 
     std::uint64_t NextChange() noexcept { return ++_changes; }
     // Any file may have changed: no attributes, names or replies from before
@@ -130,7 +129,7 @@ public:
     void NoteNameChanged(const Leaf& directory, const std::string& name);
     [[nodiscard]] bool IsNameChanging(const Leaf& directory, const std::string& name) const { return _changingNames.contains({ &directory, name }); }
 
-    // The handles the kernel holds (fuse_file_info::fh). The session owns them:
+    // The handles the kernel holds (its file handle). The session owns them:
     // the answer to a release, which deletes one, may never come.
     [[nodiscard]] FileHandle* NewFileHandle(RemoteFileId remoteFile, std::uint64_t failedWritesSeen);
     void DeleteFileHandle(const FileHandle* handle);
@@ -145,7 +144,7 @@ private:
     std::uint64_t _lastClientFile = 0;
     std::uint64_t _allChangedAt = 0;
     std::atomic<std::chrono::steady_clock::time_point> _metadataInvalidatedAt;
-    std::unordered_map<fuse_req_t, SentRequest> _sentRequests;
+    std::unordered_map<std::uint64_t, SentRequest> _sentRequests;
     std::unordered_map<RemoteFileId, OpenFile> _openFiles;
     std::string _serverBoot;
     std::optional<ServerIdentity> _serverIdentity;

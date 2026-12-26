@@ -3,7 +3,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <optional>
 #include <random>
@@ -16,24 +15,24 @@
 
 namespace FastTransport::FileSystem {
 
-void ClientSession::NoteRequestSent(fuse_req_t request)
+void ClientSession::NoteRequestSent(std::uint64_t requestId)
 {
-    NoteSetAttrSent(request, std::nullopt, false);
+    NoteSetAttrSent(requestId, std::nullopt, false);
 }
 
-void ClientSession::NoteOpenSent(fuse_req_t request, std::uint64_t failedWrites, std::uint64_t serverInode)
+void ClientSession::NoteOpenSent(std::uint64_t requestId, std::uint64_t failedWrites, std::uint64_t serverInode)
 {
-    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = std::nullopt, .setsMtime = false, .failedWrites = failedWrites, .offset = -1, .serverInode = serverInode, .done = NotOvertaking });
+    _sentRequests.insert_or_assign(requestId, SentRequest { .changes = _changes, .truncate = std::nullopt, .setsMtime = false, .failedWrites = failedWrites, .offset = -1, .serverInode = serverInode, .done = NotOvertaking });
 }
 
-void ClientSession::NoteSetAttrSent(fuse_req_t request, std::optional<std::uintmax_t> truncate, bool setsMtime)
+void ClientSession::NoteSetAttrSent(std::uint64_t requestId, std::optional<std::uintmax_t> truncate, bool setsMtime)
 {
-    _sentRequests.insert_or_assign(request, SentRequest { .changes = _changes, .truncate = truncate, .setsMtime = setsMtime, .failedWrites = 0, .offset = -1, .serverInode = 0, .done = NotOvertaking });
+    _sentRequests.insert_or_assign(requestId, SentRequest { .changes = _changes, .truncate = truncate, .setsMtime = setsMtime, .failedWrites = 0, .offset = -1, .serverInode = 0, .done = NotOvertaking });
 }
 
-ClientSession::SentRequest ClientSession::TakeSentRequest(fuse_req_t request)
+ClientSession::SentRequest ClientSession::TakeSentRequest(std::uint64_t requestId)
 {
-    const auto node = _sentRequests.extract(request);
+    const auto node = _sentRequests.extract(requestId);
     return node.empty() ? SentRequest {} : node.mapped();
 }
 

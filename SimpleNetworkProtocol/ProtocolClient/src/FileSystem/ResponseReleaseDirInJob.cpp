@@ -1,30 +1,32 @@
 #include "ResponseReleaseDirInJob.hpp"
 #include <Tracy.hpp>
 
+#include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 
 #include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
 #include "Logger.hpp"
+#include "MessageType.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseReleaseDirInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
 
-ResponseInFuseNetworkJob::Message ResponseReleaseDirInJob::ExecuteResponse(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& fileTree)
+ResponseInFuseNetworkJob::Message ResponseReleaseDirInJob::ExecuteResponse(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& fileTree)
 {
     ZoneScopedN("ResponseReleaseDirInJob::ExecuteResponse");
     auto& reader = GetReader();
-    fuse_req_t request = nullptr;
+    std::uint64_t requestId = NoWaitingRequest;
     int error = 0;
     FileHandle* handle = nullptr; // NOLINT(misc-const-correctness)
-    reader >> request;
+    reader >> requestId;
     reader >> error;
     reader >> handle;
 
     TRACER() << "Execute"
-             << " request: " << request;
+             << " request: " << requestId;
 
     // Release is final from the kernel's point of view: it never retries,
     // so the client-side handle is freed even when the server reports an
@@ -35,8 +37,10 @@ ResponseInFuseNetworkJob::Message ResponseReleaseDirInJob::ExecuteResponse(ITask
     }
 
     // The kernel has its reply already (RequestReleaseDirJob).
-    if (request != nullptr) {
-        FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(request), error));
+    if (requestId != NoWaitingRequest) {
+        if (auto* const request = TakeRequest(scheduler, requestId); request != nullptr) {
+            FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(request), error));
+        }
     }
 
     return {};

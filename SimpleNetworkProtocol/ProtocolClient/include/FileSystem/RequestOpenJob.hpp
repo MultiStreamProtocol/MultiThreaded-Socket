@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
 
 #include "FuseNetworkJob.hpp"
@@ -21,7 +22,7 @@ public:
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:
-    void WriteRequest(Writer& writer, fuse_req_t request, FileSystem::RemoteFileId remoteFile) const;
+    void WriteRequest(Writer& writer, std::uint64_t requestId, FileSystem::RemoteFileId remoteFile) const;
     void ReplyLocally(FileSystem::Leaf& leaf, FileSystem::RemoteFileId remoteFile);
 
     fuse_req_t _request;

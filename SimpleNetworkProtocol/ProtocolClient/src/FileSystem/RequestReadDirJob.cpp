@@ -32,7 +32,7 @@ FuseNetworkJob::Message RequestReadDirJob::ExecuteMain(std::stop_token /*stop*/,
 
     OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
     writer << MessageType::RequestReadDir;
-    writer << _request;
+    writer << WaitForAnswer(_request);
     writer << ToServerInode(_inode);
     writer << _size;
     writer << _off;

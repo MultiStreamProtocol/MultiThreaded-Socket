@@ -215,7 +215,7 @@ flowchart LR
 |---|---|---|---|---|
 | FUSE threads, up to 100 (`FileSystem::Start`) | Client | Nothing: they make jobs, and answer a few requests themselves | None between threads. It begins at the queue the job goes to | The server. A write may wait here for free packets (`RemoteFileSystem::FuseWriteBuf`) |
 | `FuseNotifier` | Client | Its queue of notifications | As they were queued | May block in the kernel; that is why it exists. No job queue may make these calls itself |
-| Main queue | Client | `Leaf` tree, `ClientMetadata`, `ClientSession`, `SessionRecovery`, `RequestLog` | As scheduled. This is the order in which changes get their request IDs | Kernel notifications, file data on the disk, packets that only a later job of this queue gives back |
+| Main queue | Client | `Leaf` tree, `ClientMetadata`, `ClientSession`, `SessionRecovery`, `RequestLog`, `PendingRequests` | As scheduled. This is the order in which changes get their request IDs | Kernel notifications, file data on the disk, packets that only a later job of this queue gives back |
 | Main queue | Server | `Leaf` tree, `ServerFiles`, `RequestLane` | As scheduled; the lane keeps the client's order | File data on the disk, packets that only a later job of this queue gives back |
 | `cacheTreeQueue`, 4 shards | Client | `BlockCache` with its parts and the entries of `CacheIndex`, for the inodes of the shard | As scheduled for one inode; none between shards | The server. It does write the client's own bytes to the cache file |
 | Disk queues, 4 | Both | Each its own free disk packets | None: jobs are dealt out in turn | May block on the disk, but must not wait for the main queue |
@@ -561,6 +561,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `FuseNotifier` | Tells the kernel what to drop from its caches | Own thread; any may queue | `FileSystemClient/include/FuseNotifier.hpp` |
 | `LocalChanges` | Changes of names and attributes made in the client's tree, without waiting | Main | `ProtocolClient/include/LocalChanges.hpp` |
 | `RequestLog` | The requests the server has not answered, to send them again | Main | `ProtocolClient/include/RequestLog.hpp` |
+| `PendingRequests` | The requests of the kernel that wait for the server, by request ID. Those left when the client ends get `EIO` | Main | `FileSystemClient/include/PendingRequests.hpp` |
 | `ChangeJournal` | The confirmed changes the server has not answered, in files that outlive the process | Main adds, own thread writes | `ProtocolClient/include/ChangeJournal.hpp` |
 | `SessionRecovery` | How a session begins: what a server started anew is told, and the changes an earlier client left in the journal | Main | `ProtocolClient/include/SessionRecovery.hpp` |
 
@@ -635,8 +636,8 @@ Only the lasting ones. The gaps that change as work goes on are in
 - It runs only on Linux.
 - One server process serves one client.
 - There is no encryption, no authentication and no protocol version.
-- Messages carry raw structs and the client's `fuse_req_t`, so both sides must be builds with
-  the same layout of these.
+- Messages carry raw structs such as `fuse_file_info`, so both sides must be builds with the
+  same layout of these.
 - After a restart the server must have the same address and port.
 - The cached data does not survive a restart of the client.
 
