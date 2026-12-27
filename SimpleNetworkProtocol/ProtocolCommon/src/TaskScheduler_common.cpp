@@ -2,6 +2,7 @@
 #include <Tracy.hpp>
 
 #include <condition_variable>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -15,12 +16,23 @@
 #include "MainJob.hpp"
 #include "MainReadJob.hpp"
 #include "ReadNetworkJob.hpp"
+#include "RunJob.hpp"
 #include "SendMessageJob.hpp"
 #include "WriteNetworkJob.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[TaskScheduler] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
+
+namespace {
+    // Called while `error` is handled, so that std::terminate names it too. If
+    // even the logging fails, noexcept ends the process.
+    [[noreturn]] void EndProcess(const std::exception& error) noexcept // NOLINT(bugprone-exception-escape)
+    {
+        LOGGER() << "[TaskScheduler] " << "the connection cannot be read any more: " << error.what();
+        std::terminate();
+    }
+} // namespace
 
 // ===========================================================================
 // Common implementation: ctor/dtor, generic Schedule, Wait, and the
@@ -100,7 +112,7 @@ void TaskSchedulerBase::ScheduleMainJob(std::unique_ptr<MainJob>&& job)
         _freeSendPackets.splice(std::move(freePackets));
 
         TRACER() << "3freePackets.size(): " << _freeSendPackets.size();
-        _freeSendPackets = job->ExecuteMain(stop, *this, std::move(_freeSendPackets));
+        _freeSendPackets = RunJob(*job, [&] { return job->ExecuteMain(stop, *this, std::move(_freeSendPackets)); });
         assert(!_freeSendPackets.empty());
     });
 }
@@ -109,7 +121,7 @@ void TaskSchedulerBase::ScheduleMainReadJob(std::unique_ptr<MainReadJob>&& job)
 {
     _mainQueue.Async([job = std::move(job), this](std::stop_token stop) mutable {
         ZoneScopedN("TaskScheduler::ScheduleMainReadJob");
-        job->ExecuteMainRead(stop, *this);
+        RunJob(*job, [&] { job->ExecuteMainRead(stop, *this); });
     });
 }
 
@@ -117,7 +129,7 @@ void TaskSchedulerBase::ScheduleWriteNetworkJob(std::unique_ptr<WriteNetworkJob>
 {
     _writeNetworkQueue.Async([job = std::move(job), this](std::stop_token stop) mutable {
         ZoneScopedN("TaskScheduler::ScheduleWriteNetworkJob");
-        job->ExecuteWriteNetwork(stop, *this, _connection);
+        RunJob(*job, [&] { job->ExecuteWriteNetwork(stop, *this, _connection); });
     });
 }
 
@@ -125,7 +137,16 @@ void TaskSchedulerBase::ScheduleReadNetworkJob(std::unique_ptr<ReadNetworkJob>&&
 {
     _readNetworkQueue.Async([job = std::move(job), this](std::stop_token stop) mutable {
         ZoneScopedN("TaskScheduler::ScheduleReadNetworkJob");
-        job->ExecuteReadNetwork(stop, *this, _connection);
+        try {
+            RunJob(*job, [&] { job->ExecuteReadNetwork(stop, *this, _connection); });
+        } catch (const std::exception& e) {
+            if (stop.stop_requested()) {
+                throw;
+            }
+            // Nobody reads the connection any more. Every request would wait
+            // forever; a process that ends is noticed, and its changes recovered.
+            EndProcess(e);
+        }
     });
 }
 
@@ -134,7 +155,7 @@ void TaskSchedulerBase::ScheduleDiskJob(std::unique_ptr<DiskJob>&& job)
     const size_t idx = _nextDiskQueue.fetch_add(1, std::memory_order_relaxed) % DiskThreadCount;
     _diskQueues.at(idx).Async([job = std::move(job), this, idx](std::stop_token /*stop*/) mutable {
         ZoneScopedN("TaskScheduler::ScheduleDiskJob");
-        auto freeDiskPackets = job->ExecuteDisk(*this, std::move(_freeDiskPackets.at(idx)));
+        auto freeDiskPackets = RunJob(*job, [&] { return job->ExecuteDisk(*this, std::move(_freeDiskPackets.at(idx))); });
         _freeDiskPackets.at(idx) = std::move(freeDiskPackets);
     });
 }
@@ -157,7 +178,7 @@ void TaskSchedulerBase::ScheduleCacheTreeJob(std::unique_ptr<CacheTreeJob>&& job
     const size_t idx = FileSystem::CacheIndex::ShardForInode(job->GetInode());
     _cacheTreeQueues.at(idx).Async([job = std::move(job), this](std::stop_token stop) mutable {
         ZoneScopedN("TaskScheduler::ScheduleCacheTreeJob");
-        job->ExecuteCachedTree(*this, stop, _fileTree);
+        RunJob(*job, [&] { job->ExecuteCachedTree(*this, stop, _fileTree); });
     });
 }
 

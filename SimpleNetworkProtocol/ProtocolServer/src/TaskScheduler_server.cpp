@@ -14,6 +14,7 @@
 #include "Logger.hpp"
 #include "RequestProgress.hpp"
 #include "ResponseFuseNetworkJob.hpp"
+#include "RunJob.hpp"
 #include "SendMessageJob.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[TaskScheduler] " // NOLINT(cppcoreguidelines-macro-usage)
@@ -119,7 +120,7 @@ ServerTaskScheduler::Message ServerTaskScheduler::Execute(const std::stop_token&
     const std::uint64_t request = job.GetReader().GetId();
     writer.SetId(request);
     if (job.GetReader().Overtakes()) {
-        return job.ExecuteResponse(stop, writer, Tree());
+        return RunJob(job, [&] { return job.ExecuteResponse(stop, writer, Tree()); });
     }
     using Repeat = ResponseFuseNetworkJob::Repeat;
     using Early = RequestProgress::Early;
@@ -145,7 +146,7 @@ ServerTaskScheduler::Message ServerTaskScheduler::Execute(const std::stop_token&
     } else if (mode == Mode::Ordered && request != 0) {
         _progress.NotePassed(request);
     }
-    Message freePackets = job.ExecuteResponse(stop, writer, Tree());
+    Message freePackets = RunJob(job, [&] { return job.ExecuteResponse(stop, writer, Tree()); });
     if (counted) {
         // The error of one that was done early is noted already.
         const int error = repeat == Repeat::DoneEarly ? 0 : job.GetResult();
@@ -163,7 +164,7 @@ void ServerTaskScheduler::ScheduleResponseDiskJob(std::unique_ptr<ResponseDiskJo
     PostToMainQueue([job = std::move(job), this](const std::stop_token& stop) mutable {
         const std::uint32_t session = GetSession();
         const auto& reader = job->GetReader();
-        job->ReadRequest();
+        RunJob(*job, [&] { job->ReadRequest(); });
         if (reader.Overtakes()) {
             assert(!job->ChangesFiles());
             BeginHurry(stop, std::move(job), session);
@@ -269,7 +270,7 @@ void ServerTaskScheduler::RunDiskJob(const std::stop_token& stop, ResponseDiskJo
     } else {
         // Not in the lane any more.
         writer.SetId(job.GetReader().GetId());
-        unusedDataPackets = job.ExecuteResponse(stop, writer, Tree());
+        unusedDataPackets = RunJob(job, [&] { return job.ExecuteResponse(stop, writer, Tree()); });
     }
     Message freeRecvPackets = job.GetFreeReadPackets();
 
@@ -294,7 +295,7 @@ void ServerTaskScheduler::ScheduleInotifyWatcherJob(std::unique_ptr<InotifyWatch
 {
     _inotifyQueue.Async([job = std::move(job), this](std::stop_token stop) mutable {
         ZoneScopedN("TaskScheduler::ScheduleInotifyWatcherJob");
-        job->ExecuteMainRead(stop, *this);
+        RunJob(*job, [&] { job->ExecuteMainRead(stop, *this); });
     });
 }
 

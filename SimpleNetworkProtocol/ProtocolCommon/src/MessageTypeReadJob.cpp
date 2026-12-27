@@ -1,9 +1,9 @@
 #include "MessageTypeReadJob.hpp"
 #include <Tracy.hpp>
 
+#include <cstdint>
 #include <cstring>
 #include <memory>
-#include <stdexcept>
 #include <utility>
 
 #include "IConnection.hpp"
@@ -83,24 +83,36 @@ void MessageTypeReadJob::ExecuteReadNetwork(std::stop_token stop, ITaskScheduler
 
     auto message = _messages.TryGenerate(messageSize);
     Protocol::MessageReader reader(std::move(message));
+    const bool known = Dispatch(reader, scheduler);
+
+    scheduler.Schedule(CreateNext(std::move(_messages)));
+
+    if (!known) {
+        connection.AddFreeRecvPackets(reader.GetPackets());
+        OnUnknownMessage(reader.GetId(), scheduler);
+    }
+}
+
+bool MessageTypeReadJob::Dispatch(Protocol::MessageReader& reader, ITaskScheduler& scheduler)
+{
+    const std::uint64_t messageId = reader.GetId();
     MessageType type {};
     reader >> type;
     TRACER() << "MessageType: " << static_cast<int>(type);
     switch (type) {
     case MessageType::RequestTree:
         scheduler.Schedule(MergeOut::Create(_fileTree));
-        break;
+        return true;
     case MessageType::ResponseTree:
         scheduler.Schedule(MergeIn::Create(_fileTree, std::move(reader)));
-        break;
+        return true;
     default:
-        if (!DispatchSideSpecific(type, std::move(reader), scheduler)) {
-            throw std::runtime_error("MessageTypeReadJob: unknown message type for this side");
+        if (DispatchSideSpecific(type, std::move(reader), scheduler)) {
+            return true;
         }
-        break;
+        LOGGER() << "[MessageTypeReadJob] " << "a message of an unknown type is skipped: " << static_cast<int>(type) << " id: " << messageId;
+        return false;
     }
-
-    scheduler.Schedule(CreateNext(std::move(_messages)));
 }
 
 } // namespace FastTransport::TaskQueue
