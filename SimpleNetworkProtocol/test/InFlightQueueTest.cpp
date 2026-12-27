@@ -18,6 +18,7 @@
 #include "IPacket.hpp"
 #include "OutgoingPacket.hpp"
 #include "Packet.hpp"
+#include "PacketNumber.hpp"
 
 namespace {
 
@@ -27,6 +28,7 @@ using FastTransport::Protocol::InFlightQueue;
 using FastTransport::Protocol::IPacket;
 using FastTransport::Protocol::OutgoingPacket;
 using FastTransport::Protocol::Packet;
+using FastTransport::Protocol::PacketNumber;
 using FastTransport::Protocol::SeqNumberType;
 using Clock = std::chrono::steady_clock;
 using Numbers = std::vector<SeqNumberType>;
@@ -60,6 +62,12 @@ Numbers GetNumbers(const IPacket::List& packets)
 
 class InFlightQueueTest : public testing::Test {
 protected:
+    InFlightQueueTest() = default;
+    explicit InFlightQueueTest(PacketNumber first)
+        : queue(std::make_shared<ConnectionContext>(), first)
+    {
+    }
+
     // The packets leave; they come back later (Return).
     OutgoingPacket::List Send(OutgoingPacket::List&& packets) { return SendBefore(0s, std::move(packets)); }
     OutgoingPacket::List SendBefore(Clock::duration age, OutgoingPacket::List&& packets)
@@ -86,7 +94,33 @@ protected:
     InFlightQueue queue { std::make_shared<ConnectionContext>() }; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
 };
 
+// The first packet is the third one before 2^32.
+class InFlightQueueOverflowTest : public InFlightQueueTest {
+protected:
+    InFlightQueueOverflowTest()
+        : InFlightQueueTest((PacketNumber { 1 } << 32U) - 3)
+    {
+    }
+};
+
 } // namespace
+
+TEST_F(InFlightQueueOverflowTest, AcknowledgedPacketsAreFree)
+{
+    OutgoingPacket::List packets;
+    for (const SeqNumberType number : Numbers { 0xFFFFFFFDU, 0xFFFFFFFEU, 0xFFFFFFFFU, 0, 1, 2 }) {
+        packets.push_back(MakePacket(number, true));
+    }
+    EXPECT_EQ(Return(Send(std::move(packets))), Numbers {});
+    EXPECT_EQ(AckAllUpTo(0xFFFFFFF0U), Numbers {}) << "late";
+    EXPECT_EQ(Ack({ 0xFFFFFFF0U, 5 }), Numbers {}) << "late, and not sent";
+    EXPECT_EQ(Ack({ 0xFFFFFFFEU, 1 }), (Numbers { 1, 0xFFFFFFFEU }));
+    EXPECT_EQ(AckAllUpTo(0), (Numbers { 0, 0xFFFFFFFDU, 0xFFFFFFFFU }));
+    EXPECT_EQ(AckAllUpTo(0xFFFFFFFEU), Numbers {}) << "late";
+    EXPECT_EQ(Ack({ 0xFFFFFFFFU }), Numbers {}) << "late";
+    EXPECT_EQ(AckAllUpTo(2), Numbers { 2 });
+    EXPECT_TRUE(queue.GetAllPackets().empty());
+}
 
 TEST_F(InFlightQueueTest, AcknowledgedPacketsAreFree)
 {

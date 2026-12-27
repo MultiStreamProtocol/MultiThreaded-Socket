@@ -14,11 +14,13 @@
 
 #ifdef __linux__
 #include <cassert>
+#include <cerrno>
 #include <memory>
 #include <netinet/in.h>
 #include <netinet/udp.h>
 #include <ranges>
 #include <sys/socket.h>
+#include <system_error>
 
 #include "IPacket.hpp"
 #include "OutgoingPacket.hpp"
@@ -101,7 +103,15 @@ int Socket::SendTo(std::span<const std::byte> buffer, const ConnectionAddr& addr
 
 #ifdef __linux__
 
-uint32_t Socket::SendMsg(const OutgoingPacket::List& packets, size_t index) const
+namespace {
+    // Any other error of sendmmsg may come from the network and pass.
+    bool IsProcessBug(int error)
+    {
+        return error == EBADF || error == ENOTSOCK || error == EFAULT;
+    }
+} // namespace
+
+Socket::SendResult Socket::SendMsg(const OutgoingPacket::List& packets, size_t index) const
 {
     ZoneScopedN("Socket::SendMsg");
     // The kernel cuts a message into packets of GsoSize. It takes less than 64 KB.
@@ -138,23 +148,35 @@ uint32_t Socket::SendMsg(const OutgoingPacket::List& packets, size_t index) cons
         ++_sendMessages.back().msg_hdr.msg_iovlen;
     }
 
+    SendResult sendResult;
     std::size_t messageIndex = 0;
     while (messageIndex < _sendMessages.size()) {
         ZoneScopedN("sendmmsg");
         const int result = sendmmsg(_socket, &_sendMessages[messageIndex], _sendMessages.size() - messageIndex, /*MSG_CONFIRM*/ 0);
         if (result < 0) {
-            throw std::runtime_error("Failed to sendmmsg");
+            const int error = errno;
+            if (error == EINTR) {
+                continue;
+            }
+            if (IsProcessBug(error)) {
+                throw std::system_error(error, std::generic_category(), "sendmmsg");
+            }
+            if (sendResult.error == 0) {
+                sendResult.error = error;
+            }
+            // Its msg_len stays 0. The next one may go to another address.
+            ++messageIndex;
+            continue;
         }
 
         messageIndex += result;
     }
 
-    std::uint32_t msgLength = 0;
     for (const auto& header : _sendMessages) {
-        msgLength += header.msg_len;
+        sendResult.bytes += header.msg_len;
     }
 
-    return msgLength;
+    return sendResult;
 }
 
 #endif

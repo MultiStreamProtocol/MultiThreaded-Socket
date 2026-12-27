@@ -7,7 +7,6 @@
 
 #include "ByteStream.hpp"
 #include "FileTree.hpp"
-#include "FreeRecvPacketsJob.hpp"
 #include "ITaskScheduler.hpp"
 #include "LeafSerializer.hpp"
 #include "Logger.hpp"
@@ -40,7 +39,7 @@ void MergeIn::ExecuteMainRead(std::stop_token /*stop*/, ITaskScheduler& schedule
     auto root = FileSystem::LeafSerializer::Deserialize(input, nullptr);
     _fileTree.get().SetRoot(std::move(root)); // Possible bug)))
 
-    scheduler.Schedule(FreeRecvPacketsJob::Create(_reader.GetPackets()));
+    scheduler.ReturnFreeRecvPackets(_reader.GetPackets());
 }
 
 } // namespace FastTransport::TaskQueue

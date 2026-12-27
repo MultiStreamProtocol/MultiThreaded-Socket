@@ -1,5 +1,4 @@
 #include "FuseReadFileJob.hpp"
-#include "FreeRecvPacketsJob.hpp"
 #include <Tracy.hpp>
 
 #include <algorithm>
@@ -121,7 +120,7 @@ void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, File
         TRACER() << "FetchBlock: blockIndex=" << blockIndex << " is short"
                  << " _offset=" << _offset << " _size=" << _size;
         if (auto freePackets = tree.GetCache().DropBlock(leaf, blockIndex); !freePackets.empty()) {
-            scheduler.ScheduleReadNetworkJob(std::make_unique<TaskQueue::FreeRecvPacketsJob>(std::move(freePackets)));
+            scheduler.ReturnFreeRecvPackets(std::move(freePackets));
         }
     }
 

@@ -5,6 +5,7 @@
 #include <stop_token>
 #include <string>
 
+#include "EntryName.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 
@@ -33,6 +34,10 @@ ResponseFuseNetworkJob::Message ResponseLookupJob::ExecuteResponse(std::stop_tok
     writer << requestId;
     writer << parentId;
     writer << name;
+    if (const int error = CheckEntryName(name); error != 0) {
+        writer << error;
+        return {};
+    }
     WriteEntry(writer, parent, name, false, 0);
 
     return {};

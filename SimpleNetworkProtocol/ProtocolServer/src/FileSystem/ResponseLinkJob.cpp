@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "EntryName.hpp"
 #include "FileTree.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
@@ -47,6 +48,16 @@ ResponseFuseNetworkJob::Message ResponseLinkJob::ExecuteResponse(std::stop_token
     writer << requestId;
     writer << parentId;
     writer << name;
+
+    // Before IsDone: whether a request is repeated is the client's word.
+    if (const int error = CheckEntryName(name); error != 0) {
+        if (!clientWaits && !IsDone()) {
+            // The client counts a lookup for the name in any case.
+            leaf.AddRef();
+        }
+        writer << SetResult(error);
+        return {};
+    }
 
     if (IsDone()) {
         if (const int error = GetDoneResult(); error != 0) {

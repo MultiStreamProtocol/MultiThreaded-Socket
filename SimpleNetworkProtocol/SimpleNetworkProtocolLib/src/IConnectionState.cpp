@@ -21,6 +21,7 @@
 #include "IRecvQueue.hpp"
 #include "Logger.hpp"
 #include "OutgoingPacket.hpp"
+#include "PacketNumber.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[" << connection.GetConnectionKey() << "-" << connection.GetDestinationID() << "]: " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -208,7 +209,7 @@ std::chrono::milliseconds WaitingSynAckState::GetTimeout() const
 ConnectionState DataState::SendPackets(IConnectionInternal& connection)
 {
     ZoneScopedN("DataState::SendPackets");
-    const std::span<const SeqNumberType> acks = connection.GetRecvQueue().TakeSelectiveAcks();
+    const std::span<const PacketNumber> acks = connection.GetRecvQueue().TakeSelectiveAcks();
     const auto lastAck = connection.GetRecvQueue().GetLastAck();
     // TODO: maybe error after std::move second loop
     size_t acksOffset = 0;
@@ -222,10 +223,10 @@ ConnectionState DataState::SendPackets(IConnectionInternal& connection)
 
         windowUpdate = false;
         packet->SetPacketType(PacketType::Sack);
-        packet->SetSeqNumber(connection.GetRecvQueue().AnnounceWindow());
+        packet->SetSeqNumber(ToWire(connection.GetRecvQueue().AnnounceWindow()));
         packet->SetSrcConnectionID(connection.GetConnectionKey().GetID());
         packet->SetDstConnectionID(connection.GetDestinationID());
-        packet->SetAckNumber(connection.GetRecvQueue().GetLastAck());
+        packet->SetAckNumber(ToWire(connection.GetRecvQueue().GetLastAck()));
         packet->SetAddr(connection.GetConnectionKey().GetDestinaionAddr());
 
         std::array<SeqNumberType, MaxAcksSize> packetAcks; // NOLINT(cppcoreguidelines-pro-type-member-init, hicpp-member-init): only what is set is read
@@ -233,7 +234,7 @@ ConnectionState DataState::SendPackets(IConnectionInternal& connection)
 
         while (acksOffset < acks.size() && packetAcksSize < packetAcks.size()) {
             if (acks[acksOffset] >= lastAck) {
-                packetAcks.at(packetAcksSize++) = acks[acksOffset];
+                packetAcks.at(packetAcksSize++) = ToWire(acks[acksOffset]);
             }
             acksOffset++;
         }
@@ -301,8 +302,8 @@ std::tuple<ConnectionState, IPacket::List> DataState::OnRecvPackets(IPacket::Ptr
         break;
     }
     case PacketType::Data: {
-        connection.SetLastAck(packet->GetAckNumber());
-
+        // Its acknowledgement number is not set, only that of a Sack is: taken for
+        // one, 0 would free packets that have not arrived, shortly before 2^32.
         auto freePacket = connection.RecvPacket(std::move(packet));
         if (freePacket) {
             freePackets.push_back(std::move(freePacket));

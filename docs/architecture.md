@@ -186,8 +186,10 @@ flowchart LR
     write --> transport
 ```
 
-Left out of both diagrams: every queue gives received packets back through the network
-read queue (`FreeRecvPacketsJob`).
+Left out of both diagrams: every queue gives received packets back to the connection
+directly (`ITaskScheduler::ReturnFreeRecvPackets`). They must not go through the network
+read queue: its thread may be waiting for the rest of a message, which cannot come while
+the packets are queued behind it.
 
 ### Transport, both sides
 
@@ -239,8 +241,8 @@ Known exceptions and oddities:
   delays the other requests.
 - The scheduler's base creates the `cacheTreeQueue` shards on the server too, but nothing
   in the server uses them outside of tests.
-- `RequestProgress`, `SendPool`, `FileCache`, `PendingSyncs` and `OwnChanges` are used by
-  several threads and lock.
+- `RequestProgress`, `SendPool`, `FileCache`, `PendingSyncs`, `OwnChanges` and `SendErrors`
+  are used by several threads and lock.
 
 ## Data path
 
@@ -252,11 +254,20 @@ they are sent. After the socket has taken them they come back from the `UDPQueue
 and wait in `InFlightQueue` until they are acknowledged or sent again. Then they are free,
 and return to the `SendPool`.
 
+A packet the socket refuses, e.g. because the network is down, comes back the same way. It
+counts as lost, so the timeout sends it again.
+
 **Receiving:** `Socket` → `UDPQueue` → `RecvQueue` → `IConnection::Recv` →
 `MessageTypeReadJob` (network read queue) → `MessageReader` → the job for the message.
 
 The job gives the packets back when it has read them. The window the receiver announces
 follows the packets given back, so a slow application stops the sender.
+
+**Numbers:** the queues count packets in 64 bits (`PacketNumber`), and a number is never used
+twice in a session. A packet carries the low 32 bits, also for acknowledgements and for the
+window; the side that gets them takes the number closest to the last one it knows
+(`FromWire`). Only a `Sack` acknowledges: the acknowledgement number of a `Data` packet means
+nothing.
 
 A file operation is a chain of jobs, e.g. for create: `RequestCreateJob` (client, sends) →
 `ResponseCreateJob` (server, does it and answers) → `ResponseCreateInJob` (client, applies
@@ -282,8 +293,9 @@ stateDiagram-v2
     }
 ```
 
-- Silence does not end a connection. An idle one sends a packet every 3 s
-  (`IConnection::KeepAliveInterval`), and `GetSilence` tells how long nothing came.
+- Silence does not end a connection, nor does an error of the network when sending. An idle
+  one sends a packet every 3 s (`IConnection::KeepAliveInterval`), and `GetSilence` tells how
+  long nothing came.
 - Closing is a flag (`Connection::Close`), not a state. `ClosingState` and `ClosedState`
   are declared, but no connection enters them.
 - When the other side was started anew, the connection is lost (`IsLost`).
@@ -332,6 +344,19 @@ flowchart TD
   reads the new bytes.
 - While a file is read in order, `TriggerPrefetch` asks for the next blocks too. `ReadAhead`
   tells how many.
+
+### Directory listing
+
+The kernel asks for a directory page by page (`RequestReadDirPlusJob`), and
+`ResponseReadDirPlusJob` answers on the server's main queue.
+
+- The page at offset 0 (`opendir`, `rewinddir`) watches the directory, then reads it, then
+  keeps the sorted names with the open handle (`RemoteFileHandle::names`).
+- Later pages take the names from there: an offset is a position among them. So a file
+  created or removed meanwhile moves no other entry. A name whose file is gone is skipped.
+- A page without kept names, as after a restart of the server, reads the directory again.
+- The names go with the handle: when the directory is closed or the client is gone.
+- Only the entries that are sent get a `Leaf`.
 
 ### Local change: unlink
 
@@ -548,7 +573,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `Leaf` | A file or directory in the tree: names, children, who refers to it | Main | `FileSystemCommon/include/Leaf.hpp` |
 | `ClientMetadata` | Client: a file's attributes and the own changes the server has not confirmed | Main | `FileSystemCommon/include/ClientMetadata.hpp` |
 | `ClientSession` | Client: requests on their way, open files, unsynced changes | Main | `FileSystemCommon/include/ClientSession.hpp` |
-| `ServerFiles` | Server: which file a `Leaf` is, the IDs given to the client, what the client holds | Main | `FileSystemCommon/include/ServerFiles.hpp` |
+| `ServerFiles` | Server: which file a `Leaf` is, the IDs given to the client, what the client holds. The open handles hold the names of directories being listed | Main | `FileSystemCommon/include/ServerFiles.hpp` |
 | `BlockCache` | Client: the data of one file, in memory, in the cache file and on its way | Shard | `FileSystemCommon/include/BlockCache.hpp` |
 | `BlockFetches` | Part of `BlockCache`: the blocks on their way and the reads that wait | Shard | `FileSystemCommon/include/BlockFetches.hpp` |
 | `ReadAhead` | Part of `BlockCache`: how far ahead of the reader to fetch | Shard | `FileSystemCommon/include/ReadAhead.hpp` |
@@ -589,6 +614,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `RecvQueue` | Puts received packets in order; its window follows the packets given back | `RecvThread` | `SimpleNetworkProtocolLib/include/RecvQueue.hpp` |
 | `SpeedController` | Congestion control after BBR: how many packets may go now, and which are lost | `SendThread` | `SimpleNetworkProtocolLib/include/SpeedController.hpp` |
 | `UDPQueue` | The sockets and their threads | `SendThread`, `RecvThread` | `SimpleNetworkProtocolLib/include/UDPQueue.hpp` |
+| `SendErrors` | Part of `UDPQueue`: when to log that sending fails, and that it works again | `WriteThread` x4 | `SimpleNetworkProtocolLib/include/SendErrors.hpp` |
 | `MessageWriter`, `MessageReader` | `<<` and `>>` over the packets of a message | The job that has it | `SimpleNetworkProtocolLib/include/MessageWriter.hpp`, `MessageReader.hpp` |
 
 `ConnectionWriter` and `ConnectionReader` are blocking streams over a connection. Only
@@ -625,6 +651,7 @@ tests use them.
 | Kernel notifications have their own thread | The kernel may block them until a job queue has sent a reply | [FuseNotifier](../SimpleNetworkProtocol/FileSystemClient/include/FuseNotifier.hpp) |
 | The kernel's writeback cache is off | With it the kernel ignores the size the server reports. It was also slower: 225 s against 183 s | `FuseInit` in [FileSystem](../SimpleNetworkProtocol/FileSystemClient/src/FileSystem.cpp); [SKILL.md, Measuring](../.claude/skills/architecture/SKILL.md#measuring) |
 | Congestion control follows BBR | Lost packets alone must not slow it down: a radio link loses some at any speed | [SpeedController](../SimpleNetworkProtocol/SimpleNetworkProtocolLib/include/SpeedController.hpp) |
+| Packet numbers have 64 bits inside and 32 in the packet | A connection must not stop after 2^32 packets. The wire format stays, and 300 acknowledgements still fit into a packet | [PacketNumber](../SimpleNetworkProtocol/Packet/include/PacketNumber.hpp) |
 | Custom UDP instead of TCP or QUIC | Rationale not recorded | - |
 | The server connects, the client accepts | Rationale not recorded | - |
 | A FUSE daemon instead of a kernel module | Rationale not recorded | - |

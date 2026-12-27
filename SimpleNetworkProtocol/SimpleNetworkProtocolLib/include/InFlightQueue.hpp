@@ -12,6 +12,7 @@
 #include "IInFlightQueue.hpp"
 #include "IPacket.hpp"
 #include "OutgoingPacket.hpp"
+#include "PacketNumber.hpp"
 #include "SpeedController.hpp"
 #include "SpinLock.hpp"
 
@@ -24,6 +25,8 @@ class ConnectionContext;
 class InFlightQueue final : public IInFlightQueue {
 public:
     explicit InFlightQueue(const std::shared_ptr<ConnectionContext>& context);
+    // `first` is the number of the first packet.
+    InFlightQueue(const std::shared_ptr<ConnectionContext>& context, PacketNumber first);
     [[nodiscard]] std::pair<IPacket::List, IPacket::List> AddQueue(OutgoingPacket::List&& packets) override;
     void SetLastAck(SeqNumberType lastAck) override;
     void AddAcks(std::span<SeqNumberType> acks) override;
@@ -46,12 +49,13 @@ private:
     } __attribute__((aligned(64)));
     static constexpr std::size_t MinPlaces = 1024; // a power of two, as all sizes
 
-    [[nodiscard]] std::size_t GetPlace(SeqNumberType number) const noexcept { return number & (_places.packets.size() - 1); }
+    [[nodiscard]] std::size_t GetPlace(PacketNumber number) const noexcept { return number & (_places.packets.size() - 1); }
     // The place is empty then.
     [[nodiscard]] IPacket::Ptr Acknowledge(OutgoingPacket& packet, clock::time_point now);
-    void GrowUpTo(SeqNumberType end);
+    void GrowUpTo(PacketNumber end);
 
     Thread::SpinLock _receivedAcksMutex;
+    // As they came: ProcessAcks rebuilds the numbers, _begin is of its thread.
     std::vector<SeqNumberType> _receivedAcks;
     // Its memory is used again.
     std::vector<SeqNumberType> _acks;
@@ -59,11 +63,11 @@ private:
 
     Places _places;
     // All before it are acknowledged.
-    SeqNumberType _begin = 1;
+    PacketNumber _begin;
     // After the last one sent.
-    SeqNumberType _end = 1;
+    PacketNumber _end;
     std::size_t _count = 0;
 
-    std::atomic<SeqNumberType> _lastAckNumber { 0 };
+    std::atomic<PacketNumber> _lastAckNumber;
 };
 } // namespace FastTransport::Protocol

@@ -13,6 +13,7 @@
 #include "IPacket.hpp"
 #include "ISendQueue.hpp"
 #include "OutgoingPacket.hpp"
+#include "PacketNumber.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -21,6 +22,8 @@ using FastTransport::Containers::MultiList;
 class SendQueue final : public ISendQueue {
 public:
     SendQueue();
+    // `first` is the number of the first packet, until Reset.
+    explicit SendQueue(PacketNumber first);
 
     void SendPackets(IPacket::List&& packets, bool needAck) override;
     void SendUrgentPackets(IPacket::List&& packets) override;
@@ -46,13 +49,13 @@ private:
     // Some packets of the first of _messages were sent: the rest comes next.
     bool _messageBegun = false;
     MultiList<OutgoingPacket> _serviceNeedToSend;
-    SeqNumberType _lastPacketNumber = 0;
+    PacketNumber _lastPacketNumber;
 
     using clock = std::chrono::steady_clock;
     static constexpr auto ProbeDelay = std::chrono::milliseconds(100);
     // How many new packets fit into the window of the other side.
     [[nodiscard]] std::size_t GetAllowedPackets();
-    std::atomic<SeqNumberType> _windowEnd { 1 + InitialWindow };
+    std::atomic<PacketNumber> _windowEnd;
     std::optional<clock::time_point> _blockedSince;
 };
 } // namespace FastTransport::Protocol

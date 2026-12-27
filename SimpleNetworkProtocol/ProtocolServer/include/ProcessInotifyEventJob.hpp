@@ -16,7 +16,7 @@ class ITaskScheduler;
 
 // Carries an inotify event from the watcher thread to the mainQueue, where
 // FileTree mutations are serialized with all other server-side tree operations
-// (Rescan, AddChild from response handlers, etc.).
+// (AddChild from response handlers, etc.).
 class ProcessInotifyEventJob : public MainReadJob {
 public:
     ProcessInotifyEventJob(FileSystem::WatchEvent event, FileSystem::FileTree& fileTree);

@@ -9,7 +9,6 @@
 #include "FileCache/FuseReplyBufVec.hpp"
 #include "FileCache/PinnedFuseBufVec.hpp"
 #include "FileTree.hpp"
-#include "FreeRecvPacketsJob.hpp"
 #include "FuseRequestTracker.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
@@ -51,8 +50,12 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
     auto fetch = blocks.FinishFetch(blockIndex);
 
     if (!fetch.stale && _request == nullptr && blocks.HasWrittenRanges(blockIndex)) {
+        if (!fetch.nextChanged) {
+            blocks.KeepTail(blockIndex, _offset + _skipped, readed, _data);
+        }
         MergeWithWrites(leaf, blockIndex, readed, fetch.reads);
-        scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(_data)));
+        EvictCacheJob::Run(scheduler, tree, EvictCacheJob::Store::Disk, FileSystem::CacheIndex::ShardForInode(_inode));
+        scheduler.ReturnFreeRecvPackets(std::move(_data));
         return;
     }
     if (_request == nullptr && (_skipped != 0 || std::cmp_less(_size, FileSystem::Leaf::BlockSize))) {
@@ -61,7 +64,7 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
         for (const auto& pendingJob : FileSystem::BlockFetches::TakeAllReads(fetch)) {
             pendingJob->Execute();
         }
-        scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(_data)));
+        scheduler.ReturnFreeRecvPackets(std::move(_data));
         return;
     }
 
@@ -97,7 +100,7 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
     EvictCacheJob::Run(scheduler, tree, EvictCacheJob::Store::Memory, FileSystem::CacheIndex::ShardForInode(_inode));
 
     if (!freePackets.empty()) {
-        scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
+        scheduler.ReturnFreeRecvPackets(std::move(freePackets));
     }
 }
 

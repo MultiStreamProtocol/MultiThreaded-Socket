@@ -429,36 +429,6 @@ void Leaf::ReleaseRef(uint64_t nlookup) const
     }
 }
 
-void Leaf::Rescan()
-{
-    try {
-        std::filesystem::directory_iterator itt(GetFullPath());
-
-        for (; itt != std::filesystem::directory_iterator(); itt++) {
-            const std::filesystem::path& path = itt->path();
-
-            if (Find(path.filename().native()).has_value()) {
-                continue;
-            }
-
-            // A link is an entry of its own, wherever it leads.
-            const auto type = itt->symlink_status().type();
-            if (type == std::filesystem::file_type::symlink) {
-                AddChild(path.filename(), type, 0);
-            } else if (type == std::filesystem::file_type::regular) {
-                const uintmax_t size = std::filesystem::file_size(path);
-                AddChild(path.filename(), std::filesystem::file_type::regular, size);
-
-            } else if (type == std::filesystem::file_type::directory) {
-                AddChild(path.filename(), std::filesystem::file_type::directory, 0);
-            }
-        }
-    } catch (const std::filesystem::filesystem_error& e) {
-        LOGGER() << "[Leaf] " << "Error: " << e.what();
-        return;
-    }
-}
-
 const std::map<std::string, std::shared_ptr<Leaf>>& Leaf::GetChildren() const
 {
     return children;
@@ -549,7 +519,7 @@ void Leaf::NoteListed(off_t offset, off_t next, std::uint64_t changes)
         _listedUpTo = -1;
         return;
     }
-    // Something that left the directory meanwhile moves the rest of the listing.
+    // What changed meanwhile may be missing from the listing, or still be in it.
     if (_client.ChangedSince(_listedSince)) {
         _listedUpTo = -1;
         return;

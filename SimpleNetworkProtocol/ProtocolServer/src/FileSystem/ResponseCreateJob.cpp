@@ -10,7 +10,9 @@
 #include <string>
 #include <sys/types.h>
 #include <unistd.h>
+#include <utility>
 
+#include "EntryName.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "NativeFile.hpp"
@@ -39,6 +41,15 @@ namespace {
         }
         close(file);
         return 0;
+    }
+
+    // The client did not wait: what the application does with the file fails
+    // with the reason.
+    void RegisterRefused(FileSystem::RemoteFileHandleRegistry& registry, FileSystem::RemoteFileId remoteFile, std::unique_ptr<FileSystem::NativeFile> file, int error)
+    {
+        if (!registry.RegisterAs(remoteFile, std::make_shared<FileSystem::RemoteFileHandle>(std::move(file), error))) {
+            LOGGER() << "[ResponseCreateJob] " << "the client sent a wrong ID for a file: " << remoteFile;
+        }
     }
 } // namespace
 
@@ -84,6 +95,16 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
     writer << parentId;
     writer << name;
 
+    auto& registry = fileTree.GetServerFiles().GetRemoteFileHandleRegistry();
+    // Before IsDone: whether a request is repeated is the client's word.
+    if (const int error = CheckEntryName(name); error != 0) {
+        writer << SetResult(error);
+        if (!clientWaits && !IsDone()) {
+            RegisterRefused(registry, remoteFile, std::make_unique<FileSystem::NativeFile>(path), error);
+        }
+        return {};
+    }
+
     if (IsDone()) {
         const auto known = clientWaits ? nullptr : fileTree.GetServerFiles().FindIssuedLeaf(newInode);
         if (const int error = GetDoneResult(); error != 0 || (!clientWaits && known == nullptr && !(IsDoneEarly() && std::filesystem::exists(path)))) {
@@ -123,12 +144,10 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
         // After the last change to the file: see OwnChanges.
         fileTree.GetServerFiles().GetOwnChanges().Add(path);
     }
-    auto& registry = fileTree.GetServerFiles().GetRemoteFileHandleRegistry();
     if (SetResult(error) != 0) {
         writer << error;
-        // What the application does with the file fails with the reason.
-        if (!clientWaits && !registry.RegisterAs(remoteFile, std::make_shared<FileSystem::RemoteFileHandle>(std::move(file), error))) {
-            LOGGER() << "[ResponseCreateJob] " << "the client sent a wrong ID for a file: " << remoteFile;
+        if (!clientWaits) {
+            RegisterRefused(registry, remoteFile, std::move(file), error);
         }
         return {};
     }

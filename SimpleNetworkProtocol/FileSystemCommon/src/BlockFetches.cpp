@@ -28,6 +28,7 @@ void BlockFetches::Begin(const std::shared_ptr<Leaf>& leaf)
 BlockFetches::Finished BlockFetches::Finish(std::size_t index)
 {
     Finished finished { .leaf = _leaf, .reads = TakeReads(index) };
+    finished.nextChanged = _nextChanged.erase(index) != 0;
     if (_count > 0) {
         --_count;
     }

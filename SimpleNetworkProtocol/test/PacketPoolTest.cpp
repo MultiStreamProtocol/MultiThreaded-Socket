@@ -4,6 +4,7 @@
 #include <cstring>
 #include <functional>
 #include <gtest/gtest.h>
+#include <memory>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -18,6 +19,7 @@
 #include "MessageWriter.hpp"
 #include "OutgoingPacket.hpp"
 #include "Packet.hpp"
+#include "PacketNumber.hpp"
 #include "PacketPools.hpp"
 #include "RecvQueue.hpp"
 #include "RecvQueueStatus.hpp"
@@ -241,6 +243,39 @@ TEST(PacketPoolTest, NewSessionTakesAllWaitingPackets)
     queue.SendPackets(MakeMessage(1, 'b'), true);
     queue.SendUrgentPackets(MakeMessage(1, 'y'));
     EXPECT_EQ(Order(queue.GetPacketsToSend(3), last), "yb") << "no message is begun";
+}
+
+TEST(PacketPoolTest, SenderGoesOnAfterTheOverflow)
+{
+    // The window ends just before 2^32 until the other side announces more.
+    constexpr PacketNumber First = (PacketNumber { 1 } << 32U) - 3 - InitialWindow;
+    SendQueue queue(First);
+    SeqNumberType last = ToWire(First - 1);
+    queue.SendPackets(MakeMessage(InitialWindow + 100, 'a'), true);
+    EXPECT_EQ(Order(queue.GetPacketsToSend(10000), last).size(), InitialWindow);
+    queue.SetWindowEnd(7);
+    queue.SetWindowEnd(0xFFFFFFFFU); // sent earlier, arrived later
+    EXPECT_EQ(Order(queue.GetPacketsToSend(10000), last).size(), 10U);
+    EXPECT_EQ(last, 6U);
+    EXPECT_TRUE(queue.GetPacketsToSend(10000).empty());
+}
+
+TEST(PacketPoolTest, RepeatedPacketsKeepTheirOrderAcrossTheOverflow)
+{
+    OutgoingPacket::List lost;
+    for (const SeqNumberType number : std::array<SeqNumberType, 2> { 0, 0xFFFFFFFFU }) {
+        auto packet = std::make_unique<Packet>(1400);
+        packet->SetSeqNumber(number);
+        lost.push_back(OutgoingPacket(std::move(packet), true));
+    }
+    SendQueue queue;
+    queue.ReSendPackets(std::move(lost));
+    std::vector<SeqNumberType> order;
+    auto packets = queue.GetPacketsToSend(10);
+    for (auto& packet : packets) {
+        order.push_back(packet.GetPacket()->GetSeqNumber());
+    }
+    EXPECT_EQ(order, (std::vector<SeqNumberType> { 0xFFFFFFFFU, 0 }));
 }
 
 TEST(PacketPoolTest, ReceiverOpensTheWindowAsPacketsComeBack)

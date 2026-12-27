@@ -8,6 +8,7 @@
 #include <string>
 #include <unistd.h>
 
+#include "EntryName.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 
@@ -38,8 +39,10 @@ ResponseFuseNetworkJob::Message ResponseUnlinkJob::ExecuteResponse(std::stop_tok
     Leaf& parent = GetLeaf(parentId, fileTree);
     const std::filesystem::path path = parent.GetFullPath() / name;
 
-    int error = 0;
-    if (IsDone()) {
+    int error = CheckEntryName(name);
+    if (error != 0) {
+        SetResult(error);
+    } else if (IsDone()) {
         error = GetDoneResult();
     } else {
         const int result = directory != 0 ? rmdir(path.c_str()) : unlink(path.c_str());

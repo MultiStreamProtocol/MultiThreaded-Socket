@@ -4,8 +4,8 @@
 #include <span>
 #include <utility>
 
-#include "HeaderTypes.hpp"
 #include "IPacket.hpp"
+#include "PacketNumber.hpp"
 #include "RecvQueueStatus.hpp"
 
 namespace FastTransport::Containers {
@@ -39,12 +39,12 @@ public:
     [[nodiscard]] virtual IPacket::List Reset() = 0;
     [[nodiscard]] virtual bool NeedsWindowUpdate() const = 0;
     // The first sequence number that is refused, to send to the other side.
-    [[nodiscard]] virtual SeqNumberType AnnounceWindow() = 0;
+    [[nodiscard]] virtual PacketNumber AnnounceWindow() = 0;
     virtual LockedList<IPacket::Ptr>& GetUserData() = 0;
 
     // What to acknowledge since the last call. Valid until the next one. Send thread.
-    [[nodiscard]] virtual std::span<const SeqNumberType> TakeSelectiveAcks() = 0;
-    [[nodiscard]] virtual SeqNumberType GetLastAck() const = 0;
+    [[nodiscard]] virtual std::span<const PacketNumber> TakeSelectiveAcks() = 0;
+    [[nodiscard]] virtual PacketNumber GetLastAck() const = 0;
 };
 
 } // namespace FastTransport::Protocol

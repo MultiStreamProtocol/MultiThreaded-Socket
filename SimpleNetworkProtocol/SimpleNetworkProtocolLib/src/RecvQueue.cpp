@@ -2,33 +2,35 @@
 
 #include <Tracy.hpp>
 #include <algorithm>
-#include <cassert>
 #include <cstddef>
-#include <limits>
 #include <mutex>
 #include <span>
-#include <stdexcept>
 #include <utility>
 
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
+#include "PacketNumber.hpp"
 #include "RecvQueueStatus.hpp"
 
 namespace FastTransport::Protocol {
 
 RecvQueue::RecvQueue()
+    : RecvQueue(FirstPacketNumber)
+{
+}
+
+RecvQueue::RecvQueue(PacketNumber first)
     : _queue(QueueSize)
+    , _beginFullRecievedAck(first)
+    , _creditEnd(first + InitialWindow)
+    , _announcedEnd(first + InitialWindow)
 {
 }
 
 std::pair<RecvQueueStatus, IPacket::Ptr> RecvQueue::AddPacket(IPacket::Ptr&& packet)
 {
     ZoneScopedN("RecvQueue::AddPacket");
-    const SeqNumberType packetNumber = packet->GetSeqNumber();
-
-    if (packetNumber == ~SeqNumberType {}) {
-        throw std::runtime_error("Wrong packet number");
-    }
+    const PacketNumber packetNumber = FromWire(packet->GetSeqNumber(), _beginFullRecievedAck);
 
     if (packetNumber < _beginFullRecievedAck) {
         {
@@ -64,7 +66,6 @@ void RecvQueue::ProccessUnorderedPackets()
     IPacket::List data;
     while (true) {
         auto& nextPacket = _queue[_beginFullRecievedAck % QueueSize];
-        assert(_beginFullRecievedAck != (std::numeric_limits<SeqNumberType>::max)());
         if (!nextPacket) {
             break;
         }
@@ -81,7 +82,7 @@ void RecvQueue::ProccessUnorderedPackets()
 
 void RecvQueue::AddCredit(std::size_t packets)
 {
-    _creditEnd += static_cast<SeqNumberType>(packets);
+    _creditEnd += packets;
 }
 
 IPacket::List RecvQueue::Reset()
@@ -97,17 +98,17 @@ IPacket::List RecvQueue::Reset()
         _selectiveAcks.clear();
     }
     // Everything before _beginFullRecievedAck went to the application.
-    _creditEnd -= _beginFullRecievedAck - 1;
-    _beginFullRecievedAck = 1;
-    _announcedEnd = 1 + InitialWindow;
+    _creditEnd -= _beginFullRecievedAck - FirstPacketNumber;
+    _beginFullRecievedAck = FirstPacketNumber;
+    _announcedEnd = FirstPacketNumber + InitialWindow;
     _refused = false;
     _outOfOrderLogged = false;
     return packets;
 }
 
-SeqNumberType RecvQueue::GetWindowEnd() const
+PacketNumber RecvQueue::GetWindowEnd() const
 {
-    return std::min<SeqNumberType>(_creditEnd, _beginFullRecievedAck + static_cast<SeqNumberType>(QueueSize));
+    return std::min<PacketNumber>(_creditEnd, _beginFullRecievedAck + QueueSize);
 }
 
 bool RecvQueue::NeedsWindowUpdate() const
@@ -115,7 +116,7 @@ bool RecvQueue::NeedsWindowUpdate() const
     return _refused || GetWindowEnd() - _announcedEnd >= MinWindowUpdate;
 }
 
-SeqNumberType RecvQueue::AnnounceWindow()
+PacketNumber RecvQueue::AnnounceWindow()
 {
     _refused = false;
     _announcedEnd = GetWindowEnd();
@@ -127,7 +128,7 @@ LockedList<IPacket::Ptr>& RecvQueue::GetUserData()
     return _data;
 }
 
-std::span<const SeqNumberType> RecvQueue::TakeSelectiveAcks()
+std::span<const PacketNumber> RecvQueue::TakeSelectiveAcks()
 {
     _takenAcks.clear();
 
@@ -139,7 +140,7 @@ std::span<const SeqNumberType> RecvQueue::TakeSelectiveAcks()
     return _takenAcks;
 }
 
-[[nodiscard]] SeqNumberType RecvQueue::GetLastAck() const
+[[nodiscard]] PacketNumber RecvQueue::GetLastAck() const
 {
     return _beginFullRecievedAck - 1;
 }

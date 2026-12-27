@@ -310,6 +310,17 @@ TEST_F(WatchOnDemandTest, AttributesAreReadAfterTheWatchBegan)
     EXPECT_EQ(directory.mode & 0777U, 0700U);
 }
 
+// The same for the names of a listing.
+TEST_F(WatchOnDemandTest, DirectoryIsReadAfterTheWatchBegan)
+{
+    watcher->onWatch = [this](const std::filesystem::path& directory) {
+        if (directory == root) {
+            std::ofstream(root / "late") << "data";
+        }
+    };
+    EXPECT_NE(List(RootInode).find("late"), std::string::npos);
+}
+
 // Nobody told the server what happened in a directory while it was not
 // watched: names it remembers may be gone or be something else.
 TEST_F(WatchOnDemandTest, ChangesWhileNotWatchedAreFound)
@@ -355,7 +366,6 @@ TEST_F(WatchOnDemandTest, ForgottenEntriesLeaveTheTree)
     EXPECT_EQ(Lookup(RootInode, "other").error, 0);
 }
 
-// An offset in a listing is a number of Leaves: they stay until it is closed.
 TEST_F(WatchOnDemandTest, NamesOfOneFileShareItsLeaf)
 {
     std::filesystem::create_hard_link(root / "dir" / "file", root / "other" / "second");
@@ -403,6 +413,7 @@ TEST_F(WatchOnDemandTest, ListedNamesOfOneFileShareItsLeaf)
     EXPECT_EQ(leaf->FindChild("file"), nullptr);
 }
 
+// The Leaves of a listed directory stay until the listing is closed.
 TEST_F(WatchOnDemandTest, ListedDirectoryKeepsItsEntries)
 {
     const auto directory = Lookup(RootInode, "dir");

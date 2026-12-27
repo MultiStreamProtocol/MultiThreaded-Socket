@@ -10,6 +10,7 @@
 #include "IPacket.hpp"
 #include "LockedList.hpp"
 #include "OutgoingPacket.hpp"
+#include "SendErrors.hpp"
 
 namespace FastTransport::Protocol {
 class RecvThreadQueue;
@@ -67,6 +68,8 @@ private:
     std::vector<std::shared_ptr<Socket>> _sockets;
 
     std::vector<std::reference_wrapper<UDPQueueEvents>> _eventSubscribers;
+    // Before the threads that use it, so that it is destroyed after them.
+    SendErrors _sendErrors;
     std::vector<std::jthread> _writeThreads;
     std::vector<std::jthread> _readThreads;
 

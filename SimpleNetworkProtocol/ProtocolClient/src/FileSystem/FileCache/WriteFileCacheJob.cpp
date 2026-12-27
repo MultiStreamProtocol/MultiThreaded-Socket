@@ -6,7 +6,6 @@
 #include <memory>
 
 #include "FileCache/FileCache.hpp"
-#include "FreeRecvPacketsJob.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
@@ -57,7 +56,7 @@ void WriteFileCacheJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, 
         }
         StoredBlockCacheJob::RunWaiting(leaf, blockIndex);
     }
-    scheduler.ScheduleReadNetworkJob(std::make_unique<TaskQueue::FreeRecvPacketsJob>(std::move(_data)));
+    scheduler.ReturnFreeRecvPackets(std::move(_data));
 }
 
 } // namespace FastTransport::FileCache
