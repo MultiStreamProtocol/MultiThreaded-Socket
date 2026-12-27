@@ -20,6 +20,16 @@
 
 namespace FastTransport::TaskQueue {
 
+namespace {
+    // After the job has read it.
+    void LogIfBad(ResponseFuseNetworkJob& job)
+    {
+        if (const auto& reader = job.GetReader(); reader.IsBad()) {
+            LOGGER() << "[ServerTaskScheduler] " << "the client sent a request that is too short, or with a wrong length in it: " << reader.GetId();
+        }
+    }
+} // namespace
+
 // ===========================================================================
 // Server-only implementation: handlers for incoming requests, outgoing
 // responses, server-side disk reads, and inotify watching.
@@ -83,17 +93,23 @@ void ServerTaskScheduler::ScheduleResponseFuseNetworkJob(std::unique_ptr<Respons
 
 void ServerTaskScheduler::RunRequest(const std::stop_token& stop, ResponseFuseNetworkJob& job, std::uint32_t session, Mode mode)
 {
-    if (mode == Mode::Drop) {
+    // Nobody would get the answer. It is not counted as done, so the client sends
+    // it again to the next run of the server.
+    if (mode == Mode::Drop || Connection().IsClosed()) {
         ReturnFreeRecvPackets(job.GetFreeReadPackets());
         return;
     }
     ZoneScopedN("TaskScheduler::RunRequest");
     static constexpr size_t MaxWriterPackets = 1100;
     // A reply may need all of them, and one wait may bring only a few.
-    while (FreeSendPackets().size() < MaxWriterPackets && !stop.stop_requested()) {
+    while (FreeSendPackets().size() < MaxWriterPackets && !stop.stop_requested() && !Connection().IsClosed()) {
         ZoneScopedN("RunRequest::Send2Wait");
         auto freePackets = Connection().Send2(stop, Protocol::IPacket::List());
         FreeSendPackets().splice(std::move(freePackets));
+    }
+    if (Connection().IsClosed()) {
+        ReturnFreeRecvPackets(job.GetFreeReadPackets());
+        return;
     }
     assert(!FreeSendPackets().empty());
     Protocol::MessageWriter writer(FreeSendPackets().TryGenerate(MaxWriterPackets));
@@ -119,7 +135,9 @@ ServerTaskScheduler::Message ServerTaskScheduler::Execute(const std::stop_token&
     const std::uint64_t request = job.GetReader().GetId();
     writer.SetId(request);
     if (job.GetReader().Overtakes()) {
-        return job.ExecuteResponse(stop, writer, Tree());
+        Message unusedPackets = job.ExecuteResponse(stop, writer, Tree());
+        LogIfBad(job);
+        return unusedPackets;
     }
     using Repeat = ResponseFuseNetworkJob::Repeat;
     using Early = RequestProgress::Early;
@@ -146,6 +164,7 @@ ServerTaskScheduler::Message ServerTaskScheduler::Execute(const std::stop_token&
         _progress.NotePassed(request);
     }
     Message freePackets = job.ExecuteResponse(stop, writer, Tree());
+    LogIfBad(job);
     if (counted) {
         // The error of one that was done early is noted already.
         const int error = repeat == Repeat::DoneEarly ? 0 : job.GetResult();
@@ -179,7 +198,10 @@ void ServerTaskScheduler::ScheduleResponseDiskJob(std::unique_ptr<ResponseDiskJo
             };
         } else {
             request.task = [job = std::move(job), session, this](const std::stop_token& laneStop, Mode /*mode*/) mutable {
-                _progress.NotePassed(job->GetReader().GetId());
+                // Those before it were dropped, not done, if the connection is closed.
+                if (!Connection().IsClosed()) {
+                    _progress.NotePassed(job->GetReader().GetId());
+                }
                 StartDiskJob(laneStop, std::move(job), session);
             };
         }
@@ -233,18 +255,22 @@ void ServerTaskScheduler::GoOn(const std::stop_token& stop, const std::shared_pt
 
 ServerTaskScheduler::Message ServerTaskScheduler::TakeReplyPackets(const std::stop_token& stop, const ResponseDiskJob& job)
 {
+    if (Connection().IsClosed()) {
+        // RunDiskJob drops the request.
+        return {};
+    }
     // _freeSendPackets is mainQueue-only.
     FreeSendPackets().splice(Connection().TryGetFreeSendPackets());
     // Only the packets the reply needs: a read takes a share of the pool,
     // not 1100 packets of it.
     static constexpr size_t MaxWriterPackets = 1100;
     const size_t neededPackets = std::min(job.GetWriterPacketsNeeded(), MaxWriterPackets);
-    while (FreeSendPackets().size() < neededPackets && !stop.stop_requested()) {
+    while (FreeSendPackets().size() < neededPackets && !stop.stop_requested() && !Connection().IsClosed()) {
         ZoneScopedN("TakeReplyPackets::Send2Wait");
         auto freePackets = Connection().Send2(stop, Protocol::IPacket::List());
         FreeSendPackets().splice(std::move(freePackets));
     }
-    assert(!FreeSendPackets().empty());
+    assert(!FreeSendPackets().empty() || Connection().IsClosed());
     return FreeSendPackets().TryGenerate(neededPackets);
 }
 
@@ -260,16 +286,21 @@ void ServerTaskScheduler::StartDiskJob(const std::stop_token& stop, std::unique_
 void ServerTaskScheduler::RunDiskJob(const std::stop_token& stop, ResponseDiskJob& job, Message&& writerPackets, std::uint32_t session, Mode mode)
 {
     ZoneScopedN("TaskScheduler::RunDiskJob");
+    if (mode == Mode::Drop || Connection().IsClosed()) {
+        // As in RunRequest. There may be no packets for a writer.
+        Connection().AddFreeSendPackets(std::move(writerPackets));
+        ReturnFreeRecvPackets(job.GetFreeReadPackets());
+        return;
+    }
     Protocol::MessageWriter writer(std::move(writerPackets));
     Message unusedDataPackets;
-    if (mode == Mode::Drop) {
-        // Nothing is written.
-    } else if (job.ChangesFiles()) {
+    if (job.ChangesFiles()) {
         unusedDataPackets = Execute(stop, job, writer, mode);
     } else {
         // Not in the lane any more.
         writer.SetId(job.GetReader().GetId());
         unusedDataPackets = job.ExecuteResponse(stop, writer, Tree());
+        LogIfBad(job);
     }
     Message freeRecvPackets = job.GetFreeReadPackets();
 

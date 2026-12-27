@@ -1,6 +1,7 @@
 #include "ResponseReadDirJob.hpp"
 #include <Tracy.hpp>
 
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <stop_token>
@@ -38,6 +39,15 @@ ResponseFuseNetworkJob::Message ResponseReadDirJob::ExecuteResponse(std::stop_to
              << " size: " << size
              << " offset: " << offset
              << " file: " << remoteFile;
+
+    if (reader.IsBad()) {
+        // The answer to a readdir has no error, and an empty one would mean an empty
+        // directory. The client fails any request with the error of this message.
+        writer << MessageType::ResponseGetAttr;
+        writer << requestId;
+        writer << EIO;
+        return {};
+    }
 
     writer << MessageType::ResponseReadDir;
     writer << requestId;

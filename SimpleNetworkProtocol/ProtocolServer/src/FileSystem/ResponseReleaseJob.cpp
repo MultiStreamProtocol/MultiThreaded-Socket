@@ -35,6 +35,11 @@ ResponseFuseNetworkJob::Message ResponseReleaseJob::ExecuteResponse(std::stop_to
 
     writer << MessageType::ResponseRelease;
     writer << requestId;
+    if (reader.IsBad()) {
+        writer << EIO;
+        writer << handle;
+        return {};
+    }
 
     int error = 0;
 

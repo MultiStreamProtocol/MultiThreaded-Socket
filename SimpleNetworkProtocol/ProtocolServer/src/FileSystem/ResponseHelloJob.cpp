@@ -38,6 +38,9 @@ ResponseFuseNetworkJob::Message ResponseHelloJob::ExecuteResponse(std::stop_toke
     std::uint8_t replay = 0;
     GetReader() >> client;
     GetReader() >> replay;
+    if (GetReader().IsBad()) {
+        return {};
+    }
     bool known = true;
     std::uint64_t done = 0;
     std::uint64_t begun = 0;

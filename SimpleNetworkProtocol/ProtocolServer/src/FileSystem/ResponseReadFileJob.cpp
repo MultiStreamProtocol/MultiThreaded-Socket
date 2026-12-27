@@ -62,6 +62,10 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
     writer << skipped;
     // Lets the client tell, on EBADF, which waiting reads used this handle.
     writer << remoteFile;
+    if (GetReader().IsBad()) {
+        writer << EIO;
+        return {};
+    }
 
     Message dataPackets;
     {

@@ -97,7 +97,7 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
 
     auto& registry = fileTree.GetServerFiles().GetRemoteFileHandleRegistry();
     // Before IsDone: whether a request is repeated is the client's word.
-    if (const int error = CheckEntryName(name); error != 0) {
+    if (const int error = reader.IsBad() ? EIO : CheckEntryName(name); error != 0) {
         writer << SetResult(error);
         if (!clientWaits && !IsDone()) {
             RegisterRefused(registry, remoteFile, std::make_unique<FileSystem::NativeFile>(path), error);

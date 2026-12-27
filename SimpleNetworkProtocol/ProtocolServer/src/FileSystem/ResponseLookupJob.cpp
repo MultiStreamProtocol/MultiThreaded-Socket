@@ -1,6 +1,7 @@
 #include "ResponseLookupJob.hpp"
 #include <Tracy.hpp>
 
+#include <cerrno>
 #include <cstdint>
 #include <stop_token>
 #include <string>
@@ -34,7 +35,7 @@ ResponseFuseNetworkJob::Message ResponseLookupJob::ExecuteResponse(std::stop_tok
     writer << requestId;
     writer << parentId;
     writer << name;
-    if (const int error = CheckEntryName(name); error != 0) {
+    if (const int error = reader.IsBad() ? EIO : CheckEntryName(name); error != 0) {
         writer << error;
         return {};
     }

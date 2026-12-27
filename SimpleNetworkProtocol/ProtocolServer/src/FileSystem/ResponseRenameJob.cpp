@@ -46,7 +46,7 @@ ResponseFuseNetworkJob::Message ResponseRenameJob::ExecuteResponse(std::stop_tok
 
     Leaf& parent = GetLeaf(parentId, fileTree);
     Leaf& newParent = GetLeaf(newParentId, fileTree);
-    int error = CheckEntryName(name);
+    int error = reader.IsBad() ? EIO : CheckEntryName(name);
     if (error == 0) {
         error = CheckEntryName(newName);
     }

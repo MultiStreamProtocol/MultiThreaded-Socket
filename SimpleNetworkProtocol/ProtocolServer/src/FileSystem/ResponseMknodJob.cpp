@@ -83,7 +83,7 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
     writer << name;
 
     // Before IsDone: whether a request is repeated is the client's word.
-    if (const int error = CheckEntryName(name); error != 0) {
+    if (const int error = reader.IsBad() ? EIO : CheckEntryName(name); error != 0) {
         writer << SetResult(error);
         return {};
     }

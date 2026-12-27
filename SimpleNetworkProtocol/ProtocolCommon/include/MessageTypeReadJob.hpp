@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 #include "FileTree.hpp"
 #include "MessageType.hpp"
 #include "ReadNetworkJob.hpp"
@@ -10,18 +12,21 @@ class MessageReader;
 
 namespace FastTransport::TaskQueue {
 
-// Base dispatcher. Reads message-type tags off the network and either
-// constructs a side-agnostic handler (RequestTree/ResponseTree) directly, or
-// delegates side-specific (Request* / Response* / Notify*) types to
-// DispatchSideSpecific, which the per-side subclasses override. The static
-// Create method is intentionally absent on this class — main_server.cpp uses
-// ServerMessageTypeReadJob::Create, main_client.cpp uses
-// ClientMessageTypeReadJob::Create.
+// Base dispatcher. Takes the messages off the network and passes each with its
+// type to DispatchSideSpecific, which the per-side subclasses override. A
+// message without a sensible number of packets or with an unknown type closes
+// the connection. The static Create method is intentionally absent on this
+// class — main_server.cpp uses ServerMessageTypeReadJob::Create,
+// main_client.cpp uses ClientMessageTypeReadJob::Create.
 class MessageTypeReadJob : public ReadNetworkJob {
 protected:
     using FileTree = FastTransport::FileSystem::FileTree;
 
 public:
+    // Of one message. Both schedulers write at most 1100, and the free receive
+    // packets must suffice for a message this long (PacketPools::DefaultRecv).
+    static constexpr std::uint32_t MaxMessagePackets = 4096;
+
     MessageTypeReadJob(FastTransport::FileSystem::FileTree& fileTree, Message&& messages);
 
     void ExecuteReadNetwork(std::stop_token stop, ITaskScheduler& scheduler, IConnection& connection) override;
@@ -33,7 +38,8 @@ protected:
     // is dispatched.
     [[nodiscard]] virtual std::unique_ptr<ReadNetworkJob> CreateNext(Message&& messages) = 0;
     // Handle a side-specific message. Returns true if handled, false if the
-    // type is unknown for this side (caller will throw).
+    // type is unknown for this side: then `reader` is left as it was, and the
+    // caller closes the connection.
     virtual bool DispatchSideSpecific(MessageType type, Protocol::MessageReader&& reader, ITaskScheduler& scheduler) = 0;
 
 private:
