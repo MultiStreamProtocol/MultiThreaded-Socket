@@ -1,7 +1,9 @@
 #include "ClientMessageTypeReadJob.hpp"
 
+#include <cstdint>
 #include <memory>
 
+#include "IClientTaskScheduler.hpp"
 #include "ITaskScheduler.hpp"
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
@@ -192,6 +194,11 @@ bool ClientMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     default:
         return false;
     }
+}
+
+void ClientMessageTypeReadJob::OnUnknownMessage(std::uint64_t messageId, ITaskScheduler& scheduler)
+{
+    dynamic_cast<IClientTaskScheduler&>(scheduler).FailRequest(messageId);
 }
 
 } // namespace FastTransport::TaskQueue

@@ -2,23 +2,36 @@
 
 #ifdef __linux__
 
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <csignal>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <stop_token>
+#include <thread>
 #include <utility>
 
 #include "ClientMessageTypeReadJob.hpp"
 #include "ClientTaskScheduler.hpp"
 #include "ConnectionContext.hpp"
+#include "FakeSession.hpp"
 #include "FileCache/WriteFileCacheJob.hpp"
+#include "FileSystem/ResponseInFuseNetworkJob.hpp"
 #include "FileTree.hpp"
 #include "IConnection.hpp"
 #include "IPacket.hpp"
 #include "IStatistics.hpp"
+#include "ITaskScheduler.hpp"
+#include "MessageReader.hpp"
+#include "MessageType.hpp"
+#include "MessageWriter.hpp"
 #include "SendPool.hpp"
 #include "Statistics.hpp"
 #include "TestTime.hpp"
@@ -29,8 +42,13 @@ namespace {
 using FastTransport::Protocol::ConnectionContext;
 using FastTransport::Protocol::IPacket;
 using FastTransport::Protocol::IStatistics;
+using FastTransport::Protocol::MessageReader;
+using FastTransport::Protocol::MessageWriter;
 using FastTransport::Protocol::SendPool;
 using FastTransport::Protocol::UDPQueue;
+using FastTransport::TaskQueue::ITaskScheduler;
+using FastTransport::TaskQueue::ResponseInFuseNetworkJob;
+using FastTransport::Test::FakeSession;
 
 // The application has all the receive packets: nothing arrives until it gives some back.
 class FullConnection : public FastTransport::Protocol::IConnection {
@@ -55,8 +73,13 @@ public:
         std::unique_lock lock(_mutex);
         _reading = true;
         _changed.notify_all();
-        _changed.wait(lock, stop, [] { return false; });
-        return {};
+        if (_broken) {
+            throw std::runtime_error("receive failed");
+        }
+        _changed.wait(lock, stop, [this] { return !_delivered.empty(); });
+        IPacket::List delivered;
+        delivered.swap(_delivered);
+        return delivered;
     }
     [[nodiscard]] IPacket::List Recv(std::size_t /*size*/, std::stop_token stop, IPacket::List&& freePackets) override { return Recv(std::move(stop), std::move(freePackets)); }
     void AddFreeRecvPackets(IPacket::List&& freePackets) override
@@ -69,6 +92,20 @@ public:
     [[nodiscard]] std::chrono::steady_clock::duration GetSilence() const override { return {}; }
     void Close() override { }
     [[nodiscard]] bool IsClosed() const override { return false; }
+
+    // The next Recv returns them.
+    void Deliver(IPacket::List&& packets)
+    {
+        const std::scoped_lock lock(_mutex);
+        _delivered.splice(std::move(packets));
+        _changed.notify_all();
+    }
+    // From now on Recv throws.
+    void Break()
+    {
+        const std::scoped_lock lock(_mutex);
+        _broken = true;
+    }
 
     [[nodiscard]] bool WaitForReader()
     {
@@ -90,8 +127,66 @@ private:
     std::mutex _mutex;
     std::condition_variable_any _changed;
     bool _reading = false;
+    bool _broken = false;
+    IPacket::List _delivered;
     IPacket::List _returned;
 };
+
+// Fails before it has taken its request.
+class ThrowingAnswerJob : public ResponseInFuseNetworkJob {
+public:
+    Message ExecuteResponse(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& /*fileTree*/) override { throw std::runtime_error("answer failed"); }
+};
+
+class SignallingAnswerJob : public ResponseInFuseNetworkJob {
+public:
+    explicit SignallingAnswerJob(std::promise<void>& executed)
+        : _executed(executed)
+    {
+    }
+
+    Message ExecuteResponse(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& /*fileTree*/) override
+    {
+        _executed.get().set_value();
+        return {};
+    }
+
+private:
+    std::reference_wrapper<std::promise<void>> _executed;
+};
+
+// A message of one packet, as the server answers a getattr that failed.
+IPacket::List MakeAnswer(MessageType type, std::uint64_t requestId, int error)
+{
+    MessageWriter writer(UDPQueue::CreateBuffers(2));
+    writer.SetId(requestId);
+    writer << type << requestId << error;
+    return writer.GetWritedPackets();
+}
+
+bool WaitForReplies(FakeSession& session, int replies)
+{
+    const auto deadline = std::chrono::steady_clock::now() + FastTransport::Test::TimeLimit(std::chrono::seconds(5));
+    while (session.Replies() < replies) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+// Returns after a while if the process does not end.
+void ReadFromBrokenConnection()
+{
+    FullConnection connection;
+    connection.Break();
+    FastTransport::FileSystem::FileTree tree("/", std::filesystem::temp_directory_path());
+    FastTransport::TaskQueue::ClientTaskScheduler scheduler(connection, tree);
+    scheduler.Schedule(FastTransport::TaskQueue::ClientMessageTypeReadJob::Create(tree, {}));
+    // Nothing is returned: this only waits.
+    (void)connection.WaitForReturned(1);
+}
 
 } // namespace
 
@@ -110,6 +205,60 @@ TEST(TaskSchedulerTest, ReceivedPacketsReturnWhileTheReaderWaits)
     scheduler.ScheduleCacheTreeJob(std::make_unique<FastTransport::FileCache::WriteFileCacheJob>(0, 0, 0, UDPQueue::CreateBuffers(10), nullptr, 0));
 
     EXPECT_TRUE(connection.WaitForReturned(10));
+}
+
+// The job that read the message threw, and nothing was read from then on.
+TEST(TaskSchedulerTest, UnknownMessageDoesNotStopTheReader)
+{
+    constexpr int UnknownType = 9999;
+    FakeSession session;
+    FullConnection connection;
+    FastTransport::FileSystem::FileTree tree("/", std::filesystem::temp_directory_path());
+    FastTransport::TaskQueue::ClientTaskScheduler scheduler(connection, tree);
+    scheduler.GetPendingRequests().Add(1, session.NewRequest());
+    scheduler.GetPendingRequests().Add(2, session.NewRequest());
+    scheduler.Schedule(FastTransport::TaskQueue::ClientMessageTypeReadJob::Create(tree, {}));
+
+    connection.Deliver(MakeAnswer(static_cast<MessageType>(UnknownType), 1, 0)); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
+    ASSERT_TRUE(WaitForReplies(session, 1));
+    EXPECT_EQ(session.LastError(), -EIO);
+
+    connection.Deliver(MakeAnswer(MessageType::ResponseGetAttr, 2, ENOENT));
+    ASSERT_TRUE(WaitForReplies(session, 2));
+    EXPECT_EQ(session.LastError(), -ENOENT);
+    EXPECT_TRUE(connection.WaitForReturned(2));
+}
+
+// The application got no reply before the client ended.
+TEST(TaskSchedulerTest, AnswerThatThrowsFailsItsRequest)
+{
+    FakeSession session;
+    std::promise<void> executed;
+    const auto done = executed.get_future();
+    FullConnection connection;
+    FastTransport::FileSystem::FileTree tree("/", std::filesystem::temp_directory_path());
+    {
+        FastTransport::TaskQueue::ClientTaskScheduler scheduler(connection, tree);
+        scheduler.GetPendingRequests().Add(1, session.NewRequest());
+
+        auto failing = std::make_unique<ThrowingAnswerJob>();
+        failing->InitReader(MessageReader(MakeAnswer(MessageType::ResponseGetAttr, 1, 0)));
+        scheduler.Schedule(std::move(failing));
+        scheduler.Schedule(std::make_unique<SignallingAnswerJob>(executed));
+
+        ASSERT_EQ(done.wait_for(FastTransport::Test::TimeLimit(std::chrono::seconds(5))), std::future_status::ready);
+        EXPECT_EQ(session.Replies(), 1);
+        EXPECT_EQ(session.LastError(), -EIO);
+        EXPECT_TRUE(connection.WaitForReturned(1));
+    }
+    EXPECT_EQ(session.Replies(), 1) << "it has its reply";
+}
+
+// The process went on with a mount that hangs.
+TEST(TaskSchedulerTest, ReaderThatFailsEndsTheProcess)
+{
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(ReadFromBrokenConnection(), testing::KilledBySignal(SIGABRT), "receive failed");
 }
 
 #endif // __linux__

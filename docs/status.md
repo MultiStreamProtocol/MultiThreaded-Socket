@@ -227,7 +227,22 @@ and no packets are created while running.
   kind in `RequestReclaimLeaves` is checked, so it can make a link and use that as a
   directory. `openat2` with `RESOLVE_BENEATH` would close that.
 - `MessageReader` checks its bounds with `assert` only, and resizes strings and
-  vectors to a size the peer sent.
+  vectors to a size the peer sent. `MessageTypeReadJob` trusts the number of packets at
+  the start of a message.
+
+## Jobs that throw
+
+Every exception is logged with the name of the job. What is missing:
+
+- Client: a request gets `EIO` only while it is in `PendingRequests` and its answer is
+  unknown or fails. A job that throws while it holds the `fuse_req_t` itself leaves the
+  application without a reply: the `FuseNetworkJob` subclasses, an answer after
+  `TakeRequest`, a disk job. So does a failed or unknown answer to a read, a write, a copy
+  or an `fsync`: these wait in `BlockFetches`, `UnsyncedChanges` and `PendingSyncs`.
+- Server: a job that throws sends no answer, nor does a request of an unknown type, and the
+  client's request waits. `RequestLane` and `RequestProgress` are not told, so a write that
+  throws holds up every request that keeps the order.
+- Packets that such a job had taken are destroyed and missing in the pool.
 
 ## Sessions
 

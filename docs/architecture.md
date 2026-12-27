@@ -128,6 +128,20 @@ Work is split into jobs, and each kind of job runs on one kind of queue. A `Task
 State belongs to one queue, so it needs no lock: a job that needs state of another queue
 schedules a job there.
 
+**When a job throws**, `RunJob` (`ProtocolCommon/include/RunJob.hpp`) puts the name of its
+class in front of the message, and the queue logs it and goes on with the next job. Besides:
+
+- **Network read queue:** the job schedules the next read as its last step, so an exception
+  would leave a connection nobody reads. The process ends with a log line, as after any
+  crash, and the changes are recovered as after one. During shutdown it is only logged.
+- **A message of an unknown type** is no exception: it is logged and skipped, its packets go
+  back, and the next message is read. On the client the request it answers fails with `EIO`
+  (`IClientTaskScheduler::FailRequest`). It stays in the `RequestLog`: a change is not dropped.
+- **The client's job for an answer:** if it throws before it has taken its request from
+  `PendingRequests`, the scheduler replies `EIO` and gives the packets back.
+
+What other jobs leave behind when they throw is listed in [status.md](status.md).
+
 ### Client
 
 ```mermaid
