@@ -9,6 +9,6 @@
   "author": "",
   "license": "MIT",
   "devDependencies": {
-    "electron": "^39.8.5"
+    "electron": "^42.11.16"
   }
 }
