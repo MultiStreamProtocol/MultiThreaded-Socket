@@ -20,6 +20,7 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     std::string bindAddress;
     std::uint16_t bindPort = 0;
     std::string mountPoint;
+    // Absolute: files are opened there later, whatever the working directory is then.
     std::string cacheDir;
     std::string fuseOptions;
     // Data and metadata not used for this long are dropped.

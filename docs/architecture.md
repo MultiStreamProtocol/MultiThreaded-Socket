@@ -231,7 +231,7 @@ flowchart LR
 
 | Thread | Side | Owns | Order | Must not block on |
 |---|---|---|---|---|
-| FUSE threads, up to 100 (`FileSystem::Start`) | Client | Nothing: they make jobs, and answer a few requests themselves | None between threads. It begins at the queue the job goes to | The server. A write may wait here for free packets (`RemoteFileSystem::FuseWriteBuf`) |
+| FUSE threads, up to 100 (`FileSystem::Start`) | Client | Nothing: they make jobs, and answer a few requests themselves. `FileSystem::Start` does not change the working directory of the process | None between threads. It begins at the queue the job goes to | The server. A write may wait here for free packets (`RemoteFileSystem::FuseWriteBuf`) |
 | `FuseNotifier` | Client | Its queue of notifications | As they were queued | May block in the kernel; that is why it exists. No job queue may make these calls itself |
 | Main queue | Client | `Leaf` tree, `ClientMetadata`, `ClientSession`, `SessionRecovery`, `RequestLog`, `PendingRequests` | As scheduled. This is the order in which changes get their request IDs | Kernel notifications, file data on the disk, packets that only a later job of this queue gives back |
 | Main queue | Server | `Leaf` tree, `ServerFiles`, `RequestLane` | As scheduled; the lane keeps the client's order | File data on the disk, packets that only a later job of this queue gives back |
