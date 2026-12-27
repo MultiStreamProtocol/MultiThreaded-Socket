@@ -19,6 +19,7 @@
 #include "IConnectionInternal.hpp"
 #include "IPacket.hpp"
 #include "IRecvQueue.hpp"
+#include "IncomingSyns.hpp"
 #include "Logger.hpp"
 #include "OutgoingPacket.hpp"
 #include "PacketNumber.hpp"
@@ -29,15 +30,12 @@ using namespace std::literals::chrono_literals;
 
 namespace FastTransport::Protocol {
 
-std::pair<Connection::Ptr, IPacket::List> ListenState::Listen(IPacket::Ptr&& packet, ConnectionID myID, ConnectionEvents& subscriber)
+Connection::Ptr ListenState::Listen(const IncomingSyn& syn, ConnectionID myID, ConnectionEvents& subscriber)
 {
-    if (packet->GetPacketType() == PacketType::Syn) {
-        const Connection::Ptr connection = std::make_shared<Connection>(ConnectionState::WaitingSynState, packet->GetDstAddr(), myID, subscriber);
-        auto freePackets = connection->OnRecvPackets(std::move(packet));
-        return { connection, std::move(freePackets) };
-    }
-
-    return { nullptr, IPacket::List() };
+    auto connection = std::make_shared<Connection>(ConnectionState::SendingSynAckState, syn.address, myID, subscriber);
+    connection->SetDestinationID(syn.peer);
+    connection->SetPeerInstance(syn.instance);
+    return connection;
 }
 
 std::tuple<ConnectionState, IPacket::List> BasicConnectionState::OnRecvPackets(IPacket::Ptr&& /*packet*/, IConnectionInternal& /*connection*/) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
@@ -89,30 +87,6 @@ ConnectionState SendingSynState::SendPackets(IConnectionInternal& connection)
     connection.SendServicePackets(std::move(packets));
 
     return ConnectionState::WaitingSynAckState;
-}
-
-std::tuple<ConnectionState, IPacket::List> WaitingSynState::OnRecvPackets(IPacket::Ptr&& packet, IConnectionInternal& connection)
-{
-    TRACER() << "WaitingSynState::OnRecvPackets";
-
-    std::tuple<ConnectionState, IPacket::List> result;
-    auto& [connectionState, freePackets] = result;
-
-    if (!packet->IsValid()) {
-        connection.Close();
-        freePackets.push_back(std::move(packet));
-        connectionState = ConnectionState::WaitingSynState;
-        return result;
-    }
-
-    if (packet->GetPacketType() == PacketType::Syn) {
-        connection.SetDestinationID(packet->GetSrcConnectionID());
-
-        freePackets.push_back(std::move(packet));
-        connectionState = ConnectionState::SendingSynAckState;
-        return result;
-    }
-    throw std::runtime_error("Wrong packet type");
 }
 
 std::tuple<ConnectionState, IPacket::List> SendingSynAckState::OnRecvPackets(IPacket::Ptr&& packet, IConnectionInternal& /*connection*/)

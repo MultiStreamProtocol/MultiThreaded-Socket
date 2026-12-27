@@ -232,6 +232,8 @@ and no packets are created while running.
 ## Sessions
 
 - The server connects to one client given on its command line (`main_server.cpp`).
+- The client takes the latest SYN from any address as its server (`main_client.cpp`,
+  `IncomingSyns`), so a stranger's may take the server's place. No option names the server.
 - An idle connection sends a packet every 3 s, and silence never closes it
   (`IConnection::KeepAliveInterval`, `GetSilence`).
 - A side that was started anew is noticed by its SYN, or by the `Close` packet it

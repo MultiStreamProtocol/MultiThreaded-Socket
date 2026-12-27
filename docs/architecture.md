@@ -241,8 +241,8 @@ Known exceptions and oddities:
   delays the other requests.
 - The scheduler's base creates the `cacheTreeQueue` shards on the server too, but nothing
   in the server uses them outside of tests.
-- `RequestProgress`, `SendPool`, `FileCache`, `PendingSyncs`, `OwnChanges` and `SendErrors`
-  are used by several threads and lock.
+- `RequestProgress`, `SendPool`, `FileCache`, `PendingSyncs`, `OwnChanges`, `SendErrors` and
+  `IncomingSyns` are used by several threads and lock.
 
 ## Data path
 
@@ -286,13 +286,14 @@ stateDiagram-v2
     }
     state "Accepting side (client)" as accepting {
         state "Data" as Data2
-        [*] --> WaitingSyn
-        WaitingSyn --> SendingSynAck: SYN
+        [*] --> SendingSynAck: Accept takes a SYN
         SendingSynAck --> Data2
         Data2 --> SendingSynAck: the SYN again
     }
 ```
 
+- A SYN makes no connection and gets no answer until `FastTransportContext::Accept` takes it:
+  `IncomingSyns` keeps the latest 64, each for 5 s after it was last heard.
 - Silence does not end a connection, nor does an error of the network when sending. An idle
   one sends a packet every 3 s (`IConnection::KeepAliveInterval`), and `GetSilence` tells how
   long nothing came.
@@ -608,6 +609,7 @@ An application that calls `fsync` before it closes the file is not affected.
 |---|---|---|---|
 | `IConnection` | What the application sees of the transport | Any | `SimpleNetworkProtocolLib/include/IConnection.hpp` |
 | `FastTransportContext` | Owns the connections, the sockets and the transport threads | Any | `SimpleNetworkProtocolLib/include/FastTransportProtocol.hpp` |
+| `IncomingSyns` | Part of `FastTransportContext`: the SYNs that wait for `Accept`, limited in number and age | `RecvThread` adds, the thread in `Accept` takes | `SimpleNetworkProtocolLib/include/IncomingSyns.hpp` |
 | `Connection` | State machine of one connection, with the three queues below | `SendThread`, `RecvThread` | `SimpleNetworkProtocolLib/include/Connection.hpp` |
 | `SendQueue` | Messages and packets that wait to be sent | `SendThread` | `SimpleNetworkProtocolLib/include/SendQueue.hpp` |
 | `InFlightQueue` | Packets sent and not acknowledged | `SendThread`; acknowledgements come on `RecvThread` | `SimpleNetworkProtocolLib/include/InFlightQueue.hpp` |

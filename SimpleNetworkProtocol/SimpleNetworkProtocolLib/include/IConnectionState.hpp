@@ -6,6 +6,7 @@
 
 #include "ConnectionState.hpp"
 #include "IPacket.hpp"
+#include "IncomingSyns.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -41,17 +42,13 @@ class ConnectionEvents;
 
 class ListenState {
 public:
-    static std::pair<std::shared_ptr<Connection>, IPacket::List> Listen(IPacket::Ptr&& packet, ConnectionID myID, ConnectionEvents& subscriber);
+    // The connection that answers `syn`.
+    static std::shared_ptr<Connection> Listen(const IncomingSyn& syn, ConnectionID myID, ConnectionEvents& subscriber);
 };
 
 class SendingSynState final : public BasicConnectionState {
 public:
     ConnectionState SendPackets(IConnectionInternal& connection) override;
-};
-
-class WaitingSynState final : public BasicConnectionState {
-public:
-    std::tuple<ConnectionState, IPacket::List> OnRecvPackets(IPacket::Ptr&& packet, IConnectionInternal& connection) override;
 };
 
 class WaitingSynAckState final : public BasicConnectionState {
