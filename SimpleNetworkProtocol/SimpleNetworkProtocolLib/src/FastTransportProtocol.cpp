@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <shared_mutex>
 #include <stdexcept>
@@ -246,15 +247,7 @@ void FastTransportContext::SendQueueStep(std::stop_token stop)
 
     OutgoingPacket::List inFlightPackets = Send(stop, packets);
 
-    std::unordered_map<ConnectionKey, OutgoingPacket::List, ConnectionKey::HashFunction> connectionOutgoingPackets;
-    for (auto& outgoingPacket : inFlightPackets) {
-        auto& packet = outgoingPacket.GetPacket();
-        const ConnectionKey key(packet->GetDstAddr(), packet->GetSrcConnectionID());
-
-        connectionOutgoingPackets[key].push_back(std::move(outgoingPacket));
-    }
-
-    for (auto& [connectionKey, outgoingPackets] : connectionOutgoingPackets) {
+    const auto giveBack = [this](const ConnectionKey& connectionKey, OutgoingPacket::List&& outgoingPackets) {
         const std::shared_lock lock(_connectionsMutex);
         const auto connection = _connections.find(connectionKey);
 
@@ -266,6 +259,23 @@ void FastTransportContext::SendQueueStep(std::stop_token stop)
                 freePackets.push_back(std::move(packet.GetPacket()));
             }
         }
+    };
+
+    // Packets of one connection follow each other.
+    std::optional<ConnectionKey> lastKey;
+    OutgoingPacket::List samePackets;
+    for (auto& outgoingPacket : inFlightPackets) {
+        const auto& packet = outgoingPacket.GetPacket();
+        const ConnectionKey key(packet->GetDstAddr(), packet->GetSrcConnectionID());
+
+        if (lastKey && !(*lastKey == key)) {
+            giveBack(*lastKey, std::exchange(samePackets, {}));
+        }
+        lastKey = key;
+        samePackets.push_back(std::move(outgoingPacket));
+    }
+    if (lastKey) {
+        giveBack(*lastKey, std::move(samePackets));
     }
 }
 

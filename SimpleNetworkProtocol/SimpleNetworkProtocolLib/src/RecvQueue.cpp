@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <limits>
 #include <mutex>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -126,16 +127,16 @@ LockedList<IPacket::Ptr>& RecvQueue::GetUserData()
     return _data;
 }
 
-std::vector<SeqNumberType> RecvQueue::GetSelectiveAcks()
+std::span<const SeqNumberType> RecvQueue::TakeSelectiveAcks()
 {
-    std::vector<SeqNumberType> selectiveAcks;
+    _takenAcks.clear();
 
     {
         const std::scoped_lock lock(_selectiveAcksMutex);
-        selectiveAcks.swap(_selectiveAcks);
+        _takenAcks.swap(_selectiveAcks);
     }
 
-    return selectiveAcks;
+    return _takenAcks;
 }
 
 [[nodiscard]] SeqNumberType RecvQueue::GetLastAck() const

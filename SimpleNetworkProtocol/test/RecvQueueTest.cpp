@@ -43,4 +43,25 @@ TEST(RecvQueueTest, RecvQueue)
 
     EXPECT_EQ(result.size(), PacketCount);
 }
+
+TEST(RecvQueueTest, AcksAreTakenOnce)
+{
+    RecvQueue queue;
+    const auto receive = [&queue](SeqNumberType number) {
+        IPacket::Ptr packet = std::make_unique<Packet>(1400);
+        packet->SetSeqNumber(number);
+        EXPECT_EQ(queue.AddPacket(std::move(packet)).first, RecvQueueStatus::New);
+    };
+    const auto take = [&queue] {
+        const auto acks = queue.TakeSelectiveAcks();
+        return std::vector<SeqNumberType>(acks.begin(), acks.end());
+    };
+
+    receive(1);
+    receive(3);
+    EXPECT_EQ(take(), (std::vector<SeqNumberType> { 1, 3 }));
+    receive(2);
+    EXPECT_EQ(take(), std::vector<SeqNumberType> { 2 });
+    EXPECT_TRUE(take().empty());
+}
 } // namespace FastTransport::Protocol

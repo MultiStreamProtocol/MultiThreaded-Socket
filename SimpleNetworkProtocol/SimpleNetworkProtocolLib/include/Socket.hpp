@@ -61,6 +61,7 @@ public:
 
     [[nodiscard]] int SendTo(std::span<const std::byte> buffer, const ConnectionAddr& addr) const;
 #ifdef __linux__
+    // Only the socket's write thread: it uses the buffers below.
     [[nodiscard]] uint32_t SendMsg(const OutgoingPacket::List& packets, size_t index) const;
 #endif
 
@@ -126,6 +127,11 @@ private:
     ConnectionAddr _address;
 
 #ifdef __linux__
+    // Of SendMsg. They keep their memory for the next call.
+    mutable std::vector<iovec> _sendIov;
+    mutable std::vector<ConnectionAddr> _sendAddresses;
+    mutable std::vector<mmsghdr> _sendMessages;
+
     mutable std::vector<iovec> _recvIov;
     mutable std::vector<char> _recvControl;
     mutable std::vector<sockaddr_storage> _recvAddresses;

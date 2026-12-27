@@ -1,8 +1,8 @@
 #pragma once
 
 #include <cstddef>
+#include <span>
 #include <utility>
-#include <vector>
 
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
@@ -42,7 +42,8 @@ public:
     [[nodiscard]] virtual SeqNumberType AnnounceWindow() = 0;
     virtual LockedList<IPacket::Ptr>& GetUserData() = 0;
 
-    [[nodiscard]] virtual std::vector<SeqNumberType> GetSelectiveAcks() = 0;
+    // What to acknowledge since the last call. Valid until the next one. Send thread.
+    [[nodiscard]] virtual std::span<const SeqNumberType> TakeSelectiveAcks() = 0;
     [[nodiscard]] virtual SeqNumberType GetLastAck() const = 0;
 };
 

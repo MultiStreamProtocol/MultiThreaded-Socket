@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -27,7 +28,7 @@ public:
     [[nodiscard]] SeqNumberType AnnounceWindow() override;
     LockedList<IPacket::Ptr>& GetUserData() override;
 
-    [[nodiscard]] std::vector<SeqNumberType> GetSelectiveAcks() override;
+    [[nodiscard]] std::span<const SeqNumberType> TakeSelectiveAcks() override;
     [[nodiscard]] SeqNumberType GetLastAck() const override;
 
 private:
@@ -41,6 +42,8 @@ private:
     LockedList<IPacket::Ptr> _data;
     Thread::SpinLock _selectiveAcksMutex;
     std::vector<SeqNumberType> _selectiveAcks;
+    // The two change places, so that both keep their memory.
+    std::vector<SeqNumberType> _takenAcks;
     std::atomic<SeqNumberType> _beginFullRecievedAck { 1 };
     // Moves on by the packets the application gives (back). So the queue and the
     // application together never hold more than that, plus InitialWindow, which

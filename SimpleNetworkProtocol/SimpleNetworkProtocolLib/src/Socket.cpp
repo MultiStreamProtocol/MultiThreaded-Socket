@@ -19,7 +19,6 @@
 #include <netinet/udp.h>
 #include <ranges>
 #include <sys/socket.h>
-#include <unordered_map>
 
 #include "IPacket.hpp"
 #include "OutgoingPacket.hpp"
@@ -105,63 +104,44 @@ int Socket::SendTo(std::span<const std::byte> buffer, const ConnectionAddr& addr
 uint32_t Socket::SendMsg(const OutgoingPacket::List& packets, size_t index) const
 {
     ZoneScopedN("Socket::SendMsg");
-    std::unordered_map<ConnectionAddr, std::vector<std::reference_wrapper<const IPacket::Ptr>>, ConnectionAddr::HashFunction> packetsByAddress;
+    // The kernel cuts a message into packets of GsoSize. It takes less than 64 KB.
+    constexpr std::size_t MaxMessagePackets = std::min<std::size_t>(UDPMaxSegments, 65000 / GsoSize);
+
+    _sendIov.clear();
+    _sendAddresses.clear();
+    _sendMessages.clear();
+    // The messages point into the first two: they must not move.
+    _sendIov.reserve(packets.size());
+    _sendAddresses.reserve(packets.size());
+
+    // Packets to one address follow each other: a message is as many as it takes.
     for (const OutgoingPacket& outgoing : packets) {
-        auto destination = outgoing.GetPacket()->GetDstAddr();
+        const auto& packet = outgoing.GetPacket();
+        auto destination = packet->GetDstAddr();
         destination.SetPort(destination.GetPort() + index);
-        packetsByAddress[destination].emplace_back(outgoing.GetPacket());
-    }
 
-    std::vector<mmsghdr> headers;
-    headers.reserve(packetsByAddress.size());
-
-    struct IoCtrl {
-        std::vector<char> ctrls;
-        std::vector<iovec> iov;
-    } __attribute__((aligned(64)));
-
-    std::vector<IoCtrl> ioCtrls(packetsByAddress.size());
-
-    size_t ioCtrlIndex = 0;
-    for (auto& [address, addrPackets] : packetsByAddress) {
-        auto& ioctrl = ioCtrls[ioCtrlIndex++];
-        std::vector<iovec>& iov = ioctrl.iov;
-        std::vector<char>& ctrl = ioctrl.ctrls;
-        iov.resize(addrPackets.size());
-        ctrl.resize(addrPackets.size());
-
-        auto iovBegin = iov.begin();
-        auto ctrlBegin = ctrl.begin();
-        const auto packetChunks = addrPackets | std::views::chunk(std::min<size_t>(UDPMaxSegments, 65000 / GsoSize));
-        for (const auto& packetChunk : packetChunks) {
-            const size_t packetChunkSize = packetChunk.size();
-            std::ranges::transform(packetChunk, iovBegin, [](const IPacket::Ptr& packet) {
-                const iovec iovec {
-                    .iov_base = packet->GetElement().data(),
-                    .iov_len = packet->GetElement().size(),
-                };
-                return iovec;
+        if (_sendMessages.empty() || _sendMessages.back().msg_hdr.msg_iovlen == MaxMessagePackets || !(_sendAddresses.back() == destination)) {
+            _sendAddresses.push_back(destination);
+            _sendMessages.push_back(mmsghdr {
+                .msg_hdr = {
+                    .msg_name = const_cast<void*>(static_cast<const void*>(&_sendAddresses.back().GetAddr())), // NOLINT(cppcoreguidelines-pro-type-const-cast)
+                    .msg_namelen = sizeof(sockaddr),
+                    .msg_iov = _sendIov.data() + _sendIov.size(), // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+                },
             });
-
-            const struct msghdr message = {
-                .msg_name = const_cast<void*>(static_cast<const void*>(&address.GetAddr())), // NOLINT(cppcoreguidelines-pro-type-const-cast)
-                .msg_namelen = sizeof(sockaddr),
-                .msg_iov = std::addressof(*iovBegin),
-                .msg_iovlen = packetChunkSize,
-                .msg_control = std::addressof(*ctrlBegin),
-                .msg_controllen = 0,
-            };
-
-            iovBegin += static_cast<std::ptrdiff_t>(packetChunkSize);
-            ctrlBegin += static_cast<std::ptrdiff_t>(packetChunkSize);
-            headers.push_back(mmsghdr { .msg_hdr = message });
         }
+
+        _sendIov.push_back({
+            .iov_base = packet->GetElement().data(),
+            .iov_len = packet->GetElement().size(),
+        });
+        ++_sendMessages.back().msg_hdr.msg_iovlen;
     }
 
     std::size_t messageIndex = 0;
-    while (messageIndex < headers.size()) {
+    while (messageIndex < _sendMessages.size()) {
         ZoneScopedN("sendmmsg");
-        const int result = sendmmsg(_socket, &headers[messageIndex], headers.size() - messageIndex, /*MSG_CONFIRM*/ 0);
+        const int result = sendmmsg(_socket, &_sendMessages[messageIndex], _sendMessages.size() - messageIndex, /*MSG_CONFIRM*/ 0);
         if (result < 0) {
             throw std::runtime_error("Failed to sendmmsg");
         }
@@ -170,7 +150,7 @@ uint32_t Socket::SendMsg(const OutgoingPacket::List& packets, size_t index) cons
     }
 
     std::uint32_t msgLength = 0;
-    for (const auto& header : headers) {
+    for (const auto& header : _sendMessages) {
         msgLength += header.msg_len;
     }
 
