@@ -98,14 +98,18 @@ ResponseFuseNetworkJob::Message ResponseSetAttrJob::ExecuteResponse(std::stop_to
              << " request: " << requestId
              << " toSet: " << attr.toSet;
 
+    // Same message as a getattr: the client handles both the same way.
+    writer << MessageType::ResponseGetAttr;
+    writer << requestId;
+    if (reader.IsBad()) {
+        writer << SetResult(EIO);
+        return {};
+    }
+
     const Leaf& leaf = GetLeaf(inode, fileTree);
     // Before the attributes are read: the client keeps them.
     fileTree.GetServerFiles().WatchDirectory(leaf);
     const std::filesystem::path path = GetFilePath(leaf);
-
-    // Same message as a getattr: the client handles both the same way.
-    writer << MessageType::ResponseGetAttr;
-    writer << requestId;
 
     int error = IsDone() ? GetDoneResult() : SetResult(ApplyAttributes(path, FollowsLinks(leaf), attr));
     if (!leaf.IsDetached() && !IsDone()) {

@@ -32,6 +32,11 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
 
     writer << MessageType::ResponseReleaseDir;
     writer << requestId;
+    if (reader.IsBad()) {
+        writer << EIO;
+        writer << fileHandle;
+        return {};
+    }
 
     int error = 0;
 

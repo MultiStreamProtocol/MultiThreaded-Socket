@@ -32,6 +32,10 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
 
     writer << MessageType::ResponseGetAttr;
     writer << requestId;
+    if (reader.IsBad()) {
+        writer << EIO;
+        return {};
+    }
 
     int error = 0;
     struct stat stbuf {};

@@ -26,6 +26,10 @@ ResponseFuseNetworkJob::Message ResponseSetTimesJob::ExecuteResponse(std::stop_t
     std::size_t count = 0;
     reader >> count;
     TRACER() << "Execute files: " << count;
+    if (reader.IsBad()) {
+        SetResult(EIO);
+        return {};
+    }
     if (IsDone()) {
         return {};
     }
@@ -41,6 +45,10 @@ ResponseFuseNetworkJob::Message ResponseSetTimesJob::ExecuteResponse(std::stop_t
         reader >> atime;
         reader >> hasMtime;
         reader >> mtime;
+        if (reader.IsBad()) {
+            SetResult(EIO);
+            break;
+        }
 
         const std::filesystem::path path = GetLeaf(inode, fileTree).GetFullPath();
         const std::array<timespec, 2> times {

@@ -86,6 +86,15 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
              << " offset: " << offset
              << " file: " << remoteFile;
 
+    if (reader.IsBad()) {
+        // The answer to a readdir has no error, and an empty one would mean an empty
+        // directory. The client fails any request with the error of this message.
+        writer << MessageType::ResponseGetAttr;
+        writer << requestId;
+        writer << EIO;
+        return {};
+    }
+
     writer << MessageType::ResponseReadDirPlus;
     writer << requestId;
     writer << clientInode;

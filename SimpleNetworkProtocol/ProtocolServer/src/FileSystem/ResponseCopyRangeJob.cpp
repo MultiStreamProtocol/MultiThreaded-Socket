@@ -45,6 +45,10 @@ ResponseFuseNetworkJob::Message ResponseCopyRangeJob::ExecuteResponse(std::stop_
 
     writer << MessageType::ResponseCopyRange;
     writer << _copyId;
+    if (GetReader().IsBad()) {
+        writer << SetResult(EIO);
+        return {};
+    }
 
     if (IsDone()) {
         // How much was copied is not known any more, and later requests may have

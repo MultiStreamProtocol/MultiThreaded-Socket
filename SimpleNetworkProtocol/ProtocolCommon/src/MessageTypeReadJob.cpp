@@ -4,16 +4,17 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <stop_token>
+#include <string>
 #include <utility>
 
 #include "IConnection.hpp"
 #include "IStatistics.hpp"
 #include "ITaskScheduler.hpp"
 #include "Logger.hpp"
-#include "MergeIn.hpp"
-#include "MergeOut.hpp"
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
+#include "MessageWriter.hpp"
 #include "ReadNetworkJob.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[MessageTypeReadJob] " // NOLINT(cppcoreguidelines-macro-usage)
@@ -40,6 +41,13 @@ void MessageTypeReadJob::ExecuteReadNetwork(std::stop_token stop, ITaskScheduler
             scheduler.Schedule(CreateNext({}));
         }
     };
+    // Nobody can tell where the next message begins: nothing more is read.
+    const auto refuse = [&](const std::string& reason, Message&& packets) {
+        LOGGER() << "[MessageTypeReadJob] " << "the connection is closed, the other side sent a wrong message: " << reason;
+        connection.AddFreeRecvPackets(std::move(packets));
+        connection.AddFreeRecvPackets(std::move(_messages));
+        connection.Close();
+    };
 
     while (_messages.empty()) {
         if (stop.stop_requested()) {
@@ -56,12 +64,23 @@ void MessageTypeReadJob::ExecuteReadNetwork(std::stop_token stop, ITaskScheduler
         }
         ZoneScopedN("MessageTypeReadJob::RecvFirst");
         auto messages = connection.Recv(stop, IPacket::List());
+        if (messages.empty() && connection.IsClosed()) {
+            // Recv does not wait any more.
+            return;
+        }
         _messages.splice(std::move(messages));
     }
 
+    if (_messages.front()->GetPayload().size() < Protocol::MessageWriter::HeaderSize) {
+        refuse("its first packet is too short", {});
+        return;
+    }
     std::uint32_t messageSize = 0;
-    assert(_messages.front()->GetPayload().size() >= sizeof(messageSize));
     std::memcpy(&messageSize, _messages.front()->GetPayload().data(), sizeof(messageSize));
+    if (messageSize == 0 || messageSize > MaxMessagePackets) {
+        refuse("number of packets: " + std::to_string(messageSize), {});
+        return;
+    }
 
     TRACER() << "messageSize: " << messageSize << " messageSize: " << _messages.size();
     if (messageSize > _messages.size()) {
@@ -76,6 +95,10 @@ void MessageTypeReadJob::ExecuteReadNetwork(std::stop_token stop, ITaskScheduler
             restart();
             return;
         }
+        if (messages.empty() && connection.IsClosed()) {
+            connection.AddFreeRecvPackets(std::move(_messages));
+            return;
+        }
         _messages.splice(std::move(messages));
         scheduler.Schedule(CreateNext(std::move(_messages)));
         return;
@@ -83,35 +106,23 @@ void MessageTypeReadJob::ExecuteReadNetwork(std::stop_token stop, ITaskScheduler
 
     auto message = _messages.TryGenerate(messageSize);
     Protocol::MessageReader reader(std::move(message));
-    const bool known = Dispatch(reader, scheduler);
+    MessageType type {};
+    reader >> type;
+    if (reader.IsBad()) {
+        refuse("it has no type", reader.GetPackets());
+        return;
+    }
+    TRACER() << "MessageType: " << static_cast<int>(type);
+    const bool known = DispatchSideSpecific(type, std::move(reader), scheduler);
 
     scheduler.Schedule(CreateNext(std::move(_messages)));
 
     if (!known) {
-        connection.AddFreeRecvPackets(reader.GetPackets());
-        OnUnknownMessage(reader.GetId(), scheduler);
-    }
-}
-
-bool MessageTypeReadJob::Dispatch(Protocol::MessageReader& reader, ITaskScheduler& scheduler)
-{
-    const std::uint64_t messageId = reader.GetId();
-    MessageType type {};
-    reader >> type;
-    TRACER() << "MessageType: " << static_cast<int>(type);
-    switch (type) {
-    case MessageType::RequestTree:
-        scheduler.Schedule(MergeOut::Create(_fileTree));
-        return true;
-    case MessageType::ResponseTree:
-        scheduler.Schedule(MergeIn::Create(_fileTree, std::move(reader)));
-        return true;
-    default:
-        if (DispatchSideSpecific(type, std::move(reader), scheduler)) {
-            return true;
-        }
+        // Its end is known, so the next message can be read.
+        const std::uint64_t messageId = reader.GetId(); // NOLINT(bugprone-use-after-move,hicpp-invalid-access-moved): only a known type takes it
         LOGGER() << "[MessageTypeReadJob] " << "a message of an unknown type is skipped: " << static_cast<int>(type) << " id: " << messageId;
-        return false;
+        connection.AddFreeRecvPackets(reader.GetPackets());
+        OnUnknownMessage(messageId, scheduler);
     }
 }
 

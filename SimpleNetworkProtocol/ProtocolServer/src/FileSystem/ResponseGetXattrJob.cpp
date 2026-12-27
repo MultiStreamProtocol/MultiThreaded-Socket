@@ -65,7 +65,7 @@ ResponseFuseNetworkJob::Message ResponseGetXattrJob::ExecuteResponse(std::stop_t
 
     std::string value;
     const Leaf& leaf = GetLeaf(inode, fileTree);
-    int error = Read(GetFilePath(leaf), FollowsLinks(leaf), name, listTrusted != 0, value);
+    int error = reader.IsBad() ? EIO : Read(GetFilePath(leaf), FollowsLinks(leaf), name, listTrusted != 0, value);
     if (error == 0 && size != 0 && value.size() > size) {
         error = ERANGE;
     }

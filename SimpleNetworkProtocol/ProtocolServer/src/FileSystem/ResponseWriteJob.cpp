@@ -43,6 +43,10 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
 
     writer << MessageType::ResponseWrite;
     writer << writeId;
+    if (reader.IsBad()) {
+        writer << SetResult(EIO);
+        return {};
+    }
 
     const auto handleOwner = fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(remoteFile);
     const auto* file = handleOwner != nullptr ? dynamic_cast<const FileSystem::NativeFile*>(handleOwner->file2.get()) : nullptr;
