@@ -2,6 +2,7 @@
 #include <Tracy.hpp>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -9,11 +10,15 @@
 #include <csignal>
 #include <cstddef>
 #include <exception>
+#include <format>
+#include <fstream>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <pthread.h>
 #include <set>
 #include <stop_token>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -22,6 +27,7 @@
 #include "IPacket.hpp"
 #include "OutgoingPacket.hpp"
 #include "Packet.hpp"
+#include "UDPQueue.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -368,6 +374,72 @@ TEST(SocketTest, SignalDoesNotEndTheWait)
 
     EXPECT_EQ(sigaction(SIGUSR1, &before, nullptr), 0);
     EXPECT_FALSE(failed);
+}
+
+namespace {
+    // The kernel never grants this much: besides the sysctl, INT_MAX / 2 is its limit.
+    constexpr int TooLargeBuffer = 1024 * 1024 * 1024;
+} // namespace
+
+// setsockopt succeeds when the kernel cuts the size, so nobody noticed.
+TEST(SocketTest, WarnsAboutCutBuffers)
+{
+    Socket socket(ConnectionAddr("127.0.0.1", 25703), TooLargeBuffer);
+    socket.Init();
+
+    const std::string warning = socket.GetBufferWarning().value_or("");
+    EXPECT_TRUE(warning.contains("net.core.rmem_max")) << warning;
+    EXPECT_TRUE(warning.contains("net.core.wmem_max")) << warning;
+    EXPECT_TRUE(warning.contains("instead of 1073741824 bytes")) << warning;
+}
+
+TEST(SocketTest, NoWarningIfTheBuffersFit)
+{
+    Socket socket(ConnectionAddr("127.0.0.1", 25703), 64 * 1024);
+    socket.Init();
+
+    EXPECT_EQ(socket.GetBufferWarning().value_or(""), "");
+}
+
+// The kernel reports twice the size.
+TEST(SocketTest, ReportsTheUsableBufferSize)
+{
+    int limit = 0;
+    std::ifstream file("/proc/sys/net/core/rmem_max");
+    if (!(file >> limit)) {
+        GTEST_SKIP() << "this kernel does not show net.core.rmem_max in a network namespace";
+    }
+
+    Socket socket(ConnectionAddr("127.0.0.1", 25703), TooLargeBuffer);
+    socket.Init();
+
+    const int expected = std::min(limit, std::numeric_limits<int>::max() / 2);
+    const std::string warning = socket.GetBufferWarning().value_or("");
+    EXPECT_TRUE(warning.contains(std::format("receive {} instead of", expected))) << warning;
+}
+
+// It has several sockets. With large limits this checks only that there is no false warning.
+TEST(SocketTest, QueueWarnsOnce)
+{
+    std::string expected;
+    {
+        Socket socket(ConnectionAddr("127.0.0.1", 25703));
+        socket.Init();
+        expected = socket.GetBufferWarning().value_or("");
+    }
+
+    constexpr int QueueSize = 1000;
+    UDPQueue queue(ConnectionAddr("127.0.0.1", 25704), 2, QueueSize, QueueSize);
+    testing::internal::CaptureStdout();
+    queue.Init();
+    const std::string output = testing::internal::GetCapturedStdout();
+
+    if (expected.empty()) {
+        EXPECT_FALSE(output.contains("the kernel cut the socket buffers")) << output;
+    } else {
+        EXPECT_TRUE(output.contains(expected)) << output;
+        EXPECT_EQ(output.find(expected), output.rfind(expected)) << output;
+    }
 }
 
 #endif

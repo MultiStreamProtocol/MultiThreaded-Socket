@@ -5,10 +5,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
+#include <format>
 #include <functional>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -52,13 +55,12 @@ void Socket::Init()
     ioctl(_socket, FIONBIO, &mode); // NOLINT
 #endif
 
-    const int bufferSize = 10 * 1024 * 1024;
-    int result = setsockopt(_socket, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&bufferSize), sizeof(bufferSize)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    int result = setsockopt(_socket, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&_bufferSize), sizeof(_bufferSize)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     if (result != 0) {
         throw std::runtime_error("Socket: failed to set SO_RCVBUF");
     }
 
-    result = setsockopt(_socket, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&bufferSize), sizeof(bufferSize)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    result = setsockopt(_socket, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&_bufferSize), sizeof(_bufferSize)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     if (result != 0) {
         throw std::runtime_error("Socket: failed to set SO_SNDBUF");
     }
@@ -109,7 +111,41 @@ namespace {
     {
         return error == EBADF || error == ENOTSOCK || error == EFAULT;
     }
+
+    // option: SO_RCVBUF or SO_SNDBUF.
+    int GetBufferSize(int descriptor, int option)
+    {
+        int size = 0;
+        socklen_t length = sizeof(size);
+        if (getsockopt(descriptor, SOL_SOCKET, option, &size, &length) != 0) {
+            throw std::runtime_error("Socket: failed to get the buffer size");
+        }
+        // Linux doubles the size it was asked for, for its own bookkeeping, and reports that.
+        return size / 2;
+    }
 } // namespace
+
+std::optional<std::string> Socket::GetBufferWarning() const
+{
+    const int receiveSize = GetBufferSize(_socket, SO_RCVBUF);
+    const int sendSize = GetBufferSize(_socket, SO_SNDBUF);
+
+    std::string cut;
+    if (receiveSize < _bufferSize) {
+        cut = std::format("receive {} instead of {} bytes (net.core.rmem_max)", receiveSize, _bufferSize);
+    }
+    if (sendSize < _bufferSize) {
+        if (!cut.empty()) {
+            cut += ", ";
+        }
+        cut += std::format("send {} instead of {} bytes (net.core.wmem_max)", sendSize, _bufferSize);
+    }
+    if (cut.empty()) {
+        return std::nullopt;
+    }
+
+    return std::format("the kernel cut the socket buffers, which can slow the connection down: {}; see SimpleNetworkProtocol/sysctl.conf", cut);
+}
 
 Socket::SendResult Socket::SendMsg(const OutgoingPacket::List& packets, size_t index) const
 {

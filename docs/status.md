@@ -281,6 +281,9 @@ and no packets are created while running.
 - An error of the network when sending counts as packet loss. One that lasts, such as a path
   MTU below 1428 bytes or a bound address that is gone for good, is logged once
   (`SendErrors`), and the requests wait.
+- Socket buffers that the kernel cut are logged once at start (`Socket::GetBufferWarning`).
+  Packets dropped because the receive buffer is full are not counted: they look like loss
+  on the network.
 
 ## File semantics
 

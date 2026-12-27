@@ -10,6 +10,7 @@
 
 #include "ConnectionAddr.hpp"
 #include "IPacket.hpp"
+#include "Logger.hpp"
 #include "OutgoingPacket.hpp"
 #include "Packet.hpp"
 #include "RecvThreadQueue.hpp"
@@ -42,6 +43,16 @@ void UDPQueue::Init()
     std::ranges::for_each(_sockets, [](std::shared_ptr<Socket>& socket) {
         socket->Init();
     });
+
+#ifdef __linux__
+    // All sockets ask for the same size under the same limits: one speaks for all.
+    if (!_sockets.empty()) {
+        const auto warning = _sockets.front()->GetBufferWarning();
+        if (warning.has_value()) {
+            LOGGER() << *warning;
+        }
+    }
+#endif
 
     for (size_t i = 0; i < _threadCount; i++) {
         _sendThreadQueues.push_back(std::make_shared<SendThreadQueue>());

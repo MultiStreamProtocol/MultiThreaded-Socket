@@ -67,6 +67,24 @@ SimpleNetworkProtocolClient <bind_addr> <bind_port> <mount_point> <cache_dir> [f
 
 The server connects to the client, so `<dst_addr>` and `<dst_port>` are the address and port the client binds to. Addresses are IPv4, or names that have an IPv4 address; IPv6 is not supported. Each side uses four consecutive UDP ports, beginning with `<bind_port>`. Run the client without arguments to see its options.
 
+### Kernel limits for the socket buffers
+
+Each socket asks for a buffer of 10 MB in each direction. Linux cuts this to `net.core.rmem_max` and `net.core.wmem_max` without an error; the program then logs a warning at start with the actual and the wanted size. When the receive buffer is full, the kernel drops packets, which looks like loss on the network.
+
+Raise the limits on both the server and the client machine, then restart the programs. To raise only these two until the next boot:
+
+```bash
+sudo sysctl -w net.core.rmem_max=10485760 net.core.wmem_max=10485760
+```
+
+To apply the settings that CI uses, which also change the default buffer sizes and other network settings for the whole machine:
+
+```bash
+sudo sysctl -p SimpleNetworkProtocol/sysctl.conf
+```
+
+To keep settings after a reboot, put them in a file under `/etc/sysctl.d/`.
+
 ### Run tests
 
 The tests use Google Test and are built by default (`ENABLE_TESTS=ON`). Run the test binary directly. CTest test discovery is not enabled.
