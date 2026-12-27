@@ -16,6 +16,7 @@ std::ostream& operator<<(std::ostream& stream, const IStatistics& statistics) //
            << " AckReceived: " << statistics.GetAckReceivedPackets()
            << " Lost: " << statistics.GetLostPackets()
            << " Overflow: " << statistics.GetOverflowPackets()
+           << " Dropped: " << statistics.GetDroppedPackets()
            << " Duplicates: " << statistics.GetDuplicatePackets();
     return stream;
 }

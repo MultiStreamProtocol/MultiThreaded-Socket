@@ -44,6 +44,9 @@ public:
     [[nodiscard]] virtual SeqNumberType GetAckNumber() const = 0;
     virtual void SetAckNumber(SeqNumberType ack) = 0;
     virtual void SetMagic() = 0;
+    // How many bytes of the buffer the last datagram filled: IsValid looks at no
+    // more than these. What follows them is left from an earlier packet.
+    virtual void SetReceivedSize(std::size_t size) = 0;
     [[nodiscard]] virtual bool IsValid() const = 0;
 
     [[nodiscard]] virtual const ConnectionAddr& GetDstAddr() const = 0;

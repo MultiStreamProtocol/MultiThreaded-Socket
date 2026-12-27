@@ -18,6 +18,7 @@ public:
     {
     }
 
+    // The size is what arrived, not that of the buffer.
     [[nodiscard]] bool IsValid() const
     {
         if (size() < HeaderSize) {
@@ -25,7 +26,14 @@ public:
         }
         MagicNumber magic {};
         std::memcpy(&magic, data(), sizeof(magic));
-        return magic == Magic_Number;
+        if (magic != Magic_Number) {
+            return false;
+        }
+        const std::size_t payloadSize = GetPayloadSize();
+        if (payloadSize > size() - HeaderSize) {
+            return false;
+        }
+        return GetPacketType() != PacketType::Sack || payloadSize % sizeof(SeqNumberType) == 0;
     }
 
     [[nodiscard]] PacketType GetPacketType() const

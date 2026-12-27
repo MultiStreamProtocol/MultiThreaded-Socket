@@ -108,6 +108,7 @@ IPacket::List FastTransportContext::OnReceive(IPacket::Ptr&& packet)
     if (!packet->IsValid()) {
         // Anyone can send a datagram here.
         TRACE_LOGGER() << "a packet that is not of this protocol, dropped";
+        CountDropped(*packet);
         freePackets.push_back(std::move(packet));
         return freePackets;
     }
@@ -170,6 +171,17 @@ IPacket::List FastTransportContext::OnReceive(IPacket::Ptr&& packet)
     freePackets.splice(foundConnection->OnRecvPackets(std::move(packet)));
 
     return freePackets;
+}
+
+void FastTransportContext::CountDropped(const IPacket& packet)
+{
+    const std::shared_lock lock(_connectionsMutex);
+    const auto found = std::ranges::find_if(_connections, [&packet](const auto& pair) {
+        return pair.first.GetDestinaionAddr() == packet.GetDstAddr();
+    });
+    if (found != _connections.end()) {
+        found->second->GetStatistics().AddDroppedPackets();
+    }
 }
 
 void FastTransportContext::RequestReset(const IPacket& packet)

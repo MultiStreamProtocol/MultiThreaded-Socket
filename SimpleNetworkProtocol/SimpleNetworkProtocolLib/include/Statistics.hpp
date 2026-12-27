@@ -26,6 +26,8 @@ public:
     [[nodiscard]] uint64_t GetDuplicatePackets() const override;
     void AddOverflowPackets();
     [[nodiscard]] uint64_t GetOverflowPackets() const override;
+    void AddDroppedPackets();
+    [[nodiscard]] uint64_t GetDroppedPackets() const override;
     void AddAckSendPackets(uint64_t ackSendPackets);
     [[nodiscard]] uint64_t GetAckSendPackets() const override;
     void AddAckReceivedPackets();
@@ -39,6 +41,7 @@ private:
     std::atomic<uint64_t> _receivedPackets;
     std::atomic<uint64_t> _duplicatePackets;
     std::atomic<uint64_t> _overflowPackets;
+    std::atomic<uint64_t> _droppedPackets;
     std::atomic<uint64_t> _ackSendPackets;
     std::atomic<uint64_t> _ackReceivedPackets;
 };

@@ -18,6 +18,8 @@ public:
     [[nodiscard]] virtual uint64_t GetReceivedPackets() const = 0;
     [[nodiscard]] virtual uint64_t GetDuplicatePackets() const = 0;
     [[nodiscard]] virtual uint64_t GetOverflowPackets() const = 0;
+    // Not valid (IPacket::IsValid), from the address of the other side.
+    [[nodiscard]] virtual uint64_t GetDroppedPackets() const = 0;
     [[nodiscard]] virtual uint64_t GetAckSendPackets() const = 0;
     [[nodiscard]] virtual uint64_t GetAckReceivedPackets() const = 0;
 };

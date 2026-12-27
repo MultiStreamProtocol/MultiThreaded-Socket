@@ -89,6 +89,9 @@ private:
     std::jthread _recvContextThread;
 
     IPacket::List OnReceive(IPacket::Ptr&& packet);
+    // For the first connection with the address `packet` came from: its connection
+    // ID cannot be trusted. One from another address is not counted.
+    void CountDropped(const IPacket& packet);
 
     static void SendThread(std::stop_token stop, FastTransportContext& context);
     static void RecvThread(std::stop_token stop, FastTransportContext& context);
