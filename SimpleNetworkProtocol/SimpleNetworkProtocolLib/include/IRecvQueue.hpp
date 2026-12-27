@@ -1,8 +1,8 @@
 #pragma once
 
 #include <cstddef>
+#include <span>
 #include <utility>
-#include <vector>
 
 #include "IPacket.hpp"
 #include "PacketNumber.hpp"
@@ -42,7 +42,8 @@ public:
     [[nodiscard]] virtual PacketNumber AnnounceWindow() = 0;
     virtual LockedList<IPacket::Ptr>& GetUserData() = 0;
 
-    [[nodiscard]] virtual std::vector<PacketNumber> GetSelectiveAcks() = 0;
+    // What to acknowledge since the last call. Valid until the next one. Send thread.
+    [[nodiscard]] virtual std::span<const PacketNumber> TakeSelectiveAcks() = 0;
     [[nodiscard]] virtual PacketNumber GetLastAck() const = 0;
 };
 

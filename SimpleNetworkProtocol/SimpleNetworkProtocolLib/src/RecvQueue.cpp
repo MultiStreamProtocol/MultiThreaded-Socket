@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <mutex>
+#include <span>
 #include <utility>
 
 #include "HeaderTypes.hpp"
@@ -127,16 +128,16 @@ LockedList<IPacket::Ptr>& RecvQueue::GetUserData()
     return _data;
 }
 
-std::vector<PacketNumber> RecvQueue::GetSelectiveAcks()
+std::span<const PacketNumber> RecvQueue::TakeSelectiveAcks()
 {
-    std::vector<PacketNumber> selectiveAcks;
+    _takenAcks.clear();
 
     {
         const std::scoped_lock lock(_selectiveAcksMutex);
-        selectiveAcks.swap(_selectiveAcks);
+        _takenAcks.swap(_selectiveAcks);
     }
 
-    return selectiveAcks;
+    return _takenAcks;
 }
 
 [[nodiscard]] PacketNumber RecvQueue::GetLastAck() const

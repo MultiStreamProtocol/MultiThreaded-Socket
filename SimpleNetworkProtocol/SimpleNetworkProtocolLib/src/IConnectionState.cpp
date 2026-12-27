@@ -13,6 +13,8 @@
 #include "ConnectionState.hpp"
 #include "HeaderTypes.hpp"
 #include <Tracy.hpp>
+#include <array>
+#include <cstddef>
 
 #include "IConnectionInternal.hpp"
 #include "IPacket.hpp"
@@ -207,7 +209,7 @@ std::chrono::milliseconds WaitingSynAckState::GetTimeout() const
 ConnectionState DataState::SendPackets(IConnectionInternal& connection)
 {
     ZoneScopedN("DataState::SendPackets");
-    std::vector<PacketNumber> acks = connection.GetRecvQueue().GetSelectiveAcks();
+    const std::span<const PacketNumber> acks = connection.GetRecvQueue().TakeSelectiveAcks();
     const auto lastAck = connection.GetRecvQueue().GetLastAck();
     // TODO: maybe error after std::move second loop
     size_t acksOffset = 0;
@@ -227,17 +229,17 @@ ConnectionState DataState::SendPackets(IConnectionInternal& connection)
         packet->SetAckNumber(ToWire(connection.GetRecvQueue().GetLastAck()));
         packet->SetAddr(connection.GetConnectionKey().GetDestinaionAddr());
 
-        std::vector<SeqNumberType> packetAcks;
-        packetAcks.reserve(MaxAcksSize);
+        std::array<SeqNumberType, MaxAcksSize> packetAcks; // NOLINT(cppcoreguidelines-pro-type-member-init, hicpp-member-init): only what is set is read
+        std::size_t packetAcksSize = 0;
 
-        while (acksOffset < acks.size() && packetAcks.size() < MaxAcksSize) {
+        while (acksOffset < acks.size() && packetAcksSize < packetAcks.size()) {
             if (acks[acksOffset] >= lastAck) {
-                packetAcks.push_back(ToWire(acks[acksOffset]));
+                packetAcks.at(packetAcksSize++) = ToWire(acks[acksOffset]);
             }
             acksOffset++;
         }
 
-        packet->SetAcks(packetAcks);
+        packet->SetAcks(std::span(packetAcks).first(packetAcksSize));
 
         IPacket::List packets;
         packets.push_back(std::move(packet));

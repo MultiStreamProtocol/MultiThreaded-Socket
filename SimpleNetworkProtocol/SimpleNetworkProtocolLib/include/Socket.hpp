@@ -68,12 +68,14 @@ public:
         int error = 0; // errno of the first message that was not sent, 0 if all were
     } __attribute__((aligned(8)));
 
+    // Only the socket's write thread: it uses the buffers below.
     // A message the network refuses is skipped, the others are still sent.
     [[nodiscard]] SendResult SendMsg(const OutgoingPacket::List& packets, size_t index) const;
 #endif
 
     [[nodiscard]] int RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr) const;
 #ifdef __linux__
+    // Only the socket's read thread: it uses the buffers below.
     [[nodiscard]] IPacket::List RecvMsg(IPacket::List& packets, size_t index) const;
 #endif
 
@@ -142,10 +144,18 @@ private:
     ConnectionAddr _address;
 
 #ifdef __linux__
+    // Of SendMsg. They keep their memory for the next call.
+    mutable std::vector<iovec> _sendIov;
+    mutable std::vector<ConnectionAddr> _sendAddresses;
+    mutable std::vector<mmsghdr> _sendMessages;
+
     mutable std::vector<iovec> _recvIov;
     mutable std::vector<char> _recvControl;
     mutable std::vector<sockaddr_storage> _recvAddresses;
     mutable std::vector<mmsghdr> _recvMessages;
+    // How many messages the next RecvMsg makes room for.
+    static constexpr std::size_t MinRecvMessages = 2;
+    mutable std::size_t _nextRecvMessages { MinRecvMessages };
 #endif
 };
 

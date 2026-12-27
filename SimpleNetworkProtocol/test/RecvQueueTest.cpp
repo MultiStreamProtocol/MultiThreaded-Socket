@@ -47,6 +47,27 @@ TEST(RecvQueueTest, RecvQueue)
     EXPECT_EQ(result.size(), PacketCount);
 }
 
+TEST(RecvQueueTest, AcksAreTakenOnce)
+{
+    RecvQueue queue;
+    const auto receive = [&queue](SeqNumberType number) {
+        IPacket::Ptr packet = std::make_unique<Packet>(1400);
+        packet->SetSeqNumber(number);
+        EXPECT_EQ(queue.AddPacket(std::move(packet)).first, RecvQueueStatus::New);
+    };
+    const auto take = [&queue] {
+        const auto acks = queue.TakeSelectiveAcks();
+        return std::vector<PacketNumber>(acks.begin(), acks.end());
+    };
+
+    receive(1);
+    receive(3);
+    EXPECT_EQ(take(), (std::vector<PacketNumber> { 1, 3 }));
+    receive(2);
+    EXPECT_EQ(take(), std::vector<PacketNumber> { 2 });
+    EXPECT_TRUE(take().empty());
+}
+
 // All after the overflow counted as duplicates, and 0xFFFFFFFF ended the process.
 TEST(RecvQueueTest, PacketsAreTakenAcrossTheOverflow)
 {
@@ -71,7 +92,8 @@ TEST(RecvQueueTest, PacketsAreTakenAcrossTheOverflow)
     }
     EXPECT_EQ(received, numbers);
     EXPECT_EQ(queue.GetLastAck(), Overflow + 1);
-    EXPECT_EQ(queue.GetSelectiveAcks(), (std::vector<PacketNumber> { Overflow - 2, Overflow - 1, Overflow, Overflow + 1 }));
+    const auto acks = queue.TakeSelectiveAcks();
+    EXPECT_EQ(std::vector<PacketNumber>(acks.begin(), acks.end()), (std::vector<PacketNumber> { Overflow - 2, Overflow - 1, Overflow, Overflow + 1 }));
     EXPECT_EQ(queue.AddPacket(makePacket(0xFFFFFFFFU)).first, RecvQueueStatus::Duplicated);
 
     // The other side was started anew: it begins with 1.

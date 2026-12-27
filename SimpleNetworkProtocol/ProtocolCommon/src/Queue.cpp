@@ -1,5 +1,6 @@
 #include "Queue.hpp"
 
+#include <exception>
 #include <stop_token>
 #include <utility>
 
@@ -12,14 +13,10 @@ TaskQueue::TaskQueue()
 {
 }
 
-std::future<void> TaskQueue::Async(std::move_only_function<void(std::stop_token)>&& function)
+void TaskQueue::Async(Task&& task)
 {
-    auto task = std::packaged_task<void(std::stop_token)>(std::move(function));
-    std::future<void> future = task.get_future();
     _taskQueue.LockedPushBack(std::move(task));
     _taskQueue.NotifyAll();
-
-    return future;
 }
 
 void TaskQueue::ProcessQueue(std::stop_token stop, TaskQueue& queue)
@@ -31,7 +28,13 @@ void TaskQueue::ProcessQueue(std::stop_token stop, TaskQueue& queue)
         TRACE_LOGGER() << "Task queue size: " << taskQueue.size();
 
         for (auto& task : taskQueue) {
-            task(stop);
+            try {
+                task(stop);
+            } catch (const std::exception& e) {
+                LOGGER() << "[TaskQueue] " << "a task failed: " << e.what();
+            } catch (...) {
+                LOGGER() << "[TaskQueue] " << "a task failed";
+            }
         }
 
         queue._taskQueue.NotifyAll();

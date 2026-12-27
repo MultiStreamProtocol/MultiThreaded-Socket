@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <functional>
-#include <future>
 #include <stop_token>
 #include <thread>
 
@@ -13,7 +12,9 @@ namespace FastTransport::TaskQueue {
 
 class ITaskQueue {
 public:
-    virtual std::future<void> Async(std::move_only_function<void(std::stop_token)>&& function) = 0;
+    using Task = std::move_only_function<void(std::stop_token)>;
+
+    virtual void Async(Task&& task) = 0;
 
     ITaskQueue() = default;
     ITaskQueue(const ITaskQueue&) = delete;
@@ -25,14 +26,15 @@ public:
 
 class TaskQueue : public ITaskQueue {
 private:
-    using LockedList = FastTransport::Containers::LockedList<std::packaged_task<void(std::stop_token)>>;
-    using List = FastTransport::Containers::MultiList<std::packaged_task<void(std::stop_token)>>;
+    using LockedList = FastTransport::Containers::LockedList<Task>;
+    using List = FastTransport::Containers::MultiList<Task>;
 
     static constexpr int MaxTaskQueueSize = 100;
 
 public:
     TaskQueue();
-    std::future<void> Async(std::move_only_function<void(std::stop_token)>&& function) override;
+    // Runs after the tasks before it. One that throws does not stop the queue.
+    void Async(Task&& task) override;
 
     void RequestStop() noexcept { _workerThread.request_stop(); }
     void Join() noexcept
