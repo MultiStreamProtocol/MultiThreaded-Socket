@@ -29,6 +29,8 @@ public:
     // NOTE: when addr is not a numeric IP literal, this constructor performs a
     // synchronous DNS lookup via getaddrinfo and may block. Empty addresses are
     // rejected outright to avoid getaddrinfo("") returning a confusing error.
+    // Only IPv4 is supported, because Socket is AF_INET: an IPv6 address is
+    // refused here, and a name gives its first IPv4 address.
     ConnectionAddr(std::string_view addr, uint16_t port)
     {
         std::memset(&_storage, 0, sizeof(_storage));
@@ -38,32 +40,29 @@ public:
         const std::string addrStr(addr);
         if (inet_pton(AF_INET, addrStr.c_str(), &(reinterpret_cast<sockaddr_in*>(&_storage))->sin_addr) != 0) { // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
             _storage.ss_family = AF_INET;
-            (reinterpret_cast<sockaddr_in*>(&_storage))->sin_port = htons(port); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-        } else if (inet_pton(AF_INET6, addrStr.c_str(), &(reinterpret_cast<sockaddr_in6*>(&_storage))->sin6_addr) != 0) { // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-            _storage.ss_family = AF_INET6;
-            (reinterpret_cast<sockaddr_in6*>(&_storage))->sin6_port = htons(port); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-        } else {
-            addrinfo hints {};
-            hints.ai_family = AF_UNSPEC;
-            hints.ai_socktype = SOCK_DGRAM;
-            addrinfo* result = nullptr;
-            if (getaddrinfo(addrStr.c_str(), nullptr, &hints, &result) != 0 || result == nullptr) {
-                throw std::runtime_error("ConnectionAddr: failed to resolve address: " + addrStr);
-            }
-            if (result->ai_family == AF_INET) {
-                std::memcpy(&_storage, result->ai_addr, result->ai_addrlen);
-                _storage.ss_family = AF_INET;
-                (reinterpret_cast<sockaddr_in*>(&_storage))->sin_port = htons(port); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-            } else if (result->ai_family == AF_INET6) {
-                std::memcpy(&_storage, result->ai_addr, result->ai_addrlen);
-                _storage.ss_family = AF_INET6;
-                (reinterpret_cast<sockaddr_in6*>(&_storage))->sin6_port = htons(port); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-            } else {
-                freeaddrinfo(result);
-                throw std::runtime_error("ConnectionAddr: unsupported address family for: " + addrStr);
-            }
-            freeaddrinfo(result);
+            SetPort(port);
+            return;
         }
+
+        in6_addr ipv6 {};
+        if (inet_pton(AF_INET6, addrStr.c_str(), &ipv6) != 0) {
+            throw std::runtime_error("ConnectionAddr: IPv6 is not supported, give an IPv4 address: " + addrStr);
+        }
+
+        addrinfo hints {};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        addrinfo* result = nullptr;
+        const int error = getaddrinfo(addrStr.c_str(), nullptr, &hints, &result);
+        if (error != 0) {
+            throw std::runtime_error("ConnectionAddr: no IPv4 address for: " + addrStr + " (" + gai_strerror(error) + ")");
+        }
+        if (result == nullptr) {
+            throw std::runtime_error("ConnectionAddr: no IPv4 address for: " + addrStr);
+        }
+        std::memcpy(&_storage, result->ai_addr, result->ai_addrlen);
+        freeaddrinfo(result);
+        SetPort(port);
     }
 
     ConnectionAddr(const ConnectionAddr& that) = default;

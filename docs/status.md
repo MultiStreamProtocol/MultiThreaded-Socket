@@ -267,7 +267,7 @@ and no packets are created while running.
 - An acknowledgement takes a whole packet of 1400 bytes (`Socket::GsoSize`): 7-20 % of
   the data goes the other way.
 - One ordered stream per connection: a lost data packet delays metadata too.
-- `ConnectionAddr` comparison throws for IPv6.
+- IPv4 only: `ConnectionAddr` refuses an IPv6 address and resolves a name to IPv4.
 
 ## File semantics
 

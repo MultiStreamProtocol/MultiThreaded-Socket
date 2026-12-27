@@ -65,7 +65,7 @@ SimpleNetworkProtocolServer <bind_addr> <bind_port> <dst_addr> <dst_port> <share
 SimpleNetworkProtocolClient <bind_addr> <bind_port> <mount_point> <cache_dir> [fuse_options] [options]
 ```
 
-The server connects to the client, so `<dst_addr>` and `<dst_port>` are the address and port the client binds to. Each side uses four consecutive UDP ports, beginning with `<bind_port>`. Run the client without arguments to see its options.
+The server connects to the client, so `<dst_addr>` and `<dst_port>` are the address and port the client binds to. Addresses are IPv4, or names that have an IPv4 address; IPv6 is not supported. Each side uses four consecutive UDP ports, beginning with `<bind_port>`. Run the client without arguments to see its options.
 
 ### Run tests
 
