@@ -45,8 +45,22 @@ FuseNetworkJob::Message RequestGetAttrJob::ExecuteMain(std::stop_token /*stop*/,
         }
     }
 
+    // The server cannot tell the attributes of a directory the client removed.
+    // Whoever is still in it can go on, as on a local file system.
+    if (const auto* leaf = LocalChanges::ToLeaf(GetTree(), _inode); leaf != nullptr && leaf->Client().IsRemoved()) {
+        if (const auto reply = leaf->Client().GetRemovedStat(_inode); reply) {
+            TRACER() << "Reply for a removed directory"
+                     << " request: " << _request;
+            FUSE_ASSERT_REPLY(fuse_reply_attr(FUSE_UNTRACK(_request), &reply.value(), 1.0));
+            return {};
+        }
+    }
+
     OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
     NoteRequestSent();
+    if (GetTree() != nullptr) {
+        GetTree()->GetClientSession().NoteGetAttrSent(GetRequestId(), _inode);
+    }
     writer << MessageType::RequestGetAttr;
     writer << WaitForAnswer(_request);
     writer << _inode;

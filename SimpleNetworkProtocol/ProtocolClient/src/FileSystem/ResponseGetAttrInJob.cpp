@@ -1,7 +1,9 @@
 #include "ResponseGetAttrInJob.hpp"
 #include <Tracy.hpp>
 
+#include <cerrno>
 #include <cstdint>
+#include <filesystem>
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <stop_token>
@@ -78,6 +80,17 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
 
     const auto sent = fileTree.GetClientSession().TakeSentRequest(requestId);
 
+    if (error == ENOENT) {
+        // A directory that someone else removed, or that a rename replaced, and
+        // the kernel still holds. One that was moved the server still finds.
+        const auto* const leaf = LocalChanges::ToLeaf(&fileTree, sent.inode);
+        if (leaf != nullptr && leaf->IsDetached() && leaf->GetType() == std::filesystem::file_type::directory) {
+            if (const auto reply = leaf->Client().GetRemovedStat(sent.inode); reply) {
+                FUSE_ASSERT_REPLY(fuse_reply_attr(FUSE_UNTRACK(request), &reply.value(), 1.0));
+                return {};
+            }
+        }
+    }
     if (error != 0) {
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
         return {};
@@ -96,6 +109,7 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
     DataChange change = DataChange::None;
     if (stale) {
         leaf.Client().ShowOwnChanges(stbuf);
+        leaf.Client().NoteLastAttributes(stbuf);
     } else {
         if (sent.setsMtime) {
             leaf.Client().SetServerMtime(stbuf.st_mtim);

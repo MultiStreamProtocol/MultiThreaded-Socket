@@ -4,6 +4,7 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <filesystem>
 
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
@@ -56,7 +57,12 @@ ResponseInFuseNetworkJob::Message ResponseUnlinkInJob::ExecuteResponse(ITaskSche
         // The kernel holds a reference to the parent for the whole request,
         // so its Leaf is alive. The removed Leaf stays alive until the
         // kernel forgets it (see Leaf).
-        GetLeaf(clientParent, fileTree).RemoveChild(name);
+        Leaf& parent = GetLeaf(clientParent, fileTree);
+        const auto removed = parent.FindChild(name);
+        parent.RemoveChild(name);
+        if (removed != nullptr) {
+            removed->Client().NoteRemoved(removed->GetType() == std::filesystem::file_type::directory);
+        }
     }
     FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
 

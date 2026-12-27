@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <ctime>
+#include <memory>
 #include <optional>
 #include <string>
 #include <sys/stat.h>
@@ -15,6 +16,25 @@
 #include "Leaf.hpp"
 
 namespace FastTransport::FileSystem {
+
+namespace {
+
+    FileAttributes ToAttributes(const struct stat& attr)
+    {
+        return {
+            .mode = attr.st_mode,
+            .size = attr.st_size,
+            .nlink = attr.st_nlink,
+            .uid = attr.st_uid,
+            .gid = attr.st_gid,
+            .rdev = attr.st_rdev,
+            .atime = attr.st_atim,
+            .mtime = attr.st_mtim,
+            .ctime = attr.st_ctim,
+        };
+    }
+
+} // namespace
 
 ClientMetadata::ClientMetadata(Leaf& leaf)
     : _leaf(leaf)
@@ -30,17 +50,8 @@ void ClientMetadata::UpdateAttributes(struct stat& attr)
         // Another link may have taken the name while nobody watched.
         _linkTarget.clear();
     }
-    _attributes = FileAttributes {
-        .mode = attr.st_mode,
-        .size = attr.st_size,
-        .nlink = attr.st_nlink,
-        .uid = attr.st_uid,
-        .gid = attr.st_gid,
-        .rdev = attr.st_rdev,
-        .atime = attr.st_atim,
-        .mtime = attr.st_mtim,
-        .ctime = attr.st_ctim,
-    };
+    _attributes = ToAttributes(attr);
+    _lastAttributes.reset();
     _attributesReceived = std::chrono::steady_clock::now();
 }
 
@@ -62,8 +73,18 @@ void ClientMetadata::ShowOwnChanges(struct stat& attr) const noexcept
     }
 }
 
+void ClientMetadata::NoteLastAttributes(const struct stat& attr)
+{
+    if (S_ISDIR(attr.st_mode) && !_attributes) { // NOLINT(bugprone-signed-bitwise)
+        _lastAttributes = std::make_unique<FileAttributes>(ToAttributes(attr));
+    }
+}
+
 void ClientMetadata::InvalidateAttributes() noexcept
 {
+    if (_attributes && S_ISDIR(_attributes->mode)) { // NOLINT(bugprone-signed-bitwise)
+        _lastAttributes = std::make_unique<FileAttributes>(*_attributes);
+    }
     _attributes.reset();
     SetNoXattrs(false);
     _linkTarget.clear();
@@ -238,18 +259,34 @@ std::optional<struct stat> ClientMetadata::GetCachedStat(std::uint64_t inode) co
     if (!_attributes || !_leaf.IsFresh(_attributesReceived)) {
         return std::nullopt;
     }
+    return ToStat(*_attributes, inode);
+}
+
+std::optional<struct stat> ClientMetadata::GetRemovedStat(std::uint64_t inode) const
+{
+    const auto* const last = _attributes ? &*_attributes : _lastAttributes.get();
+    if (last == nullptr) {
+        return std::nullopt;
+    }
+    auto reply = ToStat(*last, inode);
+    reply.st_nlink = 0;
+    return reply;
+}
+
+struct stat ClientMetadata::ToStat(const FileAttributes& attributes, std::uint64_t inode) const
+{
     struct stat reply {};
     reply.st_ino = inode;
-    reply.st_mode = _attributes->mode;
-    reply.st_nlink = _attributes->nlink;
-    reply.st_uid = _attributes->uid;
-    reply.st_gid = _attributes->gid;
-    reply.st_rdev = _attributes->rdev;
+    reply.st_mode = attributes.mode;
+    reply.st_nlink = attributes.nlink;
+    reply.st_uid = attributes.uid;
+    reply.st_gid = attributes.gid;
+    reply.st_rdev = attributes.rdev;
     // Writes and truncates keep the Leaf's size current, on its shard.
-    reply.st_size = S_ISREG(_attributes->mode) ? static_cast<off_t>(_localSize.value_or(_leaf.GetSize())) : _attributes->size; // NOLINT(bugprone-signed-bitwise)
-    reply.st_atim = _attributes->atime;
-    reply.st_mtim = _attributes->mtime;
-    reply.st_ctim = _attributes->ctime;
+    reply.st_size = S_ISREG(attributes.mode) ? static_cast<off_t>(_localSize.value_or(_leaf.GetSize())) : attributes.size; // NOLINT(bugprone-signed-bitwise)
+    reply.st_atim = attributes.atime;
+    reply.st_mtim = attributes.mtime;
+    reply.st_ctim = attributes.ctime;
     return reply;
 }
 

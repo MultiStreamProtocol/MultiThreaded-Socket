@@ -288,6 +288,11 @@ and no packets are created while running.
   server's ID. Not covered: a file whose only known name was removed while it is open,
   then found by a name the client had not seen, becomes a second `Leaf`. An fsync of a
   file with several names does not overtake other requests (`HurryChanges`).
+- A removed directory a process is still in: the client answers `getattr` itself, with the
+  last attributes it knew and no links (`ClientMetadata::GetRemovedStat`). The server
+  is asked first if someone else removed it. Other operations on it, such as `chmod` or
+  a listing, go to the server and fail with `ENOENT`. After a restart of the client
+  nothing is known of it.
 - No statfs.
 - `copy_file_range` is done by the server, 64 MiB at a time, and the application waits
   for it; between two file systems the client's kernel copies. No `FICLONE`.

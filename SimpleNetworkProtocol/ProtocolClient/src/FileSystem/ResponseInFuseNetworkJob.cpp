@@ -185,6 +185,7 @@ int ResponseInFuseNetworkJob::ReadEntry(FileTree& fileTree, const FileSystem::Cl
     if (newLeaf.Client().ChangedSince(sent.changes)) {
         // The attributes may predate the change: nobody keeps them.
         newLeaf.Client().ShowOwnChanges(entry.attr);
+        newLeaf.Client().NoteLastAttributes(entry.attr);
         entry.attr_timeout = 0.0;
     } else {
         _entryChange = CheckData(newLeaf, entry.attr);
