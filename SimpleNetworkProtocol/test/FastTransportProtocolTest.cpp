@@ -5,15 +5,22 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <future>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <stop_token>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "Connection.hpp"
+#include "ConnectionAddr.hpp"
+#include "HeaderTypes.hpp"
 #include "IPacket.hpp"
+#include "IStatistics.hpp"
+#include "Socket.hpp"
 #include "TestTime.hpp"
 #include "UDPQueue.hpp"
 
@@ -413,6 +420,75 @@ TEST(FastTransportProtocolTest, BidirectionalBulkTransfer) // NOLINT(readability
 
     EXPECT_EQ(receivedBySource, PacketsPerSide);
     EXPECT_EQ(receivedByDestination, PacketsPerSide);
+}
+
+namespace {
+    struct BadPacket {
+        std::size_t payloadSize; // what the header says
+        std::size_t receivedSize;
+    } __attribute__((aligned(16)));
+
+    IPacket::List MakeReceived(PacketType type, const ConnectionAddr& from, ConnectionID source, ConnectionID destination)
+    {
+        IPacket::List packets = UDPQueue::CreateBuffers(1);
+        const auto& packet = packets.front();
+        packet->SetMagic();
+        packet->SetPacketType(type);
+        packet->SetAddr(from);
+        packet->SetSrcConnectionID(source);
+        packet->SetDstConnectionID(destination);
+        packet->SetPayloadSize(0);
+        return packets;
+    }
+} // namespace
+
+// The payload size of a packet was believed, so what follows the buffer in memory was
+// read as its data, or what an earlier packet had left in the buffer.
+TEST(FastTransportProtocolTest, BadPacketsAreDroppedAndComeBack)
+{
+    static constexpr auto TestTimeout = 10s;
+    static constexpr ConnectionID PeerID = 7;
+
+    FastTransportContext context(ConnectionAddr("127.0.0.1", 26100));
+    const ConnectionAddr peer("127.0.0.1", 26110);
+    EXPECT_EQ(context.OnReceive(MakeReceived(PacketType::Syn, peer, PeerID, 0)).size(), 1U);
+    const std::stop_source stopSource;
+    const auto connection = std::dynamic_pointer_cast<Connection>(context.Accept(stopSource.get_token()));
+    ASSERT_NE(connection, nullptr);
+    const IStatistics& statistics = connection->GetStatistics();
+    const ConnectionID connectionID = connection->GetConnectionKey().GetID();
+
+    const std::vector<BadPacket> badPackets {
+        { .payloadSize = 65535, .receivedSize = 1400 },
+        { .payloadSize = 0, .receivedSize = 4 },
+        { .payloadSize = 1000, .receivedSize = 100 },
+    };
+    std::uint64_t dropped = 0;
+    for (const auto& bad : badPackets) {
+        auto packets = MakeReceived(PacketType::Data, peer, PeerID, connectionID);
+        packets.front()->SetPayloadSize(bad.payloadSize);
+        packets.front()->SetReceivedSize(bad.receivedSize);
+        const IPacket* const packet = packets.front().get();
+
+        auto freePackets = context.OnReceive(std::move(packets));
+        ASSERT_EQ(freePackets.size(), 1U) << "payload size " << bad.payloadSize;
+        EXPECT_EQ(freePackets.front().get(), packet);
+        EXPECT_EQ(statistics.GetDroppedPackets(), ++dropped);
+        EXPECT_EQ(statistics.GetReceivedPackets(), 0U);
+    }
+
+    // The same through the socket.
+    Socket socket(peer);
+    socket.Init();
+    const std::array<std::byte, 4> datagram {};
+    ++dropped;
+    ASSERT_EQ(socket.SendTo(datagram, ConnectionAddr("127.0.0.1", 26100)), static_cast<int>(datagram.size()));
+    const auto deadline = std::chrono::steady_clock::now() + TestTimeout;
+    while (statistics.GetDroppedPackets() < dropped && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_EQ(statistics.GetDroppedPackets(), dropped);
+    EXPECT_EQ(statistics.GetReceivedPackets(), 0U);
 }
 
 } // namespace FastTransport::Protocol

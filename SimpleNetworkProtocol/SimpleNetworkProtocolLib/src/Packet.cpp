@@ -1,5 +1,6 @@
 #include "Packet.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -14,6 +15,7 @@ namespace FastTransport::Protocol {
 
 Packet::Packet(int size)
     : _element(size)
+    , _receivedSize(_element.size())
     , _time(0)
 {
     _created.fetch_add(1, std::memory_order_relaxed);
@@ -89,9 +91,14 @@ void Packet::SetMagic()
     Header(_element.data(), _element.size()).SetMagic();
 }
 
+void Packet::SetReceivedSize(std::size_t size)
+{
+    _receivedSize = size;
+}
+
 bool Packet::IsValid() const
 {
-    return Header(_element.data(), _element.size()).IsValid();
+    return Header(_element.data(), std::min(_receivedSize, _element.size())).IsValid();
 }
 
 std::span<IPacket::ElementType> Packet::GetPayload()

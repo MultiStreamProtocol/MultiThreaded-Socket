@@ -18,7 +18,15 @@
 #include <utility>
 #include <vector>
 
+#ifdef __linux__
+#include <netinet/in.h>
+#include <netinet/udp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 #include "ConnectionAddr.hpp"
+#include "HeaderTypes.hpp"
 #include "IPacket.hpp"
 #include "OutgoingPacket.hpp"
 #include "Packet.hpp"
@@ -368,6 +376,124 @@ TEST(SocketTest, SignalDoesNotEndTheWait)
 
     EXPECT_EQ(sigaction(SIGUSR1, &before, nullptr), 0);
     EXPECT_FALSE(failed);
+}
+
+namespace {
+    struct SizeCase {
+        std::size_t sent;
+        PacketType type;
+        std::size_t payloadSize; // what the header says
+        bool valid;
+    } __attribute__((aligned(32)));
+
+    // The first `size` bytes of a packet.
+    std::vector<std::byte> MakeDatagram(std::size_t size, PacketType type, std::size_t payloadSize)
+    {
+        Packet packet(Socket::GsoSize);
+        packet.SetMagic();
+        packet.SetPacketType(type);
+        packet.SetPayloadSize(payloadSize);
+        std::vector<std::byte> data = packet.GetElement();
+        data.resize(size);
+        return data;
+    }
+
+    // Waits for one message. `buffers` keeps the packets it filled, none after a
+    // timeout; the others are returned.
+    IPacket::List ReceiveMessage(const Socket& socket, IPacket::List& buffers)
+    {
+        static constexpr auto TestTimeout = 10s;
+        const auto deadline = std::chrono::steady_clock::now() + TestTimeout;
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (socket.WaitRead()) {
+                return socket.RecvMsg(buffers, 0);
+            }
+        }
+        IPacket::List freePackets;
+        freePackets.splice(std::move(buffers));
+        return freePackets;
+    }
+} // namespace
+
+// The rest of a short datagram used to be taken from the packet that was in the
+// buffer before, and a payload size over the buffer was believed.
+TEST(SocketTest, ReceivedSizeIsChecked)
+{
+    Socket src(ConnectionAddr("0.0.0.0", 13104));
+    Socket dst(ConnectionAddr("0.0.0.0", 13204));
+    src.Init();
+    dst.Init();
+    const ConnectionAddr dstAddr("127.0.0.1", 13204);
+
+    IPacket::List buffers;
+    for (std::size_t i = 0; i < Socket::UDPMaxSegments; ++i) {
+        buffers.push_back(std::make_unique<Packet>(Socket::GsoSize));
+    }
+
+    const std::vector<SizeCase> cases {
+        { .sent = 4, .type = PacketType::Data, .payloadSize = 0, .valid = false },
+        { .sent = HeaderSize - 1, .type = PacketType::Data, .payloadSize = 0, .valid = false },
+        { .sent = 100, .type = PacketType::Data, .payloadSize = 1000, .valid = false },
+        { .sent = 1400, .type = PacketType::Data, .payloadSize = 65535, .valid = false },
+        { .sent = 1400, .type = PacketType::Data, .payloadSize = 1380, .valid = true },
+        { .sent = 120, .type = PacketType::Data, .payloadSize = 100, .valid = true },
+        { .sent = 120, .type = PacketType::Sack, .payloadSize = 6, .valid = false },
+        { .sent = 120, .type = PacketType::Sack, .payloadSize = 8, .valid = true },
+    };
+    for (const auto& sizeCase : cases) {
+        for (auto& packet : buffers) {
+            packet->SetMagic();
+            packet->SetPacketType(PacketType::Data);
+            packet->SetPayloadSize(MaxPayloadSize);
+        }
+
+        const auto data = MakeDatagram(sizeCase.sent, sizeCase.type, sizeCase.payloadSize);
+        ASSERT_EQ(src.SendTo(data, dstAddr), static_cast<int>(data.size()));
+
+        auto freePackets = ReceiveMessage(dst, buffers);
+        ASSERT_EQ(buffers.size(), 1U);
+        EXPECT_EQ(buffers.size() + freePackets.size(), Socket::UDPMaxSegments);
+        EXPECT_EQ(buffers.front()->IsValid(), sizeCase.valid) << "sent " << sizeCase.sent << ", payload size " << sizeCase.payloadSize;
+        buffers.splice(std::move(freePackets));
+    }
+}
+
+// The kernel joins datagrams of one size (UDP_GRO), so a buffer may hold several
+// short ones. They were taken for one packet.
+TEST(SocketTest, JoinedDatagramsOfAnotherSizeAreInvalid)
+{
+    static constexpr int DatagramSize = 100;
+    static constexpr int DatagramNumber = 5;
+
+    Socket dst(ConnectionAddr("0.0.0.0", 13205));
+    dst.Init();
+
+    const auto datagram = MakeDatagram(DatagramSize, PacketType::Data, DatagramSize - HeaderSize);
+    std::vector<std::byte> data;
+    for (int i = 0; i < DatagramNumber; ++i) {
+        data.insert(data.end(), datagram.begin(), datagram.end());
+    }
+
+    const ConnectionAddr dstAddr("127.0.0.1", 13205);
+    const int file = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0); // NOLINT(bugprone-signed-bitwise, hicpp-signed-bitwise)
+    ASSERT_GE(file, 0);
+    const int optionResult = setsockopt(file, SOL_UDP, UDP_SEGMENT, &DatagramSize, sizeof(DatagramSize));
+    const auto sent = sendto(file, data.data(), data.size(), 0, reinterpret_cast<const sockaddr*>(&dstAddr.GetAddr()), sizeof(sockaddr_in)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    close(file);
+    ASSERT_EQ(optionResult, 0);
+    ASSERT_EQ(sent, DatagramSize * DatagramNumber);
+
+    IPacket::List buffers;
+    for (std::size_t i = 0; i < Socket::UDPMaxSegments; ++i) {
+        buffers.push_back(std::make_unique<Packet>(Socket::GsoSize));
+    }
+    const auto freePackets = ReceiveMessage(dst, buffers);
+    ASSERT_EQ(buffers.size(), 1U);
+    // The buffer was all 0, and a datagram begins with the magic number.
+    if (buffers.front()->GetElement().at(DatagramSize) == std::byte { 0 }) {
+        GTEST_SKIP() << "the kernel did not join the datagrams";
+    }
+    EXPECT_FALSE(buffers.front()->IsValid());
 }
 
 #endif

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <ctime>
 #include <functional>
 #include <numeric>
@@ -108,6 +109,19 @@ namespace {
     bool IsProcessBug(int error)
     {
         return error == EBADF || error == ENOTSOCK || error == EFAULT;
+    }
+
+    // The kernel may join datagrams of one size (UDP_GRO), and tells that size then.
+    // It is the only control message the socket asks for.
+    std::size_t GetDatagramSize(const mmsghdr& message)
+    {
+        const cmsghdr* control = CMSG_FIRSTHDR(&message.msg_hdr); // NOLINT
+        if (control != nullptr && control->cmsg_level == SOL_UDP && control->cmsg_type == UDP_GRO) {
+            int size = 0;
+            std::memcpy(&size, CMSG_DATA(control), sizeof(size)); // NOLINT
+            return static_cast<std::size_t>(size);
+        }
+        return message.msg_len;
     }
 } // namespace
 
@@ -249,7 +263,15 @@ int Socket::RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr
 
         const size_t packetNumber = (message.msg_len + GsoSize - 1) / GsoSize;
 
+        // Otherwise a buffer holds several datagrams, or a part of one. This protocol
+        // sends neither: the packets get the size 0, so they are not valid.
+        constexpr auto BufferSize = static_cast<std::size_t>(GsoSize);
+        const std::size_t messageSize = message.msg_len;
+        const std::size_t datagramSize = GetDatagramSize(message);
+        const bool oneDatagramEach = datagramSize == BufferSize || messageSize <= std::min(datagramSize, BufferSize);
+
         for (size_t i = 0; i < packetNumber; i++) {
+            (*packetIterator)->SetReceivedSize(oneDatagramEach ? std::min(BufferSize, messageSize - (i * BufferSize)) : 0);
             ConnectionAddr srcAddress(*static_cast<sockaddr_storage*>(message.msg_hdr.msg_name));
             srcAddress.SetPort(srcAddress.GetPort() - index);
             (*packetIterator)->SetAddr(srcAddress);

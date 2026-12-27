@@ -226,8 +226,9 @@ and no packets are created while running.
   links on the way to a file are followed, and neither the type of the parent nor the
   kind in `RequestReclaimLeaves` is checked, so it can make a link and use that as a
   directory. `openat2` with `RESOLVE_BENEATH` would close that.
-- `MessageReader` checks its bounds with `assert` only, and resizes strings and
-  vectors to a size the peer sent.
+- The transport checks the payload size of a packet against the datagram
+  (`IPacket::IsValid`), but inside a message `MessageReader` checks its bounds with
+  `assert` only, and resizes strings and vectors to a size the peer sent.
 
 ## Sessions
 

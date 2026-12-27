@@ -76,6 +76,8 @@ public:
     [[nodiscard]] int RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr) const;
 #ifdef __linux__
     // Only the socket's read thread: it uses the buffers below.
+    // Leaves the filled packets in `packets`, each with its received size, and
+    // returns the others. It drops nothing: IsValid tells which ones are bad.
     [[nodiscard]] IPacket::List RecvMsg(IPacket::List& packets, size_t index) const;
 #endif
 

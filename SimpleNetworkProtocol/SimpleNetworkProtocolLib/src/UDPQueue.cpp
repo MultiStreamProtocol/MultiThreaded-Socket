@@ -160,6 +160,7 @@ void UDPQueue::ReadThread(std::stop_token stop, UDPQueue& udpQueue, RecvThreadQu
 
             connectionAddr.SetPort(connectionAddr.GetPort() - index);
             packet->SetAddr(connectionAddr);
+            packet->SetReceivedSize(static_cast<std::size_t>(result));
 
             IPacket::List::Iterator temp = it;
             recvThreadQueue._recvThreadQueue.push_back(std::move(*temp));
