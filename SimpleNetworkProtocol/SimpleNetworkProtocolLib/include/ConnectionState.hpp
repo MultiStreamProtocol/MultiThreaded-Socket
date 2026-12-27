@@ -4,7 +4,6 @@ namespace FastTransport::Protocol {
 
 enum class ConnectionState {
     SendingSynState,
-    WaitingSynState,
     WaitingSynAckState,
     SendingSynAckState,
     DataState,

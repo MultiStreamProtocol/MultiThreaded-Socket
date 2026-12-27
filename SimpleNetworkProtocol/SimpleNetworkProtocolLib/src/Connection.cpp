@@ -66,7 +66,6 @@ Connection::Connection(ConnectionState state, const ConnectionAddr& addr, Connec
     _states.emplace(ConnectionState::SendingSynAckState, std::make_unique<SendingSynAckState>());
     _states.emplace(ConnectionState::SendingSynState, std::make_unique<SendingSynState>());
     _states.emplace(ConnectionState::WaitingSynAckState, std::make_unique<WaitingSynAckState>());
-    _states.emplace(ConnectionState::WaitingSynState, std::make_unique<WaitingSynState>());
 }
 
 Connection::~Connection() = default;

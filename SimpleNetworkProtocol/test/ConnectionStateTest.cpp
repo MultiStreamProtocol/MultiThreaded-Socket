@@ -22,6 +22,7 @@
 #include <thread>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 #include "Connection.hpp"
 #include "ConnectionAddr.hpp"
@@ -29,6 +30,7 @@
 #include "FastTransportProtocol.hpp"
 #include "HeaderTypes.hpp"
 #include "IConnection.hpp"
+#include "IncomingSyns.hpp"
 #include "PacketNumber.hpp"
 #include "UDPQueue.hpp"
 
@@ -51,8 +53,13 @@ namespace {
         states.emplace(ConnectionState::SendingSynAckState, std::make_unique<SendingSynAckState>());
         states.emplace(ConnectionState::SendingSynState, std::make_unique<SendingSynState>());
         states.emplace(ConnectionState::WaitingSynAckState, std::make_unique<WaitingSynAckState>());
-        states.emplace(ConnectionState::WaitingSynState, std::make_unique<WaitingSynState>());
         return states;
+    }
+
+    IncomingSyn ToIncomingSyn(const IPacket& packet)
+    {
+        EXPECT_EQ(packet.GetPacketType(), PacketType::Syn);
+        return { .address = packet.GetDstAddr(), .peer = packet.GetSrcConnectionID(), .instance = packet.GetSeqNumber() };
     }
 
     OutgoingPacket::List GetSendPackets(Connection& connection)
@@ -92,7 +99,7 @@ TEST(ConnectionStateTest, ConnectionState)
     EXPECT_EQ(packets.front().GetPacket()->GetPacketType(), PacketType::Syn);
 
     const ConnectionID destinationID = 1;
-    auto [destinationConnection, freePackets] = ListenState::Listen(std::move(packets.front().GetPacket()), destinationID, events);
+    const auto destinationConnection = ListenState::Listen(ToIncomingSyn(*packets.front().GetPacket()), destinationID, events);
     EXPECT_EQ(destinationConnection != nullptr, true);
     destinationConnection->SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
     auto destinationState = ConnectionState::SendingSynAckState;
@@ -142,7 +149,7 @@ TEST(ConnectionStateTest, ConnectionStateDropSynPacket)
     }
 
     const ConnectionID destinationID = 1;
-    auto [destinationConnection, freePackets] = ListenState::Listen(std::move(packets.front().GetPacket()), destinationID, events2);
+    const auto destinationConnection = ListenState::Listen(ToIncomingSyn(*packets.front().GetPacket()), destinationID, events2);
     EXPECT_EQ(destinationConnection != nullptr, true);
     destinationConnection->SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
     auto destinationState = ConnectionState::SendingSynAckState;
@@ -290,7 +297,7 @@ TEST(ConnectionStateTest, DataDoesNotAcknowledge)
 TEST(ConnectionStateTest, RepeatedSynIsAnsweredAgain)
 {
     NullConnectionEvents events;
-    auto [connection, freePackets] = ListenState::Listen(MakePacket(PacketType::Syn, 7, 0), 1, events);
+    const auto connection = ListenState::Listen(ToIncomingSyn(*MakePacket(PacketType::Syn, 7, 0)), 1, events);
     connection->SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
     for (int i = 0; i < 2; ++i) {
         connection->Run();
@@ -299,6 +306,42 @@ TEST(ConnectionStateTest, RepeatedSynIsAnsweredAgain)
         EXPECT_EQ(packets.front().GetPacket()->GetPacketType(), PacketType::SynAck);
         EXPECT_EQ(connection->OnRecvPackets(MakePacket(PacketType::Syn, 7, 0)).size(), 1U);
     }
+}
+
+// Regression: each SYN from outside made a connection that was never removed,
+// with a receive queue of 512 KB.
+TEST(ConnectionStateTest, SynsOfStrangersLeaveRoomForTheServer)
+{
+    constexpr int Syns = 10000;
+    constexpr int Batch = 100;
+    FastTransportContext client(ConnectionAddr("127.0.0.1", 26000));
+    const ConnectionAddr stranger("127.0.0.1", 26200);
+    for (int sent = 0; sent < Syns; sent += Batch) {
+        IPacket::List packets;
+        for (int i = 1; i <= Batch; ++i) {
+            auto packet = MakePacket(PacketType::Syn, static_cast<ConnectionID>(sent + i), 0);
+            packet->SetSeqNumber(1);
+            packet->SetAddr(stranger);
+            packets.push_back(std::move(packet));
+        }
+        EXPECT_EQ(client.OnReceive(std::move(packets)).size(), static_cast<std::size_t>(Batch));
+        ASSERT_LE(client.GetConnectionCount(), IncomingSyns::MaxCount);
+    }
+
+    FastTransportContext server(ConnectionAddr("127.0.0.1", 26100));
+    const auto connection = server.Connect(ConnectionAddr("127.0.0.1", 26000));
+    // Accept does not wait: it takes what is there.
+    const std::stop_source stopped;
+    stopped.request_stop();
+    std::vector<IConnection::Ptr> accepted;
+    const auto end = std::chrono::steady_clock::now() + TestTimeout;
+    while (!connection->IsConnected() && std::chrono::steady_clock::now() < end) {
+        if (auto next = client.Accept(stopped.get_token())) {
+            accepted.push_back(std::move(next));
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    EXPECT_TRUE(connection->IsConnected()) << accepted.size() << " accepted";
 }
 
 // Without data both sides still tell each other that they are there. The

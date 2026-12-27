@@ -25,6 +25,7 @@
 #include "IConnection.hpp"
 #include "IConnectionState.hpp"
 #include "IPacket.hpp"
+#include "IncomingSyns.hpp"
 #include "Logger.hpp"
 #include "OutgoingPacket.hpp"
 #include "ThreadName.hpp"
@@ -54,23 +55,25 @@ FastTransportContext::FastTransportContext(const ConnectionAddr& address)
 
 IConnection::Ptr FastTransportContext::Accept(std::stop_token stop)
 {
-    Connection::Ptr connection = nullptr;
-    {
-        if (_incomingConnections.Wait(stop)) {
-
-            connection = _incomingConnections.LockedGetBack();
-            connection->SetConnected(true);
-        } else {
+    while (_incomingSyns.Wait(stop)) {
+        Connection::Ptr connection;
+        {
+            const std::scoped_lock lock(_connectionsMutex);
+            // Nothing if another Accept was faster, or the SYN has just expired.
+            if (const auto syn = _incomingSyns.Take(IncomingSyns::clock::now())) {
+                connection = ListenState::Listen(*syn, GenerateID(), *this);
+                connection->SetServicePackets(_servicePackets);
+                connection->SetConnected(true);
+                _connections.insert({ connection->GetConnectionKey(), connection });
+            }
+        }
+        if (connection != nullptr) {
+            OnSendPacket(); // the SYN-ACK
             return connection;
         }
     }
 
-    {
-        const std::scoped_lock lock(_connectionsMutex);
-        _connections.insert({ connection->GetConnectionKey(), connection });
-    }
-
-    return connection;
+    return nullptr;
 }
 
 IConnection::Ptr FastTransportContext::Connect(const ConnectionAddr& dstAddr)
@@ -85,6 +88,12 @@ IConnection::Ptr FastTransportContext::Connect(const ConnectionAddr& dstAddr)
     }
 
     return connection;
+}
+
+std::size_t FastTransportContext::GetConnectionCount() const
+{
+    const std::shared_lock lock(_connectionsMutex);
+    return _connections.size() + _incomingSyns.GetCount();
 }
 
 IPacket::List FastTransportContext::OnReceive(IPacket::List&& packets) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
@@ -116,13 +125,13 @@ IPacket::List FastTransportContext::OnReceive(IPacket::Ptr&& packet)
     Connection::Ptr foundConnection;
 
     {
-        std::shared_lock sharedLock(_connectionsMutex);
+        const std::shared_lock sharedLock(_connectionsMutex);
         const auto connectionIt = _connections.find(ConnectionKey(packet->GetDstAddr(), packet->GetDstConnectionID()));
 
         if (connectionIt != _connections.end()) {
             foundConnection = connectionIt->second;
         } else if (packet->GetPacketType() == PacketType::Syn) {
-            // A repeated SYN belongs to the connection the first one made, and one
+            // A repeated SYN belongs to the connection accepted for it, and one
             // of a program started anew to the connection it had before.
             const auto same = std::ranges::find_if(_connections, [&](const auto& pair) {
                 return pair.first.GetDestinaionAddr() == packet->GetDstAddr() && pair.second->OnSyn(packet->GetSrcConnectionID(), packet->GetSeqNumber());
@@ -132,32 +141,13 @@ IPacket::List FastTransportContext::OnReceive(IPacket::Ptr&& packet)
             }
         }
         if (foundConnection == nullptr) {
-            if (packet->GetPacketType() != PacketType::Syn) {
-                if (packet->GetPacketType() == PacketType::Data || packet->GetPacketType() == PacketType::Sack) {
-                    RequestReset(*packet);
-                }
-                freePackets.push_back(std::move(packet));
-                return freePackets;
+            if (packet->GetPacketType() == PacketType::Syn) {
+                // Anyone can send one: no connection before Accept.
+                _incomingSyns.Add({ .address = packet->GetDstAddr(), .peer = packet->GetSrcConnectionID(), .instance = packet->GetSeqNumber() }, IncomingSyns::clock::now());
+            } else if (packet->GetPacketType() == PacketType::Data || packet->GetPacketType() == PacketType::Sack) {
+                RequestReset(*packet);
             }
-            const std::uint32_t peerInstance = packet->GetSeqNumber();
-            auto [connection, freeRecvPackets] = ListenState::Listen(std::move(packet), GenerateID(), *this);
-            if (connection != nullptr) {
-                connection->SetPeerInstance(peerInstance);
-                connection->SetServicePackets(_servicePackets);
-
-                {
-                    sharedLock.unlock();
-                    const std::scoped_lock lock(_connectionsMutex);
-                    _connections.insert({ connection->GetConnectionKey(), connection });
-                }
-
-                {
-                    _incomingConnections.LockedPushBack(std::move(connection));
-                    _incomingConnections.NotifyAll();
-                }
-            }
-
-            freePackets.splice(std::move(freeRecvPackets));
+            freePackets.push_back(std::move(packet));
             return freePackets;
         }
     }

@@ -14,6 +14,7 @@
 #include "ConnectionKey.hpp"
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
+#include "IncomingSyns.hpp"
 #include "OutgoingPacket.hpp"
 #include "SpinLock.hpp"
 #include "UDPQueue.hpp"
@@ -36,8 +37,11 @@ public:
 
     IPacket::List OnReceive(IPacket::List&& packet);
 
+    // A connection is made, and its SYN answered, only here.
     IConnection::Ptr Accept(std::stop_token stop);
     IConnection::Ptr Connect(const ConnectionAddr& dstAddr);
+    // With those that wait for Accept.
+    [[nodiscard]] std::size_t GetConnectionCount() const;
 
     void OnSendPacket() override;
     void OnOutgoingPackets() override;
@@ -54,9 +58,12 @@ private:
     IPacket::List _freeSendPackets;
     std::shared_ptr<IPacket::List> _servicePackets;
 
-    std::shared_mutex _connectionsMutex;
+    mutable std::shared_mutex _connectionsMutex;
     std::unordered_map<ConnectionKey, std::shared_ptr<Connection>, ConnectionKey::HashFunction> _connections;
-    LockedList<Connection::Ptr> _incomingConnections;
+    // Has a mutex of its own, always locked after _connectionsMutex. A SYN moves
+    // from here to _connections under the exclusive lock, so a repeated one finds
+    // it in one of the two.
+    IncomingSyns _incomingSyns;
 
     OutgoingPacket::List Send(std::stop_token stop, OutgoingPacket::List& packets);
 
