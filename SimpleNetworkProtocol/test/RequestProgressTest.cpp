@@ -7,8 +7,11 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <ios>
 #include <limits>
 #include <string>
+#include <sys/stat.h>
 
 namespace {
 
@@ -161,6 +164,53 @@ TEST_F(RequestProgressTest, AfterARebootLaterRequestsMayBeDone)
     progress.SetClient(Client);
     EXPECT_EQ(progress.GetDone(), 5U);
     EXPECT_EQ(progress.GetBegun(), std::numeric_limits<std::uint64_t>::max());
+}
+
+// A page without a block is a SIGBUS when it is written and the disk is full.
+TEST_F(RequestProgressTest, SpaceIsReservedAtOnce)
+{
+    const RequestProgress progress(directory / "progress");
+    struct stat status {};
+    ASSERT_EQ(stat((directory / "progress").c_str(), &status), 0);
+    EXPECT_GT(status.st_size, 0);
+    EXPECT_GE(status.st_blocks * 512, status.st_size);
+}
+
+TEST_F(RequestProgressTest, FileOfAnotherVersionIsNotUsed)
+{
+    {
+        RequestProgress first(directory / "progress");
+        first.SetClient(Client);
+        first.SetClient(Client + 1);
+        first.Begin(5);
+        first.Finish(5, EACCES);
+    }
+    {
+        std::fstream file(directory / "progress", std::ios::in | std::ios::out | std::ios::binary);
+        file.write("SNPPROG0", 8);
+        ASSERT_TRUE(file.flush().good());
+    }
+    RequestProgress second(directory / "progress");
+    // Not the first client: without a magic number its ID was in these bytes.
+    EXPECT_FALSE(second.Knows(Client + 1));
+    second.SetClient(Client + 1);
+    EXPECT_EQ(second.GetDone(), 0U);
+    EXPECT_EQ(second.GetError(5), 0);
+    EXPECT_EQ(second.GetBegun(), std::numeric_limits<std::uint64_t>::max()) << "its requests may have been done";
+}
+
+// The server may be started again before the client comes.
+TEST_F(RequestProgressTest, ResetIsRememberedUntilAClientComes)
+{
+    std::ofstream(directory / "progress") << "short";
+    {
+        const RequestProgress first(directory / "progress");
+    }
+    RequestProgress second(directory / "progress");
+    second.SetClient(Client);
+    EXPECT_EQ(second.GetBegun(), std::numeric_limits<std::uint64_t>::max());
+    second.SetClient(Client + 1);
+    EXPECT_EQ(second.GetBegun(), 0U);
 }
 
 #endif // __linux__
