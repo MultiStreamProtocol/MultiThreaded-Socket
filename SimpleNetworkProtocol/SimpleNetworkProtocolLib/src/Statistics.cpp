@@ -57,6 +57,16 @@ uint64_t Statistics::GetOverflowPackets() const
     return _overflowPackets;
 }
 
+void Statistics::AddDroppedPackets()
+{
+    _droppedPackets += OnePacket;
+}
+
+uint64_t Statistics::GetDroppedPackets() const
+{
+    return _droppedPackets;
+}
+
 void Statistics::AddAckSendPackets(uint64_t ackSendPackets)
 {
     _ackSendPackets += ackSendPackets;

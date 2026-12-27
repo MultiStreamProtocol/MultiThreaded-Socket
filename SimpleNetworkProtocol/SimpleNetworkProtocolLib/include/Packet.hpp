@@ -42,6 +42,7 @@ public:
     [[nodiscard]] SeqNumberType GetAckNumber() const override;
     void SetAckNumber(SeqNumberType ack) override;
     void SetMagic() override;
+    void SetReceivedSize(std::size_t size) override;
     [[nodiscard]] bool IsValid() const override;
 
     std::span<ElementType> GetPayload() override;
@@ -81,6 +82,7 @@ private:
     inline static std::atomic<std::size_t> _destroyed { 0 };
 
     mutable std::vector<ElementType> _element;
+    std::size_t _receivedSize; // the whole buffer if the packet was made here
 
     ConnectionAddr _dstAddr;
     std::chrono::nanoseconds _time;

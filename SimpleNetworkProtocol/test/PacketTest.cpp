@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <span>
 #include <vector>
 
@@ -75,6 +76,40 @@ TEST(PacketTest, PacketBuffer)
     packet->SetAcks(writeBytes4);
     const auto readBytes3 = packet->GetBuffer();
     EXPECT_TRUE(readBytes3.size() == (writeBytes4.size() * sizeof(SeqNumberType)) + HeaderSize);
+}
+
+// The size of the buffer was checked, not that of the datagram.
+TEST(PacketTest, IsValidChecksTheReceivedSize)
+{
+    static constexpr int PacketSize = 1400;
+    static constexpr std::size_t PayloadSize = 100;
+    IPacket::Ptr packet(new Packet(PacketSize));
+    packet->SetMagic();
+    packet->SetPacketType(PacketType::Data);
+    packet->SetPayloadSize(PayloadSize);
+    EXPECT_TRUE(packet->IsValid()) << "made here";
+
+    packet->SetReceivedSize(HeaderSize + PayloadSize);
+    EXPECT_TRUE(packet->IsValid());
+    packet->SetReceivedSize(HeaderSize + PayloadSize - 1);
+    EXPECT_FALSE(packet->IsValid());
+
+    packet->SetPayloadSize(0);
+    packet->SetReceivedSize(HeaderSize);
+    EXPECT_TRUE(packet->IsValid());
+    packet->SetReceivedSize(HeaderSize - 1);
+    EXPECT_FALSE(packet->IsValid());
+    packet->SetReceivedSize(4);
+    EXPECT_FALSE(packet->IsValid());
+    packet->SetReceivedSize(PacketSize);
+    EXPECT_TRUE(packet->IsValid()) << "the size of an earlier datagram is forgotten";
+
+    packet->SetPayloadSize(PacketSize - HeaderSize);
+    EXPECT_TRUE(packet->IsValid());
+    packet->SetPayloadSize(PacketSize - HeaderSize + 1);
+    EXPECT_FALSE(packet->IsValid());
+    packet->SetReceivedSize(PacketSize + 1);
+    EXPECT_FALSE(packet->IsValid()) << "never more than the buffer";
 }
 
 } // namespace FastTransport::Protocol
