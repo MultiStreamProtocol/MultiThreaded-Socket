@@ -18,6 +18,8 @@ enum class PacketType : int16_t {
 
 using MagicNumber = int;
 using ConnectionID = std::uint16_t;
+// What a packet carries: the low 32 bits of a PacketNumber. Compare it only after
+// FromWire (PacketNumber.hpp).
 using SeqNumberType = std::uint32_t;
 using PayloadType = std::byte;
 using PayloadSizeType = std::uint16_t;

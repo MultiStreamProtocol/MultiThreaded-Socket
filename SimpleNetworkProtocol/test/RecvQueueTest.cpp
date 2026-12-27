@@ -1,6 +1,7 @@
 #include "RecvQueue.hpp"
 #include <gtest/gtest.h>
 
+#include <memory>
 #include <stop_token>
 #include <utility>
 #include <vector>
@@ -10,6 +11,8 @@
 #include "IRecvQueue.hpp"
 #include "LockedList.hpp"
 #include "Packet.hpp"
+#include "PacketNumber.hpp"
+#include "RecvQueueStatus.hpp"
 
 namespace FastTransport::Protocol {
 TEST(RecvQueueTest, RecvQueue)
@@ -42,5 +45,39 @@ TEST(RecvQueueTest, RecvQueue)
     }
 
     EXPECT_EQ(result.size(), PacketCount);
+}
+
+// All after the overflow counted as duplicates, and 0xFFFFFFFF ended the process.
+TEST(RecvQueueTest, PacketsAreTakenAcrossTheOverflow)
+{
+    const auto makePacket = [](SeqNumberType number) {
+        IPacket::Ptr packet = std::make_unique<Packet>(1400);
+        packet->SetSeqNumber(number);
+        return packet;
+    };
+    constexpr PacketNumber Overflow = PacketNumber { 1 } << 32U;
+    RecvQueue queue(Overflow - 2);
+    const std::vector<SeqNumberType> numbers { 0xFFFFFFFEU, 0xFFFFFFFFU, 0U, 1U };
+    for (const SeqNumberType number : numbers) {
+        EXPECT_EQ(queue.AddPacket(makePacket(number)).first, RecvQueueStatus::New) << number;
+    }
+    queue.ProccessUnorderedPackets();
+
+    IPacket::List result;
+    queue.GetUserData().LockedSwap(result);
+    std::vector<SeqNumberType> received;
+    for (auto& packet : result) {
+        received.push_back(packet->GetSeqNumber());
+    }
+    EXPECT_EQ(received, numbers);
+    EXPECT_EQ(queue.GetLastAck(), Overflow + 1);
+    EXPECT_EQ(queue.GetSelectiveAcks(), (std::vector<PacketNumber> { Overflow - 2, Overflow - 1, Overflow, Overflow + 1 }));
+    EXPECT_EQ(queue.AddPacket(makePacket(0xFFFFFFFFU)).first, RecvQueueStatus::Duplicated);
+
+    // The other side was started anew: it begins with 1.
+    EXPECT_TRUE(queue.Reset().empty());
+    EXPECT_EQ(queue.AddPacket(makePacket(1)).first, RecvQueueStatus::New);
+    queue.ProccessUnorderedPackets();
+    EXPECT_EQ(queue.GetLastAck(), 1U);
 }
 } // namespace FastTransport::Protocol
