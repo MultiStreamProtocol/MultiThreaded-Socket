@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -421,6 +422,31 @@ TEST(FileTreeCacheTest, TruncateDataDoesNotZeroBlocksInFlightOrBeingWritten)
     // A write to a Zero block makes it an ordinary block, fetched when read.
     EXPECT_TRUE(tree.GetCache().ApplyWriteToCache(file, 7 * Leaf::BlockSize, Parts(written)).empty());
     EXPECT_EQ(status.GetStatus(7), PieceStatus::NotFound);
+}
+
+// Regression: the size alone cost memory and time for each block, also when the
+// server reported it. Dropping the blocks goes over the known ones only.
+TEST(FileTreeCacheTest, HugeFileOfTheServer)
+{
+    constexpr auto Size = static_cast<std::uintmax_t>(std::numeric_limits<off_t>::max());
+    constexpr auto Last = static_cast<std::size_t>(Size / static_cast<std::uintmax_t>(Leaf::BlockSize));
+    FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
+    Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, Size);
+    auto& blocks = file.Blocks();
+
+    tree.GetCache().AddData(file, 0, 10 * 1400UL, MakePackets(10, 'a'));
+    ASSERT_TRUE(blocks.SetInFlight(Last));
+    EXPECT_EQ(tree.GetCache().ResizeData(file, 5).size(), 10);
+    EXPECT_EQ(blocks.GetStatus(0), PieceStatus::NotFound);
+    EXPECT_EQ(blocks.GetStatus(Last), PieceStatus::InFlight) << "until its answer comes";
+    EXPECT_TRUE(blocks.FinishFetch(Last).stale);
+
+    EXPECT_TRUE(tree.GetCache().ResizeData(file, Size).empty());
+    ASSERT_TRUE(blocks.SetInFlight(Last));
+    EXPECT_TRUE(tree.GetCache().InvalidateData(file).empty());
+    EXPECT_EQ(blocks.GetStatus(Last), PieceStatus::InFlight);
+    EXPECT_TRUE(blocks.FinishFetch(Last).stale);
+    EXPECT_EQ(blocks.GetStatus(Last), PieceStatus::NotFound);
 }
 
 // A block evicted to the cache file and dropped before the disk write ended

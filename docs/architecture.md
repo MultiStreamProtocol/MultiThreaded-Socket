@@ -578,6 +578,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `BlockFetches` | Part of `BlockCache`: the blocks on their way and the reads that wait | Shard | `FileSystemCommon/include/BlockFetches.hpp` |
 | `ReadAhead` | Part of `BlockCache`: how far ahead of the reader to fetch | Shard | `FileSystemCommon/include/ReadAhead.hpp` |
 | `DiskBlocks` | Part of `BlockCache`: the space in the cache file and who uses it | Shard | `FileSystemCommon/include/DiskBlocks.hpp` |
+| `PiecesStatus` | Part of `BlockCache`: the status of each block, kept as ranges, so that a sparse file of any size costs little | Shard | `FileSystemCommon/include/PiecesStatus.hpp` |
 | `CacheIndex` | Client: which files have cached data, the limits, and what to evict | Shard; the limits any | `FileSystemCommon/include/CacheIndex.hpp` |
 | `FileCache` | Client: keeps the cache files open, at most about 100 | Any | `FileSystemCommon/include/FileCache/FileCache.hpp` |
 

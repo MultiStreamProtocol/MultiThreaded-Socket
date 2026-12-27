@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
@@ -44,16 +46,20 @@ std::optional<std::size_t> DiskBlocks::GetFirstFreeable() const
 
 std::pair<off_t, off_t> DiskBlocks::GetHole(std::size_t index) const
 {
-    constexpr off_t Page = 4096;
-    auto begin = static_cast<off_t>(index) * CacheBlockSize;
-    auto end = begin + CacheBlockSize;
+    constexpr std::uint64_t Page = 4096;
+    constexpr auto BlockSize = static_cast<std::uint64_t>(CacheBlockSize);
+    // Unsigned: the block with the largest offset goes on past it.
+    constexpr auto Largest = static_cast<std::uint64_t>(std::numeric_limits<off_t>::max());
+    auto begin = static_cast<std::uint64_t>(index) * BlockSize;
+    auto end = begin + BlockSize;
     if (index > 0 && !_blocks.contains(index - 1)) {
         begin -= begin % Page;
     }
     if (!_blocks.contains(index + 1)) {
         end += (Page - (end % Page)) % Page;
     }
-    return { begin, end - begin };
+    end = std::min(end, Largest);
+    return { static_cast<off_t>(begin), static_cast<off_t>(end - begin) };
 }
 
 } // namespace FastTransport::FileSystem

@@ -307,6 +307,9 @@ and no packets are created while running.
   a listing, go to the server and fail with `ENOENT`. After a restart of the client
   nothing is known of it.
 - No statfs.
+- Data in the last cache block below 2^63 (the last 22,108 bytes) cannot be read from the
+  server: it reads whole packets, `preadv` refuses to go past that offset, and the read
+  fails with the server's error (`EINVAL`).
 - `copy_file_range` is done by the server, 64 MiB at a time, and the application waits
   for it; between two file systems the client's kernel copies. No `FICLONE`.
 - The server acts as its own user; the caller's uid and gid are used only for
