@@ -246,6 +246,12 @@ and no packets are created while running.
   (`RequestHello`, `NotifySession`). What was done is only answered. A new request that
   changes files must override `ChangesFiles`, and handle `IsDone` and `MayBeDone`. One
   that an `fsync` may hurry also meets `IsDoneEarly`: earlier requests are not done.
+- The space of that file is reserved at the start: on a full disk the server does not start,
+  instead of ending with `SIGBUS` later. A file with another `Magic` (`RequestProgress.cpp`)
+  or size is reset and logged, not converted. The repeated requests of the first new client
+  then count as "may be done", and journals of earlier clients are not accepted, so unmount
+  the clients before an update of the server that changes it. Raise `Magic` whenever
+  `RequestProgress::State` or the meaning of a field changes.
 - After a restart of the client the server closes its files and forgets its Leaves
   (`ServerFiles::ForgetClient`).
 - Limits of the recovery:
@@ -253,9 +259,9 @@ and no packets are created while running.
   - An unlinked file that is still open is lost with the server: its reads and
     `fsync` fail. So does a file whose mode no longer allows the open.
   - The one request the server was busy with when it was killed, and all unanswered
-    ones if its system crashed, count as done if the disk looks that way, also when
-    someone else did it meanwhile. `RENAME_EXCHANGE` fails with EIO then, since nobody
-    can tell.
+    ones if its system crashed or its progress file was reset, count as done if the disk
+    looks that way, also when someone else did it meanwhile. `RENAME_EXCHANGE` fails
+    with EIO then, since nobody can tell.
   - `RequestProgress` serves one client at a time; the result of a failed request is kept
     for the last 256 failures of each.
   - A directory being listed may show an entry twice or miss one, if a name was

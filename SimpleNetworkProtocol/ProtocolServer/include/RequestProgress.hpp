@@ -55,7 +55,8 @@ public:
     [[nodiscard]] std::uint64_t GetDone() const noexcept { return _done; }
     // Requests between GetDone and this one may have been done or not. After a
     // crash of the system the file may be older than the files it tells of:
-    // that holds for all later requests then.
+    // that holds for all later requests then. So it does for the first new client
+    // after a file of another version was reset.
     [[nodiscard]] std::uint64_t GetBegun() const noexcept { return _begun; }
     // How a done request ended, if it is one of the last.
     [[nodiscard]] int GetError(std::uint64_t request) const;
@@ -86,6 +87,11 @@ private:
         std::uint64_t isDone;
     } __attribute__((aligned(16)));
     struct State { // NOLINT(altera-struct-pack-align): the layout of the file
+        // Another one: the file is not of this version.
+        std::uint64_t magic;
+        // Not 0: a file of another version was here. The first client that is not
+        // remembered may have requests that were done.
+        std::uint64_t wasReset;
         std::array<ClientState, MaxClients> clients;
         // By the place in `clients`.
         std::array<std::array<EarlySlot, MaxEarly>, MaxClients> early;

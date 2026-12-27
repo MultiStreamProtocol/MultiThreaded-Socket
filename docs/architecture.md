@@ -484,6 +484,11 @@ flowchart TD
   the server has forgotten the earlier client. The log tells where the journal is kept.
 - **A journal of another version** is deleted when the client starts, and logged. It is not
   converted, so changes in it that the server does not have are lost.
+- **A progress file of another version** (`RequestProgress`) is reset when the server starts,
+  and logged. The server then does not know which requests of a client that is still mounted
+  were done: when they are repeated they count as "may be done", as after a crash of its
+  operating system. Journals of earlier clients are kept, but not sent: the server has
+  forgotten those clients.
 - **During a replay** a change the server refuses is only logged: the application that made
   it is gone.
 - **Unmount:** the client process waits until the server has answered all changes. After 30 s
