@@ -154,7 +154,7 @@ void Connection::AddUserData(std::uint32_t session, IPacket::List&& data, bool u
     }
     {
         const std::scoped_lock lock(_sessionMutex);
-        if (_lost || session != _session) {
+        if (_lost || IsClosed() || session != _session) {
             AddFreeSendPackets(std::move(data));
             return;
         }
@@ -349,6 +349,9 @@ bool Connection::NeedsKeepAlive() const
 void Connection::Close()
 {
     _closed = true;
+    // Once the mutex was free, a GetFreeSendPackets about to wait has seen _closed
+    // or is waiting.
+    (void)_sendPool->CountFree();
     _sendPool->WakeAll();
     _recvQueue->GetUserData().NotifyAll();
 }

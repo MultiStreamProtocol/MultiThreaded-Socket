@@ -50,7 +50,7 @@ ResponseFuseNetworkJob::Message ResponseLinkJob::ExecuteResponse(std::stop_token
     writer << name;
 
     // Before IsDone: whether a request is repeated is the client's word.
-    if (const int error = CheckEntryName(name); error != 0) {
+    if (const int error = reader.IsBad() ? EIO : CheckEntryName(name); error != 0) {
         if (!clientWaits && !IsDone()) {
             // The client counts a lookup for the name in any case.
             leaf.AddRef();

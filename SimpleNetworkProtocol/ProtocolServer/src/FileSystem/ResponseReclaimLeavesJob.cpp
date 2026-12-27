@@ -67,6 +67,9 @@ ResponseFuseNetworkJob::Message ResponseReclaimLeavesJob::ExecuteResponse(std::s
         reader >> lookups;
         reader >> kind;
         reader >> name;
+        if (reader.IsBad()) {
+            break;
+        }
         if (const int error = CheckEntryName(name); error != 0) {
             LOGGER() << "[ResponseReclaimLeavesJob] " << "the client sent a wrong name for the file: " << inode << " error: " << error;
             continue;
@@ -109,6 +112,9 @@ ResponseFuseNetworkJob::Message ResponseReclaimRenameJob::ExecuteResponse(std::s
     reader >> newParentId;
     reader >> newName;
     reader >> flags;
+    if (reader.IsBad()) {
+        return {};
+    }
 
     if (CheckEntryName(name) != 0 || CheckEntryName(newName) != 0) {
         LOGGER() << "[ResponseReclaimRenameJob] " << "the client sent a wrong name for a file in: " << parentId << " or: " << newParentId;
@@ -141,6 +147,9 @@ ResponseFuseNetworkJob::Message ResponseReclaimFilesJob::ExecuteResponse(std::st
         reader >> inode;
         reader >> flags;
         reader >> directory;
+        if (reader.IsBad()) {
+            break;
+        }
 
         const Leaf& leaf = GetLeaf(inode, fileTree);
         auto file = std::make_unique<FileSystem::NativeFile>(leaf.GetFullPath());

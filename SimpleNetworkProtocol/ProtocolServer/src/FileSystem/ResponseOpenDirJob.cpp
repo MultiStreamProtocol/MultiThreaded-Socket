@@ -1,6 +1,7 @@
 #include "ResponseOpenDirJob.hpp"
 #include <Tracy.hpp>
 
+#include <cerrno>
 #include <cstdint>
 #include <memory>
 #include <stop_token>
@@ -27,11 +28,15 @@ ResponseFuseNetworkJob::Message ResponseOpenDirJob::ExecuteResponse(std::stop_to
     TRACER() << "Execute"
              << " request: " << requestId;
 
-    Leaf& leaf = GetLeaf(inode, fileTree);
-    leaf.AddRef();
-
     writer << MessageType::ResponseOpenDir;
     writer << requestId;
+    if (reader.IsBad()) {
+        writer << EIO;
+        return {};
+    }
+
+    Leaf& leaf = GetLeaf(inode, fileTree);
+    leaf.AddRef();
 
     auto file = std::make_unique<FileSystem::NativeFile>(leaf.GetFullPath());
     file->Open();

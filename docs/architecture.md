@@ -281,6 +281,14 @@ counts it for the connection with that address (`IStatistics::GetDroppedPackets`
 The job gives the packets back when it has read them. The window the receiver announces
 follows the packets given back, so a slow application stops the sender.
 
+No length in a message is trusted. `MessageReader` gives zeros past the end and remembers
+that (`IsBad`); the server answers such a request with `EIO` and changes nothing.
+`MessageTypeReadJob` closes the connection if a message has no packets or more than
+`MaxMessagePackets`, or no type: nobody can tell then where the next message begins. One of
+an unknown type is only skipped. The server drops the requests that wait
+when the connection is closed. They are not counted as done, so the client sends them again
+to the next run of the server.
+
 **Numbers:** the queues count packets in 64 bits (`PacketNumber`), and a number is never used
 twice in a session. A packet carries the low 32 bits, also for acknowledgements and for the
 window; the side that gets them takes the number closest to the last one it knows
@@ -316,7 +324,9 @@ stateDiagram-v2
   one sends a packet every 3 s (`IConnection::KeepAliveInterval`), and `GetSilence` tells how
   long nothing came.
 - Closing is a flag (`Connection::Close`), not a state. `ClosingState` and `ClosedState`
-  are declared, but no connection enters them.
+  are declared, but no connection enters them. The receiver of a message it cannot take
+  apart closes the connection too (`MessageTypeReadJob`). What is sent after it goes back to
+  the free packets.
 - When the other side was started anew, the connection is lost (`IsLost`).
   `Connection::Restart` begins the next session with the same packets, at `SendingSyn` on
   the connecting side and at `SendingSynAck` on the accepting side.
@@ -641,7 +651,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `SpeedController` | Congestion control after BBR: how many packets may go now, and which are lost | `SendThread` | `SimpleNetworkProtocolLib/include/SpeedController.hpp` |
 | `UDPQueue` | The sockets and their threads | `SendThread`, `RecvThread` | `SimpleNetworkProtocolLib/include/UDPQueue.hpp` |
 | `SendErrors` | Part of `UDPQueue`: when to log that sending fails, and that it works again | `WriteThread` x4 | `SimpleNetworkProtocolLib/include/SendErrors.hpp` |
-| `MessageWriter`, `MessageReader` | `<<` and `>>` over the packets of a message | The job that has it | `SimpleNetworkProtocolLib/include/MessageWriter.hpp`, `MessageReader.hpp` |
+| `MessageWriter`, `MessageReader` | `<<` and `>>` over the packets of a message. Reading past the end gives zeros and sets `IsBad` | The job that has it | `SimpleNetworkProtocolLib/include/MessageWriter.hpp`, `MessageReader.hpp` |
 
 `ConnectionWriter` and `ConnectionReader` are blocking streams over a connection. Only
 tests use them.

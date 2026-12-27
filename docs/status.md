@@ -226,10 +226,12 @@ and no packets are created while running.
   links on the way to a file are followed, and neither the type of the parent nor the
   kind in `RequestReclaimLeaves` is checked, so it can make a link and use that as a
   directory. `openat2` with `RESOLVE_BENEATH` would close that.
-- The transport checks the payload size of a packet against the datagram
-  (`IPacket::IsValid`), but inside a message `MessageReader` checks its bounds with
-  `assert` only, and resizes strings and vectors to a size the peer sent.
-  `MessageTypeReadJob` trusts the number of packets at the start of a message.
+- The client does not ask `MessageReader::IsBad`: a cut answer is read as zeros, and an
+  error of 0 means success. Neither side recovers from a connection that was closed
+  because of a wrong message: the server stays up but serves nothing until it is started
+  again, and requests on the client may wait until the unmount.
+- The last packet of a message is sent untrimmed (`MessageWriter::GetWritedPackets`). If
+  the other side leaves out fields there, old bytes are read and nobody notices.
 
 ## Jobs that throw
 

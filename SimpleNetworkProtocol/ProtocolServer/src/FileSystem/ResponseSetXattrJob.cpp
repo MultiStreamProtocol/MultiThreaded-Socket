@@ -47,6 +47,10 @@ ResponseFuseNetworkJob::Message ResponseSetXattrJob::ExecuteResponse(std::stop_t
     writer << requestId;
     writer << clientInode;
 
+    if (reader.IsBad()) {
+        writer << SetResult(EIO);
+        return {};
+    }
     if (IsDone()) {
         writer << GetDoneResult();
         return {};

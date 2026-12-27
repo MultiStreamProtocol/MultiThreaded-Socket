@@ -39,7 +39,7 @@ ResponseFuseNetworkJob::Message ResponseUnlinkJob::ExecuteResponse(std::stop_tok
     Leaf& parent = GetLeaf(parentId, fileTree);
     const std::filesystem::path path = parent.GetFullPath() / name;
 
-    int error = CheckEntryName(name);
+    int error = reader.IsBad() ? EIO : CheckEntryName(name);
     if (error != 0) {
         SetResult(error);
     } else if (IsDone()) {

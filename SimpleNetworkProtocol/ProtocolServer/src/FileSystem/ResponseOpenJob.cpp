@@ -35,6 +35,14 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
     TRACER() << "Execute"
              << " request: " << requestId;
 
+    if (reader.IsBad()) {
+        writer << MessageType::ResponseOpen;
+        writer << requestId;
+        writer << EIO;
+        writer << inode;
+        return {};
+    }
+
     const Leaf& leaf = GetLeaf(inode, fileTree);
 
     // The kernel strips O_CREAT/O_EXCL and handles O_TRUNC with a setattr;
