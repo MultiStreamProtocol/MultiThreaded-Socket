@@ -3,9 +3,11 @@
 
 #ifdef __linux__
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <ostream>
 #include <sys/types.h>
 #include <tuple>
@@ -14,6 +16,8 @@
 #include "FileTree.hpp"
 #include "HeaderTypes.hpp"
 #include "Leaf.hpp"
+#include "PayloadParts.hpp"
+#include "PieceStatus.hpp"
 #include "UDPQueue.hpp"
 
 namespace {
@@ -22,6 +26,7 @@ using FastTransport::FileCache::PlanRead;
 using FastTransport::FileCache::ReadPlan;
 using FastTransport::FileSystem::FileTree;
 using FastTransport::FileSystem::Leaf;
+using FastTransport::FileSystem::PieceStatus;
 using FastTransport::Protocol::MaxPayloadSize;
 using FastTransport::Protocol::UDPQueue;
 using Kind = ReadPlan::Kind;
@@ -203,6 +208,43 @@ TEST_F(ReadPlanTest, LongReadOfZerosIsFetched)
         file.Blocks().ForgetZeros(index);
     }
     EXPECT_EQ(PlanRead(file.Blocks(), 0, FileBlocks * BlockSize).kind, Kind::Fetch);
+}
+
+// Regression: the client kept a status per block, and went over all of them. A
+// truncate to such a size took all of its memory.
+TEST_F(ReadPlanTest, HugeFile)
+{
+    constexpr off_t Size = std::numeric_limits<off_t>::max();
+    constexpr std::size_t ReadSize = 4096;
+    constexpr off_t LastRead = Size - static_cast<off_t>(ReadSize);
+    constexpr auto Last = static_cast<std::size_t>(Size) / BlockSize;
+    static_assert(static_cast<std::size_t>(LastRead) / BlockSize == Last);
+    auto& cache = tree.GetCache();
+    const auto& blocks = file.Blocks();
+
+    EXPECT_TRUE(cache.TruncateData(file, static_cast<std::uintmax_t>(Size)).empty());
+    EXPECT_EQ(PlanRead(blocks, 0, ReadSize).kind, Kind::Zeros);
+    EXPECT_EQ(PlanRead(blocks, LastRead, ReadSize).kind, Kind::Zeros);
+
+    // Whether the cache file can have a byte there depends on its file system.
+    constexpr std::array Written { std::byte { 'x' } };
+    FastTransport::Protocol::PayloadParts data;
+    data.Add(Written);
+    EXPECT_TRUE(cache.ApplyWriteToCache(file, Size - 2, data).empty());
+    EXPECT_EQ(blocks.GetStatus(Last), PieceStatus::NotFound);
+    EXPECT_EQ(blocks.GetStatus(Last - 1), PieceStatus::Zero);
+    EXPECT_EQ(PlanRead(blocks, 0, ReadSize).kind, Kind::Zeros);
+    const auto plan = PlanRead(blocks, LastRead, ReadSize);
+    EXPECT_EQ(plan.kind, Kind::Fetch);
+    EXPECT_EQ(plan.block, Last);
+    const auto [begin, end] = blocks.GetMissing(Last);
+    EXPECT_LT(begin, end);
+    EXPECT_LE(end, Size);
+
+    EXPECT_TRUE(cache.FinishWrite(file, Size - 2, Written.size(), false, static_cast<std::uintmax_t>(Size)).empty());
+    EXPECT_TRUE(cache.TruncateData(file, 0).empty());
+    EXPECT_EQ(file.GetSize(), 0U);
+    EXPECT_EQ(blocks.GetStatus(Last), PieceStatus::Zero);
 }
 
 #endif

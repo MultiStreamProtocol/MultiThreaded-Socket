@@ -4,10 +4,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <sys/types.h>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -202,8 +202,8 @@ private:
     // The cache forgets bytes of the block, maybe the client's own: an answer
     // that is on its way for the block before may have older ones.
     void NoteForgotten(std::size_t index);
-    // Truncate: the block at `index` holds only zeros now.
-    [[nodiscard]] Data ZeroBlock(std::size_t index);
+    // Truncate: the blocks first..last hold only zeros now.
+    [[nodiscard]] Data ZeroBlocks(std::size_t first, std::size_t last);
 
     Leaf& _leaf; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
     // The size of the file. The Leaf has it, for the main queue too.
@@ -212,17 +212,19 @@ private:
     // Set once GetCachePath was asked, i.e. a cache file may exist.
     mutable std::atomic<bool> _hasCacheFile { false };
 
+    // The maps by block index are ordered: what drops a range of blocks goes over
+    // the known ones in it, as the file may have trillions.
     // Block index -> its data.
-    std::unordered_map<size_t, std::shared_ptr<FileCache::Range>> _data;
+    std::map<size_t, std::shared_ptr<FileCache::Range>> _data;
     PiecesStatus _piecesStatus;
     // Of the blocks InFlight.
     BlockFetches _fetches;
     // Blocks on their way to the cache file -> their last ExtractBlock.
-    std::unordered_map<size_t, std::uint64_t> _evicting;
+    std::map<size_t, std::uint64_t> _evicting;
     std::uint64_t _lastEviction = 0;
     DiskBlocks _disk;
     // Block index -> writes sent to the server and not answered yet.
-    std::unordered_map<size_t, int> _pendingWrites;
+    std::map<size_t, int> _pendingWrites;
     struct Written {
         ByteRanges ranges;
         // The reads that waited for the block before the first of these writes
@@ -231,7 +233,7 @@ private:
     } __attribute__((aligned(64)));
     static constexpr std::size_t MaxWrittenRanges = 64;
     // Blocks NotFound or InFlight that are in the cache file in part.
-    std::unordered_map<std::size_t, Written> _written;
+    std::map<std::size_t, Written> _written;
     ReadAhead _readAhead;
     // Ranges replaced by newer data while a reply still pointed into them. Out
     // of _data, so never read or evicted; their packets go back to the pool

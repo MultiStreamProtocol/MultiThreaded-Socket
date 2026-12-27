@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <sys/types.h>
 #include <utility>
@@ -57,4 +58,16 @@ TEST(DiskBlocksTest, HoleGoesToWholePagesNextToFreeBlocks)
     EXPECT_LE(offset, CacheBlockSize);
     EXPECT_GE(offset + size, 2 * CacheBlockSize);
     EXPECT_LT(size, CacheBlockSize + (2 * Page));
+}
+
+// The end of the block with the largest offset does not fit into off_t.
+TEST(DiskBlocksTest, HoleOfTheLastBlockEndsInTheFile)
+{
+    constexpr off_t Largest = std::numeric_limits<off_t>::max();
+    constexpr auto Last = static_cast<std::size_t>(Largest / CacheBlockSize);
+    DiskBlocks blocks;
+    blocks.Add(Last);
+    const auto [offset, size] = blocks.GetHole(Last);
+    EXPECT_GT(size, 0);
+    EXPECT_LE(offset, Largest - size);
 }
