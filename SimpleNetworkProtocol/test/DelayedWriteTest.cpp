@@ -55,6 +55,7 @@ using FastTransport::Test::SyncFile;
 using FastTransport::Test::UnmountAt;
 using FastTransport::Test::WaitFor;
 using FastTransport::Test::WriteAll;
+using FastTransport::Test::WriteBacklog;
 
 TEST(DelayedWriteTest, WritesDoNotWaitForTheServer)
 {
@@ -402,11 +403,7 @@ TEST(DelayedWriteTest, SmallRequestsOvertakeTheDataOfOtherFiles)
         const std::string text = Pattern(12UL * 1024 * 1024, 8);
         const int big = OpenNew(setup.mount / "big");
         result = Check(big >= 0 && fsync(big) == 0, "the server has the file") && result;
-        // A request waits for the message being sent, so they are small here.
-        constexpr std::size_t Part = 65536;
-        for (std::size_t offset = 0; offset < text.size() && result; offset += Part) {
-            result = Check(WriteAll(big, text.substr(offset, Part), static_cast<off_t>(offset)), "write");
-        }
+        result = result && WriteBacklog(setup.link, big, text, setup.server / "big");
 
         // A lookup, an opendir, a listing, an open, a read and two closes.
         std::set<std::string> names;
@@ -442,10 +439,7 @@ TEST(DelayedWriteTest, FsyncWaitsOnlyForItsOwnFile)
         const int big = OpenNew(setup.mount / "big");
         const int known = open((setup.mount / "known").c_str(), O_RDWR | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,bugprone-signed-bitwise)
         result = Check(big >= 0 && known >= 0 && fsync(big) == 0, "the server has the file") && result;
-        constexpr std::size_t Part = 65536;
-        for (std::size_t offset = 0; offset < text.size() && result; offset += Part) {
-            result = Check(WriteAll(big, text.substr(offset, Part), static_cast<off_t>(offset)), "write");
-        }
+        result = result && WriteBacklog(setup.link, big, text, setup.server / "big");
 
         result = Check(WriteAll(known, "new", 0) && ftruncate(known, 5) == 0 && WriteAll(known, "end", 5) && fsync(known) == 0, "fsync of a changed file") && result;
         result = SameContent(ReadWhole(setup.server / "known"), "new cend", "changed") && result;

@@ -37,6 +37,11 @@ struct SlowServer {
 // Mounts a new server directory for `body` and expects it to return true.
 void RunWithSlowServer(const std::string& name, uint16_t clientPort, const std::function<bool(SlowServer&)>& body);
 
+// Writes `text`, which is longer than 512 KiB, to the empty `file`. The server
+// has only the beginning when this returns, however slow the machine is: the link
+// is held meanwhile. The caller sets the rate of the link before.
+bool WriteBacklog(UdpProxy& link, int file, const std::string& text, const std::filesystem::path& onServer);
+
 // A server that connects to the client, as the real one does, and can be
 // stopped and started again. What it knows is gone then, its directory is not.
 class RestartableServer {
