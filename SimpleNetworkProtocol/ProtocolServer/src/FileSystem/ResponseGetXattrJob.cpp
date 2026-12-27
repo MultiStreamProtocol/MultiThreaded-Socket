@@ -5,7 +5,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <fuse3/fuse_lowlevel.h>
 #include <linux/limits.h>
 #include <stop_token>
 #include <string>
@@ -50,7 +49,7 @@ ResponseFuseNetworkJob::Message ResponseGetXattrJob::ExecuteResponse(std::stop_t
     ZoneScopedN("ResponseGetXattrJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t inode = 0;
+    std::uint64_t inode = 0;
     std::string name;
     std::uint64_t size = 0;
     std::uint8_t listTrusted = 0;

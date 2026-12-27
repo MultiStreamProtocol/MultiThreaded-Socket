@@ -23,7 +23,7 @@ public:
     // Tells the server what the client does not hold any more
     // (FileTree::TakeServerForgets), `limit` Leaves at most. `forgets` go as
     // they are.
-    static void WriteServerForgets(Writer& writer, FileSystem::FileTree* tree, std::vector<fuse_forget_data> forgets, std::size_t limit);
+    static void WriteServerForgets(Writer& writer, FileSystem::FileTree* tree, std::vector<FileSystem::FileTree::ServerForget> forgets, std::size_t limit);
     // Packets for that many.
     static std::size_t PacketsFor(std::size_t forgets);
 

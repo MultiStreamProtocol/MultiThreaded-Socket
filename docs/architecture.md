@@ -114,8 +114,10 @@ flowchart TD
 
 - `FileSystemCommon`, `Packet` and `SimpleNetworkProtocolLib` also link Tracy, and some
   targets link pthread. Both are left out of the diagram.
-- The server does not link libfuse, but sources it is built from include the fuse3 headers
-  for their structs. Building it needs the headers.
+- Only the client uses libfuse. `FUSE_USE_VERSION` is defined for `FileSystemClient` and
+  what links it, and the fuse3 headers do not compile without it, so the server and the
+  common modules cannot include them. The server uses `linux/fuse.h` of the kernel, for the
+  layout of directory entries.
 - Only Linux builds: `CMakeLists.txt` adds the modules under `if(LINUX)`. The `WIN32`
   branches in some modules are leftovers.
 
@@ -633,12 +635,10 @@ tests use them.
 Only the lasting ones. The gaps that change as work goes on are in
 [status.md](status.md).
 
-- Building the server needs the libfuse headers, though it does not link the library (see
-  [Modules and CMake targets](#modules-and-cmake-targets)).
 - It runs only on Linux.
 - One server process serves one client.
 - There is no encryption, no authentication and no protocol version.
-- Messages carry raw structs such as `fuse_forget_data` and `fuse_direntplus`, so both sides
+- Messages carry raw structs such as `FileTree::ServerForget` and `fuse_direntplus`, so both sides
   must be builds with the same layout of these.
 - After a restart the server must have the same address and port.
 - The cached data does not survive a restart of the client.

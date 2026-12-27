@@ -1,6 +1,5 @@
 #pragma once
 
-#include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 
 #include "MessageReader.hpp"

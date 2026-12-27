@@ -3,9 +3,9 @@
 
 #include <array>
 #include <cerrno>
+#include <cstdint>
 #include <fcntl.h>
 #include <filesystem>
-#include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -13,6 +13,7 @@
 
 #include "Logger.hpp"
 #include "MessageType.hpp"
+#include "SetAttrFlags.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseSetAttrJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -46,23 +47,23 @@ namespace {
     {
         const int toSet = attr.toSet;
         // chown first: it may clear the set-user-ID bits that chmod sets.
-        if ((toSet & (FUSE_SET_ATTR_UID | FUSE_SET_ATTR_GID)) != 0) { // NOLINT(bugprone-signed-bitwise)
-            const uid_t uid = (toSet & FUSE_SET_ATTR_UID) != 0 ? attr.uid : static_cast<uid_t>(-1); // NOLINT(bugprone-signed-bitwise)
-            const gid_t gid = (toSet & FUSE_SET_ATTR_GID) != 0 ? attr.gid : static_cast<gid_t>(-1); // NOLINT(bugprone-signed-bitwise)
+        if ((toSet & (SetAttr::Uid | SetAttr::Gid)) != 0) { // NOLINT(bugprone-signed-bitwise)
+            const uid_t uid = (toSet & SetAttr::Uid) != 0 ? attr.uid : static_cast<uid_t>(-1); // NOLINT(bugprone-signed-bitwise)
+            const gid_t gid = (toSet & SetAttr::Gid) != 0 ? attr.gid : static_cast<gid_t>(-1); // NOLINT(bugprone-signed-bitwise)
             if ((followsLinks ? chown(path.c_str(), uid, gid) : lchown(path.c_str(), uid, gid)) != 0) {
                 return errno;
             }
         }
-        if ((toSet & FUSE_SET_ATTR_MODE) != 0 && chmod(path.c_str(), attr.mode) != 0) { // NOLINT(bugprone-signed-bitwise)
+        if ((toSet & SetAttr::Mode) != 0 && chmod(path.c_str(), attr.mode) != 0) { // NOLINT(bugprone-signed-bitwise)
             return errno;
         }
-        if ((toSet & FUSE_SET_ATTR_SIZE) != 0 && truncate(path.c_str(), attr.size) != 0) { // NOLINT(bugprone-signed-bitwise)
+        if ((toSet & SetAttr::Size) != 0 && truncate(path.c_str(), attr.size) != 0) { // NOLINT(bugprone-signed-bitwise)
             return errno;
         }
-        if ((toSet & (FUSE_SET_ATTR_ATIME | FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_ATIME_NOW | FUSE_SET_ATTR_MTIME_NOW)) != 0) { // NOLINT(bugprone-signed-bitwise)
+        if ((toSet & (SetAttr::Atime | SetAttr::Mtime | SetAttr::AtimeNow | SetAttr::MtimeNow)) != 0) { // NOLINT(bugprone-signed-bitwise)
             const std::array<timespec, 2> times {
-                TimeToSet(toSet, FUSE_SET_ATTR_ATIME, FUSE_SET_ATTR_ATIME_NOW, attr.atime),
-                TimeToSet(toSet, FUSE_SET_ATTR_MTIME, FUSE_SET_ATTR_MTIME_NOW, attr.mtime),
+                TimeToSet(toSet, SetAttr::Atime, SetAttr::AtimeNow, attr.atime),
+                TimeToSet(toSet, SetAttr::Mtime, SetAttr::MtimeNow, attr.mtime),
             };
             if (utimensat(AT_FDCWD, path.c_str(), times.data(), followsLinks ? 0 : AT_SYMLINK_NOFOLLOW) != 0) {
                 return errno;
@@ -77,8 +78,8 @@ ResponseFuseNetworkJob::Message ResponseSetAttrJob::ExecuteResponse(std::stop_to
     ZoneScopedN("ResponseSetAttrJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t clientInode = 0;
-    fuse_ino_t inode = 0;
+    std::uint64_t clientInode = 0;
+    std::uint64_t inode = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     Attributes attr {};
     reader >> requestId;

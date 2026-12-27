@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <linux/fuse.h>
+#include <linux/fuse.h> // of the kernel, not of libfuse
 #include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>

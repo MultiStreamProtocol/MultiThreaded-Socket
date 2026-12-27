@@ -1,7 +1,7 @@
 #include "ResponseForgetMultiJob.hpp"
 #include <Tracy.hpp>
 
-#include <fuse3/fuse_lowlevel.h>
+#include <cstdint>
 #include <stop_token>
 #include <sys/stat.h>
 #include <vector>
@@ -18,7 +18,7 @@ ResponseFuseNetworkJob::Message ResponseForgetMultiJob::ExecuteResponse(std::sto
     ZoneScopedN("ResponseForgetMultiJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    std::vector<fuse_forget_data> forgets;
+    std::vector<FileTree::ServerForget> forgets;
     reader >> requestId;
     reader >> forgets;
 
@@ -26,7 +26,7 @@ ResponseFuseNetworkJob::Message ResponseForgetMultiJob::ExecuteResponse(std::sto
              << " request: " << requestId;
 
     for (const auto& forget : forgets) {
-        fileTree.GetServerFiles().ReleaseReferences(GetLeaf(forget.ino, fileTree), forget.nlookup);
+        fileTree.GetServerFiles().ReleaseReferences(GetLeaf(forget.serverInode, fileTree), forget.nlookup);
     }
 
     // The client ends forgets itself and sends them without a request.

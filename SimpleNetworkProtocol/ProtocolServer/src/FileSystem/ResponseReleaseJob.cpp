@@ -3,11 +3,12 @@
 
 #include <cassert>
 #include <cerrno>
+#include <cstdint>
 #include <filesystem>
-#include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 
 #include "FileHandle.hpp"
+#include "Inode.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "NativeFile.hpp"
@@ -24,7 +25,7 @@ ResponseFuseNetworkJob::Message ResponseReleaseJob::ExecuteResponse(std::stop_to
 
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t inode = 0;
+    std::uint64_t inode = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     const FileSystem::FileHandle* handle = nullptr;
     reader >> requestId;
@@ -42,7 +43,7 @@ ResponseFuseNetworkJob::Message ResponseReleaseJob::ExecuteResponse(std::stop_to
     const std::filesystem::path path = leaf.GetFullPath();
     fileTree.GetServerFiles().ReleaseReferences(leaf, 1);
 
-    if (inode == FUSE_ROOT_ID) {
+    if (inode == FileSystem::RootInode) {
         assert(false);
         writer << error;
         writer << handle;

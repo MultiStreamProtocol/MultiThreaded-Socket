@@ -1,8 +1,8 @@
 #include "ResponseReadDirJob.hpp"
 #include <Tracy.hpp>
 
+#include <cstdint>
 #include <cstring>
-#include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 #include <sys/stat.h>
 #include <utility>
@@ -22,7 +22,7 @@ ResponseFuseNetworkJob::Message ResponseReadDirJob::ExecuteResponse(std::stop_to
     ZoneScopedN("ResponseReadDirJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t inode = 0;
+    std::uint64_t inode = 0;
     size_t size = 0;
     off_t offset = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
