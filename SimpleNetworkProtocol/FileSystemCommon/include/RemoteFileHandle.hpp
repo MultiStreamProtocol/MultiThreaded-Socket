@@ -2,8 +2,11 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <ostream>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "File.hpp"
 
@@ -14,7 +17,10 @@ struct RemoteFileHandle {
     // Why the file could not be opened. The client was not waiting for the open
     // (RemoteFileHandleRegistry::RegisterAs): whatever uses the handle gets it.
     int openError = 0;
-} __attribute__((aligned(16)));
+    // Of a directory being listed: its names as of the last page at offset 0,
+    // sorted. An offset in the listing counts them. Main queue only.
+    std::optional<std::vector<std::string>> names;
+} __attribute__((aligned(64)));
 
 // Opaque wire ID of a server-side RemoteFileHandle. Issued from a monotonically
 // increasing counter, by RemoteFileHandleRegistry or by the client that opens

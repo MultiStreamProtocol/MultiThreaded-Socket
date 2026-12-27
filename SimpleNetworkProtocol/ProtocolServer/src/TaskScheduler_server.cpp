@@ -10,7 +10,6 @@
 #include <utility>
 
 #include "FileSystem/ResponseDiskJob.hpp"
-#include "FreeRecvPacketsJob.hpp"
 #include "InotifyWatcherJob.hpp"
 #include "Logger.hpp"
 #include "RequestProgress.hpp"
@@ -85,7 +84,7 @@ void ServerTaskScheduler::ScheduleResponseFuseNetworkJob(std::unique_ptr<Respons
 void ServerTaskScheduler::RunRequest(const std::stop_token& stop, ResponseFuseNetworkJob& job, std::uint32_t session, Mode mode)
 {
     if (mode == Mode::Drop) {
-        ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(job.GetFreeReadPackets()));
+        ReturnFreeRecvPackets(job.GetFreeReadPackets());
         return;
     }
     ZoneScopedN("TaskScheduler::RunRequest");
@@ -93,7 +92,7 @@ void ServerTaskScheduler::RunRequest(const std::stop_token& stop, ResponseFuseNe
     // A reply may need all of them, and one wait may bring only a few.
     while (FreeSendPackets().size() < MaxWriterPackets && !stop.stop_requested()) {
         ZoneScopedN("RunRequest::Send2Wait");
-        auto freePackets = Connection().Send2(stop, IPacket::List());
+        auto freePackets = Connection().Send2(stop, Protocol::IPacket::List());
         FreeSendPackets().splice(std::move(freePackets));
     }
     assert(!FreeSendPackets().empty());
@@ -108,7 +107,7 @@ void ServerTaskScheduler::RunRequest(const std::stop_token& stop, ResponseFuseNe
     }
 
     if (!freePackets.empty()) {
-        ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
+        ReturnFreeRecvPackets(std::move(freePackets));
     }
     FreeSendPackets().splice(writer.GetPackets());
     TRACER() << "1freePackets.size(): " << FreeSendPackets().size();
@@ -242,7 +241,7 @@ ServerTaskScheduler::Message ServerTaskScheduler::TakeReplyPackets(const std::st
     const size_t neededPackets = std::min(job.GetWriterPacketsNeeded(), MaxWriterPackets);
     while (FreeSendPackets().size() < neededPackets && !stop.stop_requested()) {
         ZoneScopedN("TakeReplyPackets::Send2Wait");
-        auto freePackets = Connection().Send2(stop, IPacket::List());
+        auto freePackets = Connection().Send2(stop, Protocol::IPacket::List());
         FreeSendPackets().splice(std::move(freePackets));
     }
     assert(!FreeSendPackets().empty());
@@ -280,7 +279,7 @@ void ServerTaskScheduler::RunDiskJob(const std::stop_token& stop, ResponseDiskJo
         ScheduleWriteNetworkJob(std::make_unique<SendMessageJob>(std::move(writedPackets), session));
     }
     if (!freeRecvPackets.empty()) {
-        ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freeRecvPackets)));
+        ReturnFreeRecvPackets(std::move(freeRecvPackets));
     }
     // Unused packets go back to the connection, not through the
     // main queue: a read waiting there for free packets

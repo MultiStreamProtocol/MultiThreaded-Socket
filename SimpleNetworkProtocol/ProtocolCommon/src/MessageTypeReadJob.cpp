@@ -6,7 +6,6 @@
 #include <stdexcept>
 #include <utility>
 
-#include "FreeRecvPacketsJob.hpp"
 #include "IConnection.hpp"
 #include "IStatistics.hpp"
 #include "ITaskScheduler.hpp"

@@ -6,7 +6,6 @@
 #include <utility>
 
 #include "FileTree.hpp"
-#include "FreeRecvPacketsJob.hpp"
 #include "FuseNotifier.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
@@ -28,7 +27,7 @@ void InvalidateCacheLeafJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::s
     // shard-affine on this cacheTreeQueue worker.
     auto freePackets = tree.GetCache().InvalidateData(GetLeaf(_clientInode, tree));
     if (!freePackets.empty()) {
-        scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
+        scheduler.ReturnFreeRecvPackets(std::move(freePackets));
     }
     if (_notifier != nullptr) {
         _notifier->InvalidateInode(_clientInode);

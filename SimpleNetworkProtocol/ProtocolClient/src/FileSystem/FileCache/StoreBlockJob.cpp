@@ -8,7 +8,6 @@
 #include <sys/types.h>
 #include <utility>
 
-#include "FreeRecvPacketsJob.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
@@ -35,7 +34,7 @@ TaskQueue::DiskJob::Data StoreBlockJob::ExecuteDisk(TaskQueue::ITaskScheduler& s
     if (!written) {
         LOGGER() << "[StoreBlockJob] " << "cache write failed, inode=" << _inode << " offset=" << _offset << " errno=" << errno;
     }
-    scheduler.ScheduleReadNetworkJob(std::make_unique<TaskQueue::FreeRecvPacketsJob>(std::move(_data)));
+    scheduler.ReturnFreeRecvPackets(std::move(_data));
     scheduler.ScheduleCacheTreeJob(std::make_unique<StoredBlockCacheJob>(std::move(_leaf), _inode, static_cast<std::size_t>(_offset / FileSystem::Leaf::BlockSize), _eviction, written));
     return std::move(free);
 }

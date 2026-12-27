@@ -9,6 +9,7 @@
 #include <stop_token>
 #include <string>
 
+#include "EntryName.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 
@@ -45,13 +46,20 @@ ResponseFuseNetworkJob::Message ResponseRenameJob::ExecuteResponse(std::stop_tok
 
     Leaf& parent = GetLeaf(parentId, fileTree);
     Leaf& newParent = GetLeaf(newParentId, fileTree);
-    // The kernel keeps the new name.
-    fileTree.GetServerFiles().WatchDirectory(newParent);
+    int error = CheckEntryName(name);
+    if (error == 0) {
+        error = CheckEntryName(newName);
+    }
+    if (error == 0) {
+        // The kernel keeps the new name.
+        fileTree.GetServerFiles().WatchDirectory(newParent);
+    }
     const std::filesystem::path path = parent.GetFullPath() / name;
     const std::filesystem::path newPath = newParent.GetFullPath() / newName;
 
-    int error = 0;
-    if (IsDone()) {
+    if (error != 0) {
+        SetResult(error);
+    } else if (IsDone()) {
         error = GetDoneResult();
     } else {
         // The server was started anew and may have done it before. A second
