@@ -174,7 +174,9 @@ int Socket::RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr
 {
     ZoneScopedN("Socket::RecvMsg");
     IPacket::List freePackets;
-    const size_t messagesSize = std::min(packets.size() / UDPMaxSegments, _recvMessages.size());
+    // Each message needs UDPMaxSegments packets, and to look at a packet that is not in the
+    // CPU cache costs hundreds of cycles. So not for all messages, as only a few come at once.
+    const size_t messagesSize = std::min(packets.size() / UDPMaxSegments, _nextRecvMessages);
 
     if (messagesSize == 0) {
         freePackets.splice(std::move(packets));
@@ -214,6 +216,8 @@ int Socket::RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr
         freePackets.splice(std::move(packets));
         return freePackets;
     }
+
+    _nextRecvMessages = std::clamp(static_cast<std::size_t>(result) * 2, MinRecvMessages, _recvMessages.size());
 
     auto packetIterator = packets.begin();
     for (const mmsghdr& message : _recvMessages | std::views::take(result)) {

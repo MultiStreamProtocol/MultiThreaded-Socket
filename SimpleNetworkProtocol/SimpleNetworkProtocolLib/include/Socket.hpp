@@ -67,6 +67,7 @@ public:
 
     [[nodiscard]] int RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr) const;
 #ifdef __linux__
+    // Only the socket's read thread: it uses the buffers below.
     [[nodiscard]] IPacket::List RecvMsg(IPacket::List& packets, size_t index) const;
 #endif
 
@@ -136,6 +137,9 @@ private:
     mutable std::vector<char> _recvControl;
     mutable std::vector<sockaddr_storage> _recvAddresses;
     mutable std::vector<mmsghdr> _recvMessages;
+    // How many messages the next RecvMsg makes room for.
+    static constexpr std::size_t MinRecvMessages = 2;
+    mutable std::size_t _nextRecvMessages { MinRecvMessages };
 #endif
 };
 
