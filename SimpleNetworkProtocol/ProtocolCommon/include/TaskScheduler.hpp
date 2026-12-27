@@ -41,6 +41,7 @@ public:
     void ScheduleCacheTreeJob(std::unique_ptr<CacheTreeJob>&& job) override;
     void OnConnectionRestarted() override;
     void ReturnFreeDiskPackets(FastTransport::Protocol::IPacket::List&& packets) override;
+    void ReturnFreeRecvPackets(FastTransport::Protocol::IPacket::List&& packets) override;
 
 protected:
     // Main queue: the other side has forgotten everything (OnConnectionRestarted).

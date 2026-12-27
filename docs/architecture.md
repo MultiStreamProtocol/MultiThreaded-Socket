@@ -186,8 +186,10 @@ flowchart LR
     write --> transport
 ```
 
-Left out of both diagrams: every queue gives received packets back through the network
-read queue (`FreeRecvPacketsJob`).
+Left out of both diagrams: every queue gives received packets back to the connection
+directly (`ITaskScheduler::ReturnFreeRecvPackets`). They must not go through the network
+read queue: its thread may be waiting for the rest of a message, which cannot come while
+the packets are queued behind it.
 
 ### Transport, both sides
 
@@ -332,6 +334,19 @@ flowchart TD
   reads the new bytes.
 - While a file is read in order, `TriggerPrefetch` asks for the next blocks too. `ReadAhead`
   tells how many.
+
+### Directory listing
+
+The kernel asks for a directory page by page (`RequestReadDirPlusJob`), and
+`ResponseReadDirPlusJob` answers on the server's main queue.
+
+- The page at offset 0 (`opendir`, `rewinddir`) watches the directory, then reads it, then
+  keeps the sorted names with the open handle (`RemoteFileHandle::names`).
+- Later pages take the names from there: an offset is a position among them. So a file
+  created or removed meanwhile moves no other entry. A name whose file is gone is skipped.
+- A page without kept names, as after a restart of the server, reads the directory again.
+- The names go with the handle: when the directory is closed or the client is gone.
+- Only the entries that are sent get a `Leaf`.
 
 ### Local change: unlink
 
@@ -548,7 +563,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `Leaf` | A file or directory in the tree: names, children, who refers to it | Main | `FileSystemCommon/include/Leaf.hpp` |
 | `ClientMetadata` | Client: a file's attributes and the own changes the server has not confirmed | Main | `FileSystemCommon/include/ClientMetadata.hpp` |
 | `ClientSession` | Client: requests on their way, open files, unsynced changes | Main | `FileSystemCommon/include/ClientSession.hpp` |
-| `ServerFiles` | Server: which file a `Leaf` is, the IDs given to the client, what the client holds | Main | `FileSystemCommon/include/ServerFiles.hpp` |
+| `ServerFiles` | Server: which file a `Leaf` is, the IDs given to the client, what the client holds. The open handles hold the names of directories being listed | Main | `FileSystemCommon/include/ServerFiles.hpp` |
 | `BlockCache` | Client: the data of one file, in memory, in the cache file and on its way | Shard | `FileSystemCommon/include/BlockCache.hpp` |
 | `BlockFetches` | Part of `BlockCache`: the blocks on their way and the reads that wait | Shard | `FileSystemCommon/include/BlockFetches.hpp` |
 | `ReadAhead` | Part of `BlockCache`: how far ahead of the reader to fetch | Shard | `FileSystemCommon/include/ReadAhead.hpp` |

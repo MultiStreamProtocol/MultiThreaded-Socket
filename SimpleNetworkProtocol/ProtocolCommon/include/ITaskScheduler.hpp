@@ -39,6 +39,10 @@ public:
     // there again (IConnection::Restart).
     virtual void OnConnectionRestarted() { }
     virtual void ReturnFreeDiskPackets(FastTransport::Protocol::IPacket::List&& packets) = 0;
+    // Any thread. Received packets nobody needs any more go back to the
+    // connection at once, not through the read queue: its thread may be waiting
+    // for the rest of a message that needs them.
+    virtual void ReturnFreeRecvPackets(FastTransport::Protocol::IPacket::List&& packets) = 0;
 };
 
 } // namespace FastTransport::TaskQueue

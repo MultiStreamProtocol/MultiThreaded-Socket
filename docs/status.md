@@ -139,7 +139,8 @@ done in the client's tree, answered at once and sent without waiting
   (Linux 6.18); on an older kernel they stay until it needs memory. A directory
   stays as long as something in it.
 - The server drops a `Leaf` nothing refers to (`ServerFiles::ReleaseReferences`), but
-  not while its directory is listed: an offset in a listing is a number of Leaves.
+  not while its directory is listed (`Leaf::IsListed`). Offsets no longer need that
+  rule, so it can be removed.
   Entries a notification created stay until the directory is closed or forgotten.
   A client that disappears never forgets.
 - The server watches only the directories the client uses, from the first reply
@@ -147,9 +148,14 @@ done in the client's tree, answered at once and sent without waiting
   `fs.inotify.max_user_watches` a failed watch is only logged: changes there are
   seen after `GetMetadataLifetime`. A new request handler whose reply the client
   caches must call `WatchDirectory` before it reads the disk.
-- `ResponseReadDirPlusJob` reads the whole directory again (`Leaf::Rescan`) for
-  every page of a listing, and creates a `Leaf` for every file and subdirectory in
-  it: quadratic in the directory size.
+- The server reads a directory once per listing, when a page starts at offset 0
+  (`ResponseReadDirPlusJob`), and keeps the sorted names with the open handle
+  (`RemoteFileHandle::names`) until it is closed. It makes a `Leaf` only for the
+  entries it sends. A file created later is in the next listing; the client hears of
+  it by the notification. The reading, and an `lstat` and `llistxattr` per entry,
+  still run on the main queue.
+- A listing leaves out fifos, sockets and devices the server's tree does not know yet,
+  and after a whole listing the client takes such a name for missing.
 - The kernel may keep names and attributes for the lifetime, at most 1000 s
   (`FileTree::GetKernelTimeout`), on top of the client's own.
 - A conflict is noticed only for a create: if someone else made the name first, both
@@ -249,7 +255,8 @@ and no packets are created while running.
     can tell.
   - `RequestProgress` serves one client at a time; the result of a failed request is kept
     for the last 256 failures of each.
-  - A directory being listed may show an entry twice or miss one.
+  - A directory being listed may show an entry twice or miss one, if a name was
+    created or removed since that listing began.
   - If the server's operating system was started anew (`NotifySession` brings its
     boot ID), files with answered but not synced writes report EIO once. Metadata
     changes lost that way are not noticed.

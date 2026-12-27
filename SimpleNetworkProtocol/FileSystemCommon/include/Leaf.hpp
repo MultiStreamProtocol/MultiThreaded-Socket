@@ -115,8 +115,6 @@ public:
     void ReleaseRef() const;
     void ReleaseRef(uint64_t nlookup) const;
 
-    void Rescan();
-
     const std::map<std::string, std::shared_ptr<Leaf>>& GetChildren() const;
 
     std::optional<std::reference_wrapper<const Leaf>> Find(const std::string& name) const;
@@ -168,8 +166,8 @@ public:
     [[nodiscard]] std::shared_ptr<RemoteFileHandle> GetOpenHandle() const;
 
     // Server, main queue: opendir and releasedir. While a directory is listed
-    // its entries keep their Leaves: an offset in the listing is a number of
-    // Leaves.
+    // its entries keep their Leaves. The offsets in the listing do not depend on
+    // it (RemoteFileHandle::names).
     void NoteListing(int change) const noexcept { _listings += change; }
     [[nodiscard]] bool IsListed() const noexcept { return _listings > 0; }
 
