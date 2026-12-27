@@ -23,8 +23,10 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <stdexcept>
+#include <string>
 
 #include "ConnectionAddr.hpp"
 #ifdef __linux__
@@ -39,9 +41,17 @@ class Socket {
 public:
     static constexpr size_t UDPMaxSegments = 64;
     static constexpr int GsoSize = 1400;
+    static constexpr int DefaultBufferSize = 10 * 1024 * 1024;
 
     explicit Socket(const ConnectionAddr& address)
+        : Socket(address, DefaultBufferSize)
+    {
+    }
+
+    // bufferSize: bytes to ask the kernel for, in each direction.
+    Socket(const ConnectionAddr& address, int bufferSize)
         : _address(address)
+        , _bufferSize(bufferSize)
     {
     }
 
@@ -60,6 +70,11 @@ public:
     Socket& operator=(Socket&&) = delete;
 
     void Init();
+
+#ifdef __linux__
+    // What to log if the kernel gave the socket smaller buffers than asked for. After Init.
+    [[nodiscard]] std::optional<std::string> GetBufferWarning() const;
+#endif
 
     [[nodiscard]] int SendTo(std::span<const std::byte> buffer, const ConnectionAddr& addr) const;
 #ifdef __linux__
@@ -142,6 +157,7 @@ private:
     int _socket { INVALID_SOCKET };
 #endif
     ConnectionAddr _address;
+    int _bufferSize;
 
 #ifdef __linux__
     // Of SendMsg. They keep their memory for the next call.
