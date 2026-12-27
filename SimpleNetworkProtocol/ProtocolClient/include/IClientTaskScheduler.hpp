@@ -33,6 +33,9 @@ public:
     // Sends the file times set on the client only to the server, after the
     // requests scheduled before (see FlushTimesJob).
     virtual void ScheduleFlushTimes() = 0;
+    // Any thread: the answer to this request cannot be used. The application that
+    // waits for it, if any, gets EIO.
+    virtual void FailRequest(std::uint64_t /*requestId*/) { }
 
     // Main queue: the server answered the client's hello. If it was started anew,
     // its last run had done every request up to `done` and begun `begun`

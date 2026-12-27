@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 
 #include "MessageTypeReadJob.hpp"
@@ -18,6 +19,7 @@ public:
 protected:
     [[nodiscard]] std::unique_ptr<ReadNetworkJob> CreateNext(Message&& messages) override;
     bool DispatchSideSpecific(MessageType type, Protocol::MessageReader&& reader, ITaskScheduler& scheduler) override;
+    void OnUnknownMessage(std::uint64_t messageId, ITaskScheduler& scheduler) override;
 };
 
 } // namespace FastTransport::TaskQueue

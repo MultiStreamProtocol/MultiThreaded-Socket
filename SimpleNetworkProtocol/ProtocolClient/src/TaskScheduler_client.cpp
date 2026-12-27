@@ -28,6 +28,7 @@
 #include "Logger.hpp"
 #include "MessageWriter.hpp"
 #include "ResponseInFuseNetworkJob.hpp"
+#include "RunJob.hpp"
 #include "SendMessageJob.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[TaskScheduler] " // NOLINT(cppcoreguidelines-macro-usage)
@@ -125,7 +126,7 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
                 _requestLog.Add(message, job.TakeChange(), job.GetLoggedContext(), job.GetLoggedData(), job.Overtakes());
             }
         });
-        Message freePackets = job->ExecuteMain(stop, writer);
+        Message freePackets = RunJob(*job, [&] { return job->ExecuteMain(stop, writer); });
         freePackets.splice(job->GetFreeReadPackets());
 
         job->LogRequest(writer);
@@ -216,6 +217,28 @@ void ClientTaskScheduler::ScheduleFlushTimes()
     ScheduleFuseNetworkJob(std::make_unique<FlushTimesJob>(Tree()));
 }
 
+void ClientTaskScheduler::FailRequest(std::uint64_t requestId)
+{
+    PostToMainQueue([this, requestId](std::stop_token /*stop*/) { FailPending(requestId); });
+}
+
+void ClientTaskScheduler::FailPending(std::uint64_t requestId)
+{
+    // During a replay the IDs are those of an earlier client: a request of this
+    // one may have the same.
+    if (requestId == 0 || _recovery.IsReplaying()) {
+        return;
+    }
+    auto* const request = GetPendingRequests().Take(requestId);
+    if (request == nullptr) {
+        return;
+    }
+    (void)Tree().GetClientSession().TakeSentRequest(requestId);
+    LOGGER() << "[ClientTaskScheduler] " << "the answer cannot be used, the request fails: " << requestId;
+    // The process may be gone by now.
+    FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(request), EIO));
+}
+
 void ClientTaskScheduler::ScheduleResponseInFuseNetworkJob(std::unique_ptr<ResponseInFuseNetworkJob>&& job)
 {
     PostToMainQueue([job = std::move(job), this](std::stop_token stop) mutable {
@@ -225,11 +248,22 @@ void ClientTaskScheduler::ScheduleResponseInFuseNetworkJob(std::unique_ptr<Respo
             ReturnFreeRecvPackets(job->GetFreeReadPackets());
             return;
         }
-        if (const auto answered = job->GetReader().GetId(); answered != 0) {
+        const std::uint64_t answered = job->GetReader().GetId();
+        if (answered != 0) {
             job->SetChange(_requestLog.Answered(answered));
             Tree().GetClientSession().GetRequestOrder().NoteDone(_requestLog.GetDone());
         }
-        Message freePackets = job->ExecuteResponse(*this, stop, Tree());
+        Message freePackets;
+        try {
+            freePackets = RunJob(*job, [&] { return job->ExecuteResponse(*this, stop, Tree()); });
+        } catch (...) {
+            // Finds nothing if the job has taken the request already.
+            FailPending(answered);
+            if (auto packets = job->GetFreeReadPackets(); !packets.empty()) {
+                ReturnFreeRecvPackets(std::move(packets));
+            }
+            throw;
+        }
         freePackets.splice(job->GetFreeReadPackets());
 
         if (!freePackets.empty()) {

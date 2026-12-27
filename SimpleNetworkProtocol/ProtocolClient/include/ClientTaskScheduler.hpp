@@ -36,6 +36,7 @@ public:
     void ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>&& job) override;
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<ResponseInFuseNetworkJob>&& job) override;
     void ScheduleFlushTimes() override;
+    void FailRequest(std::uint64_t requestId) override;
     [[nodiscard]] std::shared_ptr<Protocol::SendPool> GetSendPool() override { return _sendPool; }
     void OnServerReady(std::stop_token stop, std::uint64_t done, std::uint64_t begun) override;
     [[nodiscard]] std::set<std::shared_ptr<FileSystem::Leaf>> GetUnansweredWrites(std::uint64_t done) const override;
@@ -47,6 +48,8 @@ private:
     // Ends the waiting fsyncs with EIO when the server has been silent for too
     // long (ClientSession::GetServerTimeout). Their data stays queued.
     void FailSyncsIfServerIsGone();
+    // Main queue: FailRequest. Does nothing if nobody waits under this ID.
+    void FailPending(std::uint64_t requestId);
 
     // Main queue. Has at least `packets` in FreeSendPackets, unless `stop` or the
     // connection is closed. It keeps few more: the writes need the others.
