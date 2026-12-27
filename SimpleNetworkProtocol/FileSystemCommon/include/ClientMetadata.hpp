@@ -137,6 +137,17 @@ public:
     // inode; nullopt when the client must ask the server: it has none, or they
     // are older than FileTree::GetMetadataLifetime.
     [[nodiscard]] std::optional<struct stat> GetCachedStat(std::uint64_t inode) const;
+    // The client removed the directory. A process may still be in it, and the
+    // kernel asks for its attributes then, which the server cannot tell anymore.
+    // `removed` is false if the server refused that.
+    void NoteRemoved(bool removed) noexcept { _removed = removed; }
+    [[nodiscard]] bool IsRemoved() const noexcept { return _removed; }
+    // The server sent `attr`, and the client does not keep them for its answers.
+    // Those of a directory may be needed for GetRemovedStat.
+    void NoteLastAttributes(const struct stat& attr);
+    // For a directory that is gone: the last attributes the client knew, however
+    // old, without links. nullopt if it never knew any.
+    [[nodiscard]] std::optional<struct stat> GetRemovedStat(std::uint64_t inode) const;
     // Sets times on the client only; ClientSession::TakePendingTimes hands them
     // out to be sent to the server. Needs GetAttributes().
     void SetTimesLocally(const timespec* atime, const timespec* mtime, const timespec& ctime);
@@ -146,10 +157,14 @@ public:
 private:
     void NoteSizeSent(std::uintmax_t size);
     void NoteSizeAnswered() noexcept;
+    [[nodiscard]] struct stat ToStat(const FileAttributes& attributes, std::uint64_t inode) const;
 
     Leaf& _leaf; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
     std::optional<FileAttributes> _attributes;
     std::chrono::steady_clock::time_point _attributesReceived;
+    // A directory's, while there are no _attributes: for GetRemovedStat
+    // only, they may be stale.
+    std::unique_ptr<FileAttributes> _lastAttributes;
     // The default value: it may have some.
     std::atomic<std::chrono::steady_clock::time_point> _noXattrsReceived;
     // Empty: not known.
@@ -177,6 +192,7 @@ private:
     int _writeError = 0;
     bool _kernelPagesStale = false;
     bool _openRefused = false;
+    bool _removed = false;
 };
 
 } // namespace FastTransport::FileSystem

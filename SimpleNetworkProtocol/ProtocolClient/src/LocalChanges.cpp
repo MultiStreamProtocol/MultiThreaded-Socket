@@ -242,6 +242,7 @@ void LocalChanges::Refuse(FileTree& /*tree*/, const LocalChange& change, int err
         ForgetName(*change.parent, change.name);
         break;
     case LocalChange::Kind::Remove:
+        change.leaf->Client().NoteRemoved(false);
         ForgetName(*change.parent, change.name);
         break;
     case LocalChange::Kind::SetAttributes:

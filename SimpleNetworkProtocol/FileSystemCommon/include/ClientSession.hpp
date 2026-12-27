@@ -47,13 +47,16 @@ public:
         off_t offset = -1;
         // open, opendir.
         std::uint64_t serverInode = 0;
+        // getattr: the FUSE inode. The kernel holds the file until the answer.
+        std::uint64_t inode = 0;
         // Set if it went ahead of other requests: only those up to this one
         // were done by then (RequestOrder).
         std::uint64_t done = NotOvertaking;
-    } __attribute__((aligned(64)));
+    } __attribute__((aligned(128)));
     void NoteRequestSent(std::uint64_t requestId);
     // After NoteRequestSent.
     void NoteOvertakes(std::uint64_t requestId) { _sentRequests[requestId].done = _requestOrder.GetDone(); }
+    void NoteGetAttrSent(std::uint64_t requestId, std::uint64_t inode) { _sentRequests[requestId].inode = inode; }
     void NoteListingSent(std::uint64_t requestId, off_t offset) { _sentRequests[requestId].offset = offset; }
     void NoteSetAttrSent(std::uint64_t requestId, std::optional<std::uintmax_t> truncate, bool setsMtime);
     void NoteOpenSent(std::uint64_t requestId, std::uint64_t failedWrites, std::uint64_t serverInode);
