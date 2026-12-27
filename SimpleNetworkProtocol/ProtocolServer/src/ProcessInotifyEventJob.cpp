@@ -27,12 +27,14 @@ namespace {
 
     // Walk path components from root downwards. O(depth * log(width)) instead of
     // the O(tree size) DFS that the previous FindLeafByPath did.
+    // The paths are compared as text: a symbolic link is an entry of its own,
+    // wherever it leads. That needs the watcher and the tree to be given the
+    // same path of the root, which both then begin their paths with.
     FileSystem::Leaf* ResolvePath(FileSystem::FileTree& fileTree, const std::filesystem::path& target)
     {
         const std::filesystem::path rootPath = fileTree.GetRoot().GetFullPath();
-        std::error_code errCode;
-        const std::filesystem::path rel = std::filesystem::relative(target, rootPath, errCode);
-        if (errCode || rel.empty() || *rel.begin() == "..") {
+        const std::filesystem::path rel = target.lexically_relative(rootPath);
+        if (rel.empty() || *rel.begin() == "..") {
             return nullptr;
         }
         FileSystem::Leaf* node = &fileTree.GetRoot();
