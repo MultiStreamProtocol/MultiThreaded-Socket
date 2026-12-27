@@ -4,7 +4,6 @@
 #include <cerrno>
 #include <cstdint>
 #include <fcntl.h>
-#include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <stop_token>
 #include <utility>
@@ -23,7 +22,7 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
     ZoneScopedN("ResponseOpenJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t inode = 0;
+    std::uint64_t inode = 0;
     std::int32_t flags = 0;
     // Chosen by the client if it does not wait; then only a failure is answered.
     auto remoteFile = FileSystem::RemoteFileId::Invalid;

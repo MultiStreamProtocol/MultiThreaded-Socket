@@ -1,8 +1,8 @@
 #include "ResponseReadlinkJob.hpp"
 #include <Tracy.hpp>
 
+#include <cstdint>
 #include <filesystem>
-#include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 #include <system_error>
 
@@ -18,8 +18,8 @@ ResponseFuseNetworkJob::Message ResponseReadlinkJob::ExecuteResponse(std::stop_t
     ZoneScopedN("ResponseReadlinkJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t clientInode = 0;
-    fuse_ino_t inode = 0;
+    std::uint64_t clientInode = 0;
+    std::uint64_t inode = 0;
     reader >> requestId;
     reader >> clientInode;
     reader >> inode;

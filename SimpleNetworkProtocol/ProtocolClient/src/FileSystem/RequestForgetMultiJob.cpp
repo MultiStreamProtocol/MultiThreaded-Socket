@@ -33,13 +33,13 @@ FuseNetworkJob::Message RequestForgetMultiJob::ExecuteMain(std::stop_token /*sto
              << " request: " << _request
              << " size: " << _forgets.size();
 
-    std::vector<fuse_forget_data> toServer;
+    std::vector<FileSystem::FileTree::ServerForget> toServer;
     FileSystem::FileTree* tree = nullptr;
     for (const auto& forget : _forgets) {
         auto* leaf = ToClientLeaf(forget.ino);
         if (leaf == nullptr) {
             // The root: ReleaseLeafRefJob releases it on the client.
-            toServer.push_back(forget);
+            toServer.push_back({ .serverInode = forget.ino, .nlookup = forget.nlookup });
             continue;
         }
         tree = leaf->GetTree();
@@ -62,15 +62,13 @@ std::size_t RequestForgetMultiJob::GetWriterPacketsNeeded() const
 std::size_t RequestForgetMultiJob::PacketsFor(std::size_t forgets)
 {
     // And a packet for the header.
-    return (forgets * sizeof(fuse_forget_data) / Protocol::MaxPayloadSize) + 2;
+    return (forgets * sizeof(FileSystem::FileTree::ServerForget) / Protocol::MaxPayloadSize) + 2;
 }
 
-void RequestForgetMultiJob::WriteServerForgets(Writer& writer, FileSystem::FileTree* tree, std::vector<fuse_forget_data> forgets, std::size_t limit)
+void RequestForgetMultiJob::WriteServerForgets(Writer& writer, FileSystem::FileTree* tree, std::vector<FileSystem::FileTree::ServerForget> forgets, std::size_t limit)
 {
     if (tree != nullptr && forgets.size() < limit) {
-        for (const auto& forget : tree->TakeServerForgets(limit - forgets.size())) {
-            forgets.push_back({ .ino = forget.serverInode, .nlookup = forget.nlookup });
-        }
+        forgets.append_range(tree->TakeServerForgets(limit - forgets.size()));
     }
     if (forgets.empty()) {
         return;

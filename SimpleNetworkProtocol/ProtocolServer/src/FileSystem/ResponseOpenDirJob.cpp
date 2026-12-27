@@ -1,7 +1,7 @@
 #include "ResponseOpenDirJob.hpp"
 #include <Tracy.hpp>
 
-#include <fuse3/fuse_lowlevel.h>
+#include <cstdint>
 #include <memory>
 #include <stop_token>
 #include <utility>
@@ -20,7 +20,7 @@ ResponseFuseNetworkJob::Message ResponseOpenDirJob::ExecuteResponse(std::stop_to
     ZoneScopedN("ResponseOpenDirJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t inode = 0;
+    std::uint64_t inode = 0;
     reader >> requestId;
     reader >> inode;
 
