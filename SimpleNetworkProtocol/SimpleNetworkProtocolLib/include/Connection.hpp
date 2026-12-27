@@ -19,6 +19,7 @@
 #include "IStatistics.hpp"
 #include "LockedList.hpp"
 #include "OutgoingPacket.hpp"
+#include "PacketNumber.hpp"
 #include "SendPool.hpp"
 #include "Statistics.hpp"
 
@@ -46,6 +47,9 @@ public:
     using Ptr = std::shared_ptr<Connection>;
 
     Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber);
+    // For tests: the packets of the first session are numbered from `firstNumber` on,
+    // in both directions. The other side must do the same.
+    Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber, PacketNumber firstNumber);
     Connection(const Connection& that) = delete;
     Connection(Connection&& that) = delete;
     Connection& operator=(const Connection& that) = delete;

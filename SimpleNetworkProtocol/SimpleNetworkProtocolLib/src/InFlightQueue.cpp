@@ -13,12 +13,21 @@
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
 #include "OutgoingPacket.hpp"
+#include "PacketNumber.hpp"
 #include "SpeedController.hpp"
 
 namespace FastTransport::Protocol {
 
 InFlightQueue::InFlightQueue(const std::shared_ptr<ConnectionContext>& context)
+    : InFlightQueue(context, FirstPacketNumber)
+{
+}
+
+InFlightQueue::InFlightQueue(const std::shared_ptr<ConnectionContext>& context, PacketNumber first)
     : _speedController(context)
+    , _begin(first)
+    , _end(first)
+    , _lastAckNumber(first - 1)
 {
 }
 
@@ -28,7 +37,7 @@ IPacket::Ptr InFlightQueue::Acknowledge(OutgoingPacket& packet, clock::time_poin
     return std::move(packet.GetPacket());
 }
 
-void InFlightQueue::GrowUpTo(SeqNumberType end)
+void InFlightQueue::GrowUpTo(PacketNumber end)
 {
     if (end <= _end) {
         return;
@@ -39,7 +48,7 @@ void InFlightQueue::GrowUpTo(SeqNumberType end)
     }
     if (size != _places.packets.size()) {
         Places places { .packets = std::vector<OutgoingPacket>(size), .acked = std::vector<char>(size) };
-        for (SeqNumberType number = _begin; number != _end; ++number) {
+        for (PacketNumber number = _begin; number != _end; ++number) {
             const std::size_t place = number & (size - 1);
             places.packets[place] = std::move(_places.packets[GetPlace(number)]);
             places.acked[place] = _places.acked[GetPlace(number)];
@@ -60,7 +69,7 @@ std::pair<IPacket::List, IPacket::List> InFlightQueue::AddQueue(OutgoingPacket::
             freeInternalPackets.push_back(std::move(packet.GetPacket()));
             continue;
         }
-        const SeqNumberType number = packet.GetPacket()->GetSeqNumber();
+        const PacketNumber number = FromWire(packet.GetPacket()->GetSeqNumber(), _begin);
         assert(number < _end); // OnSend was told
         if (number < _begin || _places.acked[GetPlace(number)] != 0) {
             freePackets.push_back(Acknowledge(packet, now));
@@ -75,7 +84,8 @@ std::pair<IPacket::List, IPacket::List> InFlightQueue::AddQueue(OutgoingPacket::
 
 void InFlightQueue::SetLastAck(SeqNumberType lastAck)
 {
-    _lastAckNumber = std::max<SeqNumberType>(_lastAckNumber, lastAck);
+    const PacketNumber known = _lastAckNumber;
+    _lastAckNumber = std::max(known, FromWire(lastAck, known));
 }
 
 void InFlightQueue::AddAcks(std::span<SeqNumberType> acks)
@@ -105,13 +115,14 @@ IPacket::List InFlightQueue::ProcessAcks()
         return true;
     };
 
-    const SeqNumberType lastAck = _lastAckNumber;
+    const PacketNumber lastAck = _lastAckNumber;
     for (; _begin != _end && _begin <= lastAck; ++_begin) {
         const std::size_t place = GetPlace(_begin);
         (void)free(place);
         _places.acked[place] = 0;
     }
-    for (const SeqNumberType number : _acks) {
+    for (const SeqNumberType wire : _acks) {
+        const PacketNumber number = FromWire(wire, _begin);
         // Nothing was sent past the end: the other side is wrong.
         if (number >= _begin && number < _end && !free(GetPlace(number))) {
             _places.acked[GetPlace(number)] = 1;
@@ -128,7 +139,7 @@ OutgoingPacket::List InFlightQueue::CheckTimeouts()
 
     const auto now = clock::now();
     std::size_t left = _count;
-    for (SeqNumberType number = _begin; left > 0; ++number) {
+    for (PacketNumber number = _begin; left > 0; ++number) {
         auto& packet = _places.packets[GetPlace(number)];
         if (packet.GetPacket() == nullptr) {
             continue;
@@ -152,10 +163,10 @@ std::size_t InFlightQueue::GetNumberPacketToSend()
 void InFlightQueue::OnSend(OutgoingPacket::List& packets)
 {
     const auto stamp = _speedController.OnSend(packets.size(), clock::now());
-    SeqNumberType end = _end;
+    PacketNumber end = _end;
     for (auto& packet : packets) {
         packet.SetStamp(stamp);
-        end = std::max(end, packet.GetPacket()->GetSeqNumber() + 1);
+        end = std::max(end, FromWire(packet.GetPacket()->GetSeqNumber(), _end) + 1);
     }
     GrowUpTo(end);
 }
@@ -163,7 +174,7 @@ void InFlightQueue::OnSend(OutgoingPacket::List& packets)
 IPacket::List InFlightQueue::GetAllPackets()
 {
     IPacket::List freePackets;
-    for (SeqNumberType number = _begin; _count > 0; ++number) {
+    for (PacketNumber number = _begin; _count > 0; ++number) {
         if (auto& packet = _places.packets[GetPlace(number)].GetPacket(); packet != nullptr) {
             freePackets.push_back(std::move(packet));
             --_count;

@@ -27,6 +27,7 @@
 #include "InFlightQueue.hpp"
 #include "Logger.hpp"
 #include "OutgoingPacket.hpp"
+#include "PacketNumber.hpp"
 #include "RecvQueue.hpp"
 #include "RecvQueueStatus.hpp"
 #include "SendQueue.hpp"
@@ -39,13 +40,18 @@ class ConnectionAddr;
 namespace FastTransport::Protocol {
 
 Connection::Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber)
+    : Connection(state, addr, myID, subscriber, FirstPacketNumber)
+{
+}
+
+Connection::Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber, PacketNumber firstNumber)
     : _context(std::make_shared<ConnectionContext>())
     , _key(addr, myID)
     , _lastPacketReceive(clock::now())
     , _lastPacketSend(clock::now())
-    , _inFlightQueue(std::make_unique<InFlightQueue>(_context))
-    , _recvQueue(std::make_unique<RecvQueue>())
-    , _sendQueue(std::make_unique<SendQueue>())
+    , _inFlightQueue(std::make_unique<InFlightQueue>(_context, firstNumber))
+    , _recvQueue(std::make_unique<RecvQueue>(firstNumber))
+    , _sendQueue(std::make_unique<SendQueue>(firstNumber))
     , _closed(false)
     , _cleanRecvBuffers(false)
     , _cleanSendBuffers(false)

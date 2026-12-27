@@ -25,6 +25,7 @@
 #include "FastTransportProtocol.hpp"
 #include "HeaderTypes.hpp"
 #include "IConnection.hpp"
+#include "PacketNumber.hpp"
 #include "UDPQueue.hpp"
 
 namespace FastTransport::Protocol {
@@ -246,6 +247,39 @@ TEST(ConnectionStateTest, KeepAliveReplacesALostSynAck)
     (void)connection.OnRecvPackets(MakePacket(PacketType::Sack, 2, 1));
     EXPECT_TRUE(connection.IsConnected());
     EXPECT_EQ(connection.GetDestinationID(), 2);
+}
+
+// Only a Sack acknowledges. The 0 in a data packet would mean 2^32 here, so it would
+// free packets that have not arrived.
+TEST(ConnectionStateTest, DataDoesNotAcknowledge)
+{
+    constexpr PacketNumber First = (PacketNumber { 1 } << 32U) - 10;
+    NullConnectionEvents events;
+    Connection connection(ConnectionState::DataState, ConnectionAddr(), 1, events, First);
+    connection.SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
+    connection.SetDestinationID(2);
+    connection.Send(UDPQueue::CreateBuffers(3));
+    connection.Run();
+    auto packets = GetSendPackets(connection);
+    ASSERT_EQ(packets.size(), 3U);
+    for (auto& packet : packets) {
+        packet.SetSendTime(std::chrono::steady_clock::now());
+    }
+    connection.ProcessSentPackets(std::move(packets));
+
+    auto data = MakePacket(PacketType::Data, 2, 1);
+    data->SetSeqNumber(ToWire(First));
+    data->SetAckNumber(0);
+    EXPECT_TRUE(connection.OnRecvPackets(std::move(data)).empty()) << "taken";
+    connection.Run();
+    EXPECT_TRUE(connection.TryGetFreeSendPackets().empty());
+
+    auto sack = MakePacket(PacketType::Sack, 2, 1);
+    sack->SetSeqNumber(ToWire(First + InitialWindow));
+    sack->SetAckNumber(ToWire(First + 2));
+    (void)connection.OnRecvPackets(std::move(sack));
+    connection.Run();
+    EXPECT_EQ(connection.TryGetFreeSendPackets().size(), 3U);
 }
 
 // The answer to a repeated SYN is another SYN-ACK.

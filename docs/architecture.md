@@ -260,6 +260,12 @@ and return to the `SendPool`.
 The job gives the packets back when it has read them. The window the receiver announces
 follows the packets given back, so a slow application stops the sender.
 
+**Numbers:** the queues count packets in 64 bits (`PacketNumber`), and a number is never used
+twice in a session. A packet carries the low 32 bits, also for acknowledgements and for the
+window; the side that gets them takes the number closest to the last one it knows
+(`FromWire`). Only a `Sack` acknowledges: the acknowledgement number of a `Data` packet means
+nothing.
+
 A file operation is a chain of jobs, e.g. for create: `RequestCreateJob` (client, sends) →
 `ResponseCreateJob` (server, does it and answers) → `ResponseCreateInJob` (client, applies
 the answer).
@@ -640,6 +646,7 @@ tests use them.
 | Kernel notifications have their own thread | The kernel may block them until a job queue has sent a reply | [FuseNotifier](../SimpleNetworkProtocol/FileSystemClient/include/FuseNotifier.hpp) |
 | The kernel's writeback cache is off | With it the kernel ignores the size the server reports. It was also slower: 225 s against 183 s | `FuseInit` in [FileSystem](../SimpleNetworkProtocol/FileSystemClient/src/FileSystem.cpp); [SKILL.md, Measuring](../.claude/skills/architecture/SKILL.md#measuring) |
 | Congestion control follows BBR | Lost packets alone must not slow it down: a radio link loses some at any speed | [SpeedController](../SimpleNetworkProtocol/SimpleNetworkProtocolLib/include/SpeedController.hpp) |
+| Packet numbers have 64 bits inside and 32 in the packet | A connection must not stop after 2^32 packets. The wire format stays, and 300 acknowledgements still fit into a packet | [PacketNumber](../SimpleNetworkProtocol/Packet/include/PacketNumber.hpp) |
 | Custom UDP instead of TCP or QUIC | Rationale not recorded | - |
 | The server connects, the client accepts | Rationale not recorded | - |
 | A FUSE daemon instead of a kernel module | Rationale not recorded | - |

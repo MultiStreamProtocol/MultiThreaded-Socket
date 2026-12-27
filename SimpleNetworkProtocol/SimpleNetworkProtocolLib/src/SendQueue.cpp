@@ -12,10 +12,20 @@
 #include "IPacket.hpp"
 #include "MessageWriter.hpp"
 #include "OutgoingPacket.hpp"
+#include "PacketNumber.hpp"
 
 namespace FastTransport::Protocol {
 
-SendQueue::SendQueue() = default;
+SendQueue::SendQueue()
+    : SendQueue(FirstPacketNumber)
+{
+}
+
+SendQueue::SendQueue(PacketNumber first)
+    : _lastPacketNumber(first - 1)
+    , _windowEnd(first + InitialWindow)
+{
+}
 
 void SendQueue::SendPackets(IPacket::List&& packets, bool needAck) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
 {
@@ -89,7 +99,7 @@ OutgoingPacket::List SendQueue::GetPacketsToSend(size_t size)
         size -= packets.size();
         for (auto& packet : packets) {
             packet->SetMagic();
-            packet->SetSeqNumber(++_lastPacketNumber);
+            packet->SetSeqNumber(ToWire(++_lastPacketNumber));
             result.push_back(OutgoingPacket(std::move(packet), true));
         }
     }
@@ -103,8 +113,8 @@ std::size_t SendQueue::GetAllowedPackets()
         _blockedSince.reset();
         return 0;
     }
-    const SeqNumberType next = _lastPacketNumber + 1;
-    const SeqNumberType end = _windowEnd;
+    const PacketNumber next = _lastPacketNumber + 1;
+    const PacketNumber end = _windowEnd;
     if (next < end) {
         _blockedSince.reset();
         return end - next;
@@ -122,8 +132,9 @@ std::size_t SendQueue::GetAllowedPackets()
 void SendQueue::SetWindowEnd(SeqNumberType end)
 {
     // Announcements may arrive in another order; the window never shrinks.
-    SeqNumberType current = _windowEnd;
-    while (current < end && !_windowEnd.compare_exchange_weak(current, end)) {
+    PacketNumber current = _windowEnd;
+    const PacketNumber announced = FromWire(end, current);
+    while (current < announced && !_windowEnd.compare_exchange_weak(current, announced)) {
     }
 }
 
@@ -146,8 +157,8 @@ IPacket::List SendQueue::Reset(IPacket::List& service)
     for (auto& packet : servicePackets) {
         service.push_back(std::move(packet.GetPacket()));
     }
-    _lastPacketNumber = 0;
-    _windowEnd = 1 + InitialWindow;
+    _lastPacketNumber = FirstPacketNumber - 1;
+    _windowEnd = FirstPacketNumber + InitialWindow;
     _blockedSince.reset();
     return data;
 }
@@ -161,7 +172,8 @@ OutgoingPacket::List SendQueue::GetServicePacketsToSend()
 
 bool SendQueue::OutgoingComparator::operator()(const OutgoingPacket& left, const OutgoingPacket& right) const // NOLINT(fuchsia-overloaded-operator)
 {
-    // Reversed for min-heap: smallest seq number at the top
-    return left.GetPacket()->GetSeqNumber() > right.GetPacket()->GetSeqNumber();
+    // Reversed for min-heap: smallest seq number at the top. This is an order: all
+    // of them were sent within about one window.
+    return IsLater(left.GetPacket()->GetSeqNumber(), right.GetPacket()->GetSeqNumber());
 }
 } // namespace FastTransport::Protocol
