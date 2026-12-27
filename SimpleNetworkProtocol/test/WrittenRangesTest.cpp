@@ -100,9 +100,10 @@ private:
 };
 // NOLINTEND(cppcoreguidelines-rvalue-reference-param-not-moved)
 
+constexpr std::size_t Payload = 1300;
+
 IPacket::List ToPackets(const std::string& bytes)
 {
-    constexpr std::size_t Payload = 1300;
     IPacket::List packets;
     std::string rest = bytes;
     for (std::size_t offset = 0; offset < bytes.size(); offset += Payload) {
@@ -179,7 +180,9 @@ protected:
         requests.emplace_back([this, block, begin, end] {
             const off_t offset = static_cast<off_t>(block) * Block;
             const auto from = static_cast<std::size_t>(begin);
-            const std::string data = from < server.size() ? server.substr(from, static_cast<std::size_t>(end - begin)) : std::string();
+            // The answer may be whole packets, so more than was asked for.
+            const std::size_t size = (static_cast<std::size_t>(end - begin) + Payload - 1) / Payload * Payload;
+            const std::string data = from < server.size() ? server.substr(from, size) : std::string();
             answers.emplace_back([this, offset, begin, end, data] {
                 if (data.empty()) {
                     FastTransport::TaskQueue::EofBlockCacheJob(nullptr, inode, offset, begin - offset).ExecuteCachedTree(scheduler, {}, tree);
@@ -383,6 +386,52 @@ TEST_F(WrittenRangesTest, FetchedBlockFillsTheGaps)
     EXPECT_EQ(read, "again");
     EXPECT_TRUE(Has(0, static_cast<std::size_t>(Block)));
     EXPECT_EQ(leaf->Blocks().GetStatus(0), PieceStatus::OnDisk);
+}
+
+// Regression guard (generic/263, generic/760): the server read a few bytes past
+// the end of the block it was asked for, before a write to them.
+TEST_F(WrittenRangesTest, FetchedBlockLeavesTheNextOneAlone)
+{
+    Start(std::string(static_cast<std::size_t>(2 * Block), 's'));
+    Write(0, std::string(100, 'a'));
+    Serve();
+    ASSERT_TRUE(Fetch(0));
+    Serve();
+    Write(Block, std::string(5000, 'b'));
+    ASSERT_TRUE(Has(Block, 5000));
+    Drain();
+    EXPECT_TRUE(Has(0, static_cast<std::size_t>(Block)));
+    EXPECT_TRUE(Has(Block, 5000));
+}
+
+// The bytes the server sent past the block are kept, up to the client's own.
+TEST_F(WrittenRangesTest, EndOfAnAnswerIsKeptForTheNextBlock)
+{
+    Start(std::string(static_cast<std::size_t>(2 * Block), 's'));
+    Write(0, std::string(100, 'a'));
+    ASSERT_TRUE(Fetch(0));
+    Write(Block + 50, "own");
+    Drain();
+    EXPECT_TRUE(Has(Block, 100));
+    EXPECT_FALSE(Has(Block, 101)) << "the server sent 100 bytes more than the block";
+    ASSERT_TRUE(Fetch(1));
+    Drain();
+    EXPECT_TRUE(Has(0, static_cast<std::size_t>(2 * Block)));
+}
+
+// The answer is older than the truncate.
+TEST_F(WrittenRangesTest, EndOfAnAnswerIsNotKeptAfterATruncate)
+{
+    Start(std::string(static_cast<std::size_t>(2 * Block), 's'));
+    Write(0, std::string(100, 'a'));
+    Serve();
+    ASSERT_TRUE(Fetch(0));
+    Serve();
+    Truncate(static_cast<std::size_t>(Block) + 50);
+    Truncate(static_cast<std::size_t>(2 * Block));
+    Drain();
+    EXPECT_TRUE(Has(0, static_cast<std::size_t>(Block)));
+    EXPECT_FALSE(leaf->Blocks().IsOnDisk(Block, 100));
 }
 
 // Reads that waited before the first own write may take the old block, the

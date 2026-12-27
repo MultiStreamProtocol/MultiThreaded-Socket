@@ -51,7 +51,11 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
     auto fetch = blocks.FinishFetch(blockIndex);
 
     if (!fetch.stale && _request == nullptr && blocks.HasWrittenRanges(blockIndex)) {
+        if (!fetch.nextChanged) {
+            blocks.KeepTail(blockIndex, _offset + _skipped, readed, _data);
+        }
         MergeWithWrites(leaf, blockIndex, readed, fetch.reads);
+        EvictCacheJob::Run(scheduler, tree, EvictCacheJob::Store::Disk, FileSystem::CacheIndex::ShardForInode(_inode));
         scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(_data)));
         return;
     }
