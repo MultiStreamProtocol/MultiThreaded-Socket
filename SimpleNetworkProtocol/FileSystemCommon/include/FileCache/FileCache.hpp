@@ -4,6 +4,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <unordered_map>
 
 namespace FastTransport::FileSystem {
@@ -25,8 +26,9 @@ public:
     // Closes the file, if it is open. Its other holders keep it.
     void Remove(const std::filesystem::path& path);
     // Deletes the cache files a client that did not end properly left in
-    // `folder`: nobody knows what is in them.
-    static void RemoveLeftovers(const std::filesystem::path& folder);
+    // `folder`: nobody knows what is in them. Only of `needed` the journal does
+    // (ChangeJournal::GetCacheFiles).
+    static void RemoveLeftovers(const std::filesystem::path& folder, const std::set<std::filesystem::path>& needed);
 
 private:
     void CleanupOldFiles();

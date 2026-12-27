@@ -6,6 +6,7 @@
 #include <sys/types.h>
 
 #include "CacheTreeJob.hpp"
+#include "FuseNetworkJob.hpp"
 #include "SharedPackets.hpp"
 #include "UnsyncedChanges.hpp"
 
@@ -16,12 +17,12 @@ class Leaf;
 namespace FastTransport::TaskQueue {
 
 // Puts the data of a write into the Leaf's block cache (BlockCache::ApplyWriteToCache)
-// and then confirms the write, if `reply` is set: every read that follows runs
+// and tells the journal that it is there. Then confirms the write, if `reply` is set: every read that follows runs
 // after it on the Leaf's cacheTreeQueue shard. The server's answer ends the
 // write there with a ResizeLeafCacheJob (BlockCache::FinishWrite).
 class ApplyWriteToCacheJob : public CacheTreeJob {
 public:
-    ApplyWriteToCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, off_t offset, Protocol::SharedPackets::Ptr data, FileSystem::UnsyncedChanges::Reply reply);
+    ApplyWriteToCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, off_t offset, Protocol::SharedPackets::Ptr data, FileSystem::UnsyncedChanges::Reply reply, FuseNetworkJob::Placer placer);
 
     void ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_token stop, FileTree& tree) override;
     [[nodiscard]] fuse_ino_t GetInode() const noexcept override { return _clientInode; }
@@ -32,6 +33,7 @@ private:
     off_t _offset;
     Protocol::SharedPackets::Ptr _data;
     FileSystem::UnsyncedChanges::Reply _reply;
+    FuseNetworkJob::Placer _placer;
 };
 
 } // namespace FastTransport::TaskQueue

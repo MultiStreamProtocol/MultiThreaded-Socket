@@ -55,7 +55,11 @@ public:
     // The message with the last ID was sent.
     // `context` is for the journal: empty for what need not go there. `data`, if
     // not null, is what the message ends with; it is not copied.
-    void Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, ChangeJournal::Data data, bool overtakes);
+    void Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, ChangeJournal::Data data, bool overtakes, ChangeJournal::DataPlace place);
+    void Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, ChangeJournal::Data data, bool overtakes)
+    {
+        Add(message, std::move(change), context, std::move(data), overtakes, ChangeJournal::DataPlace::Journal);
+    }
     // The packets it was sent in, if they were kept: they are sent once more
     // (Protocol::SharedPackets::TakeAgain).
     [[nodiscard]] ChangeJournal::Data GetPackets(std::uint64_t requestId, const Request& request) const;

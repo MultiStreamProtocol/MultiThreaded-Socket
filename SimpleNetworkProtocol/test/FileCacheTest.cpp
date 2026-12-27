@@ -266,7 +266,7 @@ TEST(FileTreeCacheTest, WriteKeepsTheRestOfTheBlock)
 
     // Across a packet boundary in block 0.
     const std::string written = "written across packets";
-    EXPECT_EQ(tree.GetCache().ApplyWriteToCache(file, 1390, Parts(written)).size(), 10) << "the block is in the cache file now";
+    EXPECT_EQ(tree.GetCache().ApplyWriteToCache(file, 1390, Parts(written)).freePackets.size(), 10) << "the block is in the cache file now";
     const std::string expected = std::string(1390, 'a') + written + std::string((10 * 1400) - 1390 - written.size(), 'a');
     EXPECT_TRUE(file.Blocks().IsOnDisk(0, expected.size()));
     EXPECT_EQ(BytesOnDisk(tree, file, 0, expected.size()), expected);
@@ -289,7 +289,7 @@ TEST(FileTreeCacheTest, WriteDropsABlockItCannotUpdate)
 
     // Past the cached bytes of block 2: the block goes, block 0 stays.
     const std::string written(100, 'x');
-    EXPECT_EQ(tree.GetCache().ApplyWriteToCache(file, (2 * Leaf::BlockSize) + (4L * 1400) - 50, Parts(written)).size(), 4);
+    EXPECT_EQ(tree.GetCache().ApplyWriteToCache(file, (2 * Leaf::BlockSize) + (4L * 1400) - 50, Parts(written)).freePackets.size(), 4);
     EXPECT_EQ(file.Blocks().GetStatus(2), PieceStatus::NotFound);
     EXPECT_EQ(file.Blocks().GetStatus(0), PieceStatus::InCache);
     // Block 0 is still counted for eviction.
@@ -304,7 +304,7 @@ TEST(FileTreeCacheTest, FailedWriteDropsWhatItCached)
 
     tree.GetCache().AddData(file, 0, 10 * 1400UL, MakePackets(10, 'a'));
     const std::string written = "lost";
-    EXPECT_EQ(tree.GetCache().ApplyWriteToCache(file, 100, Parts(written)).size(), 10);
+    EXPECT_EQ(tree.GetCache().ApplyWriteToCache(file, 100, Parts(written)).freePackets.size(), 10);
 
     EXPECT_EQ(tree.GetCache().FinishWrite(file, 100, written.size(), true, 3LL * Leaf::BlockSize).size(), 0);
     EXPECT_FALSE(file.Blocks().IsOnDisk(0, 1));
@@ -408,7 +408,7 @@ TEST(FileTreeCacheTest, TruncateDataDoesNotZeroBlocksInFlightOrBeingWritten)
 
     EXPECT_TRUE(file.Blocks().SetInFlight(5));
     const std::string written(100, 'x');
-    EXPECT_TRUE(tree.GetCache().ApplyWriteToCache(file, 6 * Leaf::BlockSize, Parts(written)).empty());
+    EXPECT_TRUE(tree.GetCache().ApplyWriteToCache(file, 6 * Leaf::BlockSize, Parts(written)).freePackets.empty());
 
     EXPECT_TRUE(tree.GetCache().TruncateData(file, Leaf::BlockSize).empty());
     EXPECT_EQ(status.GetStatus(4), PieceStatus::Zero);
@@ -420,7 +420,7 @@ TEST(FileTreeCacheTest, TruncateDataDoesNotZeroBlocksInFlightOrBeingWritten)
     EXPECT_EQ(status.GetStatus(7), PieceStatus::Zero);
 
     // A write to a Zero block makes it an ordinary block, fetched when read.
-    EXPECT_TRUE(tree.GetCache().ApplyWriteToCache(file, 7 * Leaf::BlockSize, Parts(written)).empty());
+    EXPECT_TRUE(tree.GetCache().ApplyWriteToCache(file, 7 * Leaf::BlockSize, Parts(written)).freePackets.empty());
     EXPECT_EQ(status.GetStatus(7), PieceStatus::NotFound);
 }
 

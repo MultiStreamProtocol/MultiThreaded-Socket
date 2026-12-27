@@ -86,7 +86,7 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
     // From here, not from the FUSE thread: a block that a read asks for after
     // the shard ran this job is requested after the write was sent, so the
     // server reads it with the new bytes.
-    _scheduler.get().Schedule(std::make_unique<ApplyWriteToCacheJob>(leaf.shared_from_this(), _inode, _offset, std::move(_data.shared), std::move(reply)));
+    _scheduler.get().Schedule(std::make_unique<ApplyWriteToCacheJob>(leaf.shared_from_this(), _inode, _offset, std::move(_data.shared), std::move(reply), GetPlacer()));
 
     return {};
 }

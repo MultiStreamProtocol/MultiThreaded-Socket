@@ -449,7 +449,7 @@ TEST_F(MetadataCacheTest, OnlyTheMissingPartOfABlockIsRequested)
     std::filesystem::create_directories(tree.GetCache().GetCacheFolder());
     const auto write = [&](off_t begin, off_t end) {
         const auto data = FastTransport::Test::MakeSharedData(std::vector<std::byte>(static_cast<std::size_t>(end - begin), std::byte { 'w' }));
-        ApplyWriteToCacheJob(leaf.shared_from_this(), InodeOf(leaf), begin, data, nullptr).ExecuteCachedTree(scheduler, {}, tree);
+        ApplyWriteToCacheJob(leaf.shared_from_this(), InodeOf(leaf), begin, data, nullptr, nullptr).ExecuteCachedTree(scheduler, {}, tree);
     };
     write(Block, FirstGap);
     write(FirstGap + 10000, LastGapEnd - 10000);

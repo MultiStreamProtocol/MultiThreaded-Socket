@@ -26,6 +26,7 @@
 
 #include "FileCache/ApplyBlockCacheJob.hpp"
 #include "FileCache/ApplyWriteToCacheJob.hpp"
+#include "FileCache/CacheFile.hpp"
 #include "FileCache/EofBlockCacheJob.hpp"
 #include "FileCache/WriteFileCacheJob.hpp"
 #include "FileTree.hpp"
@@ -159,8 +160,15 @@ protected:
         expected.resize(std::max(expected.size(), end));
         expected.replace(static_cast<std::size_t>(offset), data.size(), data);
         const auto bytes = std::as_bytes(std::span(data));
-        FastTransport::TaskQueue::ApplyWriteToCacheJob(leaf, inode, offset, FastTransport::Test::MakeSharedData(bytes), nullptr).ExecuteCachedTree(scheduler, {}, tree);
+        FastTransport::TaskQueue::ApplyWriteToCacheJob(leaf, inode, offset, FastTransport::Test::MakeSharedData(bytes), nullptr, [&](Change::File file, off_t /*offset*/) {
+            unsent.push_back({ .offset = offset, .size = data.size(), .file = std::move(file), .data = data });
+        }).ExecuteCachedTree(scheduler, {}, tree);
+        if (unsent.back().file != nullptr) {
+            ++placed;
+            unsent.back().data.clear();
+        }
         requests.emplace_back([this, offset, data, end] {
+            unsent.pop_front();
             server.resize(std::max(server.size(), end));
             server.replace(static_cast<std::size_t>(offset), data.size(), data);
             answers.emplace_back([this, offset, data] { (void)tree.GetCache().FinishWrite(*leaf, offset, data.size(), false, leaf->GetSize()); });
@@ -170,7 +178,11 @@ protected:
     {
         expected.resize(size);
         (void)tree.GetCache().TruncateData(*leaf, size);
-        requests.emplace_back([this, size] { server.resize(size); });
+        unsent.push_back({ .offset = 0, .size = size, .file = nullptr, .data = {} });
+        requests.emplace_back([this, size] {
+            unsent.pop_front();
+            server.resize(size);
+        });
     }
     bool Fetch(std::size_t block)
     {
@@ -243,14 +255,35 @@ protected:
         EXPECT_TRUE(Has(0, 100));
     }
 
-    [[nodiscard]] std::string ReadDisk(off_t offset, std::size_t size) const
+    [[nodiscard]] std::string ReadDisk(off_t offset, std::size_t size) const { return ReadFile(folder / leaf->Blocks().GetCachePath(), offset, size); }
+    [[nodiscard]] static std::string ReadFile(const std::filesystem::path& path, off_t offset, std::size_t size)
     {
         std::string bytes(size, '\0');
-        const int file = open((folder / leaf->Blocks().GetCachePath()).c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,bugprone-signed-bitwise)
+        const int file = open(path.c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,bugprone-signed-bitwise)
         const ssize_t count = pread(file, bytes.data(), size, offset);
         close(file);
         bytes.resize(static_cast<std::size_t>(std::max<ssize_t>(count, 0)));
         return bytes;
+    }
+    // What the server gets if the client crashes now, and the next one sends the
+    // changes with the data from the cache files (ChangeJournal).
+    [[nodiscard]] std::string SendFromCacheFiles() const
+    {
+        std::string result = server;
+        for (const auto& change : unsent) {
+            if (change.file == nullptr && change.data.empty()) {
+                result.resize(change.size);
+                continue;
+            }
+            std::string data = change.data;
+            if (change.file != nullptr) {
+                data = ReadFile(change.file->GetPath(), change.offset, change.size);
+            }
+            const auto offset = static_cast<std::size_t>(change.offset);
+            result.resize(std::max(result.size(), offset + change.size));
+            result.replace(offset, change.size, data);
+        }
+        return result;
     }
     // The cache has these bytes, and they are right.
     [[nodiscard]] testing::AssertionResult Has(off_t offset, std::size_t size) const
@@ -296,6 +329,16 @@ protected:
     std::string server; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
     std::string expected; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
     std::deque<std::function<void()>> requests; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
+    // The server has not done them: a write, or a truncate without data.
+    struct Change {
+        using File = std::shared_ptr<const FastTransport::FileSystem::FileCache::CacheFile>;
+        off_t offset;
+        std::size_t size;
+        File file;
+        std::string data;
+    } __attribute__((aligned(64)));
+    std::deque<Change> unsent; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
+    int placed = 0; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
     std::deque<std::function<void()>> answers; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
 
 private:
@@ -709,8 +752,78 @@ TEST_F(WrittenRangesTest, FreedAndRefusedBytesAreNotRead)
     EXPECT_FALSE(leaf->Blocks().IsOnDisk(0, 7));
 }
 
+// The only copy of a write the server has not confirmed is in the cache file.
+TEST_F(WrittenRangesTest, UnconfirmedWriteIsNotFreed)
+{
+    Start("");
+    Write(0, "first");
+    Write(Block, "second");
+    Serve();
+    Answer();
+    ASSERT_TRUE(tree.GetCache().FreeDiskBlock(CacheIndex::ShardForInode(inode)));
+    EXPECT_FALSE(tree.GetCache().FreeDiskBlock(CacheIndex::ShardForInode(inode)));
+    EXPECT_EQ(SendFromCacheFiles(), expected);
+    Drain();
+    EXPECT_TRUE(tree.GetCache().FreeDiskBlock(CacheIndex::ShardForInode(inode)));
+}
+
+TEST_F(WrittenRangesTest, UnconfirmedWriteOutlivesTheCachedData)
+{
+    Start(std::string(1000, 's'));
+    Write(10, "own");
+    const auto path = folder / leaf->Blocks().GetCachePath();
+    (void)tree.GetCache().InvalidateData(*leaf);
+    EXPECT_EQ(tree.GetCache().GetDiskUsage(), 0U);
+    EXPECT_NE(folder / leaf->Blocks().GetCachePath(), path) << "what is cached now does not go there";
+    Write(500, "more");
+    EXPECT_EQ(SendFromCacheFiles(), expected);
+    Drain();
+    EXPECT_FALSE(std::filesystem::exists(path));
+    EXPECT_TRUE(Has(500, 4));
+}
+
+// The cache forgot where the write is, so what the server sent, maybe without it,
+// must not go over it.
+TEST_F(WrittenRangesTest, FetchedBlockDoesNotOverwriteAnUnconfirmedWrite)
+{
+    Start(std::string(static_cast<std::size_t>(Block), 's'));
+    Write(10, "own");
+    (void)tree.GetCache().DropBlock(*leaf, 0);
+    const std::string old = server;
+    // An answer from before the write, for a part of the block.
+    Write(5000, "later");
+    auto fetched = ToPackets(old);
+    (void)leaf->Blocks().MergeBlock(0, 0, old.size(), fetched);
+    EXPECT_EQ(SendFromCacheFiles(), expected);
+    // The same for the whole block, which goes to the disk from the memory.
+    fetched = ToPackets(old);
+    (void)tree.GetCache().AddData(*leaf, 0, old.size(), std::move(fetched));
+    MoveOneBlockToDisk();
+    scheduler.RunAll(tree);
+    EXPECT_EQ(SendFromCacheFiles(), expected);
+    (void)tree.GetCache().AddData(*leaf, 0, old.size(), ToPackets(old));
+    Write(6000, "last");
+    EXPECT_EQ(SendFromCacheFiles(), expected);
+    Drain();
+    ASSERT_TRUE(Fetch(0));
+    Drain();
+    EXPECT_TRUE(Has(0, static_cast<std::size_t>(Block)));
+}
+
+// The same for what an answer for the block before brings of this one.
+TEST_F(WrittenRangesTest, EndOfAnAnswerDoesNotOverwriteAnUnconfirmedWrite)
+{
+    Start(std::string(static_cast<std::size_t>(2 * Block), 's'));
+    Write(Block + 10, "own");
+    (void)tree.GetCache().DropBlock(*leaf, 1);
+    auto fetched = ToPackets(server.substr(0, static_cast<std::size_t>(Block) + 100));
+    leaf->Blocks().KeepTail(0, 0, static_cast<std::size_t>(Block) + 100, fetched);
+    EXPECT_EQ(SendFromCacheFiles(), expected);
+    Drain();
+}
+
 // Whatever happens in whatever order, bytes the cache says it has are those
-// the client has to see.
+// the client has to see, and those the server has not got are in the cache files.
 TEST_F(WrittenRangesTest, CachedBytesAreAlwaysRight)
 {
     std::mt19937 random(11 + testing::UnitTest::GetInstance()->random_seed()); // 0 without --gtest_shuffle // NOLINT(cert-msc32-c,cert-msc51-cpp,bugprone-random-generator-seed)
@@ -775,8 +888,10 @@ TEST_F(WrittenRangesTest, CachedBytesAreAlwaysRight)
             const auto right = IsRight(offset, 1 + upTo(check == 0 ? 10 : 3000), cached);
             ASSERT_TRUE(right) << "step " << step << ": " << right.message();
         }
+        ASSERT_TRUE(step % 10 != 0 || SendFromCacheFiles() == expected) << step;
     }
     EXPECT_GT(cached, 5000U) << "the test checks something";
+    EXPECT_GT(placed, 1000) << "the journal needs no copy";
     Drain();
     EXPECT_EQ(server, expected);
 }

@@ -7,15 +7,20 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <span>
 #include <stop_token>
 #include <string>
+#include <sys/types.h>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
+#include "FileCache/CacheFile.hpp"
 #include "FileKind.hpp"
 #include "RemoteFileHandle.hpp"
 #include "SharedPackets.hpp"
@@ -72,7 +77,13 @@ struct JournalContext {
 // copy may take seconds, so a thread of the journal makes it, in the order of
 // Add; until then the application is not told that the change is done (WhenSafe).
 //
-// WhenSafe, GetData and GetWritten may be called on any thread, the others on the main queue.
+// The data of a write is in the client's cache file already: then the record only
+// says where (Place), and the file is kept as long as the record needs it. A later
+// write may have changed the bytes there: that one has a record too, or was not
+// confirmed, so sending both in order gives what the client saw.
+//
+// WhenSafe, Place, GetData and GetWritten may be called on any thread, the others on the
+// main queue.
 class ChangeJournal {
 public:
     struct Record {
@@ -81,6 +92,9 @@ public:
         // Of the file, which is mapped as long as there is a record of it.
         std::span<const std::byte> content;
         std::shared_ptr<const void> file;
+        // What the message goes on with, if that is in a cache file.
+        std::span<const std::byte> data;
+        std::shared_ptr<const void> dataFile;
     } __attribute__((aligned(128)));
     // Of an earlier client.
     struct Unfinished {
@@ -88,16 +102,35 @@ public:
         std::uint64_t share;
         std::vector<Record> records;
         std::vector<std::filesystem::path> files;
-    } __attribute__((aligned(64)));
+        // Names in the cache folder.
+        std::set<std::filesystem::path> cacheFiles;
+    } __attribute__((aligned(128)));
 
     static constexpr std::size_t SegmentSize = 8UL * 1024 * 1024;
     using Bytes = std::shared_ptr<const std::vector<std::byte>>;
     using Reply = std::function<void()>;
     // In the packets it is sent with.
     using Data = Protocol::SharedPackets::Ptr;
+    using CacheFile = std::shared_ptr<const FileSystem::FileCache::CacheFile>;
+    // Where the data of a record goes.
+    enum class DataPlace : std::uint8_t {
+        Journal,
+        // Place tells.
+        ToldLater,
+    };
+    // The data of a record, wherever it is.
+    struct Written {
+        std::span<const std::byte> bytes;
+        std::shared_ptr<const void> file;
+    } __attribute__((aligned(32)));
 
-    // Throws if another process uses the directory.
-    explicit ChangeJournal(std::filesystem::path directory);
+    // Throws if another process uses the directory. The cache files are in
+    // `cacheFolder`.
+    ChangeJournal(std::filesystem::path directory, std::filesystem::path cacheFolder);
+    explicit ChangeJournal(const std::filesystem::path& directory)
+        : ChangeJournal(directory, directory.parent_path())
+    {
+    }
     ChangeJournal(const ChangeJournal&) = delete;
     ChangeJournal(ChangeJournal&&) = delete;
     ChangeJournal& operator=(const ChangeJournal&) = delete;
@@ -113,7 +146,14 @@ public:
     [[nodiscard]] bool IsReady();
     // The record is `head` and then `data`, which may be null. Returns at once.
     // False if it was not taken: there is no owner.
-    bool Add(std::uint64_t request, const JournalContext& context, Bytes head, Data data);
+    bool Add(std::uint64_t request, const JournalContext& context, Bytes head, Data data, DataPlace place);
+    bool Add(std::uint64_t request, const JournalContext& context, Bytes head, Data data) { return Add(request, context, std::move(head), std::move(data), DataPlace::Journal); }
+    // For DataPlace::ToldLater: all the data is in `file` at `offset`, and stays
+    // there until Answered, or it is nowhere (null) and goes into the journal.
+    // Nothing is written before this, so WhenSafe waits.
+    void Place(std::uint64_t request, CacheFile file, off_t offset);
+    // Nobody calls Place any more: the data that waits for it goes into the journal.
+    void PlaceRest();
     // Runs `reply` when the change would survive the client: it is written, or
     // the server has it. Now, or on the thread that finds out. At once for a
     // request the journal does not have.
@@ -121,7 +161,7 @@ public:
     // The `data` of a record not answered yet, as long as it is not written.
     [[nodiscard]] Data GetData(std::uint64_t request) const;
     // And then: good until Answered.
-    [[nodiscard]] std::span<const std::byte> GetWritten(std::uint64_t request) const;
+    [[nodiscard]] Written GetWritten(std::uint64_t request) const;
     // One that is not written yet need not be any more.
     void Answered(std::uint64_t request);
     [[nodiscard]] std::size_t Size() const;
@@ -130,6 +170,8 @@ public:
     void Drain();
 
     [[nodiscard]] const std::vector<Unfinished>& GetUnfinished() const noexcept { return _unfinished; }
+    // The names of the cache files with their data.
+    [[nodiscard]] std::set<std::filesystem::path> GetCacheFiles() const;
     // Its changes are on the server.
     void DropUnfinished(std::uint64_t client);
 
@@ -145,6 +187,8 @@ private:
     struct SegmentHeader;
     struct RecordHeader;
     enum class State : std::uint8_t {
+        // Until Place.
+        Unplaced,
         Queued,
         Writing,
         Written,
@@ -165,6 +209,10 @@ private:
         std::span<const std::byte> written;
         Segment* segment;
         RecordHeader* header;
+        // Set if the data is there.
+        CacheFile file;
+        off_t fileOffset;
+        std::size_t dataSize;
     } __attribute__((aligned(128)));
     struct Task {
         enum class Kind : std::uint8_t {
@@ -184,7 +232,13 @@ private:
 
     static BootId ReadBootId();
     void ReadUnfinished();
-    void ReadFile(const std::filesystem::path& file);
+    // The bytes of a cache file, mapped once for all records.
+    using MappedFiles = std::map<std::string, std::shared_ptr<const std::span<const std::byte>>>;
+    void ReadFile(const std::filesystem::path& file, MappedFiles& cacheFiles);
+    // False if the cache file has not all of it.
+    [[nodiscard]] bool FindData(Record& record, const std::string& name, std::uint64_t offset, std::uint64_t size, MappedFiles& cacheFiles) const;
+    // The cache files of the records that are left, to the disk.
+    [[nodiscard]] bool SyncCacheFiles() const;
 
     void Push(Task&& task);
     void Run(const std::stop_token& stop);
@@ -199,6 +253,7 @@ private:
     void Retire(Segment& segment);
 
     std::filesystem::path _directory;
+    std::filesystem::path _cacheFolder;
     int _lock = -1;
     BootId _boot;
     std::vector<Unfinished> _unfinished;

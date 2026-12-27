@@ -49,13 +49,13 @@ MessageType RequestLog::TypeOf(std::span<const std::byte> content)
     return type;
 }
 
-void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, ChangeJournal::Data data, bool overtakes)
+void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, ChangeJournal::Data data, bool overtakes, ChangeJournal::DataPlace place)
 {
     const std::size_t size = message.GetWrittenSize();
     std::vector<std::byte> begin(size - (data != nullptr ? data->GetData().Size() : 0));
     message.CopyWritten(begin);
     const auto head = std::make_shared<const std::vector<std::byte>>(std::move(begin));
-    const bool journaled = _journal != nullptr && !context.Empty() && _journal->Add(_lastId, context, head, data);
+    const bool journaled = _journal != nullptr && !context.Empty() && _journal->Add(_lastId, context, head, data, place);
     Request request { .change = std::move(change), .size = size, .head = head, .data = journaled ? nullptr : std::move(data), .overtakes = overtakes };
 
     switch (TypeOf(*head)) {
@@ -80,7 +80,7 @@ void RequestLog::Write(std::uint64_t requestId, const Request& request, Protocol
     writer.write(request.head->data(), request.head->size());
     if (request.size > request.head->size()) {
         const auto data = _journal->GetWritten(requestId);
-        writer.write(data.data(), data.size());
+        writer.write(data.bytes.data(), data.bytes.size());
     }
 }
 

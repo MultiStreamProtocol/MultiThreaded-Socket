@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -54,9 +55,9 @@ void FileCache::Remove(const std::filesystem::path& path)
     }
 }
 
-void FileCache::RemoveLeftovers(const std::filesystem::path& folder)
+void FileCache::RemoveLeftovers(const std::filesystem::path& folder, const std::set<std::filesystem::path>& needed)
 {
-    // The names BlockCache::GetCachePath gives.
+    // The names CacheFile::MakeName gives.
     constexpr std::string_view Prefix = "leaf-";
     std::error_code errCode;
     std::vector<std::filesystem::path> leftovers;
@@ -64,7 +65,7 @@ void FileCache::RemoveLeftovers(const std::filesystem::path& folder)
         const std::string name = entry.path().filename();
         const bool isCacheFile = name.size() > Prefix.size() && name.starts_with(Prefix)
             && std::ranges::all_of(name.substr(Prefix.size()), [](char symbol) { return symbol >= '0' && symbol <= '9'; });
-        if (isCacheFile && entry.symlink_status(errCode).type() == std::filesystem::file_type::regular) {
+        if (isCacheFile && !needed.contains(entry.path().filename()) && entry.symlink_status(errCode).type() == std::filesystem::file_type::regular) {
             leftovers.push_back(entry.path());
         }
     }

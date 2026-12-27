@@ -88,7 +88,8 @@ ClientTaskScheduler::~ClientTaskScheduler() // NOLINT(bugprone-exception-escape)
     // No answer will come now, and the FUSE session is still there.
     GetPendingRequests().FailAll(EIO);
     if (_journal != nullptr) {
-        // It still replies to applications.
+        // It still replies to applications. The jobs of the cache are gone.
+        _journal->PlaceRest();
         _journal->Drain();
     }
 }
@@ -120,10 +121,11 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         if (_journal != nullptr) {
             Tree().GetClientSession().GetUnsyncedChanges().SetDurable(_journal->IsReady());
             job->SetGate([journal = _journal, requestId](FuseNetworkJob::Reply reply) { journal->WhenSafe(requestId, std::move(reply)); });
+            job->SetPlacer([journal = _journal, requestId](ChangeJournal::CacheFile file, off_t offset) { journal->Place(requestId, std::move(file), offset); });
         }
         job->SetLog([this, &job = *job](Protocol::MessageWriter& message) {
             if (message.GetWrittenSize() > 0) {
-                _requestLog.Add(message, job.TakeChange(), job.GetLoggedContext(), job.GetLoggedData(), job.Overtakes());
+                _requestLog.Add(message, job.TakeChange(), job.GetLoggedContext(), job.GetLoggedData(), job.Overtakes(), job.GetDataPlace());
             }
         });
         Message freePackets = RunJob(*job, [&] { return job->ExecuteMain(stop, writer); });

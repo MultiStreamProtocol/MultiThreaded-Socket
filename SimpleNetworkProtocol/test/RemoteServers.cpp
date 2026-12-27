@@ -134,7 +134,9 @@ void RunWithRestartableServer(const std::string& name, uint16_t clientPort, cons
     for (std::size_t i = 0; i < clients.size(); ++i) {
         const auto& body = clients[i];
         const auto journalDir = std::filesystem::path(journalRoot) / (journals.empty() ? "one" : journals.at(i));
-        PrepareTestDirectories(mountPoint.c_str(), cacheDir.c_str());
+        if (i == 0) {
+            PrepareTestDirectories(mountPoint.c_str(), cacheDir.c_str());
+        }
         link.DropAnswers(false);
         if (!remote.IsRunning()) {
             remote.Start();
@@ -149,8 +151,10 @@ void RunWithRestartableServer(const std::string& name, uint16_t clientPort, cons
             }
             connection->AddFreeRecvPackets(UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount));
             connection->AddFreeSendPackets(UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount));
+            // As main_client does.
+            FastTransport::TaskQueue::ChangeJournal journal(journalDir, cacheDir);
+            FastTransport::FileSystem::FileCache::FileCache::RemoveLeftovers(cacheDir, journal.GetCacheFiles());
             FileTree fileTree(std::filesystem::path { serverRoot }, std::filesystem::path { cacheDir });
-            FastTransport::TaskQueue::ChangeJournal journal(journalDir);
             auto filesystem = std::make_unique<RemoteFileSystem>(mountPoint.c_str());
             auto scheduler = std::make_unique<ClientTaskScheduler>(*connection, fileTree, &journal);
             scheduler->Schedule(ClientMessageTypeReadJob::Create(fileTree, IPacket::List()));

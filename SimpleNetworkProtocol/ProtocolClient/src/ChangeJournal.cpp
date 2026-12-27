@@ -9,9 +9,12 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <span>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <sys/file.h>
@@ -36,7 +39,7 @@ namespace FastTransport::TaskQueue {
 namespace {
     // Raise it whenever the content of a journaled message changes: an old journal
     // must not be sent as the new format.
-    constexpr std::uint64_t Magic = 0x324C4E524A504E53ULL; // "SNPJRNL2"
+    constexpr std::uint64_t Magic = 0x334C4E524A504E53ULL; // "SNPJRNL3"
     constexpr std::uint32_t Free = 0;
     constexpr std::uint32_t Waiting = 1;
     constexpr std::uint32_t Done = 2;
@@ -185,6 +188,11 @@ struct ChangeJournal::RecordHeader { // NOLINT(altera-struct-pack-align): the la
     std::uint32_t contextSize;
     std::uint64_t contentSize;
     std::uint64_t request;
+    // The rest of the message, if it is in a cache file.
+    std::uint64_t dataOffset;
+    std::uint64_t dataSize;
+    // Of the cache file's name, which is between the context and the content; 0: none.
+    std::uint64_t nameSize;
 };
 
 struct ChangeJournal::Segment {
@@ -237,8 +245,9 @@ void JournalContext::Need(const FileSystem::Leaf& leaf)
     lastParent = leaf.GetParent();
 }
 
-ChangeJournal::ChangeJournal(std::filesystem::path directory)
+ChangeJournal::ChangeJournal(std::filesystem::path directory, std::filesystem::path cacheFolder)
     : _directory(std::move(directory))
+    , _cacheFolder(std::move(cacheFolder))
     , _boot(ReadBootId())
 {
     std::filesystem::create_directories(_directory);
@@ -254,23 +263,47 @@ ChangeJournal::ChangeJournal(std::filesystem::path directory)
     _thread = std::jthread([this](const std::stop_token& stop) { Run(stop); });
 }
 
-ChangeJournal::~ChangeJournal()
+ChangeJournal::~ChangeJournal() // NOLINT(bugprone-exception-escape)
 {
+    PlaceRest();
     // It writes what waits first.
     _thread.request_stop();
     _thread.join();
+    const bool synced = SyncCacheFiles();
     for (const auto* const list : { &_segments, &_spare }) {
         for (const auto& segment : *list) {
             if (segment->live == 0) {
                 std::error_code ignored;
                 std::filesystem::remove(segment->file, ignored);
-            } else if (msync(segment->memory.data(), segment->memory.size(), MS_SYNC) == 0) { // NOLINT(bugprone-signed-bitwise)
+            } else if (msync(segment->memory.data(), segment->memory.size(), MS_SYNC) == 0 && synced) { // NOLINT(bugprone-signed-bitwise)
                 segment->At<SegmentHeader>(0)->closed = 1;
                 msync(segment->memory.data(), FirstRecord, MS_SYNC); // NOLINT(bugprone-signed-bitwise)
             }
         }
     }
     close(_lock);
+}
+
+bool ChangeJournal::SyncCacheFiles() const
+{
+    // By name: a file has many records.
+    std::set<std::filesystem::path> files;
+    for (const auto& [request, entry] : _entries) {
+        if (entry->file != nullptr) {
+            entry->file->Keep();
+            files.insert(entry->file->GetPath());
+        }
+    }
+    return std::ranges::all_of(files, [](const auto& path) {
+        FileSystem::NativeFile file(path);
+        file.Open(O_RDONLY);
+        const int error = file.IsOpened() ? file.Sync(false) : errno;
+        if (error != 0 || file.SyncDirectoryEntry() != 0) {
+            LOGGER() << "[ChangeJournal] " << "cannot sync " << path.native() << ". Error: " << error;
+            return false;
+        }
+        return true;
+    });
 }
 
 ChangeJournal::BootId ChangeJournal::ReadBootId()
@@ -303,16 +336,50 @@ bool ChangeJournal::IsReady()
     return !_failed;
 }
 
-bool ChangeJournal::Add(std::uint64_t request, const JournalContext& context, Bytes head, Data data)
+bool ChangeJournal::Add(std::uint64_t request, const JournalContext& context, Bytes head, Data data, DataPlace place)
 {
-    auto entry = std::make_shared<Entry>(Entry { .request = request, .context = Encode(context), .head = std::move(head), .data = std::move(data), .state = State::Queued, .replies = {}, .written = {}, .segment = nullptr, .header = nullptr });
+    const std::size_t dataSize = data != nullptr ? data->GetData().Size() : 0;
+    const auto state = place == DataPlace::ToldLater ? State::Unplaced : State::Queued;
+    auto entry = std::make_shared<Entry>(Entry { .request = request, .context = Encode(context), .head = std::move(head), .data = std::move(data), .state = state, .replies = {}, .written = {}, .segment = nullptr, .header = nullptr, .file = nullptr, .fileOffset = 0, .dataSize = dataSize });
     const std::scoped_lock lock(_mutex);
     if (_ownerShare == 0) {
         return false;
     }
     _entries.insert_or_assign(request, entry);
-    Push({ .kind = Task::Kind::Write, .entry = std::move(entry), .client = 0, .share = 0 });
+    if (state == State::Queued) {
+        Push({ .kind = Task::Kind::Write, .entry = std::move(entry), .client = 0, .share = 0 });
+    }
     return true;
+}
+
+void ChangeJournal::Place(std::uint64_t request, CacheFile file, off_t offset)
+{
+    const std::scoped_lock lock(_mutex);
+    const auto found = _entries.find(request);
+    if (found == _entries.end() || found->second->state != State::Unplaced || _isAbandoned) {
+        return;
+    }
+    auto& entry = *found->second;
+    entry.file = std::move(file);
+    entry.fileOffset = offset;
+    entry.state = State::Queued;
+    Push({ .kind = Task::Kind::Write, .entry = found->second, .client = 0, .share = 0 });
+}
+
+void ChangeJournal::PlaceRest()
+{
+    std::set<std::uint64_t> unplaced;
+    {
+        const std::scoped_lock lock(_mutex);
+        for (const auto& [request, entry] : _entries) {
+            if (entry->state == State::Unplaced) {
+                unplaced.insert(request);
+            }
+        }
+    }
+    for (const auto request : unplaced) {
+        Place(request, nullptr, 0);
+    }
 }
 
 void ChangeJournal::WhenSafe(std::uint64_t request, Reply reply)
@@ -337,11 +404,29 @@ ChangeJournal::Data ChangeJournal::GetData(std::uint64_t request) const
     return found->second->data;
 }
 
-std::span<const std::byte> ChangeJournal::GetWritten(std::uint64_t request) const
+ChangeJournal::Written ChangeJournal::GetWritten(std::uint64_t request) const
 {
-    const std::scoped_lock lock(_mutex);
-    const auto found = _entries.find(request);
-    return found == _entries.end() ? std::span<const std::byte>() : found->second->written;
+    std::shared_ptr<Entry> entry;
+    {
+        const std::scoped_lock lock(_mutex);
+        const auto found = _entries.find(request);
+        if (found == _entries.end()) {
+            return {};
+        }
+        entry = found->second;
+    }
+    // It is written: nothing changes these any more.
+    if (entry->file == nullptr) {
+        return { .bytes = entry->written, .file = nullptr };
+    }
+    const auto mapped = MapFile(entry->file->GetPath());
+    const auto offset = static_cast<std::size_t>(entry->fileOffset);
+    if (mapped == nullptr || mapped->size() < offset + entry->dataSize) {
+        // Someone else deleted the file. To send other bytes would destroy the
+        // server's file, and the next client can still send the rest.
+        throw std::runtime_error("cannot read back a write from " + entry->file->GetPath().string());
+    }
+    return { .bytes = mapped->subspan(offset, entry->dataSize), .file = mapped };
 }
 
 void ChangeJournal::Answered(std::uint64_t request)
@@ -359,7 +444,7 @@ void ChangeJournal::Answered(std::uint64_t request)
         entry = std::move(found->second);
         _entries.erase(found);
         replies.swap(entry->replies);
-        if (entry->state == State::Queued) {
+        if (entry->state == State::Queued || entry->state == State::Unplaced) {
             entry->state = State::Dropped;
             unwritten.swap(entry->data);
         } else if (entry->state != State::Failed && !_isAbandoned) {
@@ -428,6 +513,8 @@ void ChangeJournal::Execute(const Task& task)
         break;
     case Task::Kind::Release:
         Release(*task.entry);
+        // Here rather than on the main queue: it may delete the file.
+        task.entry->file.reset();
         break;
     case Task::Kind::SetOwner:
         _client = task.client;
@@ -459,36 +546,59 @@ void ChangeJournal::ReadUnfinished()
         _lastSequence = std::max(_lastSequence, sequence);
     }
     std::ranges::sort(files);
+    MappedFiles cacheFiles;
     for (const auto& [sequence, file] : files) {
-        ReadFile(file);
+        ReadFile(file, cacheFiles);
     }
 }
 
-void ChangeJournal::ReadFile(const std::filesystem::path& file)
+bool ChangeJournal::FindData(Record& record, const std::string& name, std::uint64_t offset, std::uint64_t size, MappedFiles& cacheFiles) const
+{
+    const auto [mapped, isNew] = cacheFiles.try_emplace(name);
+    if (isNew && std::filesystem::path(name).filename() == name) {
+        mapped->second = MapFile(_cacheFolder / name);
+    }
+    const auto& bytes = mapped->second;
+    if (bytes == nullptr || offset > bytes->size() || size > bytes->size() - offset) {
+        LOGGER() << "[ChangeJournal] " << "a write is lost, its data is not in the cache file " << name << " offset: " << offset << " size: " << size;
+        return false;
+    }
+    record.data = bytes->subspan(offset, size);
+    record.dataFile = bytes;
+    return true;
+}
+
+void ChangeJournal::ReadFile(const std::filesystem::path& file, MappedFiles& cacheFiles)
 {
     const auto mapped = MapFile(file);
     const std::span<const std::byte> all = mapped == nullptr ? std::span<const std::byte>() : *mapped;
     const auto header = Decoder(all).Get<SegmentHeader>();
+    const bool lost = header.boot != _boot && header.closed == 0;
     std::vector<Record> records;
+    std::set<std::filesystem::path> needed;
     if (header.magic == Magic) {
         std::size_t offset = FirstRecord;
         while (offset + sizeof(RecordHeader) <= all.size()) {
             const auto record = Decoder(all.subspan(offset)).Get<RecordHeader>();
             const std::size_t left = all.size() - offset - sizeof(RecordHeader);
-            if ((record.state != Waiting && record.state != Done) || record.contextSize > left || record.contentSize > left - record.contextSize) {
+            if ((record.state != Waiting && record.state != Done) || record.contextSize > left || record.nameSize > left - record.contextSize || record.contentSize > left - record.contextSize - record.nameSize) {
                 break;
             }
             const auto context = all.subspan(offset + sizeof(RecordHeader), record.contextSize);
-            const auto content = all.subspan(offset + sizeof(RecordHeader) + record.contextSize, record.contentSize);
-            if (Record read { .context = {}, .request = record.request, .content = content, .file = mapped }; record.state == Waiting && Decode(context, read.context)) {
+            const std::string name = Decoder(all.subspan(offset + sizeof(RecordHeader) + record.contextSize, record.nameSize)).GetString(record.nameSize);
+            const auto content = all.subspan(offset + sizeof(RecordHeader) + record.contextSize + record.nameSize, record.contentSize);
+            if (Record read { .context = {}, .request = record.request, .content = content, .file = mapped, .data = {}, .dataFile = nullptr };
+                record.state == Waiting && Decode(context, read.context) && (lost || name.empty() || FindData(read, name, record.dataOffset, record.dataSize, cacheFiles))) {
                 records.push_back(std::move(read));
+                if (!name.empty()) {
+                    needed.insert(name);
+                }
             }
-            offset += Align(sizeof(RecordHeader) + record.contextSize + record.contentSize);
+            offset += Align(sizeof(RecordHeader) + record.contextSize + record.nameSize + record.contentSize);
         }
     } else {
         LOGGER() << "[ChangeJournal] " << "not a journal of this version, deleted: " << file;
     }
-    const bool lost = header.boot != _boot && header.closed == 0;
     if (lost && !records.empty()) {
         // Parts of it may never have reached the disk.
         LOGGER() << "[ChangeJournal] " << "the system went down with changes the server did not have, lost: " << records.size();
@@ -500,16 +610,17 @@ void ChangeJournal::ReadFile(const std::filesystem::path& file)
     }
     auto client = std::ranges::find_if(_unfinished, [&](const auto& other) { return other.client == header.client; });
     if (client == _unfinished.end()) {
-        _unfinished.push_back({ .client = header.client, .share = header.share, .records = {}, .files = {} });
+        _unfinished.push_back({ .client = header.client, .share = header.share, .records = {}, .files = {}, .cacheFiles = {} });
         client = std::prev(_unfinished.end());
     }
     client->files.push_back(file);
+    client->cacheFiles.merge(needed);
     std::ranges::move(records, std::back_inserter(client->records));
 }
 
 void ChangeJournal::DropUnfinished(std::uint64_t client)
 {
-    std::erase_if(_unfinished, [client](const auto& unfinished) {
+    std::erase_if(_unfinished, [this, client](const auto& unfinished) {
         if (unfinished.client != client) {
             return false;
         }
@@ -517,8 +628,21 @@ void ChangeJournal::DropUnfinished(std::uint64_t client)
             std::error_code ignored;
             std::filesystem::remove(file, ignored);
         }
+        for (const auto& name : unfinished.cacheFiles) {
+            std::error_code ignored;
+            std::filesystem::remove(_cacheFolder / name, ignored);
+        }
         return true;
     });
+}
+
+std::set<std::filesystem::path> ChangeJournal::GetCacheFiles() const
+{
+    std::set<std::filesystem::path> names;
+    for (const auto& unfinished : _unfinished) {
+        names.insert(unfinished.cacheFiles.begin(), unfinished.cacheFiles.end());
+    }
+    return names;
 }
 
 std::unique_ptr<ChangeJournal::Segment> ChangeJournal::NewSegment()
@@ -600,20 +724,23 @@ void ChangeJournal::WriteEntry(Entry& entry)
     {
         const std::scoped_lock lock(_mutex);
         if (entry.state == State::Dropped) {
+            entry.file.reset();
             return;
         }
         entry.state = State::Writing;
     }
     // Nobody changes these while it is being written.
     const std::span<const std::byte> head(*entry.head);
-    const std::size_t dataSize = entry.data != nullptr ? entry.data->GetData().Size() : 0;
-    const std::size_t size = Align(sizeof(RecordHeader) + entry.context.size() + head.size() + dataSize);
+    const std::string name = entry.file != nullptr ? entry.file->GetPath().filename().string() : std::string();
+    // What goes into the journal of it.
+    const std::size_t dataSize = entry.file != nullptr ? 0 : entry.dataSize;
+    const std::size_t size = Align(sizeof(RecordHeader) + entry.context.size() + name.size() + head.size() + dataSize);
     if (!Prepare(size)) {
         const std::scoped_lock lock(_mutex);
         entry.state = State::Failed;
         return;
     }
-    const std::size_t dataBegin = _current->end + sizeof(RecordHeader) + entry.context.size() + head.size();
+    const std::size_t dataBegin = _current->end + sizeof(RecordHeader) + entry.context.size() + name.size() + head.size();
     if (dataSize != 0) {
         // Straight from the packets, to the pages the mapping shows.
         if (const int error = FileSystem::NativeFile::Write(_current->descriptor, entry.data->GetData(), static_cast<off_t>(dataBegin)); error != 0) {
@@ -633,8 +760,11 @@ void ChangeJournal::WriteEntry(Entry& entry)
     header->contextSize = static_cast<std::uint32_t>(entry.context.size());
     header->contentSize = head.size() + dataSize;
     header->request = entry.request;
+    header->dataOffset = static_cast<std::uint64_t>(entry.fileOffset);
+    header->dataSize = entry.file != nullptr ? entry.dataSize : 0;
+    header->nameSize = name.size();
     auto place = _current->memory.subspan(_current->end + sizeof(RecordHeader));
-    for (const auto part : { std::span<const std::byte>(entry.context), head }) {
+    for (const auto part : { std::span<const std::byte>(entry.context), std::as_bytes(std::span(name)), head }) {
         std::ranges::copy(part, place.begin());
         place = place.subspan(part.size());
     }
@@ -695,6 +825,11 @@ void ChangeJournal::Abandon(bool rebooted)
     const std::scoped_lock lock(_mutex);
     _isAbandoned = true;
     _ownerShare = 0;
+    for (const auto& [request, entry] : _entries) {
+        if (entry->file != nullptr) {
+            entry->file->Keep();
+        }
+    }
     for (auto* const list : { &_segments, &_spare }) {
         for (const auto& segment : *list) {
             if (rebooted) {

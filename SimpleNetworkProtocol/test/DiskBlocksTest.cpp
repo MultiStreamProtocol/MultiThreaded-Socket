@@ -12,10 +12,14 @@
 using FastTransport::FileSystem::CacheBlockSize;
 using FastTransport::FileSystem::DiskBlocks;
 
+namespace {
+constexpr auto None = [](std::size_t /*index*/) { return false; };
+} // namespace
+
 TEST(DiskBlocksTest, BlocksInUseAreNotFreed)
 {
     DiskBlocks blocks;
-    EXPECT_EQ(blocks.GetFirstFreeable(), std::nullopt);
+    EXPECT_EQ(blocks.GetFirstFreeable(None), std::nullopt);
     EXPECT_TRUE(blocks.Add(0));
     EXPECT_FALSE(blocks.Add(0));
     for (std::size_t index = 1; index < 4; ++index) {
@@ -25,17 +29,17 @@ TEST(DiskBlocksTest, BlocksInUseAreNotFreed)
     // The end of block 0 and the start of block 1.
     auto pin = blocks.Pin(CacheBlockSize - 1, 2);
     const auto same = blocks.Pin(0, 1);
-    EXPECT_EQ(blocks.GetFirstFreeable(), 2U);
+    EXPECT_EQ(blocks.GetFirstFreeable(None), 2U);
     blocks.BeginStore(2);
-    EXPECT_EQ(blocks.GetFirstFreeable(), 3U);
+    EXPECT_EQ(blocks.GetFirstFreeable(None), 3U);
     blocks.BeginStore(3);
-    EXPECT_EQ(blocks.GetFirstFreeable(), std::nullopt);
+    EXPECT_EQ(blocks.GetFirstFreeable(None), std::nullopt);
 
     pin.reset();
-    EXPECT_EQ(blocks.GetFirstFreeable(), 1U) << "block 0 has another read";
+    EXPECT_EQ(blocks.GetFirstFreeable(None), 1U) << "block 0 has another read";
     blocks.Remove(1);
     blocks.FinishStore(2);
-    EXPECT_EQ(blocks.GetFirstFreeable(), 2U);
+    EXPECT_EQ(blocks.GetFirstFreeable(None), 2U);
     EXPECT_EQ(blocks.Count(), 3U);
 }
 

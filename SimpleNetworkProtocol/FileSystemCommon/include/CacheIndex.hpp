@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "BlockCache.hpp"
 #include "FileCache/FileCache.hpp"
 #include "IPacket.hpp"
 #include "MultiList.hpp"
@@ -22,7 +23,6 @@
 
 namespace FastTransport::FileSystem {
 
-class BlockCache;
 class Leaf;
 class NativeFile;
 
@@ -75,7 +75,7 @@ public:
     // Leaf::Resize.
     [[nodiscard]] Data ResizeData(Leaf& leaf, std::uintmax_t size);
     [[nodiscard]] Data TruncateData(Leaf& leaf, std::uintmax_t size);
-    [[nodiscard]] Data ApplyWriteToCache(Leaf& leaf, off_t offset, const Protocol::PayloadParts& data);
+    [[nodiscard]] BlockCache::AppliedWrite ApplyWriteToCache(Leaf& leaf, off_t offset, const Protocol::PayloadParts& data);
     [[nodiscard]] Data FinishWrite(Leaf& leaf, off_t offset, std::size_t length, bool failed, std::uintmax_t size);
     [[nodiscard]] Data ReplaceRange(Leaf& leaf, off_t offset, std::size_t length, std::uintmax_t size);
     [[nodiscard]] Data DropBlock(Leaf& leaf, std::size_t blockIndex);

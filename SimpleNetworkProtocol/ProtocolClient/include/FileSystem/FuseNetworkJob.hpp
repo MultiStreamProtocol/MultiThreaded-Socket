@@ -72,11 +72,15 @@ public:
     void LogRequest(Writer& writer);
     [[nodiscard]] const JournalContext& GetLoggedContext() const noexcept { return _context; }
     [[nodiscard]] const ChangeJournal::Data& GetLoggedData() const noexcept { return _data; }
+    [[nodiscard]] ChangeJournal::DataPlace GetDataPlace() const noexcept { return _placer ? _dataPlace : ChangeJournal::DataPlace::Journal; }
 
     // Runs a reply once the logged change outlives the process.
     using Reply = ChangeJournal::Reply;
     using Gate = std::function<void(Reply reply)>;
     void SetGate(Gate gate) { _gate = std::move(gate); }
+    // Tells the journal which cache file has the logged data (ChangeJournal::Place).
+    using Placer = std::function<void(ChangeJournal::CacheFile file, off_t offset)>;
+    void SetPlacer(Placer placer) { _placer = std::move(placer); }
 
     // After ExecuteMain: the message may be sent ahead of those that wait.
     [[nodiscard]] bool Overtakes() const noexcept { return _overtakes; }
@@ -127,7 +131,14 @@ protected:
     // Set for what goes into the journal.
     [[nodiscard]] JournalContext& GetContext() noexcept { return _context; }
     // The message ends with the data in its packets: the log need not copy it.
-    void SetLoggedData(ChangeJournal::Data data) noexcept { _data = std::move(data); }
+    // It goes to the cache file too, and GetPlacer must be called after that; null
+    // if nobody needs it.
+    void SetLoggedData(ChangeJournal::Data data) noexcept
+    {
+        _data = std::move(data);
+        _dataPlace = ChangeJournal::DataPlace::ToldLater;
+    }
+    [[nodiscard]] const Placer& GetPlacer() const noexcept { return _placer; }
 
     // After LogRequest. `reply` runs now or later, on any thread, perhaps after
     // the job is gone.
@@ -148,8 +159,10 @@ private:
     LocalChange _change;
     JournalContext _context;
     ChangeJournal::Data _data;
+    ChangeJournal::DataPlace _dataPlace = ChangeJournal::DataPlace::Journal;
     Log _log;
     Gate _gate;
+    Placer _placer;
     Reader _reader;
 };
 

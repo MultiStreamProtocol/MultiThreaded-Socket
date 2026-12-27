@@ -230,7 +230,7 @@ TEST_F(ReadPlanTest, HugeFile)
     constexpr std::array Written { std::byte { 'x' } };
     FastTransport::Protocol::PayloadParts data;
     data.Add(Written);
-    EXPECT_TRUE(cache.ApplyWriteToCache(file, Size - 2, data).empty());
+    EXPECT_TRUE(cache.ApplyWriteToCache(file, Size - 2, data).freePackets.empty());
     EXPECT_EQ(blocks.GetStatus(Last), PieceStatus::NotFound);
     EXPECT_EQ(blocks.GetStatus(Last - 1), PieceStatus::Zero);
     EXPECT_EQ(PlanRead(blocks, 0, ReadSize).kind, Kind::Zeros);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -32,8 +33,8 @@ public:
     // A reply is about to read [offset, offset + size): these blocks are not
     // freed while the returned pin lives.
     [[nodiscard]] std::shared_ptr<const void> Pin(off_t offset, std::size_t size);
-    // The first one that is neither read nor written.
-    [[nodiscard]] std::optional<std::size_t> GetFirstFreeable() const;
+    // The first one that is neither read nor written, nor `isNeeded`.
+    [[nodiscard]] std::optional<std::size_t> GetFirstFreeable(const std::function<bool(std::size_t)>& isNeeded) const;
     // The part of the file to free with the block: offset and size. Goes up to
     // whole pages where the block's neighbours are free.
     [[nodiscard]] std::pair<off_t, off_t> GetHole(std::size_t index) const;

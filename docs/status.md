@@ -98,6 +98,9 @@ done in the client's tree, answered at once and sent without waiting
   `LogRequest` before it answers the application, answer with `WhenSafe`, and set
   `GetContext()` to what a server that knows nothing of the client must be told first.
   If the journal cannot be written (disk full), changes wait for the server.
+  The data of a write is not in the journal but in the cache file, once
+  (`ChangeJournal::Place`; the rules are in `docs/architecture.md`, "Unconfirmed data in
+  the cache file").
 - A journal file with another `Magic` (`ChangeJournal.cpp`), e.g. of an earlier version,
   is deleted and logged, not converted: its changes are lost. Raise `Magic` whenever the
   content of a journaled message changes.
@@ -113,8 +116,8 @@ done in the client's tree, answered at once and sent without waiting
 - One client per cache directory: a second one does not start.
 - The client process ends after the unmount only when all changes arrived, or after 30 s
   without an answer, with exit code 1. The journal is synced to the disk then.
-- The cache does not survive a client restart: cache files are named by a number
-  valid in one process and deleted with their `Leaf`.
+- The cache does not survive a client restart: cache files are deleted with their `Leaf`.
+  Only those with data of unanswered writes are kept, until the next client has sent it.
 - File data has a lifetime and a size limit on disk, both client options
   (`ClientSettings`: `--cache-lifetime`, `--cache-size`). `DropUnusedCacheJob` drops
   files not used for the lifetime, `EvictCacheJob` frees the blocks of the least
@@ -192,9 +195,9 @@ and no packets are created while running.
 
 - A write is read from the FUSE pipe into free send packets (`ReadFuseBuffer`), behind
   a gap for the fields of the message (`RequestWriteJob::DataOffset`). The packets are
-  the message; the cache file and the journal are written from them with `pwritev`
-  (`SharedPackets`). They are free again (`SendPool::GiveBack`) when the server has
-  acknowledged them and nobody reads them; without a journal the `RequestLog` holds
+  the message; the cache file is written from them with `pwritev`, the journal only if
+  the cache file cannot take them (`SharedPackets`). They are free again
+  (`SendPool::GiveBack`) when the server has acknowledged them and nobody reads them; without a journal the `RequestLog` holds
   them until the answer, and sends the same packets again after a restart of the server.
 - The server writes a file from the received packets (`MessageReader::ReadParts`). Reads
   go from the file into packets and from packets to FUSE on both sides.
@@ -204,7 +207,7 @@ and no packets are created while running.
 - Still copied:
   - A write of less than a page: libfuse has read it into its own memory before the
     client sees it.
-  - What the journal has already is copied from its mapped file into packets when it is
+  - What is only on the disk is copied from the mapped cache file into packets when it is
     sent again (`RequestLog::Write`, `JournalReplay`).
   - Names, attributes and listings are not file data: they are copied into messages.
 

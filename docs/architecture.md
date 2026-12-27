@@ -431,10 +431,16 @@ sequenceDiagram
 **What a write adds:**
 
 - `FuseWriteBuf` waits on its FUSE thread for free packets and reads the data into them.
-  They are the message, and the journal and the cache file are written from them too
-  (`SharedPackets`).
-- The reply needs both: `ApplyWriteToCacheJob` has put the bytes into the cache, and the
-  journal has written them or the server has answered.
+  They are the message, and the cache file is written from them too (`SharedPackets`).
+- The client's disk gets the data once. `ApplyWriteToCacheJob` puts it into the cache file
+  on the shard and then tells the journal where it is (`ChangeJournal::Place`). The journal
+  only writes a short record with that place. If the cache file could not take all of it,
+  the data goes into the journal.
+- The reply needs both: `ApplyWriteToCacheJob` has run, and the journal has written the
+  record or the server has answered.
+- The data is read from the cache file again only when the write is sent once more, by this
+  client or the next one (`ChangeJournal::GetWritten`, `JournalReplay`). See
+  [Unconfirmed data in the cache file](#unconfirmed-data-in-the-cache-file).
 - Past `--max-unsynced` the reply is held back (`UnsyncedChanges::AddWrite`) until the
   server has caught up (`TakeConfirmed`).
 - The server runs writes one after another on its write queue, not on the main queue.
@@ -551,6 +557,26 @@ learns of the crash. The client learns it from the boot ID in `NotifySession`.
   a crash of the server's OS lost. A replay also skips what the server had noted as done,
   without looking whether it is on the disk.
 
+### Unconfirmed data in the cache file
+
+Until the server has answered a write, its cache file may have the only copy. So:
+
+- **The file stays** as long as a record needs it, also if the cache drops its data or the
+  file is deleted: `BlockCache` and each record hold the `CacheFile`, and the last of them
+  deletes it. The cache goes on with a new one. At its start the client keeps the files that
+  journals of earlier clients need (`FileCache::RemoveLeftovers`).
+- **Its space is not freed:** `BlockCache::GetFirstFreeable` leaves out blocks with a write
+  that is not answered. They are at most as much as `--max-unsynced`, or what one write takes.
+- **Only writes of the client change the bytes.** What the server sent fills the gaps between
+  them. If the cache does not know the gaps any more, it does not go to that block at all
+  (`BlockCache::MayStoreFetched`).
+- **A later write may go over an earlier one.** Then the earlier one is sent again with the
+  newer bytes. That is right, since the later one follows it. If the client crashed before
+  the later one was confirmed, the server may get a part of it, as after a crash in the middle
+  of a write to a local file.
+- **If the file is gone** when the next client starts, or too short, the write is not sent, and
+  the log tells.
+
 The states are kept by
 [ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp) and
 [RequestProgress](../SimpleNetworkProtocol/ProtocolServer/include/RequestProgress.hpp);
@@ -614,6 +640,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `DiskBlocks` | Part of `BlockCache`: the space in the cache file and who uses it | Shard | `FileSystemCommon/include/DiskBlocks.hpp` |
 | `PiecesStatus` | Part of `BlockCache`: the status of each block, kept as ranges, so that a sparse file of any size costs little | Shard | `FileSystemCommon/include/PiecesStatus.hpp` |
 | `CacheIndex` | Client: which files have cached data, the limits, and what to evict | Shard; the limits any | `FileSystemCommon/include/CacheIndex.hpp` |
+| `CacheFile` | Client: the name of a cache file, deleted with the last that needs it | Any | `FileSystemCommon/include/FileCache/CacheFile.hpp` |
 | `FileCache` | Client: keeps the cache files open, at most about 100 | Any | `FileSystemCommon/include/FileCache/FileCache.hpp` |
 
 ### Client
@@ -680,6 +707,7 @@ tests use them.
 | If a file changed on both sides, the ranges the client wrote win | A change the client has confirmed must not get lost | [SKILL.md, Goal](../.claude/skills/architecture/SKILL.md#goal); "Decided by the user (2026-12-24)" in [status.md](status.md) |
 | State belongs to one queue | It needs no lock | [Threads and queues](#threads-and-queues); [SKILL.md, Threads](../.claude/skills/architecture/SKILL.md#extensibility-questions) |
 | The journal is a mapped file, not synced per change | A record survives a crash of the client once it is copied. To survive one of the system is what `fsync` is for | [ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp); [status.md](status.md) |
+| The journal refers to the data of a write in the cache file | It is there anyway, and as safe as in the journal: a second copy costs disk and memory bandwidth | [Unconfirmed data in the cache file](#unconfirmed-data-in-the-cache-file) |
 | The journal has its own thread | On a slow disk the copy may take seconds | [ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp) |
 | Changes keep one common order | The recovery relies on it | [RequestOrder](../SimpleNetworkProtocol/FileSystemCommon/include/RequestOrder.hpp) |
 | The server writes files on a thread of its own | The disk may be slow, and the main queue must not wait for it | [RequestLane](../SimpleNetworkProtocol/ProtocolServer/include/RequestLane.hpp) |

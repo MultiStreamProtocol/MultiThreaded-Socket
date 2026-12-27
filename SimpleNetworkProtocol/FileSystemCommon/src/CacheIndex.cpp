@@ -113,12 +113,12 @@ CacheIndex::Data CacheIndex::TruncateData(Leaf& leaf, std::uintmax_t size)
     return freePackets;
 }
 
-CacheIndex::Data CacheIndex::ApplyWriteToCache(Leaf& leaf, off_t offset, const Protocol::PayloadParts& data)
+BlockCache::AppliedWrite CacheIndex::ApplyWriteToCache(Leaf& leaf, off_t offset, const Protocol::PayloadParts& data)
 {
     NoteDataUsed(leaf, std::chrono::steady_clock::now());
-    auto freePackets = leaf.Blocks().ApplyWriteToCache(offset, data);
-    UncountPackets(leaf, freePackets.size());
-    return freePackets;
+    auto applied = leaf.Blocks().ApplyWriteToCache(offset, data);
+    UncountPackets(leaf, applied.freePackets.size());
+    return applied;
 }
 
 CacheIndex::Data CacheIndex::FinishWrite(Leaf& leaf, off_t offset, std::size_t length, bool failed, std::uintmax_t size)
@@ -346,9 +346,9 @@ bool CacheIndex::FreeDiskBlock(std::size_t shardIdx)
             continue;
         }
         auto& blocks = leaf->Blocks();
-        const auto block = blocks.GetDiskBlocks().GetFirstFreeable();
+        const auto block = blocks.GetFirstFreeable();
         if (!block) {
-            continue; // every block is being read
+            continue; // every block is being read or written
         }
         const auto file = OpenCacheFile(blocks);
         if (blocks.GetDiskBlocks().Count() > 1 && file != nullptr) {

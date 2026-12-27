@@ -15,11 +15,15 @@
 #include <ios>
 #include <iterator>
 #include <memory>
+#include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
+#include "FileCache/CacheFile.hpp"
 #include "FileTree.hpp"
 #include "Inode.hpp"
 #include "JournalReplay.hpp"
@@ -56,12 +60,20 @@ std::filesystem::path MakeDirectoryName()
 
 class ChangeJournalTest : public testing::Test {
 protected:
-    void SetUp() override { std::filesystem::remove_all(directory); }
-    void TearDown() override { std::filesystem::remove_all(directory); }
+    void SetUp() override
+    {
+        TearDown();
+        std::filesystem::create_directories(cacheFolder);
+    }
+    void TearDown() override
+    {
+        std::filesystem::remove_all(directory);
+        std::filesystem::remove_all(cacheFolder);
+    }
 
     [[nodiscard]] std::unique_ptr<ChangeJournal> Open() const
     {
-        auto journal = std::make_unique<ChangeJournal>(directory);
+        auto journal = std::make_unique<ChangeJournal>(directory, cacheFolder);
         journal->SetOwner(Client, Share);
         return journal;
     }
@@ -71,6 +83,23 @@ protected:
         return static_cast<std::size_t>(std::ranges::count_if(files, [](const auto& entry) { return entry.path().filename() != "lock"; }));
     }
 
+    [[nodiscard]] ChangeJournal::CacheFile MakeCacheFile(const std::string& name, std::streamoff offset, const std::vector<std::byte>& data) const
+    {
+        std::ofstream stream(cacheFolder / name, std::ios::binary);
+        stream.seekp(offset);
+        stream.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        return std::make_shared<const FastTransport::FileSystem::FileCache::CacheFile>(cacheFolder / name);
+    }
+    [[nodiscard]] bool JournalContains(const std::vector<std::byte>& data) const
+    {
+        const std::string_view text(reinterpret_cast<const char*>(data.data()), data.size()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        return std::ranges::any_of(std::filesystem::directory_iterator(directory), [&](const auto& entry) {
+            std::ifstream stream(entry.path(), std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(stream), {}).contains(text);
+        });
+    }
+
+    std::filesystem::path cacheFolder = MakeDirectoryName() += "_cache"; // NOLINT(cppcoreguidelines-non-private-member-variables-in-classes,misc-non-private-member-variables-in-classes)
     std::filesystem::path directory = MakeDirectoryName(); // NOLINT(cppcoreguidelines-non-private-member-variables-in-classes,misc-non-private-member-variables-in-classes)
 };
 
@@ -90,6 +119,11 @@ bool Add(ChangeJournal& journal, std::uint64_t request, std::size_t size, const 
     const auto content = Content(request, size);
     const auto middle = content.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(size, 50));
     return journal.Add(request, context, std::make_shared<const std::vector<std::byte>>(content.begin(), middle), FastTransport::Test::MakeSharedData(std::span(middle, content.end())));
+}
+
+bool AddPlacedLater(ChangeJournal& journal, std::uint64_t request, const std::vector<std::byte>& data)
+{
+    return journal.Add(request, {}, std::make_shared<const std::vector<std::byte>>(Content(request, 50)), FastTransport::Test::MakeSharedData(data), ChangeJournal::DataPlace::ToldLater);
 }
 
 bool Write(ChangeJournal& journal, std::uint64_t request, std::size_t size, const JournalContext& context)
@@ -152,7 +186,7 @@ public:
 
 ChangeJournal::Record MakeRecord(std::uint64_t request, MessageType type)
 {
-    ChangeJournal::Record record { .context = {}, .request = request, .content = {}, .file = nullptr };
+    ChangeJournal::Record record { .context = {}, .request = request, .content = {}, .file = nullptr, .data = {}, .dataFile = nullptr };
     MessageWriter writer(UDPQueue::CreateBuffers(2));
     writer << type << std::uint64_t { 0 };
     const auto content = std::make_shared<const std::vector<std::byte>>(writer.CopyWritten());
@@ -163,7 +197,7 @@ ChangeJournal::Record MakeRecord(std::uint64_t request, MessageType type)
 
 ChangeJournal::Unfinished MakeUnfinished(std::vector<ChangeJournal::Record> records)
 {
-    return { .client = Client, .share = Share, .records = std::move(records), .files = {} };
+    return { .client = Client, .share = Share, .records = std::move(records), .files = {}, .cacheFiles = {} };
 }
 
 } // namespace
@@ -227,7 +261,7 @@ TEST_F(ChangeJournalTest, HalfWrittenRecordIsIgnored)
     journal->Abandon(false);
     journal.reset();
     // The state of the second record as it is while the record is being copied.
-    // Records begin at 128 with a header of 24 bytes; the second of its numbers is
+    // Records begin at 128 with a header of 48 bytes; the second of its numbers is
     // the size of the context.
     for (const auto& entry : std::filesystem::directory_iterator(directory)) {
         if (entry.path().filename() != "lock") {
@@ -235,7 +269,7 @@ TEST_F(ChangeJournalTest, HalfWrittenRecordIsIgnored)
             std::array<char, 4> bytes {};
             file.seekg(132);
             file.read(bytes.data(), bytes.size());
-            file.seekp(128 + ((24 + std::bit_cast<std::uint32_t>(bytes) + 100 + 7) / 8 * 8));
+            file.seekp(128 + ((48 + std::bit_cast<std::uint32_t>(bytes) + 100 + 7) / 8 * 8));
             file.write("\0\0\0\0", 4);
         }
     }
@@ -410,7 +444,7 @@ TEST_F(ChangeJournalTest, RepliesWaitForTheDiskOrTheServer)
     journal->Drain();
     EXPECT_EQ(written, 2);
     EXPECT_EQ(journal->GetData(1), nullptr) << "only the journal has it now";
-    EXPECT_TRUE(std::ranges::equal(journal->GetWritten(1), FastTransport::Test::ToVector(data->GetData())));
+    EXPECT_TRUE(std::ranges::equal(journal->GetWritten(1).bytes, FastTransport::Test::ToVector(data->GetData())));
     journal->WhenSafe(1, [&] { ++written; });
     EXPECT_EQ(written, 3) << "at once";
 
@@ -437,6 +471,106 @@ TEST_F(ChangeJournalTest, NothingIsLostAtTheEnd)
     journal = Open();
     ASSERT_EQ(journal->GetUnfinished().size(), 1U);
     EXPECT_EQ(journal->GetUnfinished().front().records.size(), 50U);
+}
+
+// The data of a write is in a cache file already: the journal has no copy, and keeps
+// the file though the cache has no use for it any more.
+TEST_F(ChangeJournalTest, DataStaysInTheCacheFile)
+{
+    auto journal = Open();
+    const auto data = Content(1, 100'000);
+    auto file = MakeCacheFile("leaf-5", 1000, data);
+    const auto path = file->GetPath();
+    std::atomic<int> replies = 0;
+    ASSERT_TRUE(AddPlacedLater(*journal, 1, data));
+    journal->WhenSafe(1, [&] { ++replies; });
+    journal->Drain();
+    EXPECT_EQ(replies, 0) << "nobody has written it yet";
+    EXPECT_NE(journal->GetData(1), nullptr);
+    journal->Place(1, std::move(file), 1000);
+    journal->Drain();
+    EXPECT_EQ(replies, 1);
+    EXPECT_EQ(journal->GetData(1), nullptr) << "the packets are free";
+    EXPECT_TRUE(std::ranges::equal(journal->GetWritten(1).bytes, data));
+    EXPECT_FALSE(JournalContains(data)) << "a second copy";
+
+    journal->Abandon(false);
+    journal.reset();
+    journal = Open();
+    ASSERT_EQ(journal->GetUnfinished().size(), 1U);
+    const auto& record = journal->GetUnfinished().front().records.front();
+    EXPECT_TRUE(std::ranges::equal(record.content, Content(1, 50)));
+    EXPECT_TRUE(std::ranges::equal(record.data, data));
+    EXPECT_EQ(journal->GetCacheFiles(), (std::set<std::filesystem::path> { "leaf-5" }));
+    journal->DropUnfinished(Client);
+    EXPECT_FALSE(std::filesystem::exists(path));
+}
+
+TEST_F(ChangeJournalTest, AnsweredWriteNeedsNoCacheFile)
+{
+    auto journal = Open();
+    const auto data = Content(1, 1000);
+    auto file = MakeCacheFile("leaf-5", 0, data);
+    const auto path = file->GetPath();
+    for (const std::uint64_t request : { 1, 2 }) {
+        ASSERT_TRUE(AddPlacedLater(*journal, request, data));
+        journal->Place(request, file, 0);
+    }
+    file.reset();
+    journal->Answered(1);
+    journal->Drain();
+    EXPECT_TRUE(std::filesystem::exists(path));
+    journal->Answered(2);
+    journal->Drain();
+    EXPECT_FALSE(std::filesystem::exists(path));
+
+    // The answer may come first.
+    ASSERT_TRUE(AddPlacedLater(*journal, 3, data));
+    journal->Answered(3);
+    journal->Place(3, MakeCacheFile("leaf-6", 0, data), 0);
+    journal->Drain();
+    EXPECT_EQ(journal->Size(), 0U);
+    EXPECT_FALSE(std::filesystem::exists(cacheFolder / "leaf-6"));
+}
+
+// The cache could not take it, or the client ends before it was asked.
+TEST_F(ChangeJournalTest, DataThatIsInNoCacheFileIsCopied)
+{
+    auto journal = Open();
+    const auto data = Content(1, 1000);
+    ASSERT_TRUE(AddPlacedLater(*journal, 1, data));
+    ASSERT_TRUE(AddPlacedLater(*journal, 2, data));
+    journal->Place(1, nullptr, 0);
+    journal->Drain();
+    EXPECT_TRUE(std::ranges::equal(journal->GetWritten(1).bytes, data));
+    journal.reset();
+    journal = Open();
+    ASSERT_EQ(journal->GetUnfinished().size(), 1U);
+    const auto& records = journal->GetUnfinished().front().records;
+    ASSERT_EQ(records.size(), 2U);
+    EXPECT_EQ(records[0].content.size(), 1050U);
+    EXPECT_EQ(records[1].content.size(), 1050U);
+}
+
+// An orderly end keeps the file for the next client. Other bytes than those
+// written must not be sent.
+TEST_F(ChangeJournalTest, WriteWithoutItsCacheFileIsNotSent)
+{
+    auto journal = Open();
+    const auto data = Content(1, 1000);
+    for (const std::uint64_t request : { 1, 2, 3 }) {
+        ASSERT_TRUE(AddPlacedLater(*journal, request, data));
+        journal->Place(request, MakeCacheFile("leaf-" + std::to_string(request), 0, data), 0);
+    }
+    journal.reset();
+    std::filesystem::remove(cacheFolder / "leaf-1");
+    std::filesystem::resize_file(cacheFolder / "leaf-2", 999);
+    journal = Open();
+    ASSERT_EQ(journal->GetUnfinished().size(), 1U);
+    const auto& records = journal->GetUnfinished().front().records;
+    ASSERT_EQ(records.size(), 1U);
+    EXPECT_EQ(records[0].request, 3U);
+    EXPECT_TRUE(std::ranges::equal(records[0].data, data));
 }
 
 TEST_F(ChangeJournalTest, TooLargeAChangeWaitsForTheServer)

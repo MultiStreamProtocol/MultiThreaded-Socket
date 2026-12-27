@@ -5,9 +5,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <limits>
-#include <string>
+#include <memory>
+#include <optional>
 #include <sys/types.h>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -25,8 +25,6 @@
 namespace FastTransport::FileSystem {
 
 namespace {
-    std::atomic<std::uint64_t> nextCacheId { 0 }; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
-
     // The block with the largest offset goes on past it: it ends there.
     off_t EndOfBlock(std::size_t index)
     {
@@ -38,7 +36,6 @@ namespace {
 BlockCache::BlockCache(Leaf& leaf, std::atomic<std::uintmax_t>& size)
     : _leaf(leaf)
     , _size(size)
-    , _cacheId(++nextCacheId)
     , _piecesStatus((size / BlockSize) + 1)
 {
 }
@@ -47,8 +44,11 @@ BlockCache::~BlockCache() = default;
 
 std::filesystem::path BlockCache::GetCachePath() const
 {
-    _hasCacheFile = true;
-    return "leaf-" + std::to_string(_cacheId);
+    if (_cacheFile == nullptr) {
+        auto name = FileCache::CacheFile::MakeName();
+        _cacheFile = std::make_shared<const FileCache::CacheFile>(_leaf.GetTree() == nullptr ? std::move(name) : _leaf.GetTree()->GetCache().GetCacheFolder() / name);
+    }
+    return _cacheFile->GetPath().filename();
 }
 
 BlockCache::Data BlockCache::AddData(off_t offset, size_t size, Data&& data)
@@ -121,8 +121,8 @@ bool BlockCache::FinishEviction(size_t index, std::uint64_t eviction)
 
 bool BlockCache::BeginStore(size_t index, std::uint64_t eviction)
 {
-    if (_disk.IsStoring(index)) {
-        // An older copy.
+    if (_disk.IsStoring(index) || !MayStoreFetched(index)) {
+        // An older copy, or it would go over the client's own bytes.
         (void)FinishEviction(index, eviction);
         return false;
     }
@@ -296,9 +296,10 @@ BlockCache::Data BlockCache::ZeroBlocks(std::size_t first, std::size_t last)
     return freePackets;
 }
 
-BlockCache::Data BlockCache::ApplyWriteToCache(off_t offset, const Protocol::PayloadParts& data)
+BlockCache::AppliedWrite BlockCache::ApplyWriteToCache(off_t offset, const Protocol::PayloadParts& data)
 {
     Data freePackets;
+    bool isOnDisk = true;
     const std::size_t size = data.Size();
     if (const auto end = static_cast<std::uintmax_t>(offset) + size; size != 0 && end > _size) {
         freePackets.splice(Extend(offset, end));
@@ -307,15 +308,17 @@ BlockCache::Data BlockCache::ApplyWriteToCache(off_t offset, const Protocol::Pay
         const auto index = static_cast<std::size_t>(offset / BlockSize);
         const std::size_t chunk = std::min(size - done, static_cast<std::size_t>(EndOfBlock(index) - offset));
         _piecesStatus.Grow(index + 1);
-        ++_pendingWrites[index];
+        ++_pendingWrites[index].count;
         freePackets.splice(MoveToDisk(index));
-        if (!WriteToDisk(index, offset, data.Sub(done, chunk))) {
+        const bool written = WriteToDisk(index, offset, data.Sub(done, chunk));
+        if (!written || !NoteWritten(index, offset, chunk)) {
             freePackets.splice(DropBlocks(index, index));
         }
+        isOnDisk = isOnDisk && written;
         offset += static_cast<off_t>(chunk);
         done += chunk;
     }
-    return freePackets;
+    return { .freePackets = std::move(freePackets), .file = isOnDisk && size != 0 ? _cacheFile : nullptr };
 }
 
 BlockCache::Data BlockCache::Extend(off_t offset, std::uintmax_t size)
@@ -357,6 +360,19 @@ BlockCache::Data BlockCache::KeepOnDisk(std::size_t index, std::uintmax_t end)
     return freePackets;
 }
 
+bool BlockCache::MayStoreFetched(std::size_t index) const
+{
+    const auto pending = _pendingWrites.find(index);
+    return pending == _pendingWrites.end() || !pending->second.rangesForgotten;
+}
+
+void BlockCache::ForgetPendingRanges(std::size_t first, std::size_t last)
+{
+    for (auto pending = _pendingWrites.lower_bound(first); pending != _pendingWrites.end() && pending->first <= last; ++pending) {
+        pending->second.rangesForgotten = true;
+    }
+}
+
 std::shared_ptr<NativeFile> BlockCache::OpenCacheFile()
 {
     return _leaf.GetTree() == nullptr ? nullptr : _leaf.GetTree()->GetCache().OpenCacheFile(*this);
@@ -370,7 +386,7 @@ BlockCache::Data BlockCache::MoveToDisk(std::size_t index)
     }
     const auto begin = static_cast<off_t>(index) * BlockSize;
     off_t end = begin;
-    if (const auto file = _disk.IsStoring(index) ? nullptr : OpenCacheFile(); file != nullptr) {
+    if (const auto file = _disk.IsStoring(index) || !MayStoreFetched(index) ? nullptr : OpenCacheFile(); file != nullptr) {
         _leaf.GetTree()->GetCache().NoteBlockOnDisk(_leaf, index);
         if (auto& range = *block->second; file->Write(range.GetPackets(), range.GetSize(), begin)) {
             end += static_cast<off_t>(range.GetSize());
@@ -394,13 +410,18 @@ bool BlockCache::WriteToDisk(std::size_t index, off_t offset, const Protocol::Pa
         LOGGER() << "[BlockCache] " << "cache write failed, file: " << _leaf.GetName() << " offset: " << offset << " error: " << error;
         return false;
     }
+    return true;
+}
+
+bool BlockCache::NoteWritten(std::size_t index, off_t offset, std::size_t size)
+{
     if (GetStatus(index) == PieceStatus::OnDisk) {
         return true;
     }
     if (GetStatus(index) == PieceStatus::Zero) {
         _piecesStatus.SetStatus(index, PieceStatus::NotFound);
     }
-    return AddWritten(index, offset, offset + static_cast<off_t>(data.Size()));
+    return AddWritten(index, offset, offset + static_cast<off_t>(size));
 }
 
 bool BlockCache::AddWritten(std::size_t index, off_t begin, off_t end)
@@ -474,7 +495,7 @@ std::pair<off_t, off_t> BlockCache::GetMissing(std::size_t blockIndex) const
 std::pair<BlockCache::Merge, off_t> BlockCache::MergeBlock(std::size_t blockIndex, off_t offset, std::size_t size, Data& data)
 {
     const auto written = _written.find(blockIndex);
-    const auto file = _disk.IsStoring(blockIndex) ? nullptr : OpenCacheFile();
+    const auto file = _disk.IsStoring(blockIndex) || !MayStoreFetched(blockIndex) ? nullptr : OpenCacheFile();
     if (written == _written.end() || file == nullptr) {
         (void)DropBlocks(blockIndex, blockIndex);
         return { Merge::FetchAgain, 0 };
@@ -507,7 +528,7 @@ void BlockCache::KeepTail(std::size_t blockIndex, off_t offset, std::size_t size
     const off_t begin = EndOfBlock(blockIndex);
     const off_t end = std::min(offset + static_cast<off_t>(size), static_cast<off_t>(_size.load()));
     // Otherwise the block is here, or its own answer or copy is on its way.
-    if (begin >= end || GetStatus(next) != PieceStatus::NotFound || _evicting.contains(next) || _disk.IsStoring(next)) {
+    if (begin >= end || GetStatus(next) != PieceStatus::NotFound || _evicting.contains(next) || _disk.IsStoring(next) || !MayStoreFetched(next)) {
         return;
     }
     const auto file = OpenCacheFile();
@@ -537,7 +558,7 @@ BlockCache::Data BlockCache::FinishWrite(off_t offset, std::size_t length, bool 
         const auto first = static_cast<std::size_t>(offset / BlockSize);
         const auto last = static_cast<std::size_t>((offset + static_cast<off_t>(length) - 1) / BlockSize);
         for (std::size_t index = first; index <= last; ++index) {
-            if (const auto pending = _pendingWrites.find(index); pending != _pendingWrites.end() && --pending->second == 0) {
+            if (const auto pending = _pendingWrites.find(index); pending != _pendingWrites.end() && --pending->second.count == 0) {
                 _pendingWrites.erase(pending);
             }
         }
@@ -580,6 +601,7 @@ BlockCache::Data BlockCache::DropBlocks(std::size_t first, std::size_t last)
             _fetches.MarkNextChanged(index);
         }
     }
+    ForgetPendingRanges(first, last);
     // A block on disk, in flight or on its way to disk is stale as well:
     // fetch it again.
     for (auto written = _written.lower_bound(first); written != _written.end() && written->first <= last;) {
@@ -606,6 +628,7 @@ BlockCache::Data BlockCache::InvalidateDataCache()
     }
     _data.clear();
     _evicting.clear();
+    ForgetPendingRanges(0, std::numeric_limits<std::size_t>::max());
     while (!_written.empty()) {
         DropWritten(_written.begin()->first);
     }
@@ -617,6 +640,11 @@ BlockCache::Data BlockCache::InvalidateDataCache()
         _fetches.MarkStale(index, _fetches.CountReads(index));
     }
     return freePackets;
+}
+
+std::optional<std::size_t> BlockCache::GetFirstFreeable() const
+{
+    return _disk.GetFirstFreeable([this](std::size_t index) { return HasPendingWrite(index); });
 }
 
 void BlockCache::RemoveDiskBlock(std::size_t index)
@@ -631,15 +659,16 @@ void BlockCache::RemoveDiskBlock(std::size_t index)
 
 void BlockCache::RemoveCacheFile()
 {
-    if (!_hasCacheFile || _leaf.GetTree() == nullptr) {
+    for (auto& [index, pending] : _pendingWrites) {
+        // Their bytes are in the file that is given up, if anywhere.
+        pending.rangesForgotten = false;
+    }
+    if (_cacheFile == nullptr || _leaf.GetTree() == nullptr) {
         return;
     }
-    const auto path = _leaf.GetTree()->GetCache().GetCacheFolder() / GetCachePath();
     // Closed too: the space is freed when nobody has the file open.
-    _leaf.GetTree()->GetCache().GetFileCache().Remove(path);
-    std::error_code errCode;
-    std::filesystem::remove(path, errCode);
-    _hasCacheFile = false;
+    _leaf.GetTree()->GetCache().GetFileCache().Remove(_cacheFile->GetPath());
+    _cacheFile.reset();
     for (const auto index : _disk.GetStoring()) {
         // It goes to the deleted file.
         _evicting.erase(index);
