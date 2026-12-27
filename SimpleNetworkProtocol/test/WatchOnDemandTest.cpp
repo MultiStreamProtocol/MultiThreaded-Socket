@@ -197,7 +197,7 @@ protected:
     void Forget(std::uint64_t inode, std::uint64_t nlookup)
     {
         MessageWriter request(UDPQueue::CreateBuffers(2));
-        const std::vector<fuse_forget_data> forgets { { .ino = inode, .nlookup = nlookup } };
+        const std::vector<FileTree::ServerForget> forgets { { .serverInode = inode, .nlookup = nlookup } };
         request << static_cast<fuse_req_t>(nullptr) << std::span(forgets);
         Run(ResponseForgetMultiJob {}, request);
     }

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "IPendingJob.hpp"
@@ -27,6 +28,8 @@ public:
         // The block was dropped meanwhile, and the answer may predate the change:
         // it must not stay in the cache.
         bool stale = false;
+        // The next block lost bytes meanwhile: see MarkNextChanged.
+        bool nextChanged = false;
         // Of a stale one: the reads that came before the change. They may
         // still have that data.
         Reads readsBefore;
@@ -50,6 +53,10 @@ public:
     // a new fetch.
     void MarkStale(std::size_t index, std::size_t readsBefore) { _stale.try_emplace(index, readsBefore); }
 
+    // The block after this one was dropped or cut. The answer may go on into it,
+    // with bytes older than that (BlockCache::KeepTail).
+    void MarkNextChanged(std::size_t index) { _nextChanged.insert(index); }
+
     // The read goes on when the block is here: fetched, or stored in the cache file.
     void AddRead(std::size_t index, std::unique_ptr<IPendingJob> read) { _reads[index].push_back(std::move(read)); }
     [[nodiscard]] std::size_t CountReads(std::size_t index) const;
@@ -63,6 +70,7 @@ private:
     // By block index.
     std::unordered_map<std::size_t, Reads> _reads;
     std::unordered_map<std::size_t, std::size_t> _stale;
+    std::unordered_set<std::size_t> _nextChanged;
     int _count = 0;
     std::shared_ptr<Leaf> _leaf;
 };

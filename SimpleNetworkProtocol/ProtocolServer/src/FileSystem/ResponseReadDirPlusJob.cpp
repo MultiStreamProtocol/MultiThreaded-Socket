@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <fuse3/fuse_lowlevel.h>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -68,8 +67,8 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
     ZoneScopedN("ResponseReadDirPlusJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t clientInode = 0;
-    fuse_ino_t inode = 0;
+    std::uint64_t clientInode = 0;
+    std::uint64_t inode = 0;
     size_t size = 0;
     off_t offset = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;

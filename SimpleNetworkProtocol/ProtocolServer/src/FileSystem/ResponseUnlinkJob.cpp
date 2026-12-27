@@ -4,7 +4,6 @@
 #include <cerrno>
 #include <cstdint>
 #include <filesystem>
-#include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 #include <string>
 #include <unistd.h>
@@ -21,8 +20,8 @@ ResponseFuseNetworkJob::Message ResponseUnlinkJob::ExecuteResponse(std::stop_tok
     ZoneScopedN("ResponseUnlinkJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t clientParent = 0;
-    fuse_ino_t parentId = 0;
+    std::uint64_t clientParent = 0;
+    std::uint64_t parentId = 0;
     std::string name;
     std::uint8_t directory = 0;
     reader >> requestId;

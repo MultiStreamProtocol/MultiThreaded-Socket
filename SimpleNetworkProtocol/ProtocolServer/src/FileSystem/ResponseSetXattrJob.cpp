@@ -4,7 +4,6 @@
 #include <cerrno>
 #include <cstdint>
 #include <filesystem>
-#include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 #include <string>
 #include <sys/xattr.h>
@@ -25,8 +24,8 @@ ResponseFuseNetworkJob::Message ResponseSetXattrJob::ExecuteResponse(std::stop_t
     ZoneScopedN("ResponseSetXattrJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t clientInode = 0;
-    fuse_ino_t inode = 0;
+    std::uint64_t clientInode = 0;
+    std::uint64_t inode = 0;
     std::string name;
     std::uint8_t sets = 0;
     int flags = 0;

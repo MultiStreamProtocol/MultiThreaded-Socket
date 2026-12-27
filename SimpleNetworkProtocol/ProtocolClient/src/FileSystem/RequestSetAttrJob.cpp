@@ -19,6 +19,7 @@
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "ServerInode.hpp"
+#include "SetAttrFlags.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[RequestSetAttrJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -30,6 +31,16 @@ namespace {
     // all setattr requests. utimensat(2) and touch also set the access time
     // or ask for the current time, and stay synchronous.
     constexpr int KernelTimes = FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_CTIME; // NOLINT(bugprone-signed-bitwise)
+
+    // `toSet` goes to the server as FUSE gave it.
+    static_assert(SetAttr::Mode == FUSE_SET_ATTR_MODE);
+    static_assert(SetAttr::Uid == FUSE_SET_ATTR_UID);
+    static_assert(SetAttr::Gid == FUSE_SET_ATTR_GID);
+    static_assert(SetAttr::Size == FUSE_SET_ATTR_SIZE);
+    static_assert(SetAttr::Atime == FUSE_SET_ATTR_ATIME);
+    static_assert(SetAttr::Mtime == FUSE_SET_ATTR_MTIME);
+    static_assert(SetAttr::AtimeNow == FUSE_SET_ATTR_ATIME_NOW);
+    static_assert(SetAttr::MtimeNow == FUSE_SET_ATTR_MTIME_NOW);
 } // namespace
 
 RequestSetAttrJob::RequestSetAttrJob(fuse_req_t request, fuse_ino_t inode, const struct stat& attr, int toSet, FileSystem::RemoteFileId remoteFile, ITaskScheduler* scheduler)

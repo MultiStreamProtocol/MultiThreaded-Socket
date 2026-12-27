@@ -93,9 +93,11 @@ mkdir -p "$STATE/client-cache" "$STATE/server-cache"
 LOG="$SNP_LOG_DIR/$SOURCE.log"
 echo "=== $(date '+%F %T') mount $SOURCE on $MNT (options: ${OPTS:-none}) ===" >>"$LOG"
 
+# libfuse mounts with nodev by default; some tests open the device nodes they make.
+FUSE_OPTS="fsname=$SOURCE,dev"
+
 # The daemons must not inherit mount's stdout/stderr: xfstests captures them
 # through pipes and would wait for the daemons to exit.
-FUSE_OPTS="fsname=$SOURCE"
 setsid "$SNP_BIN_DIR/SimpleNetworkProtocolClient" 127.0.0.1 "$CLIENT_PORT" "$MNT" "$STATE/client-cache" "$FUSE_OPTS" \
     </dev/null >>"$SNP_LOG_DIR/$SOURCE-client.out" 2>&1 &
 echo $! >"$STATE/client.pid"

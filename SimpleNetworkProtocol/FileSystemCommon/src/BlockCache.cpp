@@ -325,6 +325,7 @@ BlockCache::Data BlockCache::Extend(off_t offset, std::uintmax_t size)
 BlockCache::Data BlockCache::KeepOnDisk(std::size_t index, std::uintmax_t end)
 {
     const auto begin = static_cast<off_t>(index) * BlockSize;
+    NoteForgotten(index);
     _evicting.erase(index);
     auto freePackets = MoveToDisk(index);
     if (GetStatus(index) == PieceStatus::OnDisk) {
@@ -407,6 +408,13 @@ bool BlockCache::AddWritten(std::size_t index, off_t begin, off_t end)
     return written.ranges.Count() <= MaxWrittenRanges;
 }
 
+void BlockCache::NoteForgotten(std::size_t index)
+{
+    if (index > 0 && GetStatus(index - 1) == PieceStatus::InFlight) {
+        _fetches.MarkNextChanged(index - 1);
+    }
+}
+
 void BlockCache::DropWritten(std::size_t index)
 {
     const auto written = _written.extract(index);
@@ -455,7 +463,8 @@ std::pair<BlockCache::Merge, off_t> BlockCache::MergeBlock(std::size_t blockInde
         (void)DropBlocks(blockIndex, blockIndex);
         return { Merge::FetchAgain, 0 };
     }
-    const off_t end = offset + static_cast<off_t>(size);
+    // The next block can have newer bytes in the cache file.
+    const off_t end = std::min(offset + static_cast<off_t>(size), static_cast<off_t>(blockIndex + 1) * BlockSize);
     const Protocol::PayloadParts fetched(data, 0, size);
     for (const auto& [gapBegin, gapEnd] : written->second.ranges.GetGaps(offset, end)) {
         if (file->Write(fetched.Sub(static_cast<std::size_t>(gapBegin - offset), static_cast<std::size_t>(gapEnd - gapBegin)), gapBegin) != 0) {
@@ -474,6 +483,32 @@ std::pair<BlockCache::Merge, off_t> BlockCache::MergeBlock(std::size_t blockInde
     const off_t runEnd = ranges.GetRunEnd(blockBegin);
     // Something after the gap: the server had not got that write yet.
     return ranges.GetEnd() > runEnd ? std::pair { Merge::FetchAgain, off_t { 0 } } : std::pair { Merge::EndsEarly, runEnd };
+}
+
+void BlockCache::KeepTail(std::size_t blockIndex, off_t offset, std::size_t size, Data& data)
+{
+    const std::size_t next = blockIndex + 1;
+    const auto begin = static_cast<off_t>(next) * BlockSize;
+    const off_t end = std::min(offset + static_cast<off_t>(size), static_cast<off_t>(_size.load()));
+    // Otherwise the block is here, or its own answer or copy is on its way.
+    if (begin >= end || GetStatus(next) != PieceStatus::NotFound || _evicting.contains(next) || _disk.IsStoring(next)) {
+        return;
+    }
+    const auto file = OpenCacheFile();
+    if (file == nullptr) {
+        return;
+    }
+    const auto written = _written.find(next);
+    const auto gaps = written == _written.end() ? std::vector { ByteRanges::Range { begin, end } } : written->second.ranges.GetGaps(begin, end);
+    const Protocol::PayloadParts fetched(data, 0, size);
+    for (const auto& [gapBegin, gapEnd] : gaps) {
+        _leaf.GetTree()->GetCache().NoteBlockOnDisk(_leaf, next);
+        if (file->Write(fetched.Sub(static_cast<std::size_t>(gapBegin - offset), static_cast<std::size_t>(gapEnd - gapBegin)), gapBegin) != 0) {
+            return;
+        }
+        _piecesStatus.Grow(next + 1);
+        (void)AddWritten(next, gapBegin, gapEnd);
+    }
 }
 
 BlockCache::Data BlockCache::FinishWrite(off_t offset, std::size_t length, bool failed, std::uintmax_t size)
@@ -518,6 +553,7 @@ BlockCache::Data BlockCache::DropBlocks(std::size_t first, std::size_t last)
         if (const auto block = _data.extract(index); !block.empty()) {
             freePackets.splice(DropRange(std::move(block.mapped())));
         }
+        NoteForgotten(index);
         // A block on disk, in flight or on its way to disk is stale as well:
         // fetch it again.
         DropWritten(index);
@@ -556,6 +592,7 @@ BlockCache::Data BlockCache::InvalidateDataCache()
 void BlockCache::RemoveDiskBlock(std::size_t index)
 {
     _disk.Remove(index);
+    NoteForgotten(index);
     DropWritten(index);
     if (index < _piecesStatus.Size() && GetStatus(index) == PieceStatus::OnDisk) {
         _piecesStatus.SetStatus(index, PieceStatus::NotFound);

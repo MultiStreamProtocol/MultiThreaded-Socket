@@ -2,9 +2,9 @@
 #include <Tracy.hpp>
 
 #include <cerrno>
+#include <cstdint>
 #include <fcntl.h>
 #include <filesystem>
-#include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 #include <string>
 #include <sys/stat.h>
@@ -25,8 +25,8 @@ ResponseFuseNetworkJob::Message ResponseLinkJob::ExecuteResponse(std::stop_token
     ZoneScopedN("ResponseLinkJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t inode = 0;
-    fuse_ino_t parentId = 0;
+    std::uint64_t inode = 0;
+    std::uint64_t parentId = 0;
     std::string name;
     reader >> requestId;
     reader >> inode;

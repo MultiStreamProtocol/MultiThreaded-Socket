@@ -87,7 +87,8 @@ public:
     [[nodiscard]] std::pair<off_t, off_t> GetMissing(std::size_t blockIndex) const;
     // The server's `size` bytes at `offset` for such a block. It may have read
     // them before a write reached it, so they only fill the gaps between the
-    // written ranges. `data` stays the caller's.
+    // written ranges. `data` stays the caller's. What goes on into the next block
+    // is for KeepTail.
     enum class Merge : std::uint8_t {
         Done,
         // The server's file ends before the client's: returned with that end.
@@ -96,6 +97,10 @@ public:
         FetchAgain,
     };
     [[nodiscard]] std::pair<Merge, off_t> MergeBlock(std::size_t blockIndex, off_t offset, std::size_t size, Data& data);
+    // The server sends whole packets, so that answer may end in the next block.
+    // Keeps those bytes where nothing is known of the block. Not to be called
+    // if it changed since (BlockFetches::Finished::nextChanged).
+    void KeepTail(std::size_t blockIndex, off_t offset, std::size_t size, Data& data);
     // The file in the cache folder that holds this Leaf's cached blocks: one
     // per Leaf, named by a number no other Leaf of this process gets, so files
     // with the same name in different directories (or a file deleted and
@@ -194,6 +199,9 @@ private:
     // pieces to remember.
     [[nodiscard]] bool AddWritten(std::size_t index, off_t begin, off_t end);
     void DropWritten(std::size_t index);
+    // The cache forgets bytes of the block, maybe the client's own: an answer
+    // that is on its way for the block before may have older ones.
+    void NoteForgotten(std::size_t index);
     // Truncate: the block at `index` holds only zeros now.
     [[nodiscard]] Data ZeroBlock(std::size_t index);
 

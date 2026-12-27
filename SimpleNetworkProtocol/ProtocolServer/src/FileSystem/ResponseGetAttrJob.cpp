@@ -2,7 +2,7 @@
 #include <Tracy.hpp>
 #include <cerrno>
 
-#include <fuse3/fuse_lowlevel.h>
+#include <cstdint>
 #include <stop_token>
 #include <sys/stat.h>
 
@@ -22,8 +22,8 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
 
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t clientInode = 0;
-    fuse_ino_t inode = 0;
+    std::uint64_t clientInode = 0;
+    std::uint64_t inode = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     reader >> requestId;
     reader >> clientInode;

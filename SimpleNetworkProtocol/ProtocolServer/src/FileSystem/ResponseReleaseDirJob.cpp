@@ -2,10 +2,11 @@
 #include <Tracy.hpp>
 
 #include <cerrno>
-#include <fuse3/fuse_lowlevel.h>
+#include <cstdint>
 #include <stop_token>
 
 #include "FileHandle.hpp"
+#include "Inode.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "RemoteFileHandle.hpp"
@@ -21,7 +22,7 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
 
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t inode = 0;
+    std::uint64_t inode = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     const FileSystem::FileHandle* fileHandle = nullptr;
     reader >> requestId;
@@ -46,7 +47,7 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
     // must not touch the handle: reply EBADF instead.
     const auto owner = fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Take(remoteFile);
 
-    if (inode == FUSE_ROOT_ID) {
+    if (inode == FileSystem::RootInode) {
         writer << error;
         writer << fileHandle;
         return {};

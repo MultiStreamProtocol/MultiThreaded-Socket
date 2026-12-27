@@ -40,7 +40,7 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
 {
     ZoneScopedN("ResponseReadFileJob::ExecuteResponse");
     const std::uint64_t requestId = _requestId;
-    const fuse_ino_t inode = _inode;
+    const std::uint64_t inode = _inode;
     const std::size_t size = _size;
     const off_t offset = _offset;
     const off_t skipped = _skipped;
