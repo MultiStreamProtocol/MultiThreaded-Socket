@@ -29,9 +29,9 @@ public:
     virtual void ProcessInflightPackets(IConnectionInternal& connection) = 0;
 };
 
+// OnRecvPackets has no default: each state says what it does with a packet.
 class BasicConnectionState : public IConnectionState {
 public:
-    std::tuple<ConnectionState, IPacket::List> OnRecvPackets(IPacket::Ptr&& /*packet*/, IConnectionInternal& /*connection*/) override;
     ConnectionState SendPackets(IConnectionInternal& /*connection*/) override;
     ConnectionState OnTimeOut(IConnectionInternal& /*connection*/) override;
     [[nodiscard]] std::chrono::milliseconds GetTimeout() const override;
@@ -48,6 +48,7 @@ public:
 
 class SendingSynState final : public BasicConnectionState {
 public:
+    std::tuple<ConnectionState, IPacket::List> OnRecvPackets(IPacket::Ptr&& packet, IConnectionInternal& connection) override;
     ConnectionState SendPackets(IConnectionInternal& connection) override;
 };
 
@@ -76,9 +77,11 @@ public:
 
 class ClosingState final : public BasicConnectionState {
 public:
+    std::tuple<ConnectionState, IPacket::List> OnRecvPackets(IPacket::Ptr&& packet, IConnectionInternal& connection) override;
 };
 
 class ClosedState final : public BasicConnectionState {
 public:
+    std::tuple<ConnectionState, IPacket::List> OnRecvPackets(IPacket::Ptr&& packet, IConnectionInternal& connection) override;
 };
 } // namespace FastTransport::Protocol

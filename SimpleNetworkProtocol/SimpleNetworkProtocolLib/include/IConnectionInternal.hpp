@@ -21,6 +21,8 @@ public:
     virtual void ReSendPackets(OutgoingPacket::List&& packets) = 0;
 
     [[nodiscard]] virtual IPacket::Ptr RecvPacket(IPacket::Ptr&& packet) = 0;
+    // A packet arrived that the connection cannot use in its state.
+    virtual void CountDroppedPacket() = 0;
 
     [[nodiscard]] virtual IPacket::List ProcessAcks() = 0;
     [[nodiscard]] virtual OutgoingPacket::List CheckTimeouts() = 0;
