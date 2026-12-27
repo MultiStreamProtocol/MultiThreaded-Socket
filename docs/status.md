@@ -278,6 +278,9 @@ and no packets are created while running.
   the data goes the other way.
 - One ordered stream per connection: a lost data packet delays metadata too.
 - IPv4 only: `ConnectionAddr` refuses an IPv6 address and resolves a name to IPv4.
+- An error of the network when sending counts as packet loss. One that lasts, such as a path
+  MTU below 1428 bytes or a bound address that is gone for good, is logged once
+  (`SendErrors`), and the requests wait.
 
 ## File semantics
 

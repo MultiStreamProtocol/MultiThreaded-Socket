@@ -3,16 +3,20 @@
 
 #include <arpa/inet.h>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <future>
 #include <memory>
+#include <net/if.h>
 #include <netinet/in.h>
+#include <sched.h>
 #include <span>
 #include <stop_token>
 #include <string>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <thread>
@@ -471,6 +475,115 @@ TEST(ConnectionStateTest, AcceptingSideStartsAnew)
     clientSide->AddFreeRecvPackets(UDPQueue::CreateBuffers(RestartPackets));
     SendNumbered(*serverSide, *clientSide, 1000);
     EXPECT_EQ(CountFreeSendPackets(*serverSide, RestartPackets), RestartPackets);
+}
+
+namespace {
+    // Starts the loopback interface in the network of this thread, the kernel
+    // gives it 127.0.0.1. Returns errno, 0 if it worked.
+    int StartLoopback()
+    {
+        // NOLINTBEGIN: ioctl has no other interface than unions and varargs
+        const int file = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (file < 0) {
+            return errno;
+        }
+        ifreq request {};
+        std::memcpy(request.ifr_name, "lo", sizeof("lo"));
+        int error = ioctl(file, SIOCGIFFLAGS, &request) == 0 ? 0 : errno;
+        if (error == 0) {
+            const auto flags = static_cast<unsigned>(request.ifr_flags);
+            constexpr auto Up = static_cast<unsigned>(IFF_UP);
+            request.ifr_flags = static_cast<short>(flags | Up);
+            error = ioctl(file, SIOCSIFFLAGS, &request) == 0 ? 0 : errno;
+        }
+        close(file);
+        return error;
+        // NOLINTEND
+    }
+
+    // Gives the loopback interface 127.0.0.1 or takes it away, and the route
+    // with it. Switching the interface off is not enough: the route to its
+    // address stays, and the kernel drops the packets without an error.
+    // Returns errno, 0 if it worked.
+    int SetLoopbackAddress(bool isPresent)
+    {
+        // NOLINTBEGIN: ioctl has no other interface than unions and varargs
+        const int file = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (file < 0) {
+            return errno;
+        }
+        sockaddr_in address {};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(isPresent ? INADDR_LOOPBACK : INADDR_ANY); // 0.0.0.0 removes it
+        ifreq request {};
+        std::memcpy(request.ifr_name, "lo", sizeof("lo"));
+        std::memcpy(&request.ifr_addr, &address, sizeof(address));
+        const int error = ioctl(file, SIOCSIFADDR, &request) == 0 ? 0 : errno;
+        close(file);
+        return error;
+        // NOLINTEND
+    }
+
+    bool CanSend()
+    {
+        const int file = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0); // NOLINT(bugprone-signed-bitwise)
+        if (file < 0) {
+            ADD_FAILURE() << "no socket, this says nothing about the network";
+            return false;
+        }
+        sockaddr_in address {};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(9);
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        const bool sent = sendto(file, "x", 1, 0, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 1; // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        close(file);
+        return sent;
+    }
+
+    void SendDuringAnOutage()
+    {
+        static constexpr auto Outage = 1s;
+        FastTransportContext client(ConnectionAddr("0.0.0.0", 25600));
+        FastTransportContext server(ConnectionAddr("0.0.0.0", 25500));
+        const auto serverSide = server.Connect(ConnectionAddr("127.0.0.1", 25600));
+        const std::stop_source stop;
+        const auto clientSide = client.Accept(stop.get_token());
+        serverSide->AddFreeSendPackets(UDPQueue::CreateBuffers(RestartPackets));
+        clientSide->AddFreeRecvPackets(UDPQueue::CreateBuffers(RestartPackets));
+        SendNumbered(*serverSide, *clientSide, 100);
+        ASSERT_TRUE(CanSend());
+
+        const auto begin = std::chrono::steady_clock::now();
+        ASSERT_EQ(SetLoopbackAddress(false), 0);
+        ASSERT_FALSE(CanSend());
+        // Started here, so it is in the same network.
+        const std::jthread repair([] {
+            std::this_thread::sleep_for(Outage);
+            EXPECT_EQ(SetLoopbackAddress(true), 0);
+        });
+        SendNumbered(*serverSide, *clientSide, 1000);
+        EXPECT_GE(std::chrono::steady_clock::now() - begin, Outage);
+        EXPECT_EQ(CountFreeSendPackets(*serverSide, RestartPackets), RestartPackets);
+    }
+} // namespace
+
+// A failed sendmmsg used to end the process. Now the packets count as lost,
+// and arrive when the network is back.
+TEST(ConnectionStateTest, NetworkGoneForAWhile)
+{
+    int error = 0;
+    // A thread of its own: it gets a network of its own, and so do the threads
+    // it starts. The other tests keep theirs.
+    std::jthread([&error] {
+        error = unshare(CLONE_NEWNET) == 0 ? StartLoopback() : errno;
+        if (error == 0) {
+            SendDuringAnOutage();
+        }
+    }).join();
+    if (error == EPERM) {
+        GTEST_SKIP() << "needs the right to make a network namespace";
+    }
+    EXPECT_EQ(error, 0);
 }
 
 // Without ExpectRestart nobody would begin the next session.

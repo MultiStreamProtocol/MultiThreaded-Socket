@@ -241,8 +241,8 @@ Known exceptions and oddities:
   delays the other requests.
 - The scheduler's base creates the `cacheTreeQueue` shards on the server too, but nothing
   in the server uses them outside of tests.
-- `RequestProgress`, `SendPool`, `FileCache`, `PendingSyncs` and `OwnChanges` are used by
-  several threads and lock.
+- `RequestProgress`, `SendPool`, `FileCache`, `PendingSyncs`, `OwnChanges` and `SendErrors`
+  are used by several threads and lock.
 
 ## Data path
 
@@ -253,6 +253,9 @@ A job writes its message straight into free packets. `SendQueue` numbers the pac
 they are sent. After the socket has taken them they come back from the `UDPQueue`
 and wait in `InFlightQueue` until they are acknowledged or sent again. Then they are free,
 and return to the `SendPool`.
+
+A packet the socket refuses, e.g. because the network is down, comes back the same way. It
+counts as lost, so the timeout sends it again.
 
 **Receiving:** `Socket` → `UDPQueue` → `RecvQueue` → `IConnection::Recv` →
 `MessageTypeReadJob` (network read queue) → `MessageReader` → the job for the message.
@@ -290,8 +293,9 @@ stateDiagram-v2
     }
 ```
 
-- Silence does not end a connection. An idle one sends a packet every 3 s
-  (`IConnection::KeepAliveInterval`), and `GetSilence` tells how long nothing came.
+- Silence does not end a connection, nor does an error of the network when sending. An idle
+  one sends a packet every 3 s (`IConnection::KeepAliveInterval`), and `GetSilence` tells how
+  long nothing came.
 - Closing is a flag (`Connection::Close`), not a state. `ClosingState` and `ClosedState`
   are declared, but no connection enters them.
 - When the other side was started anew, the connection is lost (`IsLost`).
@@ -610,6 +614,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `RecvQueue` | Puts received packets in order; its window follows the packets given back | `RecvThread` | `SimpleNetworkProtocolLib/include/RecvQueue.hpp` |
 | `SpeedController` | Congestion control after BBR: how many packets may go now, and which are lost | `SendThread` | `SimpleNetworkProtocolLib/include/SpeedController.hpp` |
 | `UDPQueue` | The sockets and their threads | `SendThread`, `RecvThread` | `SimpleNetworkProtocolLib/include/UDPQueue.hpp` |
+| `SendErrors` | Part of `UDPQueue`: when to log that sending fails, and that it works again | `WriteThread` x4 | `SimpleNetworkProtocolLib/include/SendErrors.hpp` |
 | `MessageWriter`, `MessageReader` | `<<` and `>>` over the packets of a message | The job that has it | `SimpleNetworkProtocolLib/include/MessageWriter.hpp`, `MessageReader.hpp` |
 
 `ConnectionWriter` and `ConnectionReader` are blocking streams over a connection. Only
