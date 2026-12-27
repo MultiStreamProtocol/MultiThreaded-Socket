@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <stop_token>
+#include <system_error>
 #include <utility>
 
 #ifndef __linux__
@@ -12,6 +13,7 @@
 #include "IPacket.hpp"
 #endif
 
+#include "Logger.hpp"
 #include "OutgoingPacket.hpp"
 #include "Socket.hpp"
 #include "ThreadName.hpp"
@@ -58,7 +60,7 @@ void SendThreadQueue::WriteThread(std::stop_token stop, UDPQueue& udpQueue, Send
 #ifdef __linux__
         OutgoingPacket::List list;
         sendQueue.swap(list);
-        while (!list.empty()) {
+        while (!list.empty() && !stop.stop_requested()) {
             if (!socket.WaitWrite()) {
                 continue;
             }
@@ -69,19 +71,20 @@ void SendThreadQueue::WriteThread(std::stop_token stop, UDPQueue& udpQueue, Send
                 packet.SetSendTime(clock::now());
             }
             const auto result = socket.SendMsg(packets, index);
-            assert(result == packets.size() * Socket::GsoSize);
+            assert(result.error != 0 || result.bytes == packets.size() * Socket::GsoSize);
+            if (result.error != 0) {
+                if (udpQueue._sendErrors.OnError(clock::now())) {
+                    LOGGER() << "cannot send: " << std::generic_category().message(result.error) << ", the packets will be sent again";
+                }
+            } else if (udpQueue._sendErrors.OnSent(clock::now())) {
+                LOGGER() << "sending works again";
+            }
+            // Those that were not sent too: they count as lost on the way, and
+            // the timeout sends them again.
             sendQueue.splice(std::move(packets));
         }
-        /* for (auto& packet : sendQueue) { */
-        /*     ZoneScopedN("SendQueueLoop"); */
-        /*     packet.SetSendTime(clock::now()); */
-        /*     OutgoingPacket::List p1; */
-        /*     p1.push_back(std::move(packet)); */
-        /*     auto result = socket.SendMsg(p1, index); */
-        /*     packet = std::move(p1.front()); */
-        /* } */
-
-        /* auto result = socket.SendMsg(sendQueue, index); */
+        // Not empty if the thread is to stop.
+        sendQueue.splice(std::move(list));
 #else
         for (auto& packet : sendQueue) {
             ZoneScopedN("SendQueueLoop");

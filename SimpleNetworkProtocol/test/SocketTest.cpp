@@ -2,12 +2,18 @@
 #include <Tracy.hpp>
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <compare>
+#include <csignal>
 #include <cstddef>
+#include <exception>
 #include <functional>
 #include <memory>
+#include <pthread.h>
 #include <set>
+#include <stop_token>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -87,7 +93,8 @@ TEST(SocketTest, GSOSendMsg)
     }
 
     const auto result = src.SendMsg(sendPackets1, 0);
-    EXPECT_EQ(result, PacketNumber * 2 * PacketSize);
+    EXPECT_EQ(result.error, 0);
+    EXPECT_EQ(result.bytes, PacketNumber * 2 * PacketSize);
 
     IPacket::List recvPackets {};
     for (int i = 0; i < PacketNumber; ++i) {
@@ -156,7 +163,8 @@ namespace {
                 packet.SetSendTime(std::chrono::steady_clock::now());
             }
             const auto result = src.SendMsg(packets, 0);
-            EXPECT_EQ(result, packets.size() * PacketSize);
+            EXPECT_EQ(result.error, 0);
+            EXPECT_EQ(result.bytes, packets.size() * PacketSize);
         }
     }
 
@@ -279,6 +287,87 @@ TEST(SocketTest, GSOSendMsg2)
     sendThread2.join();
     recvThread1.join();
     recvThread2.join();
+}
+
+// An error of sendmmsg used to throw, and the messages after it were not sent.
+TEST(SocketTest, SendMsgSkipsARefusedAddress)
+{
+    static constexpr auto TestTimeout = 10s;
+    static constexpr std::size_t PacketNumber = 10;
+
+    Socket src(ConnectionAddr("127.0.0.1", 25700));
+    Socket dst(ConnectionAddr("127.0.0.1", 25701));
+    src.Init();
+    dst.Init();
+
+    // A broadcast address, and the socket has no SO_BROADCAST.
+    const ConnectionAddr refused("127.255.255.255", 25701);
+    const ConnectionAddr good("127.0.0.1", 25701);
+    OutgoingPacket::List sendPackets;
+    for (std::size_t i = 0; i < PacketNumber; ++i) {
+        for (const auto& address : { refused, good }) {
+            auto packet = std::make_unique<Packet>(Socket::GsoSize);
+            packet->SetAddr(address);
+            sendPackets.push_back({ std::move(packet), false });
+        }
+    }
+
+    const auto result = src.SendMsg(sendPackets, 0);
+    EXPECT_EQ(result.error, EACCES);
+    EXPECT_EQ(result.bytes, PacketNumber * Socket::GsoSize);
+
+    IPacket::List recvPackets;
+    for (std::size_t i = 0; i < Socket::UDPMaxSegments; ++i) {
+        recvPackets.push_back(std::make_unique<Packet>(Socket::GsoSize));
+    }
+    std::size_t received = 0;
+    const auto deadline = std::chrono::steady_clock::now() + TestTimeout;
+    while (received < PacketNumber && std::chrono::steady_clock::now() < deadline) {
+        if (dst.WaitRead()) {
+            auto freePackets = dst.RecvMsg(recvPackets, 0);
+            received += recvPackets.size();
+            recvPackets.splice(std::move(freePackets));
+        }
+    }
+    EXPECT_EQ(received, PacketNumber);
+}
+
+// select returns EINTR for each signal, which used to throw.
+TEST(SocketTest, SignalDoesNotEndTheWait)
+{
+    Socket socket(ConnectionAddr("127.0.0.1", 25702));
+    socket.Init();
+
+    struct sigaction action { };
+    struct sigaction before { };
+    action.sa_handler = [](int) { }; // NOLINT(cppcoreguidelines-pro-type-union-access)
+    ASSERT_EQ(sigaction(SIGUSR1, &action, &before), 0);
+
+    std::atomic<bool> running { false };
+    std::atomic<bool> failed { false };
+    std::jthread waiter([&](const std::stop_token& stop) {
+        try {
+            while (!stop.stop_requested()) {
+                running = true;
+                (void)socket.WaitRead();
+                (void)socket.WaitWrite();
+            }
+        } catch (const std::exception&) {
+            failed = true;
+        }
+    });
+    while (!running) {
+        std::this_thread::yield();
+    }
+    for (int i = 0; i < 50; ++i) {
+        (void)pthread_kill(waiter.native_handle(), SIGUSR1);
+        std::this_thread::sleep_for(1ms);
+    }
+    waiter.request_stop();
+    waiter.join();
+
+    EXPECT_EQ(sigaction(SIGUSR1, &before, nullptr), 0);
+    EXPECT_FALSE(failed);
 }
 
 #endif

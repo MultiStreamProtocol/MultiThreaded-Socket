@@ -20,7 +20,9 @@
 #include <fcntl.h>
 #endif
 
+#include <cerrno>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <stdexcept>
 
@@ -61,7 +63,13 @@ public:
 
     [[nodiscard]] int SendTo(std::span<const std::byte> buffer, const ConnectionAddr& addr) const;
 #ifdef __linux__
-    [[nodiscard]] uint32_t SendMsg(const OutgoingPacket::List& packets, size_t index) const;
+    struct SendResult {
+        std::uint32_t bytes = 0;
+        int error = 0; // errno of the first message that was not sent, 0 if all were
+    } __attribute__((aligned(8)));
+
+    // A message the network refuses is skipped, the others are still sent.
+    [[nodiscard]] SendResult SendMsg(const OutgoingPacket::List& packets, size_t index) const;
 #endif
 
     [[nodiscard]] int RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr) const;
@@ -69,6 +77,7 @@ public:
     [[nodiscard]] IPacket::List RecvMsg(IPacket::List& packets, size_t index) const;
 #endif
 
+    // Also false if a signal ended the wait: the caller asks again.
     [[nodiscard]] bool WaitRead() const
     {
         fd_set ReadSet {};
@@ -83,6 +92,9 @@ public:
         const int result = select(_socket + 1, &ReadSet, nullptr, nullptr, &timeout);
 
         if (result == SOCKET_ERROR) {
+            if (errno == EINTR) {
+                return false;
+            }
             throw std::runtime_error("Socket: failed to select read");
         }
 
@@ -93,6 +105,7 @@ public:
         return true;
     }
 
+    // Also false if a signal ended the wait, as WaitRead.
     [[nodiscard]] bool WaitWrite() const
     {
         fd_set WriteSet {};
@@ -107,6 +120,9 @@ public:
         const int result = select(_socket + 1, nullptr, &WriteSet, nullptr, &timeout);
 
         if (result == SOCKET_ERROR) {
+            if (errno == EINTR) {
+                return false;
+            }
             throw std::runtime_error("Socket: failed to select write");
         }
 
