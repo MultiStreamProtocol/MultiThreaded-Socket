@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <fcntl.h>
 #include <filesystem>
-#include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <stdio.h> // NOLINT(modernize-deprecated-headers,hicpp-deprecated-headers): RENAME_EXCHANGE
 #include <stop_token>
@@ -90,11 +89,11 @@ ResponseFuseNetworkJob::Message ResponseReclaimRenameJob::ExecuteResponse(std::s
 {
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t clientParent = 0;
-    fuse_ino_t parentId = 0;
+    std::uint64_t clientParent = 0;
+    std::uint64_t parentId = 0;
     std::string name;
-    fuse_ino_t clientNewParent = 0;
-    fuse_ino_t newParentId = 0;
+    std::uint64_t clientNewParent = 0;
+    std::uint64_t newParentId = 0;
     std::string newName;
     std::uint32_t flags = 0;
     reader >> requestId;

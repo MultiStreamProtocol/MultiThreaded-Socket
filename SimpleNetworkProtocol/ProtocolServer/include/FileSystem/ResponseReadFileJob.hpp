@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 #include <sys/types.h>
 
@@ -24,7 +23,7 @@ public:
 
 private:
     std::uint64_t _requestId = NoWaitingRequest;
-    fuse_ino_t _inode = 0;
+    std::uint64_t _inode = 0;
     std::size_t _size = 0;
     off_t _offset = 0;
     off_t _skipped = 0;

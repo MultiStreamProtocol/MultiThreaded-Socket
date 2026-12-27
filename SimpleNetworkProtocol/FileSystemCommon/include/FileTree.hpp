@@ -58,10 +58,12 @@ public:
     FileCache::BufferView GetData(std::uint64_t inode, off_t offset, size_t size) const;
     // In one go: the main queue has requests to serve.
     static constexpr std::size_t MaxDroppedLeaves = 10000;
+    // Sent to the server as it is.
     struct ServerForget {
         std::uint64_t serverInode;
         std::uint64_t nlookup;
     } __attribute__((aligned(16)));
+    static_assert(sizeof(ServerForget) == 2 * sizeof(std::uint64_t));
 
     // How long the kernel may keep names and attributes, in seconds.
     [[nodiscard]] double GetKernelTimeout() const noexcept;

@@ -30,12 +30,9 @@ target_include_directories(FileSystemCommon
         ${PROJECT_SOURCE_DIR}/include/FileCache
 )
 
-# Common itself does not link libfuse3 (no FUSE symbols are referenced from
-# its sources). The define is needed by ProtocolServer / FileSystemClient
-# headers that include <fuse3/...> for wire-format struct definitions.
-target_compile_definitions(FileSystemCommon PUBLIC
-    FUSE_USE_VERSION=312
-)
+# No FUSE_USE_VERSION here: only FileSystemClient defines it, for itself and what
+# links it. <fuse3/...> does not compile without it, so the server and the common
+# modules cannot start to use libfuse unnoticed.
 
 if(ENABLE_PRECOMPILE_HEADERS)
     target_precompile_headers(FileSystemCommon PRIVATE ../pch.hpp)

@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <fcntl.h>
 #include <filesystem>
-#include <fuse3/fuse_lowlevel.h>
 #include <memory>
 #include <stop_token>
 #include <string>
@@ -48,7 +47,7 @@ ResponseFuseNetworkJob::Message ResponseCreateJob::ExecuteResponse(std::stop_tok
     ZoneScopedN("ResponseCreateJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t parentId = 0;
+    std::uint64_t parentId = 0;
     std::string name;
     std::int32_t clientFlags = 0;
     mode_t mode = 0;

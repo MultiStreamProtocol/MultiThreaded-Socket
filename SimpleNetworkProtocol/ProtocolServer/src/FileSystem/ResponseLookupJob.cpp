@@ -1,7 +1,7 @@
 #include "ResponseLookupJob.hpp"
 #include <Tracy.hpp>
 
-#include <fuse3/fuse_lowlevel.h>
+#include <cstdint>
 #include <stop_token>
 #include <string>
 
@@ -18,7 +18,7 @@ ResponseFuseNetworkJob::Message ResponseLookupJob::ExecuteResponse(std::stop_tok
     TRACER() << "Execute";
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t parentId = 0;
+    std::uint64_t parentId = 0;
     std::string name;
     reader >> requestId;
     reader >> parentId;
