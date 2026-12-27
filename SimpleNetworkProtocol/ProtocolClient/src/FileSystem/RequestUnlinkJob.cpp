@@ -56,6 +56,7 @@ FuseNetworkJob::Message RequestUnlinkJob::ExecuteMain(std::stop_token /*stop*/, 
             attributes->st_ctim = now;
             leaf->Client().SetAttributesLocally(*attributes);
         }
+        leaf->Client().NoteRemoved(_directory);
         parent->NoteMissing(_name);
         parent->Client().NoteOwnChange(now, true, _directory ? -1 : 0);
         auto& change = GetChange();
