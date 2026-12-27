@@ -221,8 +221,11 @@ and no packets are created while running.
 - A message carries the ID of its request (`MessageWriter::HeaderSize`), and
   `RepeatedBit` if the request is sent again.
 - No protocol version, no authentication, no encryption.
-- Names from the client are joined to the path unchecked; `/etc/x` or `..` leaves
-  the export. `openat2` with `RESOLVE_BENEATH` would also cover symlinks.
+- A name from the client must be one path component (`CheckEntryName`); a new handler
+  that reads a name has to call it too. A client can still leave the export: symbolic
+  links on the way to a file are followed, and neither the type of the parent nor the
+  kind in `RequestReclaimLeaves` is checked, so it can make a link and use that as a
+  directory. `openat2` with `RESOLVE_BENEATH` would close that.
 - `MessageReader` checks its bounds with `assert` only, and resizes strings and
   vectors to a size the peer sent.
 

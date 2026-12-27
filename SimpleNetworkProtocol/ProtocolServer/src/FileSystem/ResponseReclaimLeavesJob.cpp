@@ -12,6 +12,7 @@
 #include <system_error>
 #include <utility>
 
+#include "EntryName.hpp"
 #include "FileKind.hpp"
 #include "FileTree.hpp"
 #include "Inode.hpp"
@@ -66,6 +67,10 @@ ResponseFuseNetworkJob::Message ResponseReclaimLeavesJob::ExecuteResponse(std::s
         reader >> lookups;
         reader >> kind;
         reader >> name;
+        if (const int error = CheckEntryName(name); error != 0) {
+            LOGGER() << "[ResponseReclaimLeavesJob] " << "the client sent a wrong name for the file: " << inode << " error: " << error;
+            continue;
+        }
         const auto parent = parentId == FileSystem::RootInode ? fileTree.GetRoot().shared_from_this() : fileTree.FindLeafByServerInode(parentId);
         if (parent == nullptr) {
             continue;
@@ -104,6 +109,11 @@ ResponseFuseNetworkJob::Message ResponseReclaimRenameJob::ExecuteResponse(std::s
     reader >> newParentId;
     reader >> newName;
     reader >> flags;
+
+    if (CheckEntryName(name) != 0 || CheckEntryName(newName) != 0) {
+        LOGGER() << "[ResponseReclaimRenameJob] " << "the client sent a wrong name for a file in: " << parentId << " or: " << newParentId;
+        return {};
+    }
 
     Leaf& parent = GetLeaf(parentId, fileTree);
     Leaf& newParent = GetLeaf(newParentId, fileTree);

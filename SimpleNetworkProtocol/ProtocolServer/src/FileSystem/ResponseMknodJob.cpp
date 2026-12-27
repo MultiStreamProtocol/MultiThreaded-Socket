@@ -11,6 +11,7 @@
 #include <system_error>
 #include <unistd.h>
 
+#include "EntryName.hpp"
 #include "FileKind.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
@@ -80,6 +81,12 @@ ResponseFuseNetworkJob::Message ResponseMknodJob::ExecuteResponse(std::stop_toke
     writer << requestId;
     writer << parentId;
     writer << name;
+
+    // Before IsDone: whether a request is repeated is the client's word.
+    if (const int error = CheckEntryName(name); error != 0) {
+        writer << SetResult(error);
+        return {};
+    }
 
     if (IsDone()) {
         const auto known = requestId == NoWaitingRequest ? fileTree.GetServerFiles().FindIssuedLeaf(newInode) : nullptr;
