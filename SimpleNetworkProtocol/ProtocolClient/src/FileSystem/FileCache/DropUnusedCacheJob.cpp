@@ -8,7 +8,6 @@
 #include <utility>
 
 #include "FileTree.hpp"
-#include "FreeRecvPacketsJob.hpp"
 #include "ITaskScheduler.hpp"
 
 namespace FastTransport::TaskQueue {
@@ -24,7 +23,7 @@ void DropUnusedCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
     ZoneScopedN("DropUnusedCacheJob::ExecuteCachedTree");
     auto freePackets = tree.GetCache().DropUnused(_shard, std::chrono::steady_clock::now());
     if (!freePackets.empty()) {
-        scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
+        scheduler.ReturnFreeRecvPackets(std::move(freePackets));
     }
 }
 

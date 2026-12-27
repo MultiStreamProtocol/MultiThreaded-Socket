@@ -80,6 +80,7 @@ public:
     void ScheduleDiskJob(std::unique_ptr<FastTransport::TaskQueue::DiskJob>&& job) override { _diskJobs.push_back(std::move(job)); }
     void ScheduleCacheTreeJob(std::unique_ptr<TaskQueue::CacheTreeJob>&& job) override { _cacheTreeJobs.push_back(std::move(job)); }
     void ReturnFreeDiskPackets(Protocol::IPacket::List&& /*packets*/) override { }
+    void ReturnFreeRecvPackets(Protocol::IPacket::List&& /*packets*/) override { }
     void ScheduleFuseNetworkJob(std::unique_ptr<TaskQueue::FuseNetworkJob>&& job) override { _requests.push_back(std::move(job)); }
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
     void ScheduleFlushTimes() override { }

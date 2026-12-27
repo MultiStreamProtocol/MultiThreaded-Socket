@@ -23,7 +23,6 @@
 #include "FileSystem/FlushTimesJob.hpp"
 #include "FileSystem/NotifySessionJob.hpp"
 #include "FileTree.hpp"
-#include "FreeRecvPacketsJob.hpp"
 #include "FuseNetworkJob.hpp"
 #include "FuseRequestTracker.hpp"
 #include "Logger.hpp"
@@ -145,7 +144,7 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         }
 
         if (!freePackets.empty()) {
-            ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
+            ReturnFreeRecvPackets(std::move(freePackets));
         }
         FreeSendPackets().splice(writer.GetPackets());
         TRACER() << "2freePackets.size(): " << FreeSendPackets().size();
@@ -223,7 +222,7 @@ void ClientTaskScheduler::ScheduleResponseInFuseNetworkJob(std::unique_ptr<Respo
         ZoneScopedN("TaskScheduler::ScheduleResponseInFuseNetworkJob");
         if (_recovery.IsReplaying() && dynamic_cast<NotifySessionJob*>(job.get()) == nullptr) {
             _recovery.NoteReplayAnswer(job->GetReader());
-            ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(job->GetFreeReadPackets()));
+            ReturnFreeRecvPackets(job->GetFreeReadPackets());
             return;
         }
         if (const auto answered = job->GetReader().GetId(); answered != 0) {
@@ -234,7 +233,7 @@ void ClientTaskScheduler::ScheduleResponseInFuseNetworkJob(std::unique_ptr<Respo
         freePackets.splice(job->GetFreeReadPackets());
 
         if (!freePackets.empty()) {
-            ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
+            ReturnFreeRecvPackets(std::move(freePackets));
         }
     });
 }

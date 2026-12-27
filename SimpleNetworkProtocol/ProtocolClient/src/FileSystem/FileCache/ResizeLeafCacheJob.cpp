@@ -7,7 +7,6 @@
 #include <stop_token>
 #include <utility>
 
-#include "FreeRecvPacketsJob.hpp"
 #include "FuseNotifier.hpp"
 #include "FuseRequestTracker.hpp"
 #include "ITaskScheduler.hpp"
@@ -65,7 +64,7 @@ void ResizeLeafCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
         const auto change = *_foreignChange;
         auto dropped = cache.InvalidateData(leaf);
         if (!dropped.empty()) {
-            scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(dropped)));
+            scheduler.ReturnFreeRecvPackets(std::move(dropped));
         }
         if (change.notifier != nullptr) {
             change.notifier->InvalidateInode(_clientInode);
@@ -82,7 +81,7 @@ void ResizeLeafCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
         freePackets = cache.ResizeData(leaf, _size);
     }
     if (!freePackets.empty()) {
-        scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
+        scheduler.ReturnFreeRecvPackets(std::move(freePackets));
     }
     if (_written.failed && _written.notifier != nullptr) {
         _written.notifier->InvalidateInode(_clientInode);

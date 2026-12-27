@@ -8,7 +8,6 @@
 
 #include "EvictCacheJob.hpp"
 #include "FileTree.hpp"
-#include "FreeRecvPacketsJob.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
 #include "SharedPackets.hpp"
@@ -29,7 +28,7 @@ void ApplyWriteToCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::sto
 {
     auto freePackets = tree.GetCache().ApplyWriteToCache(GetLeaf(_clientInode, tree), _offset, _data->GetData());
     if (!freePackets.empty()) {
-        scheduler.ScheduleReadNetworkJob(std::make_unique<FreeRecvPacketsJob>(std::move(freePackets)));
+        scheduler.ReturnFreeRecvPackets(std::move(freePackets));
     }
     // The packets may be needed by others that wait.
     _data.reset();

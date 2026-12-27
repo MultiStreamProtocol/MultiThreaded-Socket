@@ -186,8 +186,10 @@ flowchart LR
     write --> transport
 ```
 
-Left out of both diagrams: every queue gives received packets back through the network
-read queue (`FreeRecvPacketsJob`).
+Left out of both diagrams: every queue gives received packets back to the connection
+directly (`ITaskScheduler::ReturnFreeRecvPackets`). They must not go through the network
+read queue: its thread may be waiting for the rest of a message, which cannot come while
+the packets are queued behind it.
 
 ### Transport, both sides
 
