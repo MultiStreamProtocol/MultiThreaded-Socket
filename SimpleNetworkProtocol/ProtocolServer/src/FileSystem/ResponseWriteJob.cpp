@@ -20,38 +20,52 @@
 
 namespace FastTransport::TaskQueue {
 
+void ResponseWriteJob::ReadRequest()
+{
+    auto& reader = GetReader();
+    reader >> _writeId;
+    reader >> _remoteFile;
+    reader >> _offset;
+    reader >> _mtime;
+}
+
+std::uint64_t ResponseWriteJob::GetWrittenFile(FileTree& fileTree) const
+{
+    const auto handle = fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(_remoteFile);
+    const auto* file = handle != nullptr ? dynamic_cast<const FileSystem::NativeFile*>(handle->file2.get()) : nullptr;
+    struct stat status {};
+    if (file == nullptr || handle->openError != 0 || fstat(file->GetHandle(), &status) != 0) {
+        return 0;
+    }
+    // Two files with the same number only run one after another.
+    constexpr std::uint64_t Spread = 0x9E3779B97F4A7C15ULL;
+    return static_cast<std::uint64_t>(status.st_ino) ^ (static_cast<std::uint64_t>(status.st_dev) * Spread);
+}
+
 ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_token /*stop*/, Writer& writer, FileTree& fileTree)
 {
     ZoneScopedN("ResponseWriteJob::ExecuteResponse");
     auto& reader = GetReader();
-    std::uint64_t writeId = 0;
-    FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
-    off_t offset = 0;
-    timespec mtime {};
-    reader >> writeId;
-    reader >> remoteFile;
-    reader >> offset;
-    reader >> mtime;
     // It goes to the file from the packets.
     const auto data = reader.ReadParts();
 
     TRACER() << "Execute"
-             << " write: " << writeId
-             << " remoteFile: " << remoteFile
-             << " offset: " << offset
+             << " write: " << _writeId
+             << " remoteFile: " << _remoteFile
+             << " offset: " << _offset
              << " size: " << data.Size();
 
     writer << MessageType::ResponseWrite;
-    writer << writeId;
+    writer << _writeId;
     if (reader.IsBad()) {
         writer << SetResult(EIO);
         return {};
     }
 
-    const auto handleOwner = fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(remoteFile);
+    const auto handleOwner = fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(_remoteFile);
     const auto* file = handleOwner != nullptr ? dynamic_cast<const FileSystem::NativeFile*>(handleOwner->file2.get()) : nullptr;
     if (file == nullptr) {
-        TRACER() << "unknown handle " << remoteFile << ", replying EBADF";
+        TRACER() << "unknown handle " << _remoteFile << ", replying EBADF";
         writer << SetResult(EBADF);
         return {};
     }
@@ -67,11 +81,11 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     } else {
         // The main queue may see the events of the write before Add.
         fileTree.GetServerFiles().GetOwnChanges().Begin(file->GetPath());
-        error = SetResult(file->Write(data, offset));
+        error = SetResult(file->Write(data, _offset));
         // The client shows the time of its write at once. A server that does not
         // own the file cannot set it: then the answer brings its own.
-        const std::array<timespec, 2> times { timespec { .tv_sec = 0, .tv_nsec = UTIME_OMIT }, mtime };
-        if (error == 0 && mtime.tv_sec != 0) {
+        const std::array<timespec, 2> times { timespec { .tv_sec = 0, .tv_nsec = UTIME_OMIT }, _mtime };
+        if (error == 0 && _mtime.tv_sec != 0) {
             (void)futimens(file->GetHandle(), times.data());
         }
         fileTree.GetServerFiles().GetOwnChanges().Add(file->GetPath());

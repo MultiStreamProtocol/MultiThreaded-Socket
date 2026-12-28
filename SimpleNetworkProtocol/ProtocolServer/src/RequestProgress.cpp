@@ -137,6 +137,7 @@ bool RequestProgress::SetClient(std::uint64_t client)
     _done = state->done;
     _begun = state->begun;
     _passed = 0;
+    _started = 0;
     return std::exchange(_client, state) != state;
 }
 
@@ -144,7 +145,8 @@ void RequestProgress::Begin(std::uint64_t request)
 {
     const std::scoped_lock lock(_mutex);
     if (_client != nullptr) {
-        _client->begun = request;
+        _started = std::max(_started, request);
+        _client->begun = _started;
     }
 }
 
@@ -156,6 +158,22 @@ void RequestProgress::Finish(std::uint64_t request, int error)
     }
     NoteFailure(request, error);
     _client->done = std::max(_client->done, request);
+}
+
+void RequestProgress::NoteError(std::uint64_t request, int error)
+{
+    const std::scoped_lock lock(_mutex);
+    if (_client != nullptr) {
+        NoteFailure(request, error);
+    }
+}
+
+void RequestProgress::NoteDone(std::uint64_t request)
+{
+    const std::scoped_lock lock(_mutex);
+    if (_client != nullptr) {
+        _client->done = std::max(_client->done, request);
+    }
 }
 
 void RequestProgress::NotePassed(std::uint64_t request)

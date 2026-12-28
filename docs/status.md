@@ -24,8 +24,8 @@ done in the client's tree, answered at once and sent without waiting
 - A write is confirmed once it is in the connection's ordered stream
   (`RequestWriteJob`, `UnsyncedChanges`), so whatever the client asks later reaches
   the server after it. The server runs these requests in order (`RequestLane`): writes
-  on a thread of their own, the others on the main queue once the writes before them
-  are done.
+  on threads of their own, those to different files at the same time, the others on the
+  main queue once the writes before them are done.
 - A request that changes nothing goes ahead of what waits to be sent, if the server
   has done every earlier request about the same file (`RequestOrder`,
   `FuseNetworkJob::OvertakeOthers`, `IConnection::SendUrgent`), nor does it wait for
@@ -367,8 +367,8 @@ Every exception is logged with the name of the job. What is missing:
 
 ## Scaling
 
-- Metadata of all files shares the server's one main queue, and all writes one thread;
-  reads and `fsync` go to the disk queues. A change of a name waits for the writes
+- Metadata of all files shares the server's one main queue, and the writes of
+  one file one thread; reads and `fsync` go to the disk queues. A change of a name waits for the writes
   before it, whatever files they are for.
 - 80,000 packets for one connection on the server and 86,000 on the client, about 130 MB
   of RSS (it was 520,000 and 870 MB). 70,000 of them are the application's

@@ -60,6 +60,31 @@ TEST_F(RequestProgressTest, NextRunKnowsWhatWasDone)
     EXPECT_EQ(second.GetError(4), ENOSPC);
 }
 
+// Writes to different files run at the same time: a later one may be done first.
+TEST_F(RequestProgressTest, WriteDoneBeforeAnEarlierOneMayBeDoneAgain)
+{
+    {
+        RequestProgress first(directory / "progress");
+        first.SetClient(Client);
+        first.Begin(3);
+        first.Begin(5);
+        first.NoteError(5, ENOSPC);
+        first.Begin(4);
+    }
+    {
+        RequestProgress second(directory / "progress");
+        second.SetClient(Client);
+        EXPECT_EQ(second.GetDone(), 0U);
+        EXPECT_EQ(second.GetBegun(), 5U);
+        second.NoteDone(3);
+        second.NoteDone(5);
+    }
+    RequestProgress third(directory / "progress");
+    third.SetClient(Client);
+    EXPECT_EQ(third.GetDone(), 5U);
+    EXPECT_EQ(third.GetError(5), ENOSPC);
+}
+
 // What an fsync had done ahead of its order does not count for those before it.
 TEST_F(RequestProgressTest, RequestsDoneEarlyAreRememberedOneByOne)
 {
