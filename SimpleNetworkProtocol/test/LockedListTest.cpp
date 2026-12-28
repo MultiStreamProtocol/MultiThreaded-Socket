@@ -98,6 +98,26 @@ TEST(LockedListTest, LockedSplice)
     EXPECT_EQ(result1.back(), 4);
 }
 
+TEST(LockedListTest, LockedSpliceFront)
+{
+    LockedList<int> list;
+    list.LockedPushBack(3);
+    list.LockedPushBack(4);
+    MultiList<int> first;
+    first.push_back(1);
+    first.push_back(2);
+
+    list.LockedSpliceFront(std::move(first));
+    list.LockedSpliceFront({});
+
+    int expected = 1;
+    for (const int value : list.LockedTryGenerate(10)) {
+        EXPECT_EQ(value, expected++);
+    }
+    EXPECT_EQ(expected, 5);
+    EXPECT_TRUE(list.LockedEmpty());
+}
+
 TEST(LockedListTest, LockedSwap)
 {
     LockedList<int> list1;

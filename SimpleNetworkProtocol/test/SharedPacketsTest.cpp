@@ -104,6 +104,23 @@ TEST(SharedPacketsTest, MessageIsSentAgainInItsOrder)
     EXPECT_EQ(pool->CountFree(), order.size());
 }
 
+// It used to take the ones that had been free the longest, and those had left the CPU's cache.
+TEST(SharedPacketsTest, PacketsUsedLastAreTakenFirst)
+{
+    const auto pool = std::make_shared<SendPool>();
+    pool->GiveBack(UDPQueue::CreateBuffers(100));
+    auto message = pool->Take({}, 5, 5, 0, 0ms);
+    std::vector<const IPacket*> used;
+    for (const auto& packet : message) {
+        used.push_back(packet.get());
+    }
+    pool->GiveBack(std::move(message));
+    message = pool->Take({}, 5, 5, 0, 0ms);
+    ASSERT_EQ(message.size(), used.size());
+    EXPECT_TRUE(std::equal(message.begin(), message.end(), used.begin(), [](const auto& packet, const auto* expected) { return packet.get() == expected; }));
+    EXPECT_EQ(pool->CountFree(), 95U);
+}
+
 // The packets of the writes leave some for what brings them back.
 TEST(SharedPacketsTest, PoolKeepsTheReserve)
 {

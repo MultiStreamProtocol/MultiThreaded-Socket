@@ -34,6 +34,9 @@ public:
     void NotifyAll() noexcept;
     void LockedSplice(LockedList&& list) = delete;
     void LockedSplice(MultiList<T>&& list);
+    // They are the next to be taken. For free packets: those used last are likely still
+    // in the CPU's cache.
+    void LockedSpliceFront(MultiList<T>&& list); // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
     void LockedSwap(MultiList<T>& list);
     MultiList<T> LockedTryGenerate(size_t size);
     // Waits until there are `least` besides `leave` others, and takes up to
@@ -126,6 +129,19 @@ void LockedList<T>::LockedSplice(MultiList<T>&& list)
     const std::scoped_lock<Mutex> lock(_mutex);
 
     _list.splice(std::move(list));
+}
+
+template <class T>
+void LockedList<T>::LockedSpliceFront(MultiList<T>&& list) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
+{
+    if (list.empty()) {
+        return;
+    }
+
+    const std::scoped_lock<Mutex> lock(_mutex);
+
+    list.splice(std::move(_list));
+    _list.swap(list);
 }
 
 template <class T>

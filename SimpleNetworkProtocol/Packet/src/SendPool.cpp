@@ -50,7 +50,7 @@ void SendPool::GiveBack(IPacket::List&& packets) // NOLINT(cppcoreguidelines-rva
     for (auto& packet : packets) {
         packet->SetPayloadSize(MaxPayloadSize);
     }
-    _packets.LockedSplice(std::move(packets));
+    _packets.LockedSpliceFront(std::move(packets));
     _packets.NotifyAll();
 }
 

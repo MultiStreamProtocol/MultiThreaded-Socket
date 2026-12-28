@@ -22,6 +22,14 @@
 using namespace std::chrono_literals;
 
 namespace FastTransport::Protocol {
+
+namespace {
+
+    // How many free packets a ReadThread takes at once. More would lie unused for long,
+    // while others that were just used are still in the CPU's cache.
+    constexpr std::size_t RecvRefill = 4 * Socket::UDPMaxSegments;
+
+} // namespace
 UDPQueue::UDPQueue(const ConnectionAddr& address, int threadCount, int sendQueueSizePerThread, int recvQueueSizePerThread)
     : _address(address)
     , _threadCount(threadCount)
@@ -68,7 +76,7 @@ void UDPQueue::Init()
 IPacket::List UDPQueue::Recv(std::stop_token stop, IPacket::List&& freeBuffers)
 {
     if (!freeBuffers.empty()) {
-        _recvFreeQueue.LockedSplice(std::move(freeBuffers));
+        _recvFreeQueue.LockedSpliceFront(std::move(freeBuffers));
         _recvFreeQueue.NotifyAll();
     }
 
@@ -141,7 +149,7 @@ void UDPQueue::ReadThread(std::stop_token stop, UDPQueue& udpQueue, RecvThreadQu
                 continue;
             }
 
-            recvQueue.splice(udpQueue._recvFreeQueue.LockedTryGenerate(udpQueue._recvQueueSizePerThread));
+            recvQueue.splice(udpQueue._recvFreeQueue.LockedTryGenerate(std::min(udpQueue._recvQueueSizePerThread, RecvRefill)));
             continue;
         }
 

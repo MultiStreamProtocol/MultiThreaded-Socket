@@ -274,6 +274,10 @@ the packets when they are sent. After the socket has taken them they come back f
 and wait in `InFlightQueue` until they are acknowledged or sent again. Then they are free,
 and return to the `SendPool`.
 
+Free packets are used again in the reverse order (`LockedList::LockedSpliceFront`), in the
+`SendPool` and among the free receive packets of the `UDPQueue`: those used last are likely
+still in the CPU's cache. In turn, each one would come from memory.
+
 The four send threads of the `UDPQueue` take at most `SendPacketsPerThread` packets at a
 time, so that all of them have work.
 

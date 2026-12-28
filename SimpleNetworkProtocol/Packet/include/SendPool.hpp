@@ -23,7 +23,8 @@ public:
     // Waits until there are `least` packets besides `leave` others, and takes up
     // to `most`. Nothing after `patience`.
     [[nodiscard]] IPacket::List Take(const std::stop_token& stop, std::size_t least, std::size_t most, std::size_t leave, std::chrono::milliseconds patience);
-    // Those that are shared go to their SharedPackets first.
+    // Those that are shared go to their SharedPackets first. The others are the next to be
+    // taken (LockedList::LockedSpliceFront).
     void GiveBack(IPacket::List&& packets);
     [[nodiscard]] std::size_t CountFree() const { return _packets.LockedSize(); }
     // Those that wait look at their `giveUp`.
