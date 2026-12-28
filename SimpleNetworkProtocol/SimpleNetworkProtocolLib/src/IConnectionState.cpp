@@ -38,10 +38,17 @@ Connection::Ptr ListenState::Listen(const IncomingSyn& syn, ConnectionID myID, C
     return connection;
 }
 
-std::tuple<ConnectionState, IPacket::List> BasicConnectionState::OnRecvPackets(IPacket::Ptr&& /*packet*/, IConnectionInternal& /*connection*/) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
-{
-    throw std::runtime_error("Not implemented");
-}
+namespace {
+    // The connection has no use for the packet in this state. Not logged: anyone
+    // can send such packets, as many as they like.
+    std::tuple<ConnectionState, IPacket::List> Drop(IPacket::Ptr&& packet, ConnectionState state, IConnectionInternal& connection)
+    {
+        connection.CountDroppedPacket();
+        IPacket::List freePackets;
+        freePackets.push_back(std::move(packet));
+        return { state, std::move(freePackets) };
+    }
+} // namespace
 
 ConnectionState BasicConnectionState::SendPackets(IConnectionInternal& /*connection*/)
 {
@@ -62,6 +69,13 @@ void BasicConnectionState::ProcessInflightPackets(IConnectionInternal& connectio
 {
     IPacket::List freePackets = connection.ProcessAcks();
     connection.AddFreeUserSendPackets(std::move(freePackets));
+}
+
+std::tuple<ConnectionState, IPacket::List> SendingSynState::OnRecvPackets(IPacket::Ptr&& packet, IConnectionInternal& connection)
+{
+    // Late: from the session before Restart, or from before the SYN is repeated.
+    // The next SYN gets an answer of its own.
+    return Drop(std::move(packet), ConnectionState::SendingSynState, connection);
 }
 
 ConnectionState SendingSynState::SendPackets(IConnectionInternal& connection)
@@ -89,8 +103,12 @@ ConnectionState SendingSynState::SendPackets(IConnectionInternal& connection)
     return ConnectionState::WaitingSynAckState;
 }
 
-std::tuple<ConnectionState, IPacket::List> SendingSynAckState::OnRecvPackets(IPacket::Ptr&& packet, IConnectionInternal& /*connection*/)
+std::tuple<ConnectionState, IPacket::List> SendingSynAckState::OnRecvPackets(IPacket::Ptr&& packet, IConnectionInternal& connection)
 {
+    if (packet->GetPacketType() != PacketType::Syn) {
+        return Drop(std::move(packet), ConnectionState::SendingSynAckState, connection);
+    }
+
     // SYN again. The answer to the first one is about to go.
     IPacket::List freePackets;
     freePackets.push_back(std::move(packet));
@@ -153,9 +171,7 @@ std::tuple<ConnectionState, IPacket::List> WaitingSynAckState::OnRecvPackets(IPa
     }
     default: {
         LOGGER() << "WaitingSynAckState: unexpected packet type " << static_cast<int>(packet->GetPacketType());
-        freePackets.push_back(std::move(packet));
-        connectionState = ConnectionState::WaitingSynAckState;
-        return result;
+        return Drop(std::move(packet), ConnectionState::WaitingSynAckState, connection);
     }
     }
 
@@ -256,9 +272,7 @@ std::tuple<ConnectionState, IPacket::List> DataState::OnRecvPackets(IPacket::Ptr
 
     if (packet->GetPacketType() != PacketType::Syn && packet->GetSrcConnectionID() != connection.GetDestinationID()) {
         // Late, of an earlier session.
-        freePackets.push_back(std::move(packet));
-        connectionState = ConnectionState::DataState;
-        return result;
+        return Drop(std::move(packet), ConnectionState::DataState, connection);
     }
 
     switch (packet->GetPacketType()) {
@@ -292,8 +306,7 @@ std::tuple<ConnectionState, IPacket::List> DataState::OnRecvPackets(IPacket::Ptr
     }
     default: {
         LOGGER() << "DataState: unexpected packet type " << static_cast<int>(packet->GetPacketType());
-        freePackets.push_back(std::move(packet));
-        break;
+        return Drop(std::move(packet), ConnectionState::DataState, connection);
     }
     }
     connectionState = ConnectionState::DataState;
@@ -311,6 +324,16 @@ std::chrono::milliseconds DataState::GetTimeout() const
     // can be reached again, however long that takes. The application may decide
     // otherwise (IConnection::GetSilence, Close).
     return std::chrono::hours(24 * 365 * 100);
+}
+
+std::tuple<ConnectionState, IPacket::List> ClosingState::OnRecvPackets(IPacket::Ptr&& packet, IConnectionInternal& connection)
+{
+    return Drop(std::move(packet), ConnectionState::ClosingState, connection);
+}
+
+std::tuple<ConnectionState, IPacket::List> ClosedState::OnRecvPackets(IPacket::Ptr&& packet, IConnectionInternal& connection)
+{
+    return Drop(std::move(packet), ConnectionState::ClosedState, connection);
 }
 
 } // namespace FastTransport::Protocol

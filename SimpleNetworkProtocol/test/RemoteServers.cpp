@@ -14,6 +14,8 @@
 #include <memory>
 #include <stop_token>
 #include <string>
+#include <sys/types.h>
+#include <system_error>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -23,6 +25,7 @@
 #include "ClientTaskScheduler.hpp"
 #include "ConnectionAddr.hpp"
 #include "FastTransportProtocol.hpp"
+#include "FileHelpers.hpp"
 #include "FileSystem/RemoteFileSystem.hpp"
 #include "FileTree.hpp"
 #include "FuseNetworkJob.hpp"
@@ -115,6 +118,35 @@ void RunWithSlowServer(const std::string& name, uint16_t clientPort, const std::
     clientThread.join();
     serverThread.join();
     EXPECT_TRUE(testResult);
+}
+
+bool WriteBacklog(UdpProxy& link, int file, const std::string& text, const std::filesystem::path& onServer)
+{
+    // A request waits for the message being sent, so they are small here.
+    constexpr std::size_t Part = 65536;
+    constexpr std::size_t Known = 8 * Part;
+    bool result = true;
+    const auto write = [&](std::size_t begin, std::size_t end) {
+        for (std::size_t offset = begin; offset < end && result; offset += Part) {
+            result = Check(WriteAll(file, text.substr(offset, Part), static_cast<off_t>(offset)), "write");
+        }
+    };
+
+    // The client finds out how much the link holds, and nothing is left on its way.
+    write(0, Known);
+    result = result && Check(fsync(file) == 0, "fsync of the beginning");
+    if (!result) {
+        return false;
+    }
+
+    link.Hold();
+    write(Known, text.size());
+    // Does not throw: the link must be released.
+    std::error_code error;
+    const auto size = std::filesystem::file_size(onServer, error);
+    result = Check(!error && size <= Known, "the server has only the beginning") && result;
+    link.Release();
+    return result;
 }
 
 void RunWithRestartableServer(const std::string& name, uint16_t clientPort, const std::vector<std::function<bool(RestartSetup&)>>& clients, const std::vector<std::string>& journals, const std::filesystem::path& clientCache)
