@@ -26,6 +26,7 @@ using FastTransport::Test::ReadWhole;
 using FastTransport::Test::RestartSetup;
 using FastTransport::Test::RunWithRestartableServer;
 using FastTransport::Test::SameContent;
+using FastTransport::Test::WaitFor;
 using FastTransport::Test::WriteAll;
 
 namespace {
@@ -54,12 +55,13 @@ bool KeepsCacheAndJournal(const RestartSetup& setup)
     // The server has answered: the journal has its owner.
     bool result = Check(file >= 0 && fsync(file) == 0, "before");
 
-    // From here only the journal can confirm a write.
+    // From here only the client keeps what is written. It confirms a write before the
+    // files have it.
     setup.link.DropAnswers(true);
     auto written = std::async(std::launch::async, [&] { return WriteAll(file, text, 0); });
     result = Check(Finishes(written, 10s), "the write returns without the server") && result;
-    result = Check(HasCacheFile(cache, text), "the cache file has the data") && result;
-    result = Check(HasJournalFile(cache), "the journal has a file") && result;
+    result = Check(WaitFor([&] { return HasCacheFile(cache, text); }), "the cache file has the data") && result;
+    result = Check(WaitFor([&] { return HasJournalFile(cache); }), "the journal has a file") && result;
     std::error_code error;
     result = Check(std::filesystem::equivalent(".", StartDirectory, error), "the working directory is the same") && result;
     // A write that still waits needs the answer.
