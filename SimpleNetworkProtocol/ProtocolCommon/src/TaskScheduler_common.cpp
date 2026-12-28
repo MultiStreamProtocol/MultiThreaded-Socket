@@ -1,6 +1,7 @@
 #include "TaskScheduler.hpp"
 #include <Tracy.hpp>
 
+#include <cassert>
 #include <condition_variable>
 #include <exception>
 #include <functional>
