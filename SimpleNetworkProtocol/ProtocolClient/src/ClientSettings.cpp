@@ -62,6 +62,10 @@ ClientSettings ClientSettings::Parse(std::span<const char* const> args)
     // The clock counts nanoseconds: a century is far from its end.
     constexpr std::uint64_t LongestLifetime = 100ULL * 366 * 86400;
     constexpr std::uint64_t SmallestCache = 1ULL << 20U;
+    // Blocks read ahead must not leave the memory before they are used.
+    constexpr std::uint64_t SmallestCacheMemory = 13ULL << 20U;
+    constexpr std::uint64_t LargestCacheMemory = 1ULL << 40U;
+    static_assert(LargestCacheMemory / Protocol::MaxPayloadSize <= std::numeric_limits<int>::max());
     // A healthy server sends something every KeepAliveInterval; some of it gets lost.
     constexpr std::uint64_t ShortestServerTimeout = 10;
     static_assert(std::chrono::seconds(ShortestServerTimeout) > 3 * Protocol::IConnection::KeepAliveInterval);
@@ -80,6 +84,8 @@ ClientSettings ClientSettings::Parse(std::span<const char* const> args)
             settings.cacheLifetime = std::chrono::seconds(ParseWithUnit(option, value, TimeUnits, 1, LongestLifetime));
         } else if (option == "--cache-size") {
             settings.cacheSize = ParseWithUnit(option, value, SizeUnits, SmallestCache, std::numeric_limits<std::uint64_t>::max());
+        } else if (option == "--cache-memory") {
+            settings.cacheMemory = ParseWithUnit(option, value, SizeUnits, SmallestCacheMemory, LargestCacheMemory);
         } else if (option == "--max-unsynced") {
             settings.maxUnsynced = ParseWithUnit(option, value, SizeUnits, 0, std::numeric_limits<std::uint64_t>::max());
         } else if (option == "--server-timeout") {
@@ -110,6 +116,7 @@ void ClientSettings::Apply(FileSystem::FileTree& tree) const
     tree.SetMetadataLifetime(cacheLifetime);
     tree.GetCache().SetDataLifetime(cacheLifetime);
     tree.GetCache().SetDiskLimit(cacheSize);
+    tree.GetCache().SetMemoryLimit(static_cast<int>(cacheMemory / Protocol::MaxPayloadSize));
     tree.GetClientSession().GetUnsyncedChanges().SetLimit(maxUnsynced);
     tree.GetClientSession().SetServerTimeout(serverTimeout);
 }
@@ -123,6 +130,12 @@ std::size_t ClientSettings::GetSendPackets() const
     constexpr std::size_t Most = 200000; // 260 MB
     const auto forWrites = std::min<std::uint64_t>(maxUnsynced / Protocol::MaxPayloadSize, Most);
     return std::clamp<std::size_t>(forWrites + ForOtherRequests + ForWaitingWrites, Protocol::PacketPools::DefaultSend, Most);
+}
+
+std::size_t ClientSettings::GetRecvPackets() const
+{
+    constexpr std::size_t OnTheirWay = Protocol::PacketPools::DefaultRecv - FileSystem::CacheIndex::DefaultCachePackets;
+    return OnTheirWay + static_cast<std::size_t>(cacheMemory / Protocol::MaxPayloadSize);
 }
 
 } // namespace FastTransport::TaskQueue

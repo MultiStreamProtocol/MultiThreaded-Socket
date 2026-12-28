@@ -106,7 +106,7 @@ constexpr const char* CacheDir3 = "/tmp/rfs_test_cache3";
 //   └── file_root.bin    (300 MB)
 // A sanitizer makes the reads many times slower: the files are a quarter of that
 // then. Each is still several times what the cache keeps in memory
-// (CacheIndex::MaxCachePackets) and ends in a partial block.
+// (CacheIndex::DefaultCachePackets) and ends in a partial block.
 constexpr const char* TestTreeRoot = "/tmp/rfs_test_tree";
 constexpr size_t TreeSizeDivisor = UnderSanitizer ? 4 : 1;
 constexpr size_t FileASize = 600ULL * 1024 * 1024 / TreeSizeDivisor;

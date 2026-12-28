@@ -203,7 +203,7 @@ FreeData CacheIndex::GetFreeData(size_t shardIdx)
 
 bool CacheIndex::NeedsEviction() const
 {
-    return _cachedPackets.load(std::memory_order_relaxed) > MaxCachePackets;
+    return _cachedPackets.load(std::memory_order_relaxed) > _memoryLimit.load(std::memory_order_relaxed);
 }
 
 std::shared_ptr<NativeFile> CacheIndex::OpenCacheFile(const BlockCache& blocks)

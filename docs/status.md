@@ -124,15 +124,16 @@ done in the client's tree, answered at once and sent without waiting
 - The cache does not survive a client restart: cache files are deleted with their `Leaf`.
   Only those with data of unanswered writes are kept, until the next client has sent it.
 - File data has a lifetime and a size limit on disk, both client options
-  (`ClientSettings`: `--cache-lifetime`, `--cache-size`). `DropUnusedCacheJob` drops
+  (`ClientSettings`: `--cache-lifetime`, `--cache-size`, `--cache-memory`). `DropUnusedCacheJob` drops
   files not used for the lifetime, `EvictCacheJob` frees the blocks of the least
   recently used file past the limit, on the thread of the shard that has it. "Least
   recently used" is per file, not per block. Reads the kernel answers from its page cache do not count
   as a use: such a file leaves the client's cache, and the kernel keeps its pages.
   Blocks with unsynced writes are dropped freely: the bytes are in the stream, and a
   block fetched again is read after them.
-- The limit of the data in memory, `CacheIndex::MaxCachePackets` (about 13 MB), is
-  still a constant.
+- The limit of the data in memory is `--cache-memory` (500 MB by default). The packets for
+  it are created at start, so the client takes about 1.3 times that also when it is idle.
+  A file that does not fit still goes through the memory to the disk while it is read.
 - A block that leaves the memory is written to the cache file by a disk thread
   (`StoreBlockJob`), always the same one for a file. Until then reads of it wait, and nothing else writes that block to
   the file (`BlockCache::BeginStore`): a write of the client meanwhile drops the block, so it

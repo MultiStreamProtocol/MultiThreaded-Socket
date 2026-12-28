@@ -208,7 +208,7 @@ TEST_F(CacheLimitTest, FilesAreSpreadOverTheThreads)
 // block that has just come.
 TEST_F(CacheLimitTest, OldFileOfAnotherThreadLeavesMemoryFirst)
 {
-    constexpr std::size_t Blocks = (CacheIndex::MaxCachePackets / PacketsPerBlock) + 1;
+    constexpr std::size_t Blocks = (CacheIndex::DefaultCachePackets / PacketsPerBlock) + 1;
     auto& old = AddFile(Blocks);
     for (std::size_t block = 0; block < Blocks; ++block) {
         PutInMemory(old, block);
@@ -230,7 +230,7 @@ TEST_F(CacheLimitTest, OldFileOfAnotherThreadLeavesMemoryFirst)
 // All of the older file is being read: the other one has to go, and the job ends.
 TEST_F(CacheLimitTest, FileInUseOfAnotherThreadIsSkipped)
 {
-    constexpr std::size_t Blocks = (CacheIndex::MaxCachePackets / PacketsPerBlock) + 1;
+    constexpr std::size_t Blocks = (CacheIndex::DefaultCachePackets / PacketsPerBlock) + 1;
     auto& old = AddFile(1);
     PutInMemory(old, 0);
     tree.GetCache().NoteDataUsed(old, start);

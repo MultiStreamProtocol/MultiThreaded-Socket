@@ -27,6 +27,8 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     std::chrono::seconds cacheLifetime = std::chrono::minutes(30);
     // Bytes the files in cacheDir may take.
     std::uint64_t cacheSize = 10ULL * 1024 * 1024 * 1024;
+    // Bytes of file data in memory, taken at start: the packets it is received in.
+    std::uint64_t cacheMemory = 500ULL * 1024 * 1024;
     // Bytes of confirmed writes the server may not have yet; 0: writes wait for it.
     std::uint64_t maxUnsynced = 32ULL * 1024 * 1024;
     // fsync fails when nothing came from the server for this long.
@@ -38,6 +40,8 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
                                               "                         allow_other lets other users in (default if root mounts)\n"
                                               "  --cache-lifetime=TIME  drop what was not used for TIME, e.g. 90s, 30m, 2h (default 30m)\n"
                                               "  --cache-size=SIZE      limit of the cache on disk, e.g. 500M, 10G (default 10G)\n"
+                                              "  --cache-memory=SIZE    file data kept in memory, at least 13M (default 500M);\n"
+                                              "                         the client takes about 1.3 times that at start\n"
                                               "  --max-unsynced=SIZE    writes confirmed before the server has them, 0K for none (default 32M);\n"
                                               "                         above 32M the client takes that much more memory at start\n"
                                               "  --server-timeout=TIME  fsync fails with EIO when the server was silent for TIME,\n"
@@ -50,6 +54,8 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     // Packets to create at start for what the client sends: the confirmed
     // writes must not take them all, other requests need some too.
     [[nodiscard]] std::size_t GetSendPackets() const;
+    // The same for what it receives: the cache in memory, and what is on its way.
+    [[nodiscard]] std::size_t GetRecvPackets() const;
 };
 
 } // namespace FastTransport::TaskQueue

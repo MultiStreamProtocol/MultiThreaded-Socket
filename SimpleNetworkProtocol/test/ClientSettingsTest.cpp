@@ -3,15 +3,19 @@
 #ifdef __linux__
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
+#include <sys/types.h>
 #include <vector>
 
 #include "ClientSettings.hpp"
 #include "FileTree.hpp"
+#include "Leaf.hpp"
+#include "UDPQueue.hpp"
 
 namespace {
 
@@ -37,6 +41,7 @@ TEST(ClientSettingsTest, Defaults)
     EXPECT_EQ(settings.fuseOptions, "");
     EXPECT_EQ(settings.cacheLifetime, 30min);
     EXPECT_EQ(settings.cacheSize, 10ULL << 30U);
+    EXPECT_EQ(settings.cacheMemory, 500ULL << 20U);
     EXPECT_EQ(settings.maxUnsynced, 32ULL << 20U);
     EXPECT_EQ(settings.serverTimeout, 30s);
 }
@@ -77,6 +82,13 @@ TEST(ClientSettingsTest, PacketsForUnsyncedWrites)
     EXPECT_EQ(Parse({ "--max-unsynced=1T" }).GetSendPackets(), 200000U);
 }
 
+// What fills the cache cannot be received into: 30000 packets are left for that.
+TEST(ClientSettingsTest, PacketsForTheCacheInMemory)
+{
+    EXPECT_EQ(Parse({}).GetRecvPackets(), 30000U + ((500U << 20U) / 1300U));
+    EXPECT_EQ(Parse({ "--cache-memory=13M" }).GetRecvPackets(), 30000U + ((13U << 20U) / 1300U));
+}
+
 TEST(ClientSettingsTest, MistakesAreRefused)
 {
     for (const char* option : {
@@ -95,6 +107,8 @@ TEST(ClientSettingsTest, MistakesAreRefused)
              "--cache-size=0G",
              "--cache-size=99999999999T",
              "--cache-size",
+             "--cache-memory=12M",
+             "--cache-memory=2T",
              "--max-unsynced=0",
              "--server-timeout=9s",
              "--cache-sise=1G",
@@ -116,6 +130,23 @@ TEST(ClientSettingsTest, ApplySetsTheTree)
     EXPECT_EQ(tree.GetMetadataLifetime(), 5min);
     EXPECT_EQ(tree.GetCache().GetDataLifetime(), 5min);
     EXPECT_FALSE(tree.GetCache().NeedsDiskEviction());
+
+    // 13 MB in memory: this file does not fit.
+    Parse({ "--cache-memory=13M" }).Apply(tree);
+    using FastTransport::FileSystem::Leaf;
+    constexpr std::size_t Blocks = 104;
+    auto& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, Blocks * static_cast<std::size_t>(Leaf::BlockSize));
+    const auto addBlock = [&](std::size_t index) {
+        (void)tree.GetCache().AddData(leaf, static_cast<off_t>(index) * Leaf::BlockSize, static_cast<std::size_t>(Leaf::BlockSize), FastTransport::Protocol::UDPQueue::CreateBuffers(101));
+    };
+    for (std::size_t index = 0; index < Blocks - 1; ++index) {
+        addBlock(index);
+        ASSERT_FALSE(tree.GetCache().NeedsEviction()) << index;
+    }
+    addBlock(Blocks - 1);
+    EXPECT_TRUE(tree.GetCache().NeedsEviction());
+    Parse({}).Apply(tree);
+    EXPECT_FALSE(tree.GetCache().NeedsEviction());
 }
 
 #endif // __linux__

@@ -144,13 +144,8 @@ void BlockCache::FinishStore(size_t index, std::uint64_t eviction, bool written)
 
 size_t BlockCache::GetFirstBlockIndex() const
 {
-    size_t minIndex = SIZE_MAX;
-    for (const auto& [index, range] : _data) {
-        if (index < minIndex && !range->IsPinned()) {
-            minIndex = index;
-        }
-    }
-    return minIndex;
+    const auto first = std::ranges::find_if(_data, [](const auto& block) { return !block.second->IsPinned(); });
+    return first == _data.end() ? SIZE_MAX : first->first;
 }
 
 FileCache::BufferView BlockCache::GetData(off_t offset, size_t size) const
