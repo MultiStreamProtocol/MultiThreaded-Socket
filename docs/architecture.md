@@ -238,7 +238,7 @@ flowchart LR
 | Main queue | Client | `Leaf` tree, `ClientMetadata`, `ClientSession`, `SessionRecovery`, `RequestLog`, `PendingRequests` | As scheduled. This is the order in which changes get their request IDs | Kernel notifications, file data on the disk, packets that only a later job of this queue gives back |
 | Main queue | Server | `Leaf` tree, `ServerFiles`, `RequestLane` | As scheduled; the lane keeps the client's order | File data on the disk, packets that only a later job of this queue gives back |
 | `cacheTreeQueue`, 4 shards | Client | `BlockCache` with its parts and the entries of `CacheIndex`, for the inodes of the shard | As scheduled for one inode; none between shards | The server. It does write the client's own bytes to the cache file |
-| Disk queues, 4 | Both | Each its own free disk packets | None: jobs are dealt out in turn | May block on the disk, but must not wait for the main queue |
+| Disk queues, 4 | Both | Each its own free disk packets | None: jobs are dealt out in turn. Only those that store blocks in one cache file run in order on one thread (`DiskJob::GetWrittenInode`) | May block on the disk, but must not wait for the main queue |
 | Network write queue | Both | Nothing | As messages were scheduled. Urgent ones overtake later, in `SendQueue` | The disk |
 | Network read queue | Both | The message received in part | As messages arrived | Waits for messages (`IConnection::Recv`) and for the other side to come back (`Restart`), but not for the disk |
 | Journal (`ChangeJournal`) | Client | The journal's segments | As added (`Add`) | May block on the disk. Nothing waits for it |

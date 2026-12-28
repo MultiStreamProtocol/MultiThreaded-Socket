@@ -152,7 +152,8 @@ void TaskSchedulerBase::ScheduleReadNetworkJob(std::unique_ptr<ReadNetworkJob>&&
 
 void TaskSchedulerBase::ScheduleDiskJob(std::unique_ptr<DiskJob>&& job)
 {
-    const size_t idx = _nextDiskQueue.fetch_add(1, std::memory_order_relaxed) % DiskThreadCount;
+    const auto inode = job->GetWrittenInode();
+    const size_t idx = (inode ? FileSystem::CacheIndex::ShardForInode(*inode) : _nextDiskQueue.fetch_add(1, std::memory_order_relaxed)) % DiskThreadCount;
     _diskQueues.at(idx).Async([job = std::move(job), this, idx](std::stop_token /*stop*/) mutable {
         ZoneScopedN("TaskScheduler::ScheduleDiskJob");
         auto freeDiskPackets = RunJob(*job, [&] { return job->ExecuteDisk(*this, std::move(_freeDiskPackets.at(idx))); });

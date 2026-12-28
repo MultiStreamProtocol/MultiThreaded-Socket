@@ -134,7 +134,7 @@ done in the client's tree, answered at once and sent without waiting
 - The limit of the data in memory, `CacheIndex::MaxCachePackets` (about 13 MB), is
   still a constant.
 - A block that leaves the memory is written to the cache file by a disk thread
-  (`StoreBlockJob`). Until then reads of it wait, and nothing else writes that block to
+  (`StoreBlockJob`), always the same one for a file. Until then reads of it wait, and nothing else writes that block to
   the file (`BlockCache::BeginStore`): a write of the client meanwhile drops the block, so it
   is fetched again. Client writes go to the cache file on the shard's thread.
 - Attributes and the full list of names (`ClientMetadata::_attributes`, `Leaf::_childrenKnown`) are
