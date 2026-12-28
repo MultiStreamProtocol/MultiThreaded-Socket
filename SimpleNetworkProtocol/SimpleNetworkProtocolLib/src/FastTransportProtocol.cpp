@@ -101,12 +101,38 @@ IPacket::List FastTransportContext::OnReceive(IPacket::List&& packets) // NOLINT
     ZoneScopedN("FastTransport::OnReceive(batch)");
     IPacket::List freePackets;
 
-    for (auto&& packet : packets) {
-        auto packets = OnReceive(std::move(packet));
-        freePackets.splice(std::move(packets));
+    while (!packets.empty()) {
+        // Mostly many packets in a row are for one connection.
+        const auto connection = FindReceiver(*packets.front());
+        if (connection == nullptr) {
+            auto single = packets.TryGenerate(1);
+            freePackets.splice(OnReceive(std::move(single.front())));
+            continue;
+        }
+        const ConnectionKey& key = connection->GetConnectionKey();
+        const auto end = std::ranges::find_if(packets, [&key](const IPacket::Ptr& packet) { return !IsFor(*packet, key); });
+        IPacket::List samePackets;
+        samePackets.splice(packets, packets.begin(), end);
+        freePackets.splice(connection->OnRecvPackets(std::move(samePackets)));
     }
 
     return freePackets;
+}
+
+bool FastTransportContext::IsFor(const IPacket& packet, const ConnectionKey& key)
+{
+    return packet.IsValid() && packet.GetPacketType() != PacketType::Syn && packet.GetPacketType() != PacketType::Close
+        && packet.GetDstConnectionID() == key.GetID() && packet.GetDstAddr() == key.GetDestinaionAddr();
+}
+
+Connection::Ptr FastTransportContext::FindReceiver(const IPacket& packet)
+{
+    if (!packet.IsValid()) {
+        return nullptr;
+    }
+    const std::shared_lock lock(_connectionsMutex);
+    const auto connection = _connections.find(ConnectionKey(packet.GetDstAddr(), packet.GetDstConnectionID()));
+    return connection != _connections.end() && IsFor(packet, connection->first) ? connection->second : nullptr;
 }
 
 IPacket::List FastTransportContext::OnReceive(IPacket::Ptr&& packet)

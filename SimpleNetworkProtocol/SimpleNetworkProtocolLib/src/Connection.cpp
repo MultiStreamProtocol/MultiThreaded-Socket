@@ -72,23 +72,46 @@ Connection::~Connection() = default;
 
 IPacket::List Connection::OnRecvPackets(IPacket::Ptr&& packet)
 {
+    IPacket::List packets;
+    packets.push_back(std::move(packet));
+    return OnRecvPackets(std::move(packets));
+}
+
+IPacket::List Connection::OnRecvPackets(IPacket::List&& packets) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
+{
     ZoneScopedN("Connection::OnRecvPackets");
     if (_lost) {
-        IPacket::List refused;
-        refused.push_back(std::move(packet));
-        return refused;
+        return std::move(packets);
     }
     _lastPacketReceive = clock::now();
-    auto [connectionState, freePackets] = _states[_connectionState]->OnRecvPackets(std::move(packet), *this);
 
-    _connectionState = connectionState;
+    IPacket::List freePackets;
+    ConnectionState known = _connectionState;
+    IConnectionState* state = _states.at(known).get();
+    for (auto& packet : packets) {
+        // The send thread may have changed it.
+        if (const ConnectionState current = _connectionState; current != known) {
+            known = current;
+            state = _states.at(known).get();
+        }
+        auto [next, unused] = state->OnRecvPackets(std::move(packet), *this);
+        if (next != known) {
+            _connectionState = next;
+        }
+        if (!unused.empty()) {
+            freePackets.splice(std::move(unused));
+        }
+    }
 
     IPacket::List temp;
     _freeRecvPackets.LockedSwap(temp);
     freePackets.splice(std::move(temp));
 
+    // In this order, and once for all: one acknowledgement tells of all packets that
+    // are in order. With one for each packet, the send thread did nothing else.
+    ProcessRecvPackets();
     NotifySendPacketsEvent();
-    return std::move(freePackets);
+    return freePackets;
 }
 
 bool Connection::IsConnected() const

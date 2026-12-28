@@ -99,6 +99,9 @@ private:
     std::jthread _recvContextThread;
 
     IPacket::List OnReceive(IPacket::Ptr&& packet);
+    // The connection the packet is for, unless it needs more than to be passed on.
+    [[nodiscard]] Connection::Ptr FindReceiver(const IPacket& packet);
+    [[nodiscard]] static bool IsFor(const IPacket& packet, const ConnectionKey& key);
     // For the first connection with the address `packet` came from: its connection
     // ID cannot be trusted. One from another address is not counted.
     void CountDropped(const IPacket& packet);

@@ -99,6 +99,9 @@ public:
     void SetInstance(std::uint32_t instance) { _instance = instance; }
     [[nodiscard]] std::uint32_t GetInstance() const override { return _instance; }
 
+    // Receive thread. They came for this connection, in this order; those with data go
+    // to the application if they are next. Returns the ones that are free.
+    [[nodiscard]] IPacket::List OnRecvPackets(IPacket::List&& packets);
     [[nodiscard]] IPacket::List OnRecvPackets(IPacket::Ptr&& packet);
 
     [[nodiscard]] const ConnectionKey& GetConnectionKey() const override;

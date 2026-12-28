@@ -381,6 +381,73 @@ TEST(ConnectionStateTest, PacketOfAnEarlierSessionIsCounted)
     EXPECT_EQ(connection.GetStatistics().GetReceivedPackets(), 0U);
 }
 
+// Each packet used to be acknowledged for itself: the send thread did little else.
+TEST(ConnectionStateTest, PacketsThatCameTogetherGetOneAcknowledgement)
+{
+    constexpr std::size_t Count = 5;
+    NullConnectionEvents events;
+    Connection connection(ConnectionState::DataState, ConnectionAddr(), 1, events);
+    connection.SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
+    connection.SetDestinationID(2);
+    IPacket::List packets;
+    for (const std::size_t number : { 2U, 0U, 1U, 4U, 3U }) {
+        auto packet = MakePacket(PacketType::Data, 2, 1);
+        packet->SetSeqNumber(ToWire(FirstPacketNumber + number));
+        packets.push_back(std::move(packet));
+    }
+    EXPECT_TRUE(connection.OnRecvPackets(std::move(packets)).empty()) << "taken";
+    connection.Run();
+
+    const auto answers = GetSendPackets(connection);
+    ASSERT_EQ(answers.size(), 1U);
+    const auto& sack = (*answers.begin()).GetPacket();
+    EXPECT_EQ(sack->GetPacketType(), PacketType::Sack);
+    EXPECT_EQ(sack->GetAckNumber(), ToWire(FirstPacketNumber + Count - 1));
+    EXPECT_LE(sack->GetAcks().size(), 1U) << "the last one may be told twice";
+
+    const std::stop_source stop;
+    EXPECT_EQ(connection.Recv(stop.get_token(), IPacket::List()).size(), Count);
+}
+
+// The packets of several connections come mixed, with some that are for none.
+TEST(ConnectionStateTest, MixedPacketsFindTheirConnections)
+{
+    FastTransportContext context(ConnectionAddr("127.0.0.1", 26300));
+    const ConnectionAddr peer("127.0.0.1", 26310);
+    const std::stop_source stop;
+    const auto accept = [&](ConnectionID source) {
+        auto syn = MakePacket(PacketType::Syn, source, 0);
+        syn->SetAddr(peer);
+        IPacket::List packets;
+        packets.push_back(std::move(syn));
+        EXPECT_EQ(context.OnReceive(std::move(packets)).size(), 1U);
+        return std::dynamic_pointer_cast<Connection>(context.Accept(stop.get_token()));
+    };
+    const auto first = accept(7);
+    const auto second = accept(8);
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    const ConnectionID one = first->GetConnectionKey().GetID();
+    const ConnectionID two = second->GetConnectionKey().GetID();
+    constexpr ConnectionID None = 999;
+
+    // Of an earlier session, so that the connection only counts them.
+    IPacket::List packets;
+    for (const ConnectionID destination : { one, one, two, None, one, two, two, one }) {
+        auto packet = MakePacket(PacketType::Data, 99, destination);
+        packet->SetAddr(peer);
+        packets.push_back(std::move(packet));
+    }
+    // The right number, but from elsewhere.
+    auto stranger = MakePacket(PacketType::Data, 99, one);
+    stranger->SetAddr(ConnectionAddr("127.0.0.1", 26320));
+    packets.push_back(std::move(stranger));
+
+    EXPECT_EQ(context.OnReceive(std::move(packets)).size(), 9U);
+    EXPECT_EQ(first->GetStatistics().GetDroppedPackets(), 4U);
+    EXPECT_EQ(second->GetStatistics().GetDroppedPackets(), 3U);
+}
+
 // The SYN-ACK got lost: the next packet of the other side tells the same.
 // It used to end the process.
 TEST(ConnectionStateTest, KeepAliveReplacesALostSynAck)

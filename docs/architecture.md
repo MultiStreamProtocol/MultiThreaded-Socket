@@ -280,6 +280,11 @@ counts as lost, so the timeout sends it again.
 **Receiving:** `Socket` → `UDPQueue` → `RecvQueue` → `IConnection::Recv` →
 `MessageTypeReadJob` (network read queue) → `MessageReader` → the job for the message.
 
+`RecvThread` passes on packets in a row for the same connection together. The connection
+restores their order first and wakes `SendThread` once after that, so that one cumulative
+acknowledgement tells of all of them. Only what is still missing something before it is
+acknowledged one by one.
+
 `Socket` notes how many bytes of each buffer arrived. `RecvThread` drops a packet that is
 shorter than its header, or whose payload is larger than what arrived (`IPacket::IsValid`): it
 counts it for the connection with that address (`IStatistics::GetDroppedPackets`) and frees it.
