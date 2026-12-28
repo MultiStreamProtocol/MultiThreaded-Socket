@@ -64,6 +64,9 @@ public:
     // message is taken (GetWritedPackets). In the order of the message.
     [[nodiscard]] std::vector<std::span<std::byte>> Reserve(std::size_t size);
     MessageWriter& flush();
+    // What follows begins in the next packet. The one the writer is in ends here: it must
+    // have something in it.
+    void EndPacket();
     // The next `size` bytes are in the packets already, starting at `offset` of
     // the first payload: that has to be where the writer is.
     void Accept(std::size_t offset, std::size_t size);

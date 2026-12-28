@@ -39,6 +39,7 @@ inline TaskQueue::RequestWriteJob::Data MakeWriteData(std::span<const std::byte>
 {
     using Job = TaskQueue::RequestWriteJob;
     auto packets = MakeFreePackets(Job::PacketsFor(bytes.size(), PayloadSize()));
+    Job::LayOut(packets, bytes.size());
     std::size_t offset = Job::DataOffset;
     std::span<const std::byte> left = bytes;
     for (auto& packet : packets) {

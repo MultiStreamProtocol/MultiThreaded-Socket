@@ -391,6 +391,12 @@ Every exception is logged with the name of the job. What is missing:
   amount of data (`ScalePackets`). Each
   further connection needs its own, created at start, so the number of clients must
   be known then, or they have to share. Nothing decides that yet.
+- `--direct-writes` of the server is off by default. It needs `--packet-size=8K` and takes
+  only whole pages: if the memory an application writes from does not begin at a page, the
+  kernel cuts its writes at odd places, and they go through the page cache as before. A file
+  written this way is not in the server's memory, so its first read comes from the disk. After
+  a crash of the server a later part of a file may be there without an earlier one, until the
+  client has sent both again.
 - The receiver announces its window in the sequence number of a `Sack`, and the
   sender keeps to it (`SendQueue::GetAllowedPackets`). A slow application on one side
   so stops the sender instead of using up the packets for acknowledgements.

@@ -19,6 +19,7 @@
 
 #include "FileTree.hpp"
 #include "InotifyWatcherJob.hpp"
+#include "ServerFiles.hpp"
 #include "ServerMessageTypeReadJob.hpp"
 #include "ServerTaskScheduler.hpp"
 
@@ -33,7 +34,7 @@ using FastTransport::Protocol::PacketPools;
 using FastTransport::TaskQueue::ServerMessageTypeReadJob;
 using FastTransport::TaskQueue::ServerTaskScheduler;
 
-void RunFileServer(std::stop_token stop, std::string_view srcAddress, uint16_t srcPort, std::string_view dstAddress, uint16_t dstPort, std::string_view shareDir, std::string_view cacheDir, std::size_t payloadSize)
+void RunFileServer(std::stop_token stop, std::string_view srcAddress, uint16_t srcPort, std::string_view dstAddress, uint16_t dstPort, std::string_view shareDir, std::string_view cacheDir, std::size_t payloadSize, bool directWrites)
 {
     // First: a bad path fails before the server connects.
     std::filesystem::path shareP = std::filesystem::absolute(shareDir);
@@ -53,6 +54,7 @@ void RunFileServer(std::stop_token stop, std::string_view srcAddress, uint16_t s
 
     const std::filesystem::path watchRoot = shareP;
     FileTree fileTree(std::move(shareP), std::move(cacheP));
+    fileTree.GetServerFiles().SetDirectWrites(directWrites);
     ServerTaskScheduler scheduler(*srcConnection, fileTree);
     // First: it gives the tree the watcher the requests need.
     scheduler.Schedule(std::make_unique<FastTransport::TaskQueue::InotifyWatcherJob>(watchRoot, fileTree, scheduler));
@@ -97,14 +99,18 @@ try {
         payloadSize = FastTransport::Protocol::ParsePayloadSize(arg.substr(PacketSizeOption.size()));
         return true;
     });
+    const bool directWrites = std::erase(args, "--direct-writes") != 0;
     // args: <bind_addr> <bind_port> <dst_addr> <dst_port> <share_dir> <cache_dir>
     if (args.size() < 7 || !payloadSize) {
         const std::string_view progName = args.empty() ? "SimpleNetworkProtocolServer" : args.front();
         std::cerr << "Usage: " << progName
-                  << " <bind_addr> <bind_port> <dst_addr> <dst_port> <share_dir> <cache_dir> [--packet-size=SIZE]\n"
+                  << " <bind_addr> <bind_port> <dst_addr> <dst_port> <share_dir> <cache_dir> [--packet-size=SIZE] [--direct-writes]\n"
                   << "  --packet-size=SIZE  data in a packet, 1300 to 8872 bytes (default 1300); the client must\n"
                   << "                      use the same. More than 1372 bytes need jumbo frames on the whole\n"
-                  << "                      way: 8K an MTU of at least 8320\n";
+                  << "                      way: 8K an MTU of at least 8320\n"
+                  << "  --direct-writes     large writes go to the disk past the page cache (O_DIRECT). For\n"
+                  << "                      --packet-size=8K and a fast disk; a file just written is read\n"
+                  << "                      from the disk then\n";
         return 1;
     }
     const std::string_view srcAddress = args[1];
@@ -113,7 +119,7 @@ try {
     const uint16_t dstPort = ParsePort(args[4]);
     const std::string_view shareDir = args[5];
     const std::string_view cacheDir = args[6];
-    RunFileServer(std::stop_token {}, srcAddress, srcPort, dstAddress, dstPort, shareDir, cacheDir, *payloadSize);
+    RunFileServer(std::stop_token {}, srcAddress, srcPort, dstAddress, dstPort, shareDir, cacheDir, *payloadSize, directWrites);
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

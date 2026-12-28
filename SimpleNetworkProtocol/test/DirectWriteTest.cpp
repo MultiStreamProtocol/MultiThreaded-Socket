@@ -2,11 +2,14 @@
 
 #ifdef __linux__
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstdlib>
 #include <fcntl.h>
 #include <filesystem>
 #include <future>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <sys/fsuid.h>
@@ -15,11 +18,14 @@
 #include <sys/utsname.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 #include "FileHelpers.hpp"
 #include "FileSystem/RemoteFileSystem.hpp"
+#include "FileTree.hpp"
 #include "RemoteServers.hpp"
+#include "ServerFiles.hpp"
 
 // What goes through a write-only file does not pass the kernel's page cache
 // (SetDirectWrites). Other open files of the inode must not notice.
@@ -138,6 +144,45 @@ TEST(DirectWriteTest, WriteByAUserDropsTheSetUserIdBits)
         result = Check(work.get(), "write as a user") && result;
         result = Check(ModeOf(setup.server / "program") == 0777U, "the server dropped the bits") && result;
         return Check(WaitFor([&] { return ModeOf(path) == 0777U; }), "the client shows it") && result;
+    });
+}
+
+// The server writes them past its own page cache too, if packets carry whole pages, and
+// then several at a time (DirectWrites).
+TEST(DirectWriteTest, LargeWritesPastTheServersPageCache)
+{
+    RunWithSlowServer("direct_server", 54100, [](SlowServer& setup) {
+        setup.tree.GetServerFiles().SetDirectWrites(true);
+        constexpr std::size_t Chunk = 1024UL * 1024;
+        constexpr std::size_t Chunks = 10;
+        const auto path = setup.mount / "file";
+        const int file = open(path.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0644); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,bugprone-signed-bitwise)
+        std::string expected(Chunk * Chunks, '\0');
+        bool result = Check(file >= 0, "open");
+        const auto write = [&](std::size_t offset, std::size_t size, char byte) {
+            // Whole pages: otherwise the kernel cuts the write.
+            const std::unique_ptr<char, decltype(&std::free)> bytes(static_cast<char*>(std::aligned_alloc(4096, Chunk)), &std::free); // NOLINT(cppcoreguidelines-no-malloc, hicpp-no-malloc)
+            std::fill_n(bytes.get(), size, byte);
+            expected.replace(offset, size, size, byte);
+            result = Check(pwrite(file, bytes.get(), size, static_cast<off_t>(offset)) == static_cast<ssize_t>(size), "write") && result;
+        };
+        // Again over the same bytes, with small ones in between, and from the end.
+        for (const char pass : { 'a', 'A' }) {
+            for (std::size_t i = 0; i < Chunks; ++i) {
+                write(i * Chunk, Chunk, static_cast<char>(pass + (i % 10)));
+                if (i % 5 == 4) {
+                    write((i * Chunk) - 50, 100, '-');
+                }
+            }
+        }
+        for (std::size_t i = Chunks; i > Chunks / 2; --i) {
+            write((i - 1) * Chunk, Chunk, 'z');
+        }
+        result = Check(fsync(file) == 0 && close(file) == 0, "fsync") && result;
+        struct stat status {};
+        result = Check(stat(path.c_str(), &status) == 0 && std::cmp_equal(status.st_size, expected.size()), "size") && result;
+        result = Check(ReadWhole(setup.server / "file") == expected, "on the server") && result;
+        return Check(ReadWhole(path) == expected, "through the mount") && result;
     });
 }
 

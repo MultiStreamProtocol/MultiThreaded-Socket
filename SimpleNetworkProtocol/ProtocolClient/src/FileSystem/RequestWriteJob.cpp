@@ -43,10 +43,19 @@ RequestWriteJob::RequestWriteJob(ITaskScheduler& scheduler, fuse_req_t request, 
     TRACER() << "Create";
 }
 
+void RequestWriteJob::LayOut(Message& packets, std::size_t size)
+{
+    auto& first = *packets.front();
+    first.SetPayloadSize(IsApart(size, first.GetCapacity()) ? DataOffset : first.GetCapacity());
+}
+
 RequestWriteJob::Data RequestWriteJob::Prepare(Protocol::SendPool& pool, Message&& packets, std::size_t size)
 {
-    const std::size_t count = PacketsFor(size, packets.front()->GetCapacity());
-    Data data { .packets = packets.TryGenerate(count), .shared = nullptr };
+    // There may be less to read than LayOut was told.
+    auto& first = *packets.front();
+    const bool isApart = first.GetPayload().size() == DataOffset;
+    const std::size_t count = isApart ? 1 + Protocol::CountPackets(size, first.GetCapacity()) : Protocol::CountPackets(DataOffset + size, first.GetCapacity());
+    Data data { .packets = packets.TryGenerate(count), .shared = nullptr, .isApart = isApart };
     pool.GiveBack(std::move(packets));
     data.shared = pool.Share(data.packets, DataOffset, size);
     return data;
@@ -104,6 +113,9 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
     writer << now;
     writer << static_cast<std::uint8_t>(byUser ? 1 : 0);
     writer << static_cast<std::uint64_t>(size);
+    if (_data.isApart) {
+        writer.EndPacket();
+    }
     writer.Accept(DataOffset, size);
 
     // Without a name on the server nobody could find the data after a crash.

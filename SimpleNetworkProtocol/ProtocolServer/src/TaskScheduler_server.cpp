@@ -80,7 +80,7 @@ void ServerTaskScheduler::BeginSession(std::stop_token stop)
     LOGGER() << "[ServerTaskScheduler] " << "the client was started anew";
     // The writes that wait need the files of the last session.
     _lane.DropHeld(stop);
-    _lane.Run(stop, { .id = 0, .task = [this](const std::stop_token& /*stop*/, Mode /*mode*/) { Tree().GetServerFiles().ForgetClient(); }, .write = {}, .file = {} });
+    _lane.Run(stop, { .id = 0, .task = [this](const std::stop_token& /*stop*/, Mode /*mode*/) { Tree().GetServerFiles().ForgetClient(); }, .write = {}, .place = {} });
 }
 
 void ServerTaskScheduler::AddToLane(const std::stop_token& stop, const Protocol::MessageReader& reader, RequestLane::Request&& request)
@@ -100,7 +100,7 @@ void ServerTaskScheduler::ScheduleResponseFuseNetworkJob(std::unique_ptr<Respons
             RunRequest(stop, *job, GetSession(), Mode::Ordered);
             return;
         }
-        AddToLane(stop, reader, { .id = reader.GetId(), .task = [job = std::move(job), session = GetSession(), this](const std::stop_token& laneStop, Mode mode) { RunRequest(laneStop, *job, session, mode); }, .write = {}, .file = {} });
+        AddToLane(stop, reader, { .id = reader.GetId(), .task = [job = std::move(job), session = GetSession(), this](const std::stop_token& laneStop, Mode mode) { RunRequest(laneStop, *job, session, mode); }, .write = {}, .place = {} });
     });
 }
 
@@ -205,10 +205,10 @@ void ServerTaskScheduler::ScheduleResponseDiskJob(std::unique_ptr<ResponseDiskJo
             BeginHurry(stop, std::move(job), session);
             return;
         }
-        RequestLane::Request request { .id = reader.GetId(), .task = {}, .write = {}, .file = {} };
+        RequestLane::Request request { .id = reader.GetId(), .task = {}, .write = {}, .place = {} };
         if (job->ChangesFiles()) {
             // The job is there as long as the request waits.
-            request.file = [this, &job = *job] { return job.GetWrittenFile(Tree()); };
+            request.place = [this, &job = *job] { return job.GetWrittenPlace(Tree()); };
             request.write = [job = std::move(job), session, this](const std::stop_token& laneStop) mutable -> RequestLane::Task {
                 auto packets = TakeReplyPackets(laneStop, *job);
                 return [job = std::move(job), packets = std::move(packets), session, this](const std::stop_token& diskStop, Mode mode) mutable {

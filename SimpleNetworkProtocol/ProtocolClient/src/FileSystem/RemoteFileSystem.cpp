@@ -410,6 +410,7 @@ void RemoteFileSystem::FuseWriteBuf(fuse_req_t request, fuse_ino_t inode, fuse_b
             return;
         }
     }
+    RequestWriteJob::LayOut(packets, size);
     const ssize_t count = ReadFuseBuffer(*bufv, packets, RequestWriteJob::DataOffset);
     if (count < 0) {
         pool->GiveBack(std::move(packets));

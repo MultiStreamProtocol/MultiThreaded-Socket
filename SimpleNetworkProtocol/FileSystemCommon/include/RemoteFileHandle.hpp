@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "DirectWrites.hpp"
 #include "File.hpp"
 
 namespace FastTransport::FileSystem {
@@ -20,7 +21,8 @@ struct RemoteFileHandle {
     // Of a directory being listed: its names as of the last page at offset 0,
     // sorted. An offset in the listing counts them. Main queue only.
     std::optional<std::vector<std::string>> names;
-} __attribute__((aligned(64)));
+    DirectWrites directWrites;
+} __attribute__((aligned(128)));
 
 // Opaque wire ID of a server-side RemoteFileHandle. Issued from a monotonically
 // increasing counter, by RemoteFileHandleRegistry or by the client that opens

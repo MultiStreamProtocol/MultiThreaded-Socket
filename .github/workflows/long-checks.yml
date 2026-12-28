@@ -14,7 +14,12 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                packet-size: [1300, 8K]
+                include:
+                    - packet-size: 1300
+                      server-options: ""
+                    # The server writes past its page cache only with these.
+                    - packet-size: 8K
+                      server-options: --direct-writes
         runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
@@ -43,7 +48,7 @@ jobs:
 
             # run.sh builds the server and client itself (RelWithDebInfo, no sanitizers).
             - name: Run xfstests (basic.list)
-              run: PACKET_SIZE=${{ matrix.packet-size }} BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v17 SimpleNetworkProtocol/xfstests/run.sh
+              run: PACKET_SIZE=${{ matrix.packet-size }} SERVER_OPTIONS=${{ matrix.server-options }} BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v17 SimpleNetworkProtocol/xfstests/run.sh
 
             - name: Upload xfstests results
               if: always()

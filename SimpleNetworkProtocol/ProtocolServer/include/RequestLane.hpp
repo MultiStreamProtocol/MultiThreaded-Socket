@@ -12,9 +12,12 @@
 #include <set>
 #include <span>
 #include <stop_token>
+#include <sys/types.h>
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include "WrittenPlace.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -24,8 +27,13 @@ namespace FastTransport::TaskQueue {
 // others (MessageReader::Overtakes) do not come here.
 //
 // The writes to one file run one after another on one thread, those to different
-// files at the same time. (The kernel lets only one at a time write a file.) The
-// client takes the answer to a request as a sign that all before it are done
+// files at the same time. (The kernel lets only one at a time write a file through its
+// page cache.) Those that bypass the page cache wait for the disk, so they run beside
+// others of their file (MayRunBeside), each on the thread that has the
+// least to do. But only if each begins where all before it end: so they do not overlap,
+// and the size that the last one finds is that after all of them.
+//
+// The client takes the answer to a request as a sign that all before it are done
 // (RequestLog::Answered), so the answers go out in the order of the requests.
 //
 // An fsync takes out what it needs and runs that ahead of its order (Take). The
@@ -43,9 +51,8 @@ public:
     using Task = std::move_only_function<void(const std::stop_token&, Mode)>;
     // Main queue: makes the task for the thread of the writes.
     using MakeWrite = std::move_only_function<Task(const std::stop_token&)>;
-    // Main queue, once all before it but writes are done: which file it writes, 0 if
-    // it must not run beside any other write.
-    using GetFile = std::move_only_function<std::uint64_t()>;
+    // Main queue, once all before it but writes are done.
+    using GetPlace = std::move_only_function<WrittenPlace()>;
     using Send = std::move_only_function<void()>;
     struct Request {
         // 0: it is no request of the client's, and waits for everything.
@@ -54,7 +61,7 @@ public:
         Task task;
         MakeWrite write;
         // Of a write.
-        GetFile file;
+        GetPlace place;
     } __attribute__((aligned(128)));
     struct Taken {
         Task task;
@@ -228,6 +235,14 @@ private:
         std::size_t thread;
         // Given to it and not done.
         std::size_t writes = 0;
+        // If they run beside each other: of which handle, and where the last one ends.
+        bool beside = false;
+        std::uint64_t handle = 0;
+        off_t end = 0;
+    } __attribute__((aligned(64)));
+    struct Write {
+        std::uint64_t file;
+        std::size_t thread;
     } __attribute__((aligned(16)));
 
     static Taken Prepare(const std::stop_token& stop, Request& request)
@@ -244,7 +259,7 @@ private:
                 continue;
             }
             auto task = request.write(stop);
-            const auto thread = GiveToThread(request.id, _nextFile);
+            const auto thread = GiveToThread(request.id, _next);
             {
                 const std::scoped_lock lock(_answerMutex);
                 _answers.push_back({ .request = request.id, .send = {} });
@@ -256,36 +271,48 @@ private:
             _wakeWriter(thread);
         }
     }
-    // Finds out _nextFile, if it is a write.
+    // Finds out _next, if it is a write.
     [[nodiscard]] bool CanRun(Request& request)
     {
         if (!_early.empty() && (request.id == 0 || *_early.begin() < request.id)) {
             return false;
         }
         if (_writing.empty()) {
-            _nextFile = request.write ? request.file() : 0;
+            _next = request.write ? request.place() : WrittenPlace {};
             return true;
         }
         if (!request.write || _files.contains(0)) {
             return false;
         }
-        _nextFile = request.file();
-        return _nextFile != 0;
+        _next = request.place();
+        if (_next.file == 0) {
+            return false;
+        }
+        const auto found = _files.find(_next.file);
+        if (found == _files.end()) {
+            return true;
+        }
+        const File& file = found->second;
+        return file.beside == MayRunBeside(_next) && (!file.beside || (file.handle == _next.handle && file.end <= _next.begin));
     }
     // Returns the thread that has the file, or else the one with the fewest writes.
-    std::size_t GiveToThread(std::uint64_t request, std::uint64_t file)
+    std::size_t GiveToThread(std::uint64_t request, const WrittenPlace& place)
     {
-        const auto [found, isNew] = _files.try_emplace(file, File { .thread = static_cast<std::size_t>(std::ranges::min_element(_load) - _load.begin()) });
-        ++found->second.writes;
-        ++_load.at(found->second.thread);
-        _writing.emplace(request, file);
-        return found->second.thread;
+        const auto idle = static_cast<std::size_t>(std::ranges::min_element(_load) - _load.begin());
+        File& file = _files.try_emplace(place.file, File { .thread = idle, .beside = MayRunBeside(place), .handle = place.handle }).first->second;
+        ++file.writes;
+        file.end = place.end;
+        const std::size_t thread = file.beside ? idle : file.thread;
+        ++_load.at(thread);
+        _writing.emplace(request, Write { .file = place.file, .thread = thread });
+        return thread;
     }
     // It is done, or was taken from the thread.
     void Forget(std::uint64_t request)
     {
-        const auto file = _files.find(_writing.extract(request).mapped());
-        --_load.at(file->second.thread);
+        const Write write = _writing.extract(request).mapped();
+        --_load.at(write.thread);
+        const auto file = _files.find(write.file);
         if (--file->second.writes == 0) {
             _files.erase(file);
         }
@@ -304,13 +331,13 @@ private:
     std::function<void(std::size_t)> _wakeWriter;
     std::function<void(std::uint64_t)> _noteDone;
     std::deque<Request> _waiting;
-    // The writes given to the threads and not done, with their files.
-    std::unordered_map<std::uint64_t, std::uint64_t> _writing;
+    // The writes given to the threads and not done.
+    std::unordered_map<std::uint64_t, Write> _writing;
     std::unordered_map<std::uint64_t, File> _files;
     // Of each thread: how many of them it has.
     std::vector<std::size_t> _load;
     // Of the first one that waits (CanRun).
-    std::uint64_t _nextFile = 0;
+    WrittenPlace _next;
     std::map<std::uint64_t, Request> _held;
     // Those in _held, and those taken out and not done.
     std::set<std::uint64_t> _early;

@@ -118,6 +118,11 @@ std::vector<std::span<std::byte>> MessageWriter::Reserve(std::size_t size)
     return parts;
 }
 
+void MessageWriter::EndPacket()
+{
+    GetPacket().SetPayloadSize(_offset);
+}
+
 void MessageWriter::Accept(std::size_t offset, std::size_t size)
 {
     assert(_packet == _packets.begin() && _offset == offset);

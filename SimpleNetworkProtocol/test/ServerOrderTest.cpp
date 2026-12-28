@@ -26,6 +26,7 @@
 #include "ResponseFuseNetworkJob.hpp"
 #include "ServerTaskScheduler.hpp"
 #include "TestPacketSize.hpp"
+#include "WrittenPlace.hpp"
 
 using namespace std::chrono_literals;
 
@@ -39,6 +40,7 @@ using FastTransport::Protocol::MessageWriter;
 using FastTransport::TaskQueue::ResponseDiskJob;
 using FastTransport::TaskQueue::ResponseFuseNetworkJob;
 using FastTransport::TaskQueue::ServerTaskScheduler;
+using FastTransport::TaskQueue::WrittenPlace;
 
 using Body = std::function<void()>;
 
@@ -79,9 +81,9 @@ public:
     [[nodiscard]] bool ChangesFiles() const override { return _write; }
     [[nodiscard]] std::span<const std::uint64_t> GetNeededRequests() const override { return needed; }
 
-    [[nodiscard]] std::uint64_t GetWrittenFile(FileTree& /*fileTree*/) const override { return file; }
+    [[nodiscard]] WrittenPlace GetWrittenPlace(FileTree& /*fileTree*/) const override { return place; }
 
-    std::uint64_t file = 0; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
+    WrittenPlace place; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
     std::vector<std::uint64_t> needed; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
 
 private:
@@ -143,7 +145,7 @@ protected:
     void SendWriteTo(std::uint64_t file, Body body)
     {
         auto write = std::make_unique<DiskRequest>(std::move(body), true);
-        write->file = file;
+        write->place = { .file = file };
         Send(std::move(write), 0);
     }
     std::string WaitFor(std::size_t count)

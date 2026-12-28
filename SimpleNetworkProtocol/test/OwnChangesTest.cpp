@@ -81,8 +81,22 @@ TEST(OwnChangesTest, UnfinishedChangeIsNotForgotten)
     EXPECT_TRUE(changes.IsOwnChange("/a/b"));
     changes.ForgetUpTo(changes.StartPass());
     EXPECT_TRUE(changes.IsOwnChange("/a/b"));
-    changes.Add("/a/b");
+    changes.End("/a/b");
     EXPECT_TRUE(changes.IsOwnChange("/a/b"));
+    changes.ForgetUpTo(changes.StartPass());
+    EXPECT_FALSE(changes.IsOwnChange("/a/b"));
+}
+
+// Two writes to one file at the same time.
+TEST(OwnChangesTest, ChangeIsUnfinishedUntilTheLastOneEnds)
+{
+    OwnChanges changes;
+    changes.Begin("/a/b");
+    changes.Begin("/a/b");
+    changes.End("/a/b");
+    changes.ForgetUpTo(changes.StartPass());
+    EXPECT_TRUE(changes.IsOwnChange("/a/b"));
+    changes.End("/a/b");
     changes.ForgetUpTo(changes.StartPass());
     EXPECT_FALSE(changes.IsOwnChange("/a/b"));
 }

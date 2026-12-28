@@ -1,6 +1,7 @@
 #include "OwnChanges.hpp"
 
 #include <array>
+#include <cassert>
 #include <cstdint>
 #include <filesystem>
 #include <iterator>
@@ -25,15 +26,32 @@ OwnChanges::~OwnChanges()
 void OwnChanges::Begin(const std::filesystem::path& path)
 {
     const std::scoped_lock lock(_mutex);
-    _paths[path.lexically_normal().string()] = Unfinished;
+    ++_paths[path.lexically_normal().string()].unfinished;
+}
+
+void OwnChanges::End(const std::filesystem::path& path)
+{
+    {
+        const std::scoped_lock lock(_mutex);
+        auto& change = _paths[path.lexically_normal().string()];
+        assert(change.unfinished != 0);
+        --change.unfinished;
+        change.sequence = ++_sequence;
+    }
+    WakeWatcher();
 }
 
 void OwnChanges::Add(const std::filesystem::path& path)
 {
     {
         const std::scoped_lock lock(_mutex);
-        _paths[path.lexically_normal().string()] = ++_sequence;
+        _paths[path.lexically_normal().string()].sequence = ++_sequence;
     }
+    WakeWatcher();
+}
+
+void OwnChanges::WakeWatcher()
+{
     // One wakeup per pass: StartPass clears the flag before it takes the
     // sequence, so an Add it misses requests the next pass.
     if (!_drainRequested.exchange(true) && _drainFd >= 0) {
@@ -62,7 +80,7 @@ void OwnChanges::ForgetUpTo(std::uint64_t sequence)
 {
     const std::scoped_lock lock(_mutex);
     for (auto it = _paths.begin(); it != _paths.end();) {
-        it = it->second <= sequence ? _paths.erase(it) : std::next(it);
+        it = it->second.unfinished == 0 && it->second.sequence <= sequence ? _paths.erase(it) : std::next(it);
     }
 }
 

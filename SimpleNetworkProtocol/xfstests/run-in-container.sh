@@ -11,6 +11,7 @@
 #   SNP_BIN_DIR       dir with SimpleNetworkProtocolServer/Client (required)
 #   SNP_RESULTS_DIR   where results and daemon logs go (required)
 #   SNP_PACKET_SIZE   --packet-size of the server and the client (default: 1300)
+#   SNP_SERVER_OPTIONS  more options of the server
 #   HOST_UID/HOST_GID owner to give the results and updated baseline
 #
 # Exit status: 0 when every failure is listed in expected-failures.list,
@@ -50,6 +51,7 @@ SNP_BIN_DIR=$SNP_BIN_DIR
 SNP_STATE_DIR=$STATE_DIR
 SNP_LOG_DIR=$LOG_DIR
 SNP_PACKET_SIZE=${SNP_PACKET_SIZE:-1300}
+SNP_SERVER_OPTIONS="${SNP_SERVER_OPTIONS:-}"
 EOF
 cp "$HERE/local.config" "$XFSTESTS/local.config"
 
