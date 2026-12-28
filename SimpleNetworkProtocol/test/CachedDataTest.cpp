@@ -508,4 +508,17 @@ TEST_F(MetadataCacheTest, OnlyReadsInOrderFetchWholeBlocks)
     leaf.CancelAllPendingJobs();
 }
 
+// Regression guard: assigned over, a pin was forgotten and not released. A read from memory
+// and a cache file that cannot be opened does that, and the block was never evicted again.
+TEST_F(MetadataCacheTest, PinAssignedOverIsReleased)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    ASSERT_TRUE(file.Blocks().SetInFlight(0));
+    ReceiveBlock(file, 0, false);
+    auto view = file.Blocks().GetData(0, 1);
+    EXPECT_EQ(file.Blocks().GetFirstBlockIndex(), SIZE_MAX);
+    view = {};
+    EXPECT_EQ(file.Blocks().GetFirstBlockIndex(), 0U);
+}
+
 #endif // __linux__

@@ -63,15 +63,24 @@ public:
     RangePin(const RangePin&) = delete;
     RangePin& operator=(const RangePin&) = delete;
     RangePin(RangePin&&) = default;
-    RangePin& operator=(RangePin&&) = default;
-    ~RangePin()
+    RangePin& operator=(RangePin&& that) noexcept
+    {
+        if (this != &that) {
+            Unpin();
+            _ranges = std::exchange(that._ranges, {});
+        }
+        return *this;
+    }
+    ~RangePin() { Unpin(); }
+
+private:
+    void Unpin() const noexcept
     {
         for (const auto& range : _ranges) {
             range->Unpin();
         }
     }
 
-private:
     std::vector<std::shared_ptr<const Range>> _ranges;
 };
 
