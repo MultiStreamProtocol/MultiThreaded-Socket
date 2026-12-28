@@ -14,7 +14,8 @@ namespace FastTransport::TaskQueue {
 // file mapped into memory, so it survives the process, and the next one can tell
 // the client what need not be done again. Any thread.
 //
-// Requests are done in order, so the last one tells it for all before it. Those
+// The last request before which all are done tells it for these. Writes that were
+// done after it may be done once more, in order. Those
 // done ahead of their order (RequestLane) are noted one by one until the others
 // have caught up.
 class RequestProgress {
@@ -35,6 +36,10 @@ public:
     bool SetClient(std::uint64_t client);
     void Begin(std::uint64_t request);
     void Finish(std::uint64_t request, int error);
+    // Instead of Finish, for writes, which may end before earlier ones: first how it
+    // ended, then, when all before it are done too, NoteDone.
+    void NoteError(std::uint64_t request, int error);
+    void NoteDone(std::uint64_t request);
 
     // One in order that changes nothing: all before it are done.
     void NotePassed(std::uint64_t request);
@@ -104,6 +109,8 @@ private:
 
     mutable std::mutex _mutex;
     std::uint64_t _passed = 0;
+    // The last one that began since SetClient.
+    std::uint64_t _started = 0;
 
     State* _state;
     // Null before SetClient.

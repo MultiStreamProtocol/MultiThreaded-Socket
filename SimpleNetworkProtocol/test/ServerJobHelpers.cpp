@@ -82,6 +82,7 @@ namespace {
         request << std::uint64_t { 1 } << remoteFile << off_t { 0 } << timespec {} << byUser << std::span<const std::byte>(data);
         FastTransport::TaskQueue::ResponseWriteJob job;
         job.InitReader(MessageReader(request.GetWritedPackets()));
+        job.ReadRequest();
         MessageWriter writer(MakeFreePackets(4));
         job.ExecuteResponse({}, writer, tree);
         MessageReader reader(writer.GetWritedPackets());

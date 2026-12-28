@@ -45,7 +45,7 @@ FastTransportContext::FastTransportContext(const ConnectionAddr& address)
     : _freeRecvPackets(UDPQueue::CreateBuffers(static_cast<std::size_t>(ThreadCount) * RecvPacketsPerThread))
     , _servicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(ServicePackets)))
     , _instance(std::random_device {}())
-    , _udpQueue(address, ThreadCount, 10000, RecvPacketsPerThread)
+    , _udpQueue(address, ThreadCount, SendPacketsPerThread, RecvPacketsPerThread)
     , _sendContextThread(SendThread, std::ref(*this))
     , _recvContextThread(RecvThread, std::ref(*this))
 {

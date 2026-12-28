@@ -80,6 +80,9 @@ public:
     [[nodiscard]] bool ChangesFiles() const override { return _write; }
     [[nodiscard]] std::span<const std::uint64_t> GetNeededRequests() const override { return needed; }
 
+    [[nodiscard]] std::uint64_t GetWrittenFile(FileTree& /*fileTree*/) const override { return file; }
+
+    std::uint64_t file = 0; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
     std::vector<std::uint64_t> needed; // NOLINT(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
 
 private:
@@ -137,6 +140,12 @@ protected:
         },
                  true),
             0);
+    }
+    void SendWriteTo(std::uint64_t file, Body body)
+    {
+        auto write = std::make_unique<DiskRequest>(std::move(body), true);
+        write->file = file;
+        Send(std::move(write), 0);
     }
     std::string WaitFor(std::size_t count)
     {
@@ -245,6 +254,33 @@ TEST_F(ServerOrderTest, ChangesAreCountedInOrder)
     EXPECT_EQ(WaitFor(1), "aU");
     disk.release();
     EXPECT_EQ(WaitFor(2), "aUwb");
+}
+
+// A slow write holds up those to the same file and the other requests, not the
+// writes to other files.
+TEST_F(ServerOrderTest, WritesToDifferentFilesRunAtTheSameTime)
+{
+    const auto slow = [this](char name) {
+        return [this, note = Note(name)] {
+            disk.acquire();
+            note();
+        };
+    };
+    SendWriteTo(1, slow('a'));
+    SendWriteTo(1, Note('b'));
+    SendWriteTo(2, Note('c'));
+    SendWriteTo(3, Note('d'));
+    SendWriteTo(2, Note('e'));
+    const auto others = WaitFor(3);
+    EXPECT_LT(others.find('c'), others.find('e')) << others;
+    EXPECT_TRUE(others.contains('d')) << others;
+    SendWrite('x'); // of no known file
+    SendWriteTo(4, Note('f'));
+    SendMain('m');
+    std::this_thread::sleep_for(50ms);
+    EXPECT_EQ(WaitFor(0).size(), 3U);
+    disk.release();
+    EXPECT_EQ(WaitFor(5).substr(3), "abxfm");
 }
 
 // The connection was lost with writes waiting: they still need the open files.

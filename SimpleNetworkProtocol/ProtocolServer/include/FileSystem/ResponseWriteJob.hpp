@@ -1,8 +1,12 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <ctime>
+#include <sys/types.h>
 
 #include "MessageReader.hpp"
+#include "RemoteFileHandle.hpp"
 #include "ResponseDiskJob.hpp"
 
 namespace FastTransport::TaskQueue {
@@ -15,10 +19,18 @@ class ResponseWriteJob : public ResponseDiskJob {
     using FileTree = FileSystem::FileTree;
 
 public:
-    // On its own thread, which writes the data too.
-    void ReadRequest() override { }
+    // Without the data.
+    void ReadRequest() override;
+    [[nodiscard]] std::uint64_t GetWrittenFile(FileTree& fileTree) const override;
     [[nodiscard]] std::size_t GetWriterPacketsNeeded() const override { return 1; }
     Message ExecuteResponse(std::stop_token stop, Writer& writer, FileTree& fileTree) override;
     [[nodiscard]] bool ChangesFiles() const override { return true; }
+
+private:
+    std::uint64_t _writeId = 0;
+    FileSystem::RemoteFileId _remoteFile = FileSystem::RemoteFileId::Invalid;
+    off_t _offset = 0;
+    timespec _mtime {};
+    std::uint8_t _byUser = 0;
 };
 } // namespace FastTransport::TaskQueue
