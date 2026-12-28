@@ -268,6 +268,9 @@ they are sent. After the socket has taken them they come back from the `UDPQueue
 and wait in `InFlightQueue` until they are acknowledged or sent again. Then they are free,
 and return to the `SendPool`.
 
+The four send threads of the `UDPQueue` take at most `SendPacketsPerThread` packets at a
+time, so that all of them have work.
+
 A packet the socket refuses, e.g. because the network is down, comes back the same way. It
 counts as lost, so the timeout sends it again.
 

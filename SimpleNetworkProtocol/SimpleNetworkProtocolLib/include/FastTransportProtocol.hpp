@@ -51,6 +51,9 @@ private:
     // The packets are created here, at start, and shared by the connections.
     // What the transport needs to receive with, whatever the applications hold.
     static constexpr int RecvPacketsPerThread = 2048;
+    // What a send thread takes at once: two calls of Socket::SendMsg. With more, one
+    // thread takes all there is, and the packets wait for it while the others idle.
+    static constexpr int SendPacketsPerThread = 128;
     // They come back as soon as they are sent.
     static constexpr std::size_t ServicePackets = 2000;
 
