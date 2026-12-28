@@ -575,7 +575,8 @@ Until the server has answered a write, its cache file may have the only copy. So
   the later one was confirmed, the server may get a part of it, as after a crash in the middle
   of a write to a local file.
 - **If the file is gone** when the next client starts, or too short, the write is not sent, and
-  the log tells.
+  the log tells. If it cannot be read when a write is sent again, the server is made to refuse
+  that write with `EIO` (`RequestWriteJob::Repeat`): `fsync` or `close` report it.
 
 The states are kept by
 [ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp) and

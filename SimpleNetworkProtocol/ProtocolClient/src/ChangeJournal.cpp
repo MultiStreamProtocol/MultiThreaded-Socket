@@ -14,7 +14,6 @@
 #include <mutex>
 #include <set>
 #include <span>
-#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <sys/file.h>
@@ -417,16 +416,9 @@ ChangeJournal::Written ChangeJournal::GetWritten(std::uint64_t request) const
     }
     // It is written: nothing changes these any more.
     if (entry->file == nullptr) {
-        return { .bytes = entry->written, .file = nullptr };
+        return { .bytes = entry->written, .file = {} };
     }
-    const auto mapped = MapFile(entry->file->GetPath());
-    const auto offset = static_cast<std::size_t>(entry->fileOffset);
-    if (mapped == nullptr || mapped->size() < offset + entry->dataSize) {
-        // Someone else deleted the file. To send other bytes would destroy the
-        // server's file, and the next client can still send the rest.
-        throw std::runtime_error("cannot read back a write from " + entry->file->GetPath().string());
-    }
-    return { .bytes = mapped->subspan(offset, entry->dataSize), .file = mapped };
+    return { .bytes = {}, .file = { .file = entry->file->GetPath(), .offset = entry->fileOffset, .size = entry->dataSize } };
 }
 
 void ChangeJournal::Answered(std::uint64_t request)
@@ -546,29 +538,25 @@ void ChangeJournal::ReadUnfinished()
         _lastSequence = std::max(_lastSequence, sequence);
     }
     std::ranges::sort(files);
-    MappedFiles cacheFiles;
     for (const auto& [sequence, file] : files) {
-        ReadFile(file, cacheFiles);
+        ReadFile(file);
     }
 }
 
-bool ChangeJournal::FindData(Record& record, const std::string& name, std::uint64_t offset, std::uint64_t size, MappedFiles& cacheFiles) const
+bool ChangeJournal::FindData(Record& record, const std::string& name, std::uint64_t offset, std::uint64_t size) const
 {
-    const auto [mapped, isNew] = cacheFiles.try_emplace(name);
-    if (isNew && std::filesystem::path(name).filename() == name) {
-        mapped->second = MapFile(_cacheFolder / name);
-    }
-    const auto& bytes = mapped->second;
-    if (bytes == nullptr || offset > bytes->size() || size > bytes->size() - offset) {
+    const auto path = _cacheFolder / name;
+    std::error_code error;
+    const std::uintmax_t end = std::filesystem::path(name).filename() == name ? std::filesystem::file_size(path, error) : 0;
+    if (error || offset > end || size > end - offset) {
         LOGGER() << "[ChangeJournal] " << "a write is lost, its data is not in the cache file " << name << " offset: " << offset << " size: " << size;
         return false;
     }
-    record.data = bytes->subspan(offset, size);
-    record.dataFile = bytes;
+    record.data = { .file = path, .offset = static_cast<off_t>(offset), .size = size };
     return true;
 }
 
-void ChangeJournal::ReadFile(const std::filesystem::path& file, MappedFiles& cacheFiles)
+void ChangeJournal::ReadFile(const std::filesystem::path& file)
 {
     const auto mapped = MapFile(file);
     const std::span<const std::byte> all = mapped == nullptr ? std::span<const std::byte>() : *mapped;
@@ -587,8 +575,8 @@ void ChangeJournal::ReadFile(const std::filesystem::path& file, MappedFiles& cac
             const auto context = all.subspan(offset + sizeof(RecordHeader), record.contextSize);
             const std::string name = Decoder(all.subspan(offset + sizeof(RecordHeader) + record.contextSize, record.nameSize)).GetString(record.nameSize);
             const auto content = all.subspan(offset + sizeof(RecordHeader) + record.contextSize + record.nameSize, record.contentSize);
-            if (Record read { .context = {}, .request = record.request, .content = content, .file = mapped, .data = {}, .dataFile = nullptr };
-                record.state == Waiting && Decode(context, read.context) && (lost || name.empty() || FindData(read, name, record.dataOffset, record.dataSize, cacheFiles))) {
+            if (Record read { .context = {}, .request = record.request, .content = content, .file = mapped, .data = {} };
+                record.state == Waiting && Decode(context, read.context) && (lost || name.empty() || FindData(read, name, record.dataOffset, record.dataSize))) {
                 records.push_back(std::move(read));
                 if (!name.empty()) {
                     needed.insert(name);

@@ -11,6 +11,7 @@
 #include <span>
 #include <sys/stat.h>
 #include <utility>
+#include <vector>
 
 #include "IPacket.hpp"
 
@@ -99,6 +100,22 @@ MessageWriter& MessageWriter::write(const void* data, std::size_t size)
     }
 
     return *this;
+}
+
+std::vector<std::span<std::byte>> MessageWriter::Reserve(std::size_t size)
+{
+    std::vector<std::span<std::byte>> parts;
+    while (size != 0) {
+        IPacket* packet = &GetPacket();
+        if (_offset == packet->GetPayload().size()) {
+            packet = &GetNextPacket();
+        }
+        const auto free = packet->GetPayload().subspan(_offset);
+        parts.push_back(free.first(std::min(size, free.size())));
+        _offset += parts.back().size();
+        size -= parts.back().size();
+    }
+    return parts;
 }
 
 void MessageWriter::Accept(std::size_t offset, std::size_t size)

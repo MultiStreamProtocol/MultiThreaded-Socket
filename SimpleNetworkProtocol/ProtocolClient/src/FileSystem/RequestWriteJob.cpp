@@ -1,10 +1,15 @@
 #include "RequestWriteJob.hpp"
 #include <Tracy.hpp>
 
+#include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <fcntl.h>
 #include <fuse3/fuse_lowlevel.h>
+#include <limits>
 #include <memory>
+#include <span>
 #include <utility>
 
 #include "ApplyWriteToCacheJob.hpp"
@@ -16,6 +21,7 @@
 #include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
+#include "NativeFile.hpp"
 #include "SendPool.hpp"
 #include "UnsyncedChanges.hpp"
 
@@ -40,6 +46,26 @@ RequestWriteJob::Data RequestWriteJob::Prepare(Protocol::SendPool& pool, Message
     pool.GiveBack(std::move(packets));
     data.shared = pool.Share(data.packets, DataOffset, size);
     return data;
+}
+
+void RequestWriteJob::Repeat(Writer& writer, std::span<const std::byte> head, const ChangeJournal::FileData& data)
+{
+    // The number of bytes is the last field before them.
+    std::uint64_t size = data.size;
+    writer.write(head.data(), head.size() - sizeof(size));
+    const auto sizePlace = writer.Reserve(sizeof(size));
+    FileSystem::NativeFile file(data.file);
+    file.Open(O_RDONLY);
+    if (const int error = file.IsOpened() ? file.Read(writer.Reserve(data.size), data.offset) : errno; error != 0) {
+        LOGGER() << "[RequestWriteJob] " << "a confirmed write cannot be read back from " << data.file << " offset: " << data.offset << " size: " << data.size << " error: " << error;
+        // More than any message has: the server refuses it.
+        size = std::numeric_limits<std::uint64_t>::max();
+    }
+    auto bytes = std::as_bytes(std::span(&size, 1));
+    for (const auto part : sizePlace) {
+        std::ranges::copy(bytes.first(part.size()), part.begin());
+        bytes = bytes.subspan(part.size());
+    }
 }
 
 FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, Writer& writer)

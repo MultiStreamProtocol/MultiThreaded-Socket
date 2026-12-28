@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "FileCache/CacheFile.hpp"
+#include "FileSystem/RequestWriteJob.hpp"
 #include "FileTree.hpp"
 #include "Inode.hpp"
 #include "JournalReplay.hpp"
@@ -121,6 +122,21 @@ bool Add(ChangeJournal& journal, std::uint64_t request, std::size_t size, const 
     return journal.Add(request, context, std::make_shared<const std::vector<std::byte>>(content.begin(), middle), FastTransport::Test::MakeSharedData(std::span(middle, content.end())));
 }
 
+// What the server gets of the data; nothing if it refuses the message.
+std::vector<std::byte> ReadBack(const ChangeJournal::FileData& data)
+{
+    // The end of the head is the size.
+    std::vector<std::byte> head(16);
+    std::ranges::copy(std::as_bytes(std::span(&data.size, 1)), head.begin() + 8);
+    MessageWriter writer(UDPQueue::CreateBuffers((data.size / 1000) + 2));
+    FastTransport::TaskQueue::RequestWriteJob::Repeat(writer, head, data);
+    MessageReader reader(writer.GetWritedPackets());
+    std::uint64_t ignored = 0;
+    reader >> ignored;
+    const auto parts = reader.ReadParts();
+    return reader.IsBad() ? std::vector<std::byte>() : FastTransport::Test::ToVector(parts);
+}
+
 bool AddPlacedLater(ChangeJournal& journal, std::uint64_t request, const std::vector<std::byte>& data)
 {
     return journal.Add(request, {}, std::make_shared<const std::vector<std::byte>>(Content(request, 50)), FastTransport::Test::MakeSharedData(data), ChangeJournal::DataPlace::ToldLater);
@@ -186,7 +202,7 @@ public:
 
 ChangeJournal::Record MakeRecord(std::uint64_t request, MessageType type)
 {
-    ChangeJournal::Record record { .context = {}, .request = request, .content = {}, .file = nullptr, .data = {}, .dataFile = nullptr };
+    ChangeJournal::Record record { .context = {}, .request = request, .content = {}, .file = nullptr, .data = {} };
     MessageWriter writer(UDPQueue::CreateBuffers(2));
     writer << type << std::uint64_t { 0 };
     const auto content = std::make_shared<const std::vector<std::byte>>(writer.CopyWritten());
@@ -491,7 +507,7 @@ TEST_F(ChangeJournalTest, DataStaysInTheCacheFile)
     journal->Drain();
     EXPECT_EQ(replies, 1);
     EXPECT_EQ(journal->GetData(1), nullptr) << "the packets are free";
-    EXPECT_TRUE(std::ranges::equal(journal->GetWritten(1).bytes, data));
+    EXPECT_EQ(ReadBack(journal->GetWritten(1).file), data);
     EXPECT_FALSE(JournalContains(data)) << "a second copy";
 
     journal->Abandon(false);
@@ -500,7 +516,7 @@ TEST_F(ChangeJournalTest, DataStaysInTheCacheFile)
     ASSERT_EQ(journal->GetUnfinished().size(), 1U);
     const auto& record = journal->GetUnfinished().front().records.front();
     EXPECT_TRUE(std::ranges::equal(record.content, Content(1, 50)));
-    EXPECT_TRUE(std::ranges::equal(record.data, data));
+    EXPECT_EQ(ReadBack(record.data), data);
     EXPECT_EQ(journal->GetCacheFiles(), (std::set<std::filesystem::path> { "leaf-5" }));
     journal->DropUnfinished(Client);
     EXPECT_FALSE(std::filesystem::exists(path));
@@ -570,7 +586,22 @@ TEST_F(ChangeJournalTest, WriteWithoutItsCacheFileIsNotSent)
     const auto& records = journal->GetUnfinished().front().records;
     ASSERT_EQ(records.size(), 1U);
     EXPECT_EQ(records[0].request, 3U);
-    EXPECT_TRUE(std::ranges::equal(records[0].data, data));
+    EXPECT_EQ(ReadBack(records[0].data), data);
+}
+
+// Neither other bytes nor fewer may reach the server, however few packets they take.
+TEST_F(ChangeJournalTest, DataThatCannotBeReadIsRefusedByTheServer)
+{
+    for (const std::size_t size : { 10, 5000, 1'000'000 }) {
+        const auto data = Content(1, size);
+        const auto file = MakeCacheFile("leaf-5", 7, data);
+        const ChangeJournal::FileData place { .file = file->GetPath(), .offset = 7, .size = size };
+        EXPECT_EQ(ReadBack(place), data);
+        std::filesystem::resize_file(place.file, size + 6);
+        EXPECT_TRUE(ReadBack(place).empty()) << "too short: " << size;
+        std::filesystem::remove(place.file);
+        EXPECT_TRUE(ReadBack(place).empty()) << "gone: " << size;
+    }
 }
 
 TEST_F(ChangeJournalTest, TooLargeAChangeWaitsForTheServer)

@@ -26,23 +26,25 @@ namespace FastTransport::FileSystem {
 
 #ifdef __linux__
 namespace {
-    int WriteVectors(int file, std::span<iovec> pending, off_t offset)
+    // preadv or pwritev, which may do less than asked: continues from where it
+    // stopped. `atEnd` is the error if it does nothing.
+    template <class Transfer>
+    int TransferVectors(Transfer transfer, int atEnd, int file, std::span<iovec> pending, off_t offset)
     {
-        // pwritev may write less than asked; continue from where it stopped.
         while (!pending.empty()) {
             const auto count = static_cast<int>(std::min<size_t>(pending.size(), IOV_MAX));
-            const ssize_t written = pwritev(file, pending.data(), count, offset);
-            if (written < 0) {
+            const ssize_t done = transfer(file, pending.data(), count, offset);
+            if (done < 0) {
                 if (errno == EINTR) {
                     continue;
                 }
                 return errno;
             }
-            if (written == 0) {
-                return EIO;
+            if (done == 0) {
+                return atEnd;
             }
-            offset += written;
-            auto left = static_cast<size_t>(written);
+            offset += done;
+            auto left = static_cast<size_t>(done);
             while (!pending.empty() && left >= pending.front().iov_len) {
                 left -= pending.front().iov_len;
                 pending = pending.subspan(1);
@@ -54,6 +56,8 @@ namespace {
         }
         return 0;
     }
+
+    int WriteVectors(int file, std::span<iovec> pending, off_t offset) { return TransferVectors(pwritev, EIO, file, pending, offset); }
 } // namespace
 #endif // __linux__
 
@@ -108,6 +112,22 @@ int NativeFile::Write(int file, const PayloadParts& data, off_t offset)
 #else
     (void)file;
     (void)data;
+    (void)offset;
+    return ENOSYS;
+#endif // __linux__
+}
+
+int NativeFile::Read(const std::vector<std::span<std::byte>>& parts, off_t offset) const
+{
+#ifdef __linux__
+    std::vector<iovec> iovecs;
+    iovecs.reserve(parts.size());
+    for (const auto part : parts) {
+        iovecs.push_back({ .iov_base = part.data(), .iov_len = part.size() });
+    }
+    return TransferVectors(preadv, ENODATA, _file, iovecs, offset);
+#else
+    (void)parts;
     (void)offset;
     return ENOSYS;
 #endif // __linux__

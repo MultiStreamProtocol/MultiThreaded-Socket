@@ -7,7 +7,6 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -86,6 +85,12 @@ struct JournalContext {
 // main queue.
 class ChangeJournal {
 public:
+    // Data that is in a cache file.
+    struct FileData {
+        std::filesystem::path file;
+        off_t offset = 0;
+        std::size_t size = 0; // 0: there is none
+    } __attribute__((aligned(64)));
     struct Record {
         JournalContext context;
         std::uint64_t request;
@@ -93,8 +98,7 @@ public:
         std::span<const std::byte> content;
         std::shared_ptr<const void> file;
         // What the message goes on with, if that is in a cache file.
-        std::span<const std::byte> data;
-        std::shared_ptr<const void> dataFile;
+        FileData data;
     } __attribute__((aligned(128)));
     // Of an earlier client.
     struct Unfinished {
@@ -118,11 +122,11 @@ public:
         // Place tells.
         ToldLater,
     };
-    // The data of a record, wherever it is.
+    // The data of a record: in the journal, or in a cache file.
     struct Written {
         std::span<const std::byte> bytes;
-        std::shared_ptr<const void> file;
-    } __attribute__((aligned(32)));
+        FileData file;
+    } __attribute__((aligned(128)));
 
     // Throws if another process uses the directory. The cache files are in
     // `cacheFolder`.
@@ -232,11 +236,9 @@ private:
 
     static BootId ReadBootId();
     void ReadUnfinished();
-    // The bytes of a cache file, mapped once for all records.
-    using MappedFiles = std::map<std::string, std::shared_ptr<const std::span<const std::byte>>>;
-    void ReadFile(const std::filesystem::path& file, MappedFiles& cacheFiles);
-    // False if the cache file has not all of it.
-    [[nodiscard]] bool FindData(Record& record, const std::string& name, std::uint64_t offset, std::uint64_t size, MappedFiles& cacheFiles) const;
+    void ReadFile(const std::filesystem::path& file);
+    // False if the cache file `name` has not all of it.
+    [[nodiscard]] bool FindData(Record& record, const std::string& name, std::uint64_t offset, std::uint64_t size) const;
     // The cache files of the records that are left, to the disk.
     [[nodiscard]] bool SyncCacheFiles() const;
 

@@ -207,8 +207,9 @@ and no packets are created while running.
 - Still copied:
   - A write of less than a page: libfuse has read it into its own memory before the
     client sees it.
-  - What is only on the disk is copied from the mapped cache file into packets when it is
-    sent again (`RequestLog::Write`, `JournalReplay`).
+  - What is in the journal itself, because the cache file could not take it, is copied
+    from the mapped journal when it is sent again (`RequestLog::Write`, `JournalReplay`).
+    The rest is read from the cache file straight into packets (`RequestWriteJob::Repeat`).
   - Names, attributes and listings are not file data: they are copied into messages.
 
 ## Protocol and security

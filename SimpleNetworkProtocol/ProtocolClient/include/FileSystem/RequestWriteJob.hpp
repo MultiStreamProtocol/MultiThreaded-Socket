@@ -5,9 +5,11 @@
 #include <ctime>
 #include <functional>
 #include <fuse3/fuse_lowlevel.h>
+#include <span>
 #include <sys/types.h>
 #include <utility>
 
+#include "ChangeJournal.hpp"
 #include "FuseNetworkJob.hpp"
 #include "HeaderTypes.hpp"
 #include "ITaskScheduler.hpp"
@@ -39,6 +41,11 @@ public:
     // `size` bytes were read into packets of `pool`; those that are not needed go
     // back to it.
     [[nodiscard]] static Data Prepare(Protocol::SendPool& pool, Message&& packets, std::size_t size);
+
+    // Writes the message once more. `head` is all of it before the data, which is
+    // read from the cache file into the packets. If it cannot be read, the
+    // server gets no bytes, but answers the write with EIO.
+    static void Repeat(Writer& writer, std::span<const std::byte> head, const ChangeJournal::FileData& data);
 
     RequestWriteJob(ITaskScheduler& scheduler, fuse_req_t request, fuse_ino_t inode, FileSystem::RemoteFileId remoteFile, off_t offset, Data data);
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "ChangeJournal.hpp"
+#include "FileSystem/RequestWriteJob.hpp"
 #include "LocalChange.hpp"
 #include "MessageType.hpp"
 #include "MessageWriter.hpp"
@@ -77,11 +78,13 @@ void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, con
 void RequestLog::Write(std::uint64_t requestId, const Request& request, Protocol::MessageWriter& writer) const
 {
     assert(GetPackets(requestId, request) == nullptr);
-    writer.write(request.head->data(), request.head->size());
-    if (request.size > request.head->size()) {
-        const auto data = _journal->GetWritten(requestId);
-        writer.write(data.bytes.data(), data.bytes.size());
+    const auto data = request.size > request.head->size() ? _journal->GetWritten(requestId) : ChangeJournal::Written {};
+    if (data.file.size != 0) {
+        RequestWriteJob::Repeat(writer, *request.head, data.file);
+        return;
     }
+    writer.write(request.head->data(), request.head->size());
+    writer.write(data.bytes.data(), data.bytes.size());
 }
 
 ChangeJournal::Data RequestLog::GetPackets(std::uint64_t requestId, const Request& request) const

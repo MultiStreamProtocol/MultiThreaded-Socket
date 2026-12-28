@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <span>
+#include <vector>
 
 #include "File.hpp"
 #include "IPacket.hpp"
@@ -41,6 +43,9 @@ public:
     [[nodiscard]] int Write(const PayloadParts& data, off_t offset) const;
     // The same for any open file.
     [[nodiscard]] static int Write(int file, const PayloadParts& data, off_t offset);
+    // Fills `parts` with what is at `offset`. Returns 0 or an errno; ENODATA if the
+    // file ends before.
+    [[nodiscard]] int Read(const std::vector<std::span<std::byte>>& parts, off_t offset) const;
     // fsync, or fdatasync. Returns 0 or an errno.
     [[nodiscard]] int Sync(bool dataOnly) const;
     // Syncs the directory that holds the file's name now: without its entry a

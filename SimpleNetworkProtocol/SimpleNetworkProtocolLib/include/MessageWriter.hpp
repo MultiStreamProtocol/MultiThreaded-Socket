@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,9 @@ public:
     [[nodiscard]] std::size_t GetWrittenSize();
 
     MessageWriter& write(const void* data, std::size_t size);
+    // The next `size` bytes of the message are the caller's to fill, before the
+    // message is taken (GetWritedPackets). In the order of the message.
+    [[nodiscard]] std::vector<std::span<std::byte>> Reserve(std::size_t size);
     MessageWriter& flush();
     // The next `size` bytes are in the packets already, starting at `offset` of
     // the first payload: that has to be where the writer is.

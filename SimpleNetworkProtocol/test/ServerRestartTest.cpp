@@ -86,6 +86,31 @@ TEST(ServerRestartTest, WorkGoesOn)
                                                       });
 }
 
+// The data of a write is gone from the client's disk when it has to be sent again. The
+// server must not get anything else for it.
+TEST(ServerRestartTest, WriteThatCannotBeReadBackIsReported)
+{
+    RunWithRestartableServer("server_restart_unreadable", 42800, {
+                                                                     [](RestartSetup& setup) {
+                                                                         const int file = OpenNew(setup.mount / "file");
+                                                                         bool result = Check(file >= 0 && WriteAll(file, "0123456789", 0) && fsync(file) == 0, "before");
+                                                                         setup.remote.Stop();
+                                                                         result = Check(WriteAll(file, "lost", 2), "write without the server") && result;
+                                                                         for (const auto& entry : std::filesystem::directory_iterator("/tmp/server_restart_unreadable_cache")) {
+                                                                             if (entry.path().filename().string().starts_with("leaf-")) {
+                                                                                 std::filesystem::remove(entry.path());
+                                                                             }
+                                                                         }
+                                                                         setup.remote.Start();
+                                                                         result = Check(fsync(file) == -1 && errno == EIO, "fsync tells") && result;
+                                                                         result = SameContent(ReadWhole(setup.server / "file"), "0123456789", "server") && result;
+                                                                         result = Check(WriteAll(file, "new", 5) && fsync(file) == 0, "the client goes on") && result;
+                                                                         close(file);
+                                                                         return SameContent(ReadWhole(setup.server / "file"), "01234new89", "server after") && result;
+                                                                     },
+                                                                 });
+}
+
 // The kernel forgets attributes after a second. For the root it then asked the
 // server, and with default_permissions (always, if root mounts) it does so on the
 // way to any file: nothing in the mount answered any more.
