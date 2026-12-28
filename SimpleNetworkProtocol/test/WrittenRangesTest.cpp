@@ -594,7 +594,7 @@ TEST_F(WrittenRangesTest, FileThatShrankToTheWrittenPartEndsTheRead)
     EXPECT_EQ(read, "end 200");
 }
 
-// A small read out of order takes 16 KB from there on, the next one in the block the rest.
+// A small read out of order takes 32 KB from there on, the next one in the block the rest.
 TEST_F(WrittenRangesTest, SmallReadTakesAPartOfABlock)
 {
     Start(std::string(static_cast<std::size_t>(3 * Block), 's'));
@@ -602,8 +602,8 @@ TEST_F(WrittenRangesTest, SmallReadTakesAPartOfABlock)
     Drain();
     EXPECT_TRUE(Has(50000, 4096));
     EXPECT_FALSE(leaf->Blocks().IsOnDisk(49999, 1));
-    constexpr off_t Ahead = 13 * Payload;
-    EXPECT_TRUE(Has(50000, Ahead)) << "16 KB, in whole packets";
+    constexpr off_t Ahead = 26 * Payload;
+    EXPECT_TRUE(Has(50000, Ahead)) << "32 KB, in whole packets";
     EXPECT_FALSE(leaf->Blocks().IsOnDisk(50000 + Ahead, 1));
     ASSERT_TRUE(FetchFor(90000, 4096));
     Drain();
@@ -612,7 +612,7 @@ TEST_F(WrittenRangesTest, SmallReadTakesAPartOfABlock)
     // Over the end of a block: with one request.
     ASSERT_TRUE(FetchFor((2 * Block) - 1000, 4096));
     Drain();
-    EXPECT_TRUE(Has((2 * Block) - 1000, 16384));
+    EXPECT_TRUE(Has((2 * Block) - 1000, 32768));
     EXPECT_FALSE(leaf->Blocks().IsOnDisk(Block, 1));
 }
 

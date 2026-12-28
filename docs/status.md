@@ -54,9 +54,9 @@ done in the client's tree, answered at once and sent without waiting
   (`ReadAhead::NoteReaderWaits`). `CacheIndex::MaxFetches` limits it for all files together,
   so that the packets in the pools suffice; one stream is thus limited to about
   26 MB per round trip.
-- A small read out of order fetches only 16 KB (`BlockCache::GetNeeded`), but the
+- A small read out of order fetches only 32 KB (`BlockCache::GetNeeded`), but the
   limit of the cache on disk counts a whole block for them (`CacheIndex::NoteBlockOnDisk`):
-  with random reads all over a huge file it holds about 8 times less than it may.
+  with random reads all over a huge file it holds about 4 times less than it may.
 - A change of names or attributes waits for the server only if the client cannot tell
   the result (`LocalChanges`): the name is not known to be free
   (`Leaf::IsKnownMissing`), the directory to remove is not known to be empty, the

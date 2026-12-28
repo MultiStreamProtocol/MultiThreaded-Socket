@@ -177,7 +177,7 @@ public:
     static constexpr ssize_t BlockSize = CacheBlockSize;
     // A larger read takes whole blocks (GetNeeded).
     static constexpr std::size_t MaxPartialRead = 32UL * 1024;
-    static constexpr std::size_t PartialReadSize = 16UL * 1024;
+    static constexpr std::size_t PartialReadSize = 32UL * 1024;
 
     // NotFound past the end. It changes only in here.
     [[nodiscard]] PieceStatus GetStatus(std::size_t index) const { return index < _piecesStatus.Size() ? _piecesStatus.GetStatus(index) : PieceStatus::NotFound; }
