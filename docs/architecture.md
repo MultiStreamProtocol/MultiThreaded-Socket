@@ -463,7 +463,11 @@ sequenceDiagram
 - Such a write by anybody but root drops the set-user-ID and set-group-ID bits on the
   server (`ResponseWriteJob`): the kernel does so itself only for writes through its page
   cache.
-- `FuseWriteBuf` waits on its FUSE thread for free packets and reads the data into them.
+- `FuseWriteBuf` waits on its FUSE thread for free packets and copies the data into them from
+  libfuse's buffer. With direct writes not from a pipe (`FUSE_CAP_SPLICE_READ` is off): the
+  kernel would copy their data into new pages for it, so nothing is saved. For a write
+  through the page cache the pipe does save a copy (7 % faster with 1 MB writes), but one
+  setting is for all files.
   They are the message, and the cache file is written from them too (`SharedPackets`).
 - The client's disk gets the data once. `ApplyWriteToCacheJob` puts it into the cache file
   on the shard and then tells the journal where it is (`ChangeJournal::Place`). The journal
