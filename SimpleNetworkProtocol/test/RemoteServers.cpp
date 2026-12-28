@@ -149,23 +149,25 @@ bool WriteBacklog(UdpProxy& link, int file, const std::string& text, const std::
     return result;
 }
 
-void RunWithRestartableServer(const std::string& name, uint16_t clientPort, const std::vector<std::function<bool(RestartSetup&)>>& clients, const std::vector<std::string>& journals)
+void RunWithRestartableServer(const std::string& name, uint16_t clientPort, const std::vector<std::function<bool(RestartSetup&)>>& clients, const std::vector<std::string>& journals, const std::filesystem::path& clientCache)
 {
     const std::string mountPoint = "/tmp/mnt_" + name;
-    const std::string cacheDir = "/tmp/" + name + "_cache";
+    const std::string defaultCache = "/tmp/" + name + "_cache";
+    const std::filesystem::path cacheDir = clientCache.empty() ? std::filesystem::path(defaultCache) : clientCache;
     const std::string serverRoot = "/tmp/" + name + "_server";
     std::filesystem::remove_all(serverRoot);
     std::filesystem::create_directories(serverRoot);
     const auto proxyPort = static_cast<uint16_t>(clientPort - 100);
     const auto serverPort = static_cast<uint16_t>(clientPort - 200);
     UdpProxy link(proxyPort, clientPort, serverPort);
-    RestartableServer remote(serverPort, proxyPort, serverRoot, cacheDir + "_server");
+    RestartableServer remote(serverPort, proxyPort, serverRoot, defaultCache + "_server");
 
     const std::string journalRoot = "/tmp/" + name + "_journal";
     std::filesystem::remove_all(journalRoot);
     for (std::size_t i = 0; i < clients.size(); ++i) {
         const auto& body = clients[i];
-        const auto journalDir = std::filesystem::path(journalRoot) / (journals.empty() ? "one" : journals.at(i));
+        const std::string journalName = journals.empty() ? "one" : journals.at(i);
+        const auto journalDir = clientCache.empty() ? std::filesystem::path(journalRoot) / journalName : clientCache / "journal";
         PrepareTestDirectories(mountPoint.c_str(), cacheDir.c_str());
         link.DropAnswers(false);
         if (!remote.IsRunning()) {
@@ -235,6 +237,11 @@ void RunWithRestartableServer(const std::string& name, uint16_t clientPort, cons
     if (remote.IsRunning()) {
         remote.Stop();
     }
+}
+
+void RunWithRestartableServer(const std::string& name, uint16_t clientPort, const std::vector<std::function<bool(RestartSetup&)>>& clients, const std::vector<std::string>& journals)
+{
+    RunWithRestartableServer(name, clientPort, clients, journals, {});
 }
 
 void RunWithRestartableServer(const std::string& name, uint16_t clientPort, const std::vector<std::function<bool(RestartSetup&)>>& clients)

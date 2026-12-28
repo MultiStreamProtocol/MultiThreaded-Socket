@@ -31,6 +31,10 @@ using FastTransport::TaskQueue::ServerTaskScheduler;
 
 void RunFileServer(std::stop_token stop, std::string_view srcAddress, uint16_t srcPort, std::string_view dstAddress, uint16_t dstPort, std::string_view shareDir, std::string_view cacheDir)
 {
+    // First: a bad path fails before the server connects.
+    std::filesystem::path shareP = std::filesystem::absolute(shareDir);
+    std::filesystem::path cacheP = std::filesystem::absolute(cacheDir);
+
     PacketPools packets;
     FastTransportContext src(ConnectionAddr(srcAddress, srcPort));
     const ConnectionAddr dstAddr(dstAddress, dstPort);
@@ -39,8 +43,6 @@ void RunFileServer(std::stop_token stop, std::string_view srcAddress, uint16_t s
 
     packets.GiveTo(*srcConnection);
 
-    std::filesystem::path shareP(shareDir);
-    std::filesystem::path cacheP(cacheDir);
     if (!std::filesystem::exists(cacheP)) {
         std::filesystem::create_directories(cacheP);
     }

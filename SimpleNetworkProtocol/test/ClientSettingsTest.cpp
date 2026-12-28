@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
@@ -48,6 +49,12 @@ TEST(ClientSettingsTest, OptionsMayStandAnywhere)
     EXPECT_EQ(settings.fuseOptions, "fsname=snp");
     EXPECT_EQ(settings.cacheLifetime, 2h);
     EXPECT_EQ(settings.cacheSize, 500ULL << 20U);
+}
+
+TEST(ClientSettingsTest, RelativeCacheDirBecomesAbsolute)
+{
+    const std::vector<const char*> args { "127.0.0.1", "1234", "/mnt/x", "./cache" };
+    EXPECT_EQ(ClientSettings::Parse(args).cacheDir, (std::filesystem::current_path() / "./cache").string());
 }
 
 TEST(ClientSettingsTest, Units)
@@ -96,6 +103,7 @@ TEST(ClientSettingsTest, MistakesAreRefused)
     }
     EXPECT_THROW(Parse({ "fsname=snp", "extra" }), std::invalid_argument);
     EXPECT_THROW(ClientSettings::Parse(std::vector<const char*> { "127.0.0.1", "1234", "/mnt/x" }), std::invalid_argument);
+    EXPECT_THROW(ClientSettings::Parse(std::vector<const char*> { "127.0.0.1", "1234", "/mnt/x", "" }), std::invalid_argument);
     for (const char* port : { "x", "-1", "65536", "12x" }) {
         EXPECT_THROW(ClientSettings::Parse(std::vector<const char*> { "127.0.0.1", port, "/mnt/x", "/tmp/cache" }), std::invalid_argument) << port;
     }

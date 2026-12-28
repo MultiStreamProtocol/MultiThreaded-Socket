@@ -67,6 +67,8 @@ SimpleNetworkProtocolClient <bind_addr> <bind_port> <mount_point> <cache_dir> [f
 
 The server connects to the client, so `<dst_addr>` and `<dst_port>` are the address and port the client binds to. Addresses are IPv4, or names that have an IPv4 address; IPv6 is not supported. Each side uses four consecutive UDP ports, beginning with `<bind_port>`. Run the client without arguments to see its options.
 
+The directories may be relative to the directory the program is started in.
+
 ### Kernel limits for the socket buffers
 
 Each socket asks for a buffer of 10 MB in each direction. Linux cuts this to `net.core.rmem_max` and `net.core.wmem_max` without an error; the program then logs a warning at start with the actual and the wanted size. When the receive buffer is full, the kernel drops packets, which looks like loss on the network.
