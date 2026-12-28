@@ -9,7 +9,6 @@
 #include <memory>
 #include <mutex>
 #include <span>
-#include <stdexcept>
 #include <stop_token>
 #include <thread>
 #include <utility>
@@ -478,7 +477,8 @@ IPacket::Ptr Connection::RecvPacket(IPacket::Ptr&& packet)
         break;
     }
     default: {
-        throw std::runtime_error("Unknown RecvQueueStatus");
+        CountDroppedPacket();
+        break;
     }
     }
     return std::move(freePacket);
