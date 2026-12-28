@@ -383,7 +383,7 @@ Every exception is logged with the name of the job. What is missing:
 ## Scaling
 
 - Metadata of all files shares the server's one main queue, and the writes of
-  one file one thread; reads and `fsync` go to the disk queues. A change of a name waits for the writes
+  one file one thread (up to four with `--direct-writes`); reads and `fsync` go to the disk queues. A change of a name waits for the writes
   before it, whatever files they are for.
 - 80,000 packets for one connection on the server, about 130 MB of RSS, and 480,000 on the
   client, 750 MB: 400,000 of them for `--cache-memory`. 70,000 of the server's are the
