@@ -36,13 +36,12 @@
 #include "MetadataCacheFixture.hpp"
 #include "RemoteFileHandle.hpp"
 #include "SharedData.hpp"
-#include "UDPQueue.hpp"
+#include "TestPacketSize.hpp"
 #include "Xattr.hpp"
 
 using namespace std::chrono_literals;
 using FastTransport::FileSystem::RemoteFileId;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::NotifyInvalAllJob;
 using FastTransport::TaskQueue::RequestCreateJob;
 using FastTransport::TaskQueue::RequestGetAttrJob;
@@ -133,7 +132,7 @@ TEST_F(MetadataCacheTest, TargetOfALinkIsKept)
     const auto asks = [&] { return Send(RequestReadlinkJob(session.NewRequest(), InodeOf(link))); };
     const auto learn = [&] {
         EXPECT_TRUE(asks());
-        MessageWriter message(UDPQueue::CreateBuffers(2));
+        MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << lastRequest << InodeOf(link) << 0 << std::string("target");
         Receive(ResponseReadlinkInJob {}, message);
         EXPECT_GE(session.Replies(), 1);
@@ -292,7 +291,7 @@ TEST_F(MetadataCacheTest, KernelKeepsNamesNoLongerThanTheClient)
         if (inode != 0) {
             ReceiveLookup(lastRequest, "file", inode, Attributes(FileMode, 1, 1));
         } else {
-            MessageWriter message(UDPQueue::CreateBuffers(2));
+            MessageWriter message(FastTransport::Test::CreateBuffers(2));
             message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::string("missing") << ENOENT;
             Receive(ResponseLookupInJob(ResponseLookupInJob::NotFound::CacheNegative), message);
         }
@@ -429,7 +428,7 @@ TEST_F(MetadataCacheTest, LostNotificationsMakeTheClientAskAgain)
     ASSERT_TRUE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(directory), RemoteFileId::Invalid)));
     const auto late = lastRequest;
 
-    MessageWriter message(UDPQueue::CreateBuffers(1));
+    MessageWriter message(FastTransport::Test::CreateBuffers(1));
     message << MessageType::NotifyInvalAll;
     Receive(NotifyInvalAllJob {}, message);
 
@@ -447,7 +446,7 @@ TEST_F(MetadataCacheTest, LostNotificationsMakeTheClientAskAgain)
 TEST_F(MetadataCacheTest, MissingNamesAreRemembered)
 {
     ASSERT_TRUE(Send(RequestLookupJob(session.NewRequest(), FUSE_ROOT_ID, "none")));
-    MessageWriter message(UDPQueue::CreateBuffers(2));
+    MessageWriter message(FastTransport::Test::CreateBuffers(2));
     message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::string("none") << ENOENT;
     Receive(ResponseLookupInJob(ResponseLookupInJob::NotFound::CacheNegative), message);
     EXPECT_TRUE(IsMissing(FUSE_ROOT_ID, "none"));

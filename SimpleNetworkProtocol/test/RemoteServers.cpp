@@ -1,4 +1,5 @@
 #include "RemoteServers.hpp"
+#include "TestPacketSize.hpp"
 #include <gtest/gtest.h>
 
 #ifdef __linux__
@@ -34,7 +35,6 @@
 #include "MountHelpers.hpp"
 #include "TestPacketBuffers.hpp"
 #include "TestTime.hpp"
-#include "UDPQueue.hpp"
 #include "UdpProxy.hpp"
 
 namespace FastTransport::Test {
@@ -45,7 +45,6 @@ using FastTransport::Protocol::ConnectionAddr;
 using FastTransport::Protocol::FastTransportContext;
 using FastTransport::Protocol::IConnection;
 using FastTransport::Protocol::IPacket;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::ClientMessageTypeReadJob;
 using FastTransport::TaskQueue::ClientTaskScheduler;
 using FastTransport::TaskQueue::RemoteFileSystem;
@@ -178,13 +177,13 @@ void RunWithRestartableServer(const std::string& name, uint16_t clientPort, cons
         std::atomic<bool> result { false };
         std::atomic<bool> done { false };
         std::jthread client([&](std::stop_token stop) {
-            FastTransportContext context(ConnectionAddr("127.0.0.1", clientPort));
+            FastTransportContext context(ConnectionAddr("127.0.0.1", clientPort), FastTransport::Test::PayloadSize());
             const IConnection::Ptr connection = context.Accept(stop);
             if (connection == nullptr) {
                 return;
             }
-            connection->AddFreeRecvPackets(UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount));
-            connection->AddFreeSendPackets(UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount));
+            connection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount()));
+            connection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount()));
             // As main_client does.
             FastTransport::TaskQueue::ChangeJournal journal(journalDir, cacheDir);
             FastTransport::FileSystem::FileCache::FileCache::RemoveLeftovers(cacheDir, journal.GetCacheFiles());

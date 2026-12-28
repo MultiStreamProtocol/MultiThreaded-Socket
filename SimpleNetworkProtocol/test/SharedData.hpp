@@ -12,6 +12,7 @@
 #include "PayloadParts.hpp"
 #include "SendPool.hpp"
 #include "SharedPackets.hpp"
+#include "TestPacketSize.hpp"
 #include "UDPQueue.hpp"
 
 namespace FastTransport::Test {
@@ -20,7 +21,7 @@ namespace FastTransport::Test {
 inline Protocol::IPacket::List MakeFreePackets(std::size_t count)
 {
     Protocol::SendPool pool;
-    pool.GiveBack(Protocol::UDPQueue::CreateBuffers(count));
+    pool.GiveBack(FastTransport::Test::CreateBuffers(count));
     return pool.TakeAll();
 }
 
@@ -37,7 +38,7 @@ inline std::vector<std::byte> ToVector(const Protocol::PayloadParts& parts)
 inline TaskQueue::RequestWriteJob::Data MakeWriteData(std::span<const std::byte> bytes)
 {
     using Job = TaskQueue::RequestWriteJob;
-    auto packets = MakeFreePackets(Job::PacketsFor(bytes.size()));
+    auto packets = MakeFreePackets(Job::PacketsFor(bytes.size(), PayloadSize()));
     std::size_t offset = Job::DataOffset;
     std::span<const std::byte> left = bytes;
     for (auto& packet : packets) {

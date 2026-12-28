@@ -11,9 +11,9 @@
 
 #include "ChangeJournal.hpp"
 #include "FuseNetworkJob.hpp"
-#include "HeaderTypes.hpp"
 #include "ITaskScheduler.hpp"
 #include "MessageType.hpp"
+#include "PayloadSize.hpp"
 #include "RemoteFileHandle.hpp"
 #include "SendPool.hpp"
 #include "SharedPackets.hpp"
@@ -32,7 +32,7 @@ class RequestWriteJob : public FuseNetworkJob {
 public:
     // Where the data begins in the first packet: after the fields ExecuteMain writes.
     static constexpr std::size_t DataOffset = Writer::HeaderSize + sizeof(MessageType) + sizeof(std::uint64_t) + sizeof(FileSystem::RemoteFileId) + sizeof(off_t) + sizeof(timespec) + sizeof(std::uint8_t) + sizeof(std::uint64_t);
-    [[nodiscard]] static constexpr std::size_t PacketsFor(std::size_t size) { return (DataOffset + size + Protocol::MaxPayloadSize - 1) / Protocol::MaxPayloadSize; }
+    [[nodiscard]] static constexpr std::size_t PacketsFor(std::size_t size, std::size_t payloadSize) { return Protocol::CountPackets(DataOffset + size, payloadSize); }
 
     struct Data {
         Message packets;

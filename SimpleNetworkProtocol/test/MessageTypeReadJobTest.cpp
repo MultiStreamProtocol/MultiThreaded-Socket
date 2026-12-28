@@ -25,16 +25,14 @@
 #include "MessageTypeReadJob.hpp"
 #include "MessageWriter.hpp"
 #include "ReadNetworkJob.hpp"
-#include "UDPQueue.hpp"
+#include "TestPacketSize.hpp"
 
 namespace {
 
 using FastTransport::FileSystem::FileTree;
 using FastTransport::Protocol::IPacket;
-using FastTransport::Protocol::MaxPayloadSize;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::ITaskScheduler;
 using FastTransport::TaskQueue::Job;
 using FastTransport::TaskQueue::MessageTypeReadJob;
@@ -91,9 +89,9 @@ private:
 // `size` packets that say they are a message of `count`.
 IPacket::List MakeMessage(std::uint32_t count, MessageType type, std::size_t size)
 {
-    auto packets = UDPQueue::CreateBuffers(size);
+    auto packets = FastTransport::Test::CreateBuffers(size);
     for (auto& packet : packets) {
-        packet->SetPayloadSize(MaxPayloadSize);
+        packet->SetPayloadSize(FastTransport::Test::PayloadSize());
     }
     const auto payload = packets.front()->GetPayload();
     std::memcpy(payload.data(), &count, sizeof(count));

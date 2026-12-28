@@ -9,6 +9,7 @@
 #include "ConnectionAddr.hpp"
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
+#include "PayloadSize.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -48,6 +49,7 @@ public:
     std::span<ElementType> GetPayload() override;
     void SetPayload(std::span<const ElementType> payload) override;
     void SetPayloadSize(std::size_t size) override;
+    [[nodiscard]] std::size_t GetCapacity() const override { return _element.size() - PacketOverhead; }
 
     [[nodiscard]] const ConnectionAddr& GetDstAddr() const override
     {

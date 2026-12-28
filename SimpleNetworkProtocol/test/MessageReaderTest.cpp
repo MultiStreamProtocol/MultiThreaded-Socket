@@ -1,5 +1,6 @@
 #include "MessageReader.hpp"
 #include "MessageWriter.hpp"
+#include "TestPacketSize.hpp"
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -27,8 +28,8 @@ namespace {
     {
         IPacket::List packets;
         for (int i = 0; i < count; i++) {
-            packets.push_back(std::make_unique<Packet>(1500));
-            packets.back()->SetPayloadSize(MaxPayloadSize);
+            packets.push_back(std::make_unique<Packet>(FastTransport::Test::WireSize()));
+            packets.back()->SetPayloadSize(FastTransport::Test::PayloadSize());
         }
         return packets;
     }
@@ -68,7 +69,7 @@ TEST(MessageReader, Payload)
     testData[2] = 3;
     testData[3] = 0xFFFFFFFF;
 
-    IPacket::Ptr packet = std::make_unique<Packet>(1500);
+    IPacket::Ptr packet = std::make_unique<Packet>(FastTransport::Test::WireSize());
     packet->SetPayload(std::as_bytes(std::span<std::uint32_t>(testData)));
     IPacket::List packets;
     packets.push_back(std::move(packet));
@@ -89,12 +90,12 @@ TEST(MessageReader, ReadAcrossPacketBoundary)
 {
     IPacket::List freePackets;
     for (int i = 0; i < 10; i++) {
-        freePackets.push_back(std::make_unique<Packet>(1500));
+        freePackets.push_back(std::make_unique<Packet>(FastTransport::Test::WireSize()));
     }
     MessageWriter writer(std::move(freePackets));
 
     constexpr std::uint64_t Header = 0x1122334455667788;
-    std::vector<std::byte> testData(5000);
+    std::vector<std::byte> testData(4 * FastTransport::Test::PayloadSize());
     for (std::size_t i = 0; i < testData.size(); i++) {
         testData[i] = static_cast<std::byte>(i % 251);
     }
@@ -118,7 +119,7 @@ TEST(MessageReader, ReadAcrossPacketBoundary)
 TEST(MessageReader, CutMessageGivesZeros)
 {
     constexpr std::uint32_t Number = 0x12345678;
-    const std::string name(1275, 'n'); // the fields after it are in the next packet
+    const std::string name(FastTransport::Test::PayloadSize() - 25, 'n'); // the fields after it are in the next packet
     const std::vector<std::uint64_t> values { 1, 2, 3 };
     const std::filesystem::path path = "some/path";
 
@@ -126,7 +127,7 @@ TEST(MessageReader, CutMessageGivesZeros)
     const std::size_t nameEnd = NumberEnd + sizeof(std::uint64_t) + name.size();
     const std::size_t valuesEnd = nameEnd + sizeof(std::uint64_t) + (values.size() * sizeof(std::uint64_t));
     const std::size_t pathEnd = valuesEnd + sizeof(std::uint64_t) + path.native().size();
-    ASSERT_GT(pathEnd, MaxPayloadSize);
+    ASSERT_GT(pathEnd, FastTransport::Test::PayloadSize());
 
     for (std::size_t cut = MessageWriter::HeaderSize; cut <= pathEnd; ++cut) {
         SCOPED_TRACE("cut at " + std::to_string(cut));
@@ -157,7 +158,7 @@ TEST(MessageReader, HugeLengthAllocatesNothing)
     constexpr std::uint64_t Huge = 1ULL << 63U;
     // As many bytes as 8, if the multiplication overflows.
     constexpr std::uint64_t Overflowing = (1ULL << 61U) + 1;
-    for (const std::uint64_t length : { Huge, Overflowing, std::uint64_t { MaxPayloadSize } }) {
+    for (const std::uint64_t length : { Huge, Overflowing, std::uint64_t { FastTransport::Test::PayloadSize() } }) {
         SCOPED_TRACE("length " + std::to_string(length));
         const auto makeMessage = [&] {
             MessageWriter writer(MakePackets(1));
@@ -220,11 +221,11 @@ TEST(MessageReader, PartsLongerThanTheMessage)
 {
     const auto makeMessage = [] {
         MessageWriter writer(MakePackets(1));
-        writer << std::size_t { MaxPayloadSize };
+        writer << FastTransport::Test::PayloadSize();
         return writer.GetWritedPackets();
     };
     ForFreshAndMoved(makeMessage, [](MessageReader& reader) {
-        EXPECT_EQ(reader.ReadParts().Size(), MaxPayloadSize - MessageWriter::HeaderSize - sizeof(std::size_t));
+        EXPECT_EQ(reader.ReadParts().Size(), FastTransport::Test::PayloadSize() - MessageWriter::HeaderSize - sizeof(std::size_t));
         EXPECT_TRUE(reader.IsBad());
         EXPECT_EQ(reader.ReadParts().Size(), 0U);
     });
@@ -242,8 +243,7 @@ TEST(MessageReader, WithoutAMessage)
         EXPECT_EQ(reader.GetId(), 0U);
         ExpectAtEnd(reader);
         EXPECT_TRUE(reader.GetFreePackets().empty());
-        EXPECT_TRUE(reader.GetPackets().empty());
-    });
+        EXPECT_TRUE(reader.GetPackets().empty()); });
 }
 
 TEST(MessageReader, FirstPacketShorterThanTheHeader)

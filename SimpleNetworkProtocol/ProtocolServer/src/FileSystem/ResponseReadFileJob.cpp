@@ -10,9 +10,9 @@
 #include <sys/uio.h>
 #include <utility>
 
-#include "HeaderTypes.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
+#include "PayloadSize.hpp"
 #include "RemoteFileHandle.hpp"
 #include "ResponseFuseNetworkJob.hpp"
 
@@ -31,9 +31,9 @@ void ResponseReadFileJob::ReadRequest()
     reader >> _remoteFile;
 }
 
-std::size_t ResponseReadFileJob::GetWriterPacketsNeeded() const
+std::size_t ResponseReadFileJob::GetWriterPacketsNeeded(std::size_t payloadSize) const
 {
-    return 1 + ((GetReadSize() + Protocol::MaxPayloadSize - 1) / Protocol::MaxPayloadSize);
+    return 1 + Protocol::CountPackets(GetReadSize(), payloadSize);
 }
 
 std::size_t ResponseReadFileJob::GetReadSize() const
@@ -73,13 +73,14 @@ ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_t
     }
 
     const std::size_t toRead = GetReadSize();
+    const std::size_t payloadSize = writer.GetPayloadSize();
     Message dataPackets;
     {
         ZoneScopedN("ResponseReadFileJob::GetDataPackets");
         // Only what the client asked for: a cache block or a part of one.
-        dataPackets = writer.GetDataPackets((toRead + Protocol::MaxPayloadSize - 1) / Protocol::MaxPayloadSize);
+        dataPackets = writer.GetDataPackets(Protocol::CountPackets(toRead, payloadSize));
     }
-    if (toRead > dataPackets.size() * Protocol::MaxPayloadSize) {
+    if (toRead > dataPackets.size() * payloadSize) {
         // ScheduleResponseDiskJob hands over GetWriterPacketsNeeded, up to
         // its limit: a read larger than that is refused.
         TRACER() << "not enough packets for data";

@@ -45,6 +45,11 @@ CacheIndex::Shard& CacheIndex::ShardOf(const Leaf& leaf)
 CacheIndex::Data CacheIndex::AddData(Leaf& leaf, off_t offset, size_t size, Data&& data)
 {
     const int packetsNumber = static_cast<int>(data.size());
+    if (packetsNumber != 0) {
+        if (const std::uint64_t capacity = data.front()->GetCapacity(); capacity != _packetCapacity.load(std::memory_order_relaxed)) {
+            _packetCapacity.store(capacity, std::memory_order_relaxed);
+        }
+    }
     auto freePackets = leaf.Blocks().AddData(offset, size, std::move(data));
     const int added = packetsNumber - static_cast<int>(freePackets.size());
     auto& shard = ShardOf(leaf);
@@ -203,7 +208,8 @@ FreeData CacheIndex::GetFreeData(size_t shardIdx)
 
 bool CacheIndex::NeedsEviction() const
 {
-    return _cachedPackets.load(std::memory_order_relaxed) > _memoryLimit.load(std::memory_order_relaxed);
+    const auto packets = static_cast<std::uint64_t>(std::max(_cachedPackets.load(std::memory_order_relaxed), 0));
+    return packets * _packetCapacity.load(std::memory_order_relaxed) > _memoryLimit.load(std::memory_order_relaxed);
 }
 
 std::shared_ptr<NativeFile> CacheIndex::OpenCacheFile(const BlockCache& blocks)

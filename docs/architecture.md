@@ -312,6 +312,14 @@ an unknown type is only skipped. The server drops the requests that wait
 when the connection is closed. They are not counted as done, so the client sends them again
 to the next run of the server.
 
+**Size:** what a packet carries is chosen at start (`--packet-size`, `PayloadSize.hpp`), the
+same on both sides, since packets are created only then. Every packet knows it
+(`IPacket::GetCapacity`), and so do the `SendPool` and the `MessageWriter`; nothing else may
+assume a size. Limits are in bytes, and the pools hold the same amount of data whatever the
+size. The cache counts a packet with all it can carry: were its limit a number of packets, it
+could take all there are, and the client could not receive any more. A cache block is 128 KB
+for every size; its last packet may be partly filled.
+
 **Numbers:** the queues count packets in 64 bits (`PacketNumber`), and a number is never used
 twice in a session. A packet carries the low 32 bits, also for acknowledgements and for the
 window; the side that gets them takes the number closest to the last one it knows

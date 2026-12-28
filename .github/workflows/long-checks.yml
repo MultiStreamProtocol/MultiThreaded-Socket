@@ -9,7 +9,12 @@ on:
 jobs:
     # xfstests on the FUSE filesystem (SimpleNetworkProtocol/xfstests). Fails only on
     # failures missing from expected-failures.list, so known gaps do not break it.
+    # The unit tests of a PR use small packets only, so this runs with both sizes.
     xfstests-job:
+        strategy:
+            fail-fast: false
+            matrix:
+                packet-size: [1300, 8K]
         runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
@@ -38,13 +43,13 @@ jobs:
 
             # run.sh builds the server and client itself (RelWithDebInfo, no sanitizers).
             - name: Run xfstests (basic.list)
-              run: BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v17 SimpleNetworkProtocol/xfstests/run.sh
+              run: PACKET_SIZE=${{ matrix.packet-size }} BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v17 SimpleNetworkProtocol/xfstests/run.sh
 
             - name: Upload xfstests results
               if: always()
               uses: actions/upload-artifact@v4
               with:
-                name: xfstests-results
+                name: xfstests-results-${{ matrix.packet-size }}
                 path: |
                   SimpleNetworkProtocol/build-xfstests/xfstests-results
                   SimpleNetworkProtocol/build-xfstests/build.log

@@ -38,8 +38,8 @@ using FastTransport::TaskQueue::RemoteFileSystem;
 // Returns when the filesystem is unmounted and the server has every change.
 void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
 {
-    PacketPools packets(settings.GetRecvPackets(), settings.GetSendPackets());
-    FastTransportContext dst(ConnectionAddr(settings.bindAddress, settings.bindPort));
+    PacketPools packets(settings.GetRecvPackets(), settings.GetSendPackets(), settings.payloadSize);
+    FastTransportContext dst(ConnectionAddr(settings.bindAddress, settings.bindPort), settings.payloadSize);
 
     const IConnection::Ptr dstConnection = dst.Accept(stop);
     if (dstConnection == nullptr) {

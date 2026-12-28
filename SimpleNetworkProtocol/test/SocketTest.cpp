@@ -1,4 +1,5 @@
 #include "Socket.hpp"
+#include "TestPacketSize.hpp"
 #include <Tracy.hpp>
 #include <gtest/gtest.h>
 
@@ -43,13 +44,13 @@ using namespace std::chrono_literals;
 
 TEST(SocketTest, Socket)
 {
-    Socket src(ConnectionAddr("0.0.0.0", 13100));
-    Socket dst(ConnectionAddr("0.0.0.0", 13200));
+    Socket src(ConnectionAddr("0.0.0.0", 13100), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
+    Socket dst(ConnectionAddr("0.0.0.0", 13200), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
 
     src.Init();
     dst.Init();
 
-    constexpr int PacketSize = Socket::GsoSize;
+    const int PacketSize = FastTransport::Test::WireSize();
     std::vector<std::byte> data(PacketSize);
     for (int i = 0; i < PacketSize; ++i) {
         data[i] = static_cast<std::byte>(i % 256);
@@ -74,15 +75,15 @@ TEST(SocketTest, GSOSendMsg)
 {
     static constexpr auto TestTimeout = 10s;
 
-    Socket src(ConnectionAddr("0.0.0.0", 13100));
-    Socket dst1(ConnectionAddr("0.0.0.0", 13201));
-    Socket dst2(ConnectionAddr("0.0.0.0", 13202));
+    Socket src(ConnectionAddr("0.0.0.0", 13100), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
+    Socket dst1(ConnectionAddr("0.0.0.0", 13201), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
+    Socket dst2(ConnectionAddr("0.0.0.0", 13202), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
 
     src.Init();
     dst1.Init();
     dst2.Init();
 
-    constexpr int PacketSize = Socket::GsoSize;
+    const int PacketSize = FastTransport::Test::WireSize();
     std::vector<std::byte> data(PacketSize);
     for (int i = 0; i < PacketSize; ++i) {
         data[i] = static_cast<std::byte>(i % 256);
@@ -91,7 +92,7 @@ TEST(SocketTest, GSOSendMsg)
     const ConnectionAddr dstAddr1("127.0.0.1", 13201);
     const ConnectionAddr dstAddr2("127.0.0.1", 13202);
     OutgoingPacket::List sendPackets1;
-    std::array<std::byte, PacketSize - 100> payload {};
+    const std::vector<std::byte> payload(FastTransport::Test::PayloadSize());
 
     static constexpr int PacketNumber = Socket::UDPMaxSegments;
     for (int i = 0; i < PacketNumber; ++i) {
@@ -152,12 +153,11 @@ TEST(SocketTest, GSOSendMsg)
 namespace {
     void SendThread(const ConnectionAddr& srcAddr, const ConnectionAddr& dstAddr, int PacketNumber)
     {
-        Socket src(srcAddr);
+        Socket src(srcAddr, FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
         src.Init();
 
-        constexpr int PacketSize = Socket::GsoSize;
-        constexpr int PayloadSize = PacketSize - 100;
-        std::array<std::byte, PayloadSize> payload {};
+        const int PacketSize = FastTransport::Test::WireSize();
+        const std::vector<std::byte> payload(FastTransport::Test::PayloadSize());
 
         OutgoingPacket::List sendPackets;
         for (int i = 0; i < PacketNumber; ++i) {
@@ -186,10 +186,10 @@ namespace {
     {
         static constexpr auto TestTimeout = 10s;
 
-        Socket dst(dstAddr);
+        Socket dst(dstAddr, FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
         dst.Init();
 
-        constexpr int PacketSize = 1500;
+        const int PacketSize = FastTransport::Test::WireSize();
 
         IPacket::List recvPackets {};
         for (int i = 0; i < PacketNumber; ++i) {
@@ -226,14 +226,14 @@ TEST(SocketTest, RecvMsgReturnsUnusedBuffers)
     // More than all recvmmsg slots can take, so a tail no message covers is left over.
     static constexpr size_t BufferNumber = (Socket::UDPMaxSegments * Socket::UDPMaxSegments) + 10;
 
-    Socket src(ConnectionAddr("0.0.0.0", 13103));
-    Socket dst(ConnectionAddr("0.0.0.0", 13203));
+    Socket src(ConnectionAddr("0.0.0.0", 13103), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
+    Socket dst(ConnectionAddr("0.0.0.0", 13203), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
     src.Init();
     dst.Init();
 
     IPacket::List buffers;
     for (size_t i = 0; i < BufferNumber; ++i) {
-        buffers.push_back(std::make_unique<Packet>(1500));
+        buffers.push_back(std::make_unique<Packet>(FastTransport::Test::WireSize()));
     }
 
     const ConnectionAddr dstAddr("127.0.0.1", 13203);
@@ -309,8 +309,8 @@ TEST(SocketTest, SendMsgSkipsARefusedAddress)
     static constexpr auto TestTimeout = 10s;
     static constexpr std::size_t PacketNumber = 10;
 
-    Socket src(ConnectionAddr("127.0.0.1", 25700));
-    Socket dst(ConnectionAddr("127.0.0.1", 25701));
+    Socket src(ConnectionAddr("127.0.0.1", 25700), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
+    Socket dst(ConnectionAddr("127.0.0.1", 25701), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
     src.Init();
     dst.Init();
 
@@ -320,7 +320,7 @@ TEST(SocketTest, SendMsgSkipsARefusedAddress)
     OutgoingPacket::List sendPackets;
     for (std::size_t i = 0; i < PacketNumber; ++i) {
         for (const auto& address : { refused, good }) {
-            auto packet = std::make_unique<Packet>(Socket::GsoSize);
+            auto packet = std::make_unique<Packet>(FastTransport::Test::WireSize());
             packet->SetAddr(address);
             sendPackets.push_back({ std::move(packet), false });
         }
@@ -328,11 +328,11 @@ TEST(SocketTest, SendMsgSkipsARefusedAddress)
 
     const auto result = src.SendMsg(sendPackets, 0);
     EXPECT_EQ(result.error, EACCES);
-    EXPECT_EQ(result.bytes, PacketNumber * Socket::GsoSize);
+    EXPECT_EQ(result.bytes, PacketNumber * FastTransport::Test::WireSize());
 
     IPacket::List recvPackets;
     for (std::size_t i = 0; i < Socket::UDPMaxSegments; ++i) {
-        recvPackets.push_back(std::make_unique<Packet>(Socket::GsoSize));
+        recvPackets.push_back(std::make_unique<Packet>(FastTransport::Test::WireSize()));
     }
     std::size_t received = 0;
     const auto deadline = std::chrono::steady_clock::now() + TestTimeout;
@@ -349,11 +349,11 @@ TEST(SocketTest, SendMsgSkipsARefusedAddress)
 // select returns EINTR for each signal, which used to throw.
 TEST(SocketTest, SignalDoesNotEndTheWait)
 {
-    Socket socket(ConnectionAddr("127.0.0.1", 25702));
+    Socket socket(ConnectionAddr("127.0.0.1", 25702), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
     socket.Init();
 
-    struct sigaction action { };
-    struct sigaction before { };
+    struct sigaction action {};
+    struct sigaction before {};
     action.sa_handler = [](int) { }; // NOLINT(cppcoreguidelines-pro-type-union-access)
     ASSERT_EQ(sigaction(SIGUSR1, &action, &before), 0);
 
@@ -392,7 +392,7 @@ namespace {
 // setsockopt succeeds when the kernel cuts the size, so nobody noticed.
 TEST(SocketTest, WarnsAboutCutBuffers)
 {
-    Socket socket(ConnectionAddr("127.0.0.1", 25703), TooLargeBuffer);
+    Socket socket(ConnectionAddr("127.0.0.1", 25703), FastTransport::Test::WireSize(), TooLargeBuffer);
     socket.Init();
 
     const std::string warning = socket.GetBufferWarning().value_or("");
@@ -403,7 +403,7 @@ TEST(SocketTest, WarnsAboutCutBuffers)
 
 TEST(SocketTest, NoWarningIfTheBuffersFit)
 {
-    Socket socket(ConnectionAddr("127.0.0.1", 25703), 64 * 1024);
+    Socket socket(ConnectionAddr("127.0.0.1", 25703), FastTransport::Test::WireSize(), 64 * 1024);
     socket.Init();
 
     EXPECT_EQ(socket.GetBufferWarning().value_or(""), "");
@@ -418,7 +418,7 @@ TEST(SocketTest, ReportsTheUsableBufferSize)
         GTEST_SKIP() << "this kernel does not show net.core.rmem_max in a network namespace";
     }
 
-    Socket socket(ConnectionAddr("127.0.0.1", 25703), TooLargeBuffer);
+    Socket socket(ConnectionAddr("127.0.0.1", 25703), FastTransport::Test::WireSize(), TooLargeBuffer);
     socket.Init();
 
     const int expected = std::min(limit, std::numeric_limits<int>::max() / 2);
@@ -431,13 +431,13 @@ TEST(SocketTest, QueueWarnsOnce)
 {
     std::string expected;
     {
-        Socket socket(ConnectionAddr("127.0.0.1", 25703));
+        Socket socket(ConnectionAddr("127.0.0.1", 25703), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
         socket.Init();
         expected = socket.GetBufferWarning().value_or("");
     }
 
     constexpr int QueueSize = 1000;
-    UDPQueue queue(ConnectionAddr("127.0.0.1", 25704), 2, QueueSize, QueueSize);
+    UDPQueue queue(ConnectionAddr("127.0.0.1", 25704), FastTransport::Test::PayloadSize(), 2, QueueSize, QueueSize);
     testing::internal::CaptureStdout();
     queue.Init();
     const std::string output = testing::internal::GetCapturedStdout();
@@ -461,7 +461,7 @@ namespace {
     // The first `size` bytes of a packet.
     std::vector<std::byte> MakeDatagram(std::size_t size, PacketType type, std::size_t payloadSize)
     {
-        Packet packet(Socket::GsoSize);
+        Packet packet(FastTransport::Test::WireSize());
         packet.SetMagic();
         packet.SetPacketType(type);
         packet.SetPayloadSize(payloadSize);
@@ -491,23 +491,24 @@ namespace {
 // buffer before, and a payload size over the buffer was believed.
 TEST(SocketTest, ReceivedSizeIsChecked)
 {
-    Socket src(ConnectionAddr("0.0.0.0", 13104));
-    Socket dst(ConnectionAddr("0.0.0.0", 13204));
+    Socket src(ConnectionAddr("0.0.0.0", 13104), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
+    Socket dst(ConnectionAddr("0.0.0.0", 13204), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
     src.Init();
     dst.Init();
     const ConnectionAddr dstAddr("127.0.0.1", 13204);
 
     IPacket::List buffers;
     for (std::size_t i = 0; i < Socket::UDPMaxSegments; ++i) {
-        buffers.push_back(std::make_unique<Packet>(Socket::GsoSize));
+        buffers.push_back(std::make_unique<Packet>(FastTransport::Test::WireSize()));
     }
 
+    const auto wireSize = static_cast<std::size_t>(FastTransport::Test::WireSize());
     const std::vector<SizeCase> cases {
         { .sent = 4, .type = PacketType::Data, .payloadSize = 0, .valid = false },
         { .sent = HeaderSize - 1, .type = PacketType::Data, .payloadSize = 0, .valid = false },
         { .sent = 100, .type = PacketType::Data, .payloadSize = 1000, .valid = false },
-        { .sent = 1400, .type = PacketType::Data, .payloadSize = 65535, .valid = false },
-        { .sent = 1400, .type = PacketType::Data, .payloadSize = 1380, .valid = true },
+        { .sent = wireSize, .type = PacketType::Data, .payloadSize = 65535, .valid = false },
+        { .sent = wireSize, .type = PacketType::Data, .payloadSize = wireSize - HeaderSize, .valid = true },
         { .sent = 120, .type = PacketType::Data, .payloadSize = 100, .valid = true },
         { .sent = 120, .type = PacketType::Sack, .payloadSize = 6, .valid = false },
         { .sent = 120, .type = PacketType::Sack, .payloadSize = 8, .valid = true },
@@ -516,7 +517,7 @@ TEST(SocketTest, ReceivedSizeIsChecked)
         for (auto& packet : buffers) {
             packet->SetMagic();
             packet->SetPacketType(PacketType::Data);
-            packet->SetPayloadSize(MaxPayloadSize);
+            packet->SetPayloadSize(FastTransport::Test::PayloadSize());
         }
 
         const auto data = MakeDatagram(sizeCase.sent, sizeCase.type, sizeCase.payloadSize);
@@ -537,7 +538,7 @@ TEST(SocketTest, JoinedDatagramsOfAnotherSizeAreInvalid)
     static constexpr int DatagramSize = 100;
     static constexpr int DatagramNumber = 5;
 
-    Socket dst(ConnectionAddr("0.0.0.0", 13205));
+    Socket dst(ConnectionAddr("0.0.0.0", 13205), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
     dst.Init();
 
     const auto datagram = MakeDatagram(DatagramSize, PacketType::Data, DatagramSize - HeaderSize);
@@ -557,7 +558,7 @@ TEST(SocketTest, JoinedDatagramsOfAnotherSizeAreInvalid)
 
     IPacket::List buffers;
     for (std::size_t i = 0; i < Socket::UDPMaxSegments; ++i) {
-        buffers.push_back(std::make_unique<Packet>(Socket::GsoSize));
+        buffers.push_back(std::make_unique<Packet>(FastTransport::Test::WireSize()));
     }
     const auto freePackets = ReceiveMessage(dst, buffers);
     ASSERT_EQ(buffers.size(), 1U);
@@ -571,13 +572,13 @@ TEST(SocketTest, JoinedDatagramsOfAnotherSizeAreInvalid)
 // select may report data that is gone by the time of the call. That ended a Debug build.
 TEST(SocketTest, RecvMsgWithoutDataReturnsAllBuffers)
 {
-    Socket dst(ConnectionAddr("0.0.0.0", 13206));
+    Socket dst(ConnectionAddr("0.0.0.0", 13206), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
     dst.Init();
 
     IPacket::List buffers;
     std::set<const IPacket*> before;
     for (std::size_t i = 0; i < Socket::UDPMaxSegments; ++i) {
-        buffers.push_back(std::make_unique<Packet>(Socket::GsoSize));
+        buffers.push_back(std::make_unique<Packet>(FastTransport::Test::WireSize()));
         before.insert(buffers.back().get());
     }
 
@@ -596,27 +597,27 @@ TEST(SocketTest, RecvMsgWithoutDataReturnsAllBuffers)
 // A datagram larger than all buffers of a message used to throw.
 TEST(SocketTest, TruncatedMessageIsInvalid)
 {
-    static_assert(Socket::UDPMaxSegments * HeaderSize < static_cast<std::size_t>(Socket::GsoSize));
+    ASSERT_LT(Socket::UDPMaxSegments * HeaderSize, static_cast<std::size_t>(FastTransport::Test::WireSize()));
 
-    Socket src(ConnectionAddr("0.0.0.0", 13105));
-    Socket dst(ConnectionAddr("0.0.0.0", 13207));
+    Socket src(ConnectionAddr("0.0.0.0", 13105), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
+    Socket dst(ConnectionAddr("0.0.0.0", 13207), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
     src.Init();
     dst.Init();
 
     IPacket::List buffers;
     std::set<const IPacket*> before;
-    for (std::size_t i = 0; i < Socket::UDPMaxSegments; ++i) {
+    for (std::size_t i = 0; i < dst.GetMaxSegments(); ++i) {
         buffers.push_back(std::make_unique<Packet>(static_cast<int>(HeaderSize)));
         before.insert(buffers.back().get());
     }
 
     // The first buffer gets a complete header without a payload: only the size makes it invalid.
-    const auto data = MakeDatagram(Socket::GsoSize, PacketType::Data, 0);
-    ASSERT_EQ(src.SendTo(data, ConnectionAddr("127.0.0.1", 13207)), Socket::GsoSize);
+    const auto data = MakeDatagram(FastTransport::Test::WireSize(), PacketType::Data, 0);
+    ASSERT_EQ(src.SendTo(data, ConnectionAddr("127.0.0.1", 13207)), FastTransport::Test::WireSize());
 
     const auto freePackets = ReceiveMessage(dst, buffers);
 
-    EXPECT_EQ(buffers.size(), Socket::UDPMaxSegments);
+    EXPECT_EQ(buffers.size(), dst.GetMaxSegments());
     EXPECT_TRUE(freePackets.empty());
     std::set<const IPacket*> after;
     for (const auto& packet : buffers) {
@@ -624,6 +625,39 @@ TEST(SocketTest, TruncatedMessageIsInvalid)
         EXPECT_FALSE(packet->IsValid());
     }
     EXPECT_EQ(after, before);
+}
+
+// The two programs were started with different sizes. Neither may take a part of a
+// packet for a whole one, and the one with the larger packets must not take the small ones
+// either: it would connect, and none of its answers would arrive.
+TEST(SocketTest, PacketsOfAnotherSizeAreNotValid)
+{
+    using FastTransport::Protocol::DefaultPayloadSize;
+    using FastTransport::Protocol::LargestPayloadSize;
+    for (const auto& [sent, expected] : { std::pair { LargestPayloadSize, DefaultPayloadSize }, std::pair { DefaultPayloadSize, LargestPayloadSize } }) {
+        const auto sentSize = FastTransport::Protocol::GetPacketSize(sent);
+        Socket src(ConnectionAddr("127.0.0.1", 13106), sentSize, Socket::DefaultBufferSize);
+        Socket dst(ConnectionAddr("127.0.0.1", 13208), FastTransport::Protocol::GetPacketSize(expected), Socket::DefaultBufferSize);
+        src.Init();
+        dst.Init();
+        OutgoingPacket::List packets;
+        // One: several are joined by the kernel, and small ones are not valid then anyway.
+        auto packet = std::make_unique<Packet>(sentSize);
+        packet->SetMagic();
+        packet->SetPacketType(PacketType::Data);
+        packet->SetPayloadSize(packet->GetCapacity());
+        packet->SetAddr(ConnectionAddr("127.0.0.1", 13208));
+        packets.push_back({ std::move(packet), false });
+        ASSERT_EQ(src.SendMsg(packets, 0).error, 0);
+
+        auto received = FastTransport::Protocol::UDPQueue::CreateBuffers(Socket::UDPMaxSegments, expected);
+        ASSERT_TRUE(dst.WaitRead());
+        (void)dst.RecvMsg(received, 0);
+        ASSERT_FALSE(received.empty());
+        for (const auto& packet : received) {
+            EXPECT_FALSE(packet->IsValid());
+        }
+    }
 }
 
 #endif

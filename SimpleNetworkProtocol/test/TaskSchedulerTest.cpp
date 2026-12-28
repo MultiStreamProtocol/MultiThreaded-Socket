@@ -38,8 +38,8 @@
 #include "MessageWriter.hpp"
 #include "SendPool.hpp"
 #include "Statistics.hpp"
+#include "TestPacketSize.hpp"
 #include "TestTime.hpp"
-#include "UDPQueue.hpp"
 
 namespace {
 
@@ -49,7 +49,6 @@ using FastTransport::Protocol::IStatistics;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
 using FastTransport::Protocol::SendPool;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::ITaskScheduler;
 using FastTransport::TaskQueue::ResponseInFuseNetworkJob;
 using FastTransport::Test::FakeSession;
@@ -57,7 +56,7 @@ using FastTransport::Test::FakeSession;
 // The application has all the receive packets: nothing arrives until it gives some back.
 class FullConnection : public FastTransport::Protocol::IConnection {
 public:
-    FullConnection() { _sendPool->GiveBack(UDPQueue::CreateBuffers(100)); }
+    FullConnection() { _sendPool->GiveBack(FastTransport::Test::CreateBuffers(100)); }
 
     [[nodiscard]] bool IsConnected() const override { return true; }
     [[nodiscard]] const IStatistics& GetStatistics() const override { return _statistics; }
@@ -162,7 +161,7 @@ private:
 // A message of one packet, as the server answers a getattr that failed.
 IPacket::List MakeAnswer(MessageType type, std::uint64_t requestId, int error)
 {
-    MessageWriter writer(UDPQueue::CreateBuffers(2));
+    MessageWriter writer(FastTransport::Test::CreateBuffers(2));
     writer.SetId(requestId);
     writer << type << requestId << error;
     return writer.GetWritedPackets();
@@ -227,7 +226,7 @@ TEST(TaskSchedulerTest, ReceivedPacketsReturnWhileTheReaderWaits)
     ASSERT_TRUE(connection.WaitForReader());
 
     // A block that left the memory, too short for the cache file.
-    scheduler.ScheduleCacheTreeJob(std::make_unique<FastTransport::FileCache::WriteFileCacheJob>(0, 0, 0, UDPQueue::CreateBuffers(10), nullptr, 0));
+    scheduler.ScheduleCacheTreeJob(std::make_unique<FastTransport::FileCache::WriteFileCacheJob>(0, 0, 0, FastTransport::Test::CreateBuffers(10), nullptr, 0));
 
     EXPECT_TRUE(connection.WaitForReturned(10));
 }

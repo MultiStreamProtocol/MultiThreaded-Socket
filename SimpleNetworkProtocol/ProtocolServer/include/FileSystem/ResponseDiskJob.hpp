@@ -30,7 +30,7 @@ public:
     // known: then no other write runs at the same time.
     [[nodiscard]] virtual std::uint64_t GetWrittenFile(FileTree& /*fileTree*/) const { return 0; }
     // Send packets the reply needs.
-    [[nodiscard]] virtual std::size_t GetWriterPacketsNeeded() const = 0;
+    [[nodiscard]] virtual std::size_t GetWriterPacketsNeeded(std::size_t payloadSize) const = 0;
     // After ExecuteResponse: what is left to do for the disk, null if nothing. No
     // request waits for it, and it may never run. It must not need the job.
     using FollowUp = std::move_only_function<void()>;

@@ -12,10 +12,12 @@
 #include "FileSystem/ResponseDiskJob.hpp"
 #include "InotifyWatcherJob.hpp"
 #include "Logger.hpp"
+#include "PayloadSize.hpp"
 #include "RequestProgress.hpp"
 #include "ResponseFuseNetworkJob.hpp"
 #include "RunJob.hpp"
 #include "SendMessageJob.hpp"
+#include "SendPool.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[TaskScheduler] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -111,9 +113,10 @@ void ServerTaskScheduler::RunRequest(const std::stop_token& stop, ResponseFuseNe
         return;
     }
     ZoneScopedN("TaskScheduler::RunRequest");
-    static constexpr size_t MaxWriterPackets = 1100;
+    // The replies are up to 1.4 MB long.
+    const size_t writerPackets = Protocol::ScalePackets(1100, Connection().GetSendPool()->GetPayloadSize());
     // A reply may need all of them, and one wait may bring only a few.
-    while (FreeSendPackets().size() < MaxWriterPackets && !stop.stop_requested() && !Connection().IsClosed()) {
+    while (FreeSendPackets().size() < writerPackets && !stop.stop_requested() && !Connection().IsClosed()) {
         ZoneScopedN("RunRequest::Send2Wait");
         auto freePackets = Connection().Send2(stop, Protocol::IPacket::List());
         FreeSendPackets().splice(std::move(freePackets));
@@ -123,7 +126,7 @@ void ServerTaskScheduler::RunRequest(const std::stop_token& stop, ResponseFuseNe
         return;
     }
     assert(!FreeSendPackets().empty());
-    Protocol::MessageWriter writer(FreeSendPackets().TryGenerate(MaxWriterPackets));
+    Protocol::MessageWriter writer(FreeSendPackets().TryGenerate(writerPackets));
     Message freePackets = Execute(stop, job, writer, mode);
     freePackets.splice(job.GetFreeReadPackets());
 
@@ -282,7 +285,7 @@ ServerTaskScheduler::Message ServerTaskScheduler::TakeReplyPackets(const std::st
     // Only the packets the reply needs: a read takes a share of the pool,
     // not 1100 packets of it.
     static constexpr size_t MaxWriterPackets = 1100;
-    const size_t neededPackets = std::min(job.GetWriterPacketsNeeded(), MaxWriterPackets);
+    const size_t neededPackets = std::min(job.GetWriterPacketsNeeded(Connection().GetSendPool()->GetPayloadSize()), MaxWriterPackets);
     while (FreeSendPackets().size() < neededPackets && !stop.stop_requested() && !Connection().IsClosed()) {
         ZoneScopedN("TakeReplyPackets::Send2Wait");
         auto freePackets = Connection().Send2(stop, Protocol::IPacket::List());

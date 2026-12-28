@@ -24,6 +24,7 @@
 #include "RecvQueue.hpp"
 #include "RecvQueueStatus.hpp"
 #include "SendQueue.hpp"
+#include "TestPacketSize.hpp"
 #include "TestTime.hpp"
 #include "UDPQueue.hpp"
 #include <cstdint>
@@ -52,8 +53,8 @@ namespace {
 // Packets are created at start and destroyed at the end, never in between.
 TEST(PacketPoolTest, AcceptCreatesNoPackets)
 {
-    FastTransportContext server(ConnectionAddr("127.0.0.1", 24100));
-    FastTransportContext client(ConnectionAddr("127.0.0.1", 24200));
+    FastTransportContext server(ConnectionAddr("127.0.0.1", 24100), FastTransport::Test::PayloadSize());
+    FastTransportContext client(ConnectionAddr("127.0.0.1", 24200), FastTransport::Test::PayloadSize());
     const auto created = Packet::GetCreatedCount();
     const auto destroyed = Packet::GetDestroyedCount();
 
@@ -71,14 +72,14 @@ TEST(PacketPoolTest, AcceptCreatesNoPackets)
 TEST(PacketPoolTest, ProcessWithOneConnectionStaysSmall)
 {
     const auto before = Packet::GetCreatedCount();
-    const PacketPools pools;
-    const FastTransportContext context(ConnectionAddr("127.0.0.1", 24300));
+    const PacketPools pools(FastTransport::Test::PayloadSize());
+    const FastTransportContext context(ConnectionAddr("127.0.0.1", 24300), FastTransport::Test::PayloadSize());
     // Some of the packets may be created by the threads of the context.
     std::this_thread::sleep_for(200ms);
 
-    constexpr std::size_t PacketBytes = sizeof(Packet) + HeaderSize + MaxPayloadSize;
+    const std::size_t packetBytes = sizeof(Packet) + HeaderSize + FastTransport::Test::PayloadSize();
     constexpr std::size_t Limit = 150UL * 1024 * 1024;
-    EXPECT_LT((Packet::GetCreatedCount() - before) * PacketBytes, Limit);
+    EXPECT_LT((Packet::GetCreatedCount() - before) * packetBytes, Limit);
 }
 
 // An application that does not read keeps the received packets. The connection
@@ -88,16 +89,16 @@ TEST(PacketPoolTest, UnreadDataDoesNotStopAcknowledgements)
 {
     constexpr std::size_t Unread = 60000; // more than the receiver has
     constexpr std::size_t Given = 2000;
-    FastTransportContext receiver(ConnectionAddr("127.0.0.1", 24500));
-    FastTransportContext sender(ConnectionAddr("127.0.0.1", 24600));
+    FastTransportContext receiver(ConnectionAddr("127.0.0.1", 24500), FastTransport::Test::PayloadSize());
+    FastTransportContext sender(ConnectionAddr("127.0.0.1", 24600), FastTransport::Test::PayloadSize());
     const IConnection::Ptr out = sender.Connect(ConnectionAddr("127.0.0.1", 24500));
     const std::stop_source stop;
     const IConnection::Ptr input = receiver.Accept(stop.get_token());
     ASSERT_NE(input, nullptr);
-    input->AddFreeRecvPackets(UDPQueue::CreateBuffers(Given));
+    input->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(Given));
 
     std::size_t number = 0;
-    IPacket::List data = UDPQueue::CreateBuffers(Unread);
+    IPacket::List data = FastTransport::Test::CreateBuffers(Unread);
     for (auto& packet : data) {
         packet->SetPayload(std::as_bytes(std::span(&number, 1)));
         ++number;
@@ -107,7 +108,7 @@ TEST(PacketPoolTest, UnreadDataDoesNotStopAcknowledgements)
 
     // Sent, delivered and acknowledged: the packets come back.
     constexpr std::size_t Replies = 100;
-    IPacket::List replies = UDPQueue::CreateBuffers(Replies);
+    IPacket::List replies = FastTransport::Test::CreateBuffers(Replies);
     for (auto& packet : replies) {
         packet->SetPayload(std::as_bytes(std::span(&number, 1)));
     }
@@ -146,7 +147,7 @@ TEST(PacketPoolTest, UnreadDataDoesNotStopAcknowledgements)
 TEST(PacketPoolTest, SenderKeepsToTheWindow)
 {
     SendQueue queue;
-    queue.SendPackets(UDPQueue::CreateBuffers(InitialWindow + 100), true);
+    queue.SendPackets(FastTransport::Test::CreateBuffers(InitialWindow + 100), true);
     EXPECT_EQ(queue.GetPacketsToSend(10000).size(), InitialWindow);
     EXPECT_EQ(queue.GetPacketsToSend(10000).size(), 0U);
     queue.SetWindowEnd(1 + InitialWindow + 10);
@@ -164,7 +165,7 @@ namespace {
     // A message whose packets carry its number.
     IPacket::List MakeMessage(std::size_t packets, unsigned char number)
     {
-        auto message = UDPQueue::CreateBuffers(packets);
+        auto message = FastTransport::Test::CreateBuffers(packets);
         for (auto& packet : message) {
             packet->SetPayload(std::array { std::byte { number } });
         }
@@ -203,9 +204,9 @@ TEST(PacketPoolTest, UrgentMessagesGoAheadOfWhatWaits)
 TEST(PacketPoolTest, NeededMessagesGoAheadToo)
 {
     const auto request = [](std::uint64_t messageId) {
-        MessageWriter writer(UDPQueue::CreateBuffers(3));
+        MessageWriter writer(FastTransport::Test::CreateBuffers(3));
         writer.SetId(messageId);
-        const std::vector<std::byte> content(1500);
+        const std::vector<std::byte> content(FastTransport::Test::PayloadSize() + 200); // two packets
         writer.write(content.data(), content.size());
         return writer.GetWritedPackets();
     };
@@ -282,7 +283,7 @@ TEST(PacketPoolTest, ReceiverOpensTheWindowAsPacketsComeBack)
 {
     RecvQueue queue;
     EXPECT_FALSE(queue.NeedsWindowUpdate());
-    auto packets = UDPQueue::CreateBuffers(1);
+    auto packets = FastTransport::Test::CreateBuffers(1);
     packets.front()->SetSeqNumber(1 + InitialWindow);
     EXPECT_EQ(queue.AddPacket(std::move(packets.front())).first, RecvQueueStatus::Full);
     EXPECT_TRUE(queue.NeedsWindowUpdate()) << "answers a probe";

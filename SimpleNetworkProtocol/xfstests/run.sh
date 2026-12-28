@@ -16,6 +16,7 @@
 #   BUILD_DIR       use the binaries of this existing build dir instead, without building,
 #                   relative to the repo root (e.g. SimpleNetworkProtocol/build for the
 #                   Debug + sanitizers build)
+#   PACKET_SIZE     --packet-size of the server and the client: 1300 (default) or 8K
 #   BASE_IMAGE      toolchain image to build on (default: clang-tidy-image)
 #   XFSTESTS_IMAGE  name of the runner image (default: snp-xfstests-image)
 #
@@ -69,6 +70,7 @@ docker run --rm "${TTY_ARGS[@]}" \
     --mount type=bind,src="$HOST_SRC",dst=/build \
     -e SNP_BIN_DIR="/build/$BUILD_DIR" \
     -e SNP_RESULTS_DIR="/build/$BUILD_DIR/xfstests-results" \
+    -e SNP_PACKET_SIZE="${PACKET_SIZE:-1300}" \
     -e HOST_UID="$(id -u)" \
     -e HOST_GID="$(id -g)" \
     "$XFSTESTS_IMAGE" \

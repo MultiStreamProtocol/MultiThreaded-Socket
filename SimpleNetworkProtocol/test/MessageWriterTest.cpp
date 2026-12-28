@@ -1,4 +1,5 @@
 #include "MessageWriter.hpp"
+#include "TestPacketSize.hpp"
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -18,7 +19,7 @@ TEST(MessageWriter, Payload)
 {
     IPacket::List freePackets;
     for (int i = 0; i < 1; i++) {
-        auto packet = std::make_unique<Packet>(1500);
+        auto packet = std::make_unique<Packet>(FastTransport::Test::WireSize());
         std::array<std::byte, 1000> payload {};
         packet->SetPayload(payload);
         freePackets.push_back(std::move(packet));
@@ -62,7 +63,7 @@ TEST(MessageWriter, Empty)
     IPacket::List freePackets;
     const int packetsSize = 100;
     for (int i = 0; i < packetsSize; i++) {
-        auto packet = std::make_unique<Packet>(1500);
+        auto packet = std::make_unique<Packet>(FastTransport::Test::WireSize());
         std::array<std::byte, 1000> payload {};
         packet->SetPayload(payload);
         freePackets.push_back(std::move(packet));
@@ -81,7 +82,7 @@ TEST(MessageWriter, WriteIPacketList)
 {
     IPacket::List freePackets;
     for (int i = 0; i < 100; i++) {
-        auto packet = std::make_unique<Packet>(1500);
+        auto packet = std::make_unique<Packet>(FastTransport::Test::WireSize());
         std::array<std::byte, 1000> payload {};
         packet->SetPayload(payload);
         freePackets.push_back(std::move(packet));
@@ -111,7 +112,7 @@ TEST(MessageWriter, WriteTrivialAndIPacketList)
 {
     IPacket::List packets;
     for (int i = 0; i < 100; i++) {
-        auto packet = std::make_unique<Packet>(1500);
+        auto packet = std::make_unique<Packet>(FastTransport::Test::WireSize());
         std::array<std::byte, 1000> payload {};
         packet->SetPayload(payload);
         packets.push_back(std::move(packet));
@@ -156,7 +157,7 @@ TEST(MessageWriter, WriteBigArray)
 {
     IPacket::List freePackets;
     for (int i = 0; i < 100; i++) {
-        auto packet = std::make_unique<Packet>(1500);
+        auto packet = std::make_unique<Packet>(FastTransport::Test::WireSize());
         std::array<std::byte, 1000> payload {};
         packet->SetPayload(payload);
         freePackets.push_back(std::move(packet));
@@ -173,7 +174,7 @@ TEST(MessageWriter, WriteBigSpan)
 {
     IPacket::List freePackets;
     for (int i = 0; i < 100; i++) {
-        auto packet = std::make_unique<Packet>(1500);
+        auto packet = std::make_unique<Packet>(FastTransport::Test::WireSize());
         std::array<std::byte, 1000> payload {};
         packet->SetPayload(payload);
         freePackets.push_back(std::move(packet));
@@ -194,12 +195,12 @@ TEST(MessageWriter, WriteAcrossPacketBoundaryKeepsDataInOrder)
 {
     IPacket::List freePackets;
     for (int i = 0; i < 10; i++) {
-        freePackets.push_back(std::make_unique<Packet>(1500));
+        freePackets.push_back(std::make_unique<Packet>(FastTransport::Test::WireSize()));
     }
 
     MessageWriter writer(std::move(freePackets));
 
-    std::vector<std::byte> testData(5000);
+    std::vector<std::byte> testData(4 * FastTransport::Test::PayloadSize());
     for (std::size_t i = 0; i < testData.size(); i++) {
         testData[i] = static_cast<std::byte>(i % 251);
     }

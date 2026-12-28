@@ -18,11 +18,10 @@
 #include "MessageWriter.hpp"
 #include "MetadataCacheFixture.hpp"
 #include "RemoteFileHandle.hpp"
-#include "UDPQueue.hpp"
+#include "TestPacketSize.hpp"
 
 using FastTransport::FileSystem::RemoteFileId;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::RequestGetAttrJob;
 using FastTransport::Test::Attributes;
 using FastTransport::Test::FileMode;
@@ -71,10 +70,10 @@ TEST_F(RequestIdTest, UnknownAnswerIsIgnored)
     ReceiveGetAttr(Unknown, file, Attributes(FileMode, 5000, 2));
     ReceiveGetAttrError(Unknown, EIO);
     ReceiveLookup(Unknown, "other", ServerInode + 1, Attributes(FileMode, 1, 1));
-    MessageWriter renamed(UDPQueue::CreateBuffers(2));
+    MessageWriter renamed(FastTransport::Test::CreateBuffers(2));
     renamed << Unknown << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::string("file") << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::string("new") << std::uint32_t { 0 } << 0;
     Receive(FastTransport::TaskQueue::ResponseRenameInJob {}, renamed);
-    MessageWriter opened(UDPQueue::CreateBuffers(2));
+    MessageWriter opened(FastTransport::Test::CreateBuffers(2));
     opened << Unknown << 0 << static_cast<RemoteFileId>(1); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
     Receive(FastTransport::TaskQueue::ResponseOpenInJob {}, opened);
 

@@ -28,6 +28,7 @@
 #include "IncomingSyns.hpp"
 #include "Logger.hpp"
 #include "OutgoingPacket.hpp"
+#include "PayloadSize.hpp"
 #include "ThreadName.hpp"
 #include "UDPQueue.hpp"
 
@@ -41,11 +42,16 @@ class ConnectionAddr;
 
 namespace FastTransport::Protocol {
 
-FastTransportContext::FastTransportContext(const ConnectionAddr& address)
-    : _freeRecvPackets(UDPQueue::CreateBuffers(static_cast<std::size_t>(ThreadCount) * RecvPacketsPerThread))
-    , _servicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(ServicePackets)))
+int FastTransportContext::GetRecvPacketsPerThread(std::size_t payloadSize)
+{
+    return std::max(LeastRecvPacketsPerThread, static_cast<int>(ScalePackets(RecvPacketsPerThread, payloadSize)));
+}
+
+FastTransportContext::FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize)
+    : _freeRecvPackets(UDPQueue::CreateBuffers(static_cast<std::size_t>(ThreadCount) * static_cast<std::size_t>(GetRecvPacketsPerThread(payloadSize)), payloadSize))
+    , _servicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(ServicePackets, payloadSize)))
     , _instance(std::random_device {}())
-    , _udpQueue(address, ThreadCount, SendPacketsPerThread, RecvPacketsPerThread)
+    , _udpQueue(address, payloadSize, ThreadCount, SendPacketsPerThread, GetRecvPacketsPerThread(payloadSize))
     , _sendContextThread(SendThread, std::ref(*this))
     , _recvContextThread(RecvThread, std::ref(*this))
 {

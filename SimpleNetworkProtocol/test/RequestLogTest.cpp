@@ -1,5 +1,6 @@
 #include "RequestLog.hpp"
 #include "SharedData.hpp"
+#include "TestPacketSize.hpp"
 #include <gtest/gtest.h>
 
 #ifdef __linux__
@@ -17,13 +18,11 @@
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
 #include "MessageWriter.hpp"
-#include "UDPQueue.hpp"
 
 namespace {
 
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::ChangeJournal;
 using FastTransport::TaskQueue::JournalContext;
 using FastTransport::TaskQueue::RequestLog;
@@ -32,7 +31,7 @@ using FastTransport::TaskQueue::RequestLog;
 std::uint64_t Add(RequestLog& log, MessageType type, std::uint64_t first, bool overtakes)
 {
     const auto requestId = log.NextId();
-    MessageWriter writer(UDPQueue::CreateBuffers(2));
+    MessageWriter writer(FastTransport::Test::CreateBuffers(2));
     writer << type << first;
     log.Add(writer, {}, {}, nullptr, overtakes);
     return requestId;
@@ -163,7 +162,7 @@ TEST(RequestLogTest, OnlySoManyRequestsAreHurried)
     const auto data = FastTransport::Test::MakeSharedData(content);
     for (std::size_t bytes = 0; bytes < RequestLog::MaxHurriedBytes; bytes += content.size()) {
         large.push_back(log.NextId());
-        MessageWriter writer(UDPQueue::CreateBuffers(900));
+        MessageWriter writer(FastTransport::Test::CreateBuffers(900));
         writer << MessageType::RequestWrite << large.size();
         writer.write(content.data(), content.size());
         log.Add(writer, {}, {}, data, false);
@@ -207,7 +206,7 @@ TEST(RequestLogTest, DataIsNotCopied)
         std::vector<std::byte> sent;
         for (const bool journaled : { false, true }) {
             (void)log.NextId();
-            MessageWriter writer(UDPQueue::CreateBuffers(10));
+            MessageWriter writer(FastTransport::Test::CreateBuffers(10));
             writer << MessageType::RequestWrite;
             writer << std::span<const std::byte>(bytes);
             sent = writer.CopyWritten();
@@ -223,7 +222,7 @@ TEST(RequestLogTest, DataIsNotCopied)
                     continue;
                 }
                 ++written;
-                MessageWriter writer(UDPQueue::CreateBuffers(10));
+                MessageWriter writer(FastTransport::Test::CreateBuffers(10));
                 log.Write(requestId, request, writer);
                 EXPECT_EQ(writer.CopyWritten(), sent) << requestId;
             }
@@ -249,7 +248,7 @@ TEST(RequestLogTest, MessageIsRepeatedAsItWas)
     for (std::size_t i = 0; i < data.size(); ++i) {
         data[i] = static_cast<std::byte>(i % 251);
     }
-    MessageWriter first(UDPQueue::CreateBuffers(10));
+    MessageWriter first(FastTransport::Test::CreateBuffers(10));
     EXPECT_TRUE(first.CopyWritten().empty());
     first.SetId(5);
     first << MessageType::RequestWrite;
@@ -260,7 +259,7 @@ TEST(RequestLogTest, MessageIsRepeatedAsItWas)
     EXPECT_EQ(original.GetId(), 5U);
     EXPECT_FALSE(original.IsRepeated());
 
-    MessageWriter second(UDPQueue::CreateBuffers(10));
+    MessageWriter second(FastTransport::Test::CreateBuffers(10));
     second.SetId(5U | MessageWriter::RepeatedBit);
     second.write(content.data(), content.size());
     MessageReader reader(second.GetWritedPackets());

@@ -25,7 +25,7 @@
 #include "MessageWriter.hpp"
 #include "ResponseFuseNetworkJob.hpp"
 #include "ServerTaskScheduler.hpp"
-#include "UDPQueue.hpp"
+#include "TestPacketSize.hpp"
 
 using namespace std::chrono_literals;
 
@@ -36,7 +36,6 @@ using FastTransport::Protocol::ConnectionAddr;
 using FastTransport::Protocol::FastTransportContext;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::ResponseDiskJob;
 using FastTransport::TaskQueue::ResponseFuseNetworkJob;
 using FastTransport::TaskQueue::ServerTaskScheduler;
@@ -71,7 +70,7 @@ public:
     {
     }
     void ReadRequest() override { }
-    [[nodiscard]] std::size_t GetWriterPacketsNeeded() const override { return 1; }
+    [[nodiscard]] std::size_t GetWriterPacketsNeeded(std::size_t /*payloadSize*/) const override { return 1; }
     Message ExecuteResponse(std::stop_token /*stop*/, Writer& /*writer*/, FileTree& /*fileTree*/) override
     {
         _body();
@@ -100,13 +99,13 @@ protected:
         std::filesystem::remove_all(Folder);
         std::filesystem::create_directories(std::filesystem::path(Folder) / "cache");
         tree = std::make_unique<FileTree>(Folder, std::filesystem::path(Folder) / "cache");
-        connection->AddFreeSendPackets(UDPQueue::CreateBuffers(3000));
+        connection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(3000));
         scheduler = std::make_unique<ServerTaskScheduler>(*connection, *tree);
     }
 
     void Send(std::unique_ptr<ResponseFuseNetworkJob> job, std::uint64_t flags)
     {
-        MessageWriter writer(UDPQueue::CreateBuffers(1));
+        MessageWriter writer(FastTransport::Test::CreateBuffers(1));
         writer.SetId(++last | flags);
         writer << 0;
         job->InitReader(MessageReader(writer.GetWritedPackets()));
@@ -160,7 +159,7 @@ protected:
     }
 
     // NOLINTBEGIN(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
-    FastTransportContext context { ConnectionAddr("127.0.0.1", 44600) };
+    FastTransportContext context { ConnectionAddr("127.0.0.1", 44600), FastTransport::Test::PayloadSize() };
     FastTransport::Protocol::IConnection::Ptr connection = context.Connect(ConnectionAddr("127.0.0.1", 44700));
     std::unique_ptr<FileTree> tree;
     std::uint64_t last = 0;

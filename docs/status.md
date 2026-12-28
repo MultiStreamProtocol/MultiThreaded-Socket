@@ -315,12 +315,16 @@ Every exception is logged with the name of the job. What is missing:
   grows a lot it needs up to 10 s to notice.
 - `TimeRangedStats` and `SampleStats` are left from the control before that; only
   their tests use them.
-- An acknowledgement takes a whole packet of 1400 bytes (`Socket::GsoSize`): 7-20 % of
-  the data goes the other way.
+- An acknowledgement takes a whole packet (`Socket::GetPacketSize`, 1400 bytes by default):
+  7-20 % of the data goes the other way.
+- The size of a packet is a setting of both programs (`--packet-size`, 1300 bytes of data by
+  default, 8K for jumbo frames), and nothing agrees on it: with different sizes both sides
+  drop the packets of the other, the connection does not come up, and each socket logs that once. Nothing
+  finds out either whether the way lets large packets pass.
 - One ordered stream per connection: a lost data packet delays metadata too.
 - IPv4 only: `ConnectionAddr` refuses an IPv6 address and resolves a name to IPv4.
 - An error of the network when sending counts as packet loss. One that lasts, such as a path
-  MTU below 1428 bytes or a bound address that is gone for good, is logged once
+  MTU below the size of a packet (1428 bytes by default) or a bound address that is gone for good, is logged once
   (`SendErrors`), and the requests wait.
 - Socket buffers that the kernel cut are logged once at start (`Socket::GetBufferWarning`).
   Packets dropped because the receive buffer is full are not counted: they look like loss
@@ -381,13 +385,14 @@ Every exception is logged with the name of the job. What is missing:
 - Metadata of all files shares the server's one main queue, and the writes of
   one file one thread; reads and `fsync` go to the disk queues. A change of a name waits for the writes
   before it, whatever files they are for.
-- 80,000 packets for one connection on the server and 86,000 on the client, about 130 MB
-  of RSS (it was 520,000 and 870 MB). 70,000 of them are the application's
-  (`PacketPools`; 76,000 on the client): each
+- 80,000 packets for one connection on the server, about 130 MB of RSS, and 480,000 on the
+  client, 750 MB: 400,000 of them for `--cache-memory`. 70,000 of the server's are the
+  application's (`PacketPools`). With `--packet-size=8K` there are fewer, for the same
+  amount of data (`ScalePackets`). Each
   further connection needs its own, created at start, so the number of clients must
   be known then, or they have to share. Nothing decides that yet.
 - The receiver announces its window in the sequence number of a `Sack`, and the
   sender keeps to it (`SendQueue::GetAllowedPackets`). A slow application on one side
   so stops the sender instead of using up the packets for acknowledgements.
-- `--max-unsynced` above 25 MB adds to the client's packets, up to 200,000.
+- `--max-unsynced` above 25 MB adds to the client's packets, up to 260 MB.
 - No benchmark against NFS.

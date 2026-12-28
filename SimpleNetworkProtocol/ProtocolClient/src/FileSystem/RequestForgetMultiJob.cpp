@@ -10,10 +10,10 @@
 #include "ClientLeaf.hpp"
 #include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
-#include "HeaderTypes.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
+#include "PayloadSize.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[RequestForgetMultiJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -62,7 +62,7 @@ std::size_t RequestForgetMultiJob::GetWriterPacketsNeeded() const
 std::size_t RequestForgetMultiJob::PacketsFor(std::size_t forgets)
 {
     // And a packet for the header.
-    return (forgets * sizeof(FileSystem::FileTree::ServerForget) / Protocol::MaxPayloadSize) + 2;
+    return (forgets * sizeof(FileSystem::FileTree::ServerForget) / Protocol::DefaultPayloadSize) + 2;
 }
 
 void RequestForgetMultiJob::WriteServerForgets(Writer& writer, FileSystem::FileTree* tree, std::vector<FileSystem::FileTree::ServerForget> forgets, std::size_t limit)

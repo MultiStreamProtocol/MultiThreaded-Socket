@@ -23,14 +23,13 @@
 #include "MetadataCacheFixture.hpp"
 #include "RemoteFileHandle.hpp"
 #include "RemoteServers.hpp"
-#include "UDPQueue.hpp"
+#include "TestPacketSize.hpp"
 #include "jprocess.hpp"
 
 using namespace std::chrono_literals;
 using FastTransport::FileSystem::Leaf;
 using FastTransport::FileSystem::RemoteFileId;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::RequestGetAttrJob;
 using FastTransport::TaskQueue::ResponseUnlinkInJob;
 using FastTransport::Test::Attributes;
@@ -139,7 +138,7 @@ TEST_F(RemovedDirectoryJobsTest, AnsweredWithoutTheServer)
     // An entry of it was removed: the client has dropped the attributes.
     directory.Client().InvalidateAttributes();
     const auto change = Remove(FUSE_ROOT_ID, "dir", true);
-    MessageWriter message(UDPQueue::CreateBuffers(2));
+    MessageWriter message(FastTransport::Test::CreateBuffers(2));
     message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::string("dir") << 0;
     ASSERT_TRUE(change.Empty()) << "it may have entries: the client waits";
     Receive(ResponseUnlinkInJob {}, message);
@@ -159,7 +158,7 @@ TEST_F(RemovedDirectoryJobsTest, AnsweredBeforeTheServerRemovedIt)
     ExpectRemoved();
 
     // The server refuses: it is there after all.
-    MessageWriter message(UDPQueue::CreateBuffers(2));
+    MessageWriter message(FastTransport::Test::CreateBuffers(2));
     message << NoWaitingRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::string("dir") << EACCES;
     ReceiveAnswer(ResponseUnlinkInJob {}, std::move(change), message);
     EXPECT_TRUE(AskFor(directory));

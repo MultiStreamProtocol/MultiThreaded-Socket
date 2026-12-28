@@ -55,6 +55,8 @@ public:
     virtual std::span<ElementType> GetPayload() = 0;
     virtual void SetPayload(std::span<const ElementType> payload) = 0;
     virtual void SetPayloadSize(std::size_t size) = 0;
+    // The most it can carry. All packets of a connection have the same.
+    [[nodiscard]] virtual std::size_t GetCapacity() const = 0;
 
     virtual std::vector<ElementType>& GetElement() = 0;
     virtual std::span<ElementType> GetBuffer() = 0;

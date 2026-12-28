@@ -23,12 +23,11 @@
 #include "MetadataCacheFixture.hpp"
 #include "RemoteFileHandle.hpp"
 #include "SharedData.hpp"
-#include "UDPQueue.hpp"
+#include "TestPacketSize.hpp"
 #include "WatchEventType.hpp"
 
 using FastTransport::FileSystem::RemoteFileId;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::RequestGetAttrJob;
 using FastTransport::TaskQueue::RequestSetAttrJob;
 using FastTransport::TaskQueue::RequestWriteJob;
@@ -211,7 +210,7 @@ TEST_F(MetadataCacheTest, AttributesAreSetWithoutTheServer)
     session.Replies();
     EXPECT_EQ(session.LastAttributes().attr.size, 10U);
 
-    MessageWriter refused(UDPQueue::CreateBuffers(2));
+    MessageWriter refused(FastTransport::Test::CreateBuffers(2));
     refused << static_cast<fuse_req_t>(nullptr) << EPERM;
     ReceiveAnswer(ResponseGetAttrInJob {}, std::move(change), refused);
     EXPECT_FALSE(file.Client().GetCachedStat(InodeOf(file))) << "asked again";
@@ -251,7 +250,7 @@ TEST_F(MetadataCacheTest, SizeFollowsTheLastOwnChange)
     ReceiveWritten(1, 0, 1000, 2);
     EXPECT_EQ(size(), 100U) << "answer to the first write";
     EXPECT_EQ(file.GetSize(), 100U);
-    MessageWriter answer(UDPQueue::CreateBuffers(2));
+    MessageWriter answer(FastTransport::Test::CreateBuffers(2));
     answer << static_cast<fuse_req_t>(nullptr) << 0 << InodeOf(file);
     WriteAttributes(answer, Attributes(FileMode, 0, 3));
     ReceiveAnswer(ResponseGetAttrInJob {}, std::move(truncated), answer);
@@ -268,7 +267,7 @@ TEST_F(MetadataCacheTest, NotificationsDoNotUndoOwnChanges)
     auto& root = tree.GetRoot();
     root.SetChildrenKnown(true);
     const auto notify = [&](const std::string& name) {
-        MessageWriter message(UDPQueue::CreateBuffers(2));
+        MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << static_cast<std::uint32_t>(FastTransport::FileSystem::WatchEventType::Deleted) << static_cast<std::uint64_t>(FUSE_ROOT_ID) << name << std::uint64_t { 0 } << std::uint64_t { 0 } << std::uint8_t { 1 };
         Receive(FastTransport::TaskQueue::NotifyInvalEntryJob {}, message);
     };

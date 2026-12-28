@@ -39,6 +39,7 @@ public:
     virtual Message ExecuteMain(std::stop_token stop, Writer& writer) = 0;
     // Free send packets the writer must hold for ExecuteMain: MessageWriter
     // cannot grow past the packets it was given.
+    // At most, with the smallest packets (DefaultPayloadSize).
     [[nodiscard]] virtual std::size_t GetWriterPacketsNeeded() const { return 1; }
 
     // The packets for the message, if the job brings its own. Then it needs no others.

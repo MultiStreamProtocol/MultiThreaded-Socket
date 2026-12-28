@@ -46,14 +46,13 @@
 #include "RemoteFileHandle.hpp"
 #include "RequestLog.hpp"
 #include "SharedData.hpp"
-#include "UDPQueue.hpp"
+#include "TestPacketSize.hpp"
 
 using FastTransport::FileSystem::FileHandle;
 using FastTransport::FileSystem::Leaf;
 using FastTransport::FileSystem::RemoteFileId;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::FlushTimesJob;
 using FastTransport::TaskQueue::RequestCopyRangeJob;
 using FastTransport::TaskQueue::RequestFlushJob;
@@ -117,7 +116,7 @@ TEST_F(MetadataCacheTest, EveryHandleReportsAFailedWriteOnce)
         auto* const request = session.NewRequest();
         const auto syncId = scheduler.GetPendingSyncs().Add(request);
         EXPECT_TRUE(Send(RequestFsyncJob(scheduler.GetPendingSyncs(), syncId, InodeOf(file), &handle, false)));
-        MessageWriter message(UDPQueue::CreateBuffers(2));
+        MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << syncId << InodeOf(file) << &handle << 0;
         Receive(ResponseFsyncInJob {}, message);
         session.Replies();
@@ -199,7 +198,7 @@ TEST_F(MetadataCacheTest, FsyncIsAnsweredOnce)
     EXPECT_EQ(session.Replies(), 2);
 
     EXPECT_FALSE(Send(RequestFsyncJob(pending, queued, InodeOf(file), nullptr, false))) << "nobody waits for it any more";
-    MessageWriter message(UDPQueue::CreateBuffers(2));
+    MessageWriter message(FastTransport::Test::CreateBuffers(2));
     message << sent << InodeOf(file) << static_cast<FileHandle*>(nullptr) << 0;
     Receive(ResponseFsyncInJob {}, message);
     EXPECT_EQ(session.Replies(), 2);
@@ -214,7 +213,7 @@ TEST_F(MetadataCacheTest, UnsyncedWritesAreLostWithTheServersSystem)
     FileHandle handle;
     auto& pending = scheduler.GetPendingSyncs();
     const auto boot = [&](const std::string& bootId) {
-        MessageWriter message(UDPQueue::CreateBuffers(2));
+        MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << bootId << std::uint64_t { 0 } << std::uint64_t { 0 } << uid_t { 0 } << gid_t { 0 } << DirectoryMode << std::uint64_t { 2 } << std::uint64_t { 1 };
         Receive(FastTransport::TaskQueue::NotifySessionJob {}, message);
     };
@@ -223,7 +222,7 @@ TEST_F(MetadataCacheTest, UnsyncedWritesAreLostWithTheServersSystem)
         ReceiveWritten(writeId, 0, 100, 2);
     };
     const auto answerSync = [&](Leaf& leaf, std::uint64_t syncId) {
-        MessageWriter message(UDPQueue::CreateBuffers(2));
+        MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << syncId << InodeOf(leaf) << &handle << 0;
         Receive(ResponseFsyncInJob {}, message);
     };
@@ -264,7 +263,7 @@ TEST_F(MetadataCacheTest, UnansweredWritesAreLostWithTheServersSystem)
     FileHandle handle;
     auto& pending = scheduler.GetPendingSyncs();
     const auto boot = [&](const std::string& bootId, std::uint64_t done) {
-        MessageWriter message(UDPQueue::CreateBuffers(2));
+        MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << bootId << done << done << uid_t { 0 } << gid_t { 0 } << DirectoryMode << std::uint64_t { 2 } << std::uint64_t { 1 };
         Receive(FastTransport::TaskQueue::NotifySessionJob {}, message);
     };
@@ -275,7 +274,7 @@ TEST_F(MetadataCacheTest, UnansweredWritesAreLostWithTheServersSystem)
         return request;
     };
     const auto answerSync = [&](std::uint64_t syncId) {
-        MessageWriter message(UDPQueue::CreateBuffers(2));
+        MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << syncId << InodeOf(lost) << &handle << 0;
         Receive(ResponseFsyncInJob {}, message);
         session.Replies();
@@ -416,7 +415,7 @@ TEST_F(MetadataCacheTest, OpenAfterAForeignChangeDropsTheKernelsPages)
     EXPECT_FALSE(keeps()) << "another mtime";
     EXPECT_TRUE(keeps()) << "that open has dropped them";
 
-    MessageWriter message(UDPQueue::CreateBuffers(2));
+    MessageWriter message(FastTransport::Test::CreateBuffers(2));
     message << ServerInode;
     Receive(FastTransport::TaskQueue::NotifyInvalInodeJob {}, message);
     EXPECT_FALSE(keeps()) << "a notification";
@@ -436,14 +435,14 @@ TEST_F(MetadataCacheTest, RefusedOpenMakesLaterOnesWait)
     const auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
     ASSERT_TRUE(Open(file, O_RDONLY).answered);
     const int replies = session.Replies();
-    MessageWriter refused(UDPQueue::CreateBuffers(2));
+    MessageWriter refused(FastTransport::Test::CreateBuffers(2));
     refused << static_cast<fuse_req_t>(nullptr) << EACCES << ServerInode;
     Receive(FastTransport::TaskQueue::ResponseOpenInJob {}, refused);
     EXPECT_EQ(session.Replies(), replies) << "nobody waits for this answer";
 
     const auto opened = Open(file, O_RDONLY);
     ASSERT_FALSE(opened.answered);
-    MessageWriter answer(UDPQueue::CreateBuffers(2));
+    MessageWriter answer(FastTransport::Test::CreateBuffers(2));
     answer << opened.request << EACCES;
     Receive(FastTransport::TaskQueue::ResponseOpenInJob {}, answer);
     EXPECT_EQ(session.Replies(), replies + 1);
@@ -462,7 +461,7 @@ TEST_F(MetadataCacheTest, CloseDoesNotWaitForTheServer)
     ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestReleaseDirJob(session.NewRequest(), FUSE_ROOT_ID, &handle)));
     EXPECT_EQ(session.Replies(), 2);
 
-    MessageWriter message(UDPQueue::CreateBuffers(2));
+    MessageWriter message(FastTransport::Test::CreateBuffers(2));
     message << static_cast<fuse_req_t>(nullptr) << 0 << tree.GetClientSession().NewFileHandle(RemoteFileId::Invalid, 0);
     Receive(FastTransport::TaskQueue::ResponseReleaseInJob {}, message);
     EXPECT_EQ(session.Replies(), 2);

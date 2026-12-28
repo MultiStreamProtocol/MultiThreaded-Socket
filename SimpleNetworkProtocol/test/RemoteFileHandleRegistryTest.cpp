@@ -27,6 +27,7 @@
 #include "RemoteFileHandle.hpp"
 #include "RemoteFileHandleRegistry.hpp"
 #include "ServerJobHelpers.hpp"
+#include "TestPacketSize.hpp"
 
 using FastTransport::FileSystem::FileHandle;
 using FastTransport::FileSystem::FileTree;
@@ -259,7 +260,7 @@ ReadReply RunBlockRead(const std::filesystem::path& root, const std::filesystem:
     const IPacket::List unused = job.ExecuteResponse(stopSource.get_token(), writer, tree);
 
     ReadReply reply;
-    reply.packetsNeeded = job.GetWriterPacketsNeeded();
+    reply.packetsNeeded = job.GetWriterPacketsNeeded(FastTransport::Test::PayloadSize());
     reply.packetCount = unused.size();
     MessageReader reader(writer.GetWritedPackets());
     MessageType type = MessageType::None;
@@ -290,7 +291,7 @@ TEST(RemoteFileHandleRegistryTest, ReadOfAPartTakesPacketsForThePart)
     const TempDir dir;
     const auto path = dir.Path() / "file";
     std::ofstream(path) << std::string(static_cast<std::size_t>(Leaf::BlockSize), 'x');
-    constexpr std::size_t DataPackets = 4;
+    const std::size_t DataPackets = FastTransport::Protocol::CountPackets(4096, FastTransport::Test::PayloadSize());
     const auto reply = RunBlockRead(dir.Path(), path, DataPackets + 2, Leaf::BlockSize - 4096);
     EXPECT_EQ(reply.error, 0);
     EXPECT_EQ(reply.dataPackets, DataPackets);
@@ -366,7 +367,7 @@ TEST(RemoteFileHandleRegistryTest, ReadNeedsOnlyThePacketsOfItsBlock)
     const TempDir dir;
     const auto path = dir.WriteFile("data.bin", std::string(static_cast<std::size_t>(Leaf::BlockSize), 'x'));
 
-    constexpr std::size_t DataPackets = (static_cast<std::size_t>(Leaf::BlockSize) + FastTransport::Protocol::MaxPayloadSize - 1) / FastTransport::Protocol::MaxPayloadSize;
+    const std::size_t DataPackets = FastTransport::Protocol::CountPackets(static_cast<std::size_t>(Leaf::BlockSize), FastTransport::Test::PayloadSize());
     const auto reply = RunBlockRead(dir.Path(), path, 1 + DataPackets, 0);
     EXPECT_EQ(reply.error, 0);
     EXPECT_EQ(reply.dataPackets, DataPackets);

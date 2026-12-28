@@ -99,7 +99,7 @@ TEST(FileTreeCacheTest, NeedsEvictionFalseUnderLimit)
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 100LL * 1024 * 1024);
 
-    // 90 packets << DefaultCachePackets (10000)
+    // 90 packets are far less than CacheIndex::DefaultMemory.
     auto data = MakePackets(90, 0);
     tree.GetCache().AddData(file, 0, 90 * 1400UL, std::move(data));
 
@@ -111,7 +111,7 @@ TEST(FileTreeCacheTest, NeedsEvictionTrueOverLimit)
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 200LL * Leaf::BlockSize);
 
-    // 120 blocks × 90 packets = 10800 > DefaultCachePackets (10000)
+    // 120 blocks × 90 packets of 1400 bytes are more than CacheIndex::DefaultMemory.
     constexpr size_t PacketsPerBlock = 90;
     constexpr size_t BlockDataSize = PacketsPerBlock * 1400;
     for (int block = 0; block < 120; block++) {

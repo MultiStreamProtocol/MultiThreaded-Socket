@@ -40,7 +40,7 @@
 #include "ReadAhead.hpp"
 #include "RemoteFileHandle.hpp"
 #include "SharedData.hpp"
-#include "UDPQueue.hpp"
+#include "TestPacketSize.hpp"
 
 using FastTransport::FileCache::FuseReadFileJob;
 using FastTransport::FileSystem::BlockCache;
@@ -52,7 +52,6 @@ using FastTransport::FileSystem::ReadAhead;
 using FastTransport::FileSystem::RemoteFileId;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::ApplyWriteToCacheJob;
 using FastTransport::TaskQueue::FlushTimesJob;
 using FastTransport::TaskQueue::RequestGetAttrJob;
@@ -244,7 +243,7 @@ TEST_F(MetadataCacheTest, OwnChangesOfTheMtimeKeepTheData)
     constexpr std::size_t Length = 100;
     auto* const write = session.NewRequest();
     ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, 2 * Leaf::BlockSize, FastTransport::Test::MakeWriteData(Length))));
-    MessageWriter message(UDPQueue::CreateBuffers(2));
+    MessageWriter message(FastTransport::Test::CreateBuffers(2));
     message << std::uint64_t { 1 } << 0 << DataSize << timespec { .tv_sec = 5, .tv_nsec = 7 };
     Receive(ResponseWriteInJob {}, message);
     auto written = Attributes(FileMode, DataSize, 5);
@@ -283,7 +282,7 @@ TEST_F(MetadataCacheTest, OldMtimeAfterAnOwnWriteKeepsTheData)
     constexpr std::size_t Length = 100;
     auto* const write = session.NewRequest();
     ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, DataSize, FastTransport::Test::MakeWriteData(Length))));
-    MessageWriter message(UDPQueue::CreateBuffers(2));
+    MessageWriter message(FastTransport::Test::CreateBuffers(2));
     message << std::uint64_t { 1 } << 0 << static_cast<off_t>(DataSize + Length) << timespec { .tv_sec = 5, .tv_nsec = 0 };
     Receive(ResponseWriteInJob {}, message);
     ReceiveGetAttr(getattr, file, Attributes(FileMode, DataSize, 1));
@@ -296,8 +295,8 @@ TEST_F(MetadataCacheTest, OldMtimeAfterAnOwnWriteKeepsTheData)
 // fetches ends before the read does. The read ran again and again, for ever.
 TEST_F(MetadataCacheTest, ReadOfAShrunkFileEnds)
 {
-    constexpr std::size_t Packet = FastTransport::Protocol::MaxPayloadSize;
-    const auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 10 * Packet, 1));
+    const std::size_t Packet = FastTransport::Test::PayloadSize();
+    const auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, static_cast<off_t>(10 * Packet), 1));
     const int before = session.Replies();
     // One read runs past the new end, the other starts there.
     FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 10 * Packet, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
@@ -305,7 +304,7 @@ TEST_F(MetadataCacheTest, ReadOfAShrunkFileEnds)
     EXPECT_EQ(session.Replies(), before + 1);
     EXPECT_EQ(session.LastReplySize(), 4 * Packet);
 
-    FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 2 * Packet, 6 * Packet, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 2 * Packet, static_cast<off_t>(6 * Packet), RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
     scheduler.RunCacheTreeJobs(tree);
     ReceivePackets(leaf, 0, 4);
     EXPECT_EQ(session.Replies(), before + 2);
@@ -316,8 +315,8 @@ TEST_F(MetadataCacheTest, ReadOfAShrunkFileEnds)
 // not taken for the end of the file.
 TEST_F(MetadataCacheTest, ShortCachedBlockIsFetchedAgain)
 {
-    constexpr std::size_t Packet = FastTransport::Protocol::MaxPayloadSize;
-    const auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 10 * Packet, 1));
+    const std::size_t Packet = FastTransport::Test::PayloadSize();
+    const auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, static_cast<off_t>(10 * Packet), 1));
     ReceivePackets(leaf, 0, 4);
     const int before = session.Replies();
     FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 10 * Packet, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
@@ -355,11 +354,11 @@ void MoveToDisk(FileTree& tree, Leaf& leaf, std::size_t index, char fill)
 // the block on disk, and the ones in memory came after them.
 TEST_F(MetadataCacheTest, ShortBlockAfterOneOnDiskIsFetchedAgain)
 {
-    constexpr std::size_t Packet = 1000;
+    const std::size_t Packet = FastTransport::Test::PayloadSize() * 3 / 4; // two are more than a packet
     auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 3 * Leaf::BlockSize, 1));
-    ReceivePackets(leaf, 0, BlockPackets);
-    ReceivePackets(leaf, 1, 1); // 1300 bytes
-    ReceivePackets(leaf, 2, BlockPackets);
+    ReceivePackets(leaf, 0, BlockPackets());
+    ReceivePackets(leaf, 1, 1); // one packet
+    ReceivePackets(leaf, 2, BlockPackets());
     MoveToDisk(tree, leaf, 0, 'a');
     MoveToDisk(tree, leaf, 2, 'c');
     const int before = session.Replies();
@@ -371,7 +370,7 @@ TEST_F(MetadataCacheTest, ShortBlockAfterOneOnDiskIsFetchedAgain)
     if (session.Replies() != before) {
         FAIL() << "answered with " << session.LastReplySize() << " bytes, right: " << (session.LastReplyText() == expected);
     }
-    ReceivePackets(leaf, 1, BlockPackets);
+    ReceivePackets(leaf, 1, BlockPackets());
     scheduler.RunCacheTreeJobs(tree);
     EXPECT_EQ(scheduler.RunDiskJobs(), 1U);
     EXPECT_EQ(session.Replies(), before + 1);
@@ -382,10 +381,10 @@ TEST_F(MetadataCacheTest, ShortBlockAfterOneOnDiskIsFetchedAgain)
 // As above, but the file has shrunk on the server: it does end in that block.
 TEST_F(MetadataCacheTest, ReadFromDiskEndsWhereTheServersFileDoes)
 {
-    constexpr std::size_t Part = 1000;
-    constexpr std::size_t Packet = FastTransport::Protocol::MaxPayloadSize;
+    const std::size_t Part = FastTransport::Test::PayloadSize() * 3 / 4; // two are more than a packet
+    const std::size_t Packet = FastTransport::Test::PayloadSize();
     auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 3 * Leaf::BlockSize, 1));
-    ReceivePackets(leaf, 0, BlockPackets);
+    ReceivePackets(leaf, 0, BlockPackets());
     ReceivePackets(leaf, 1, 1);
     MoveToDisk(tree, leaf, 0, 'a');
     const int before = session.Replies();

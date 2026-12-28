@@ -1,4 +1,5 @@
 #include "SendErrors.hpp"
+#include "TestPacketSize.hpp"
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -24,7 +25,7 @@ namespace {
     OutgoingPacket::List MakePackets(std::size_t count, const ConnectionAddr& first, const ConnectionAddr& second)
     {
         OutgoingPacket::List result;
-        IPacket::List packets = UDPQueue::CreateBuffers(count * 2);
+        IPacket::List packets = FastTransport::Test::CreateBuffers(count * 2);
         bool isFirst = true;
         for (auto& packet : packets) {
             packet->SetAddr(isFirst ? first : second);
@@ -77,13 +78,13 @@ TEST(SendErrorsTest, RefusedPacketsComeBack)
     // Enough for both batches: each message needs UDPMaxSegments of them.
     constexpr std::size_t Buffers = 2000;
 
-    UDPQueue receiver(ConnectionAddr("127.0.0.1", 25900), 1, QueueSize, QueueSize);
-    UDPQueue sender(ConnectionAddr("127.0.0.1", 25800), 1, QueueSize, QueueSize);
+    UDPQueue receiver(ConnectionAddr("127.0.0.1", 25900), FastTransport::Test::PayloadSize(), 1, QueueSize, QueueSize);
+    UDPQueue sender(ConnectionAddr("127.0.0.1", 25800), FastTransport::Test::PayloadSize(), 1, QueueSize, QueueSize);
     receiver.Init();
     sender.Init();
     // Before anything is sent, so that the socket's own buffer does not fill up.
     const std::stop_source stop;
-    EXPECT_TRUE(receiver.Recv(stop.get_token(), UDPQueue::CreateBuffers(Buffers)).empty());
+    EXPECT_TRUE(receiver.Recv(stop.get_token(), FastTransport::Test::CreateBuffers(Buffers)).empty());
 
     // A broadcast address, and the socket has no SO_BROADCAST.
     const ConnectionAddr refused("127.255.255.255", 25900);

@@ -1,4 +1,5 @@
 #include "ChangeJournal.hpp"
+#include "TestPacketSize.hpp"
 #include <gtest/gtest.h>
 
 #ifdef __linux__
@@ -34,7 +35,6 @@
 #include "MessageWriter.hpp"
 #include "RemoteFileHandle.hpp"
 #include "SharedData.hpp"
-#include "UDPQueue.hpp"
 #include "UnsyncedChanges.hpp"
 
 namespace {
@@ -45,7 +45,6 @@ using FastTransport::FileSystem::RootInode;
 using FastTransport::FileSystem::UnsyncedChanges;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::ChangeJournal;
 using FastTransport::TaskQueue::JournalContext;
 using FastTransport::TaskQueue::JournalReplay;
@@ -128,7 +127,7 @@ std::vector<std::byte> ReadBack(const ChangeJournal::FileData& data)
     // The end of the head is the size.
     std::vector<std::byte> head(16);
     std::ranges::copy(std::as_bytes(std::span(&data.size, 1)), head.begin() + 8);
-    MessageWriter writer(UDPQueue::CreateBuffers((data.size / 1000) + 2));
+    MessageWriter writer(FastTransport::Test::CreateBuffers((data.size / 1000) + 2));
     FastTransport::TaskQueue::RequestWriteJob::Repeat(writer, head, data);
     MessageReader reader(writer.GetWritedPackets());
     std::uint64_t ignored = 0;
@@ -168,7 +167,7 @@ public:
     JournalReplay::Send GetSend()
     {
         return [this](std::uint64_t messageId, std::size_t bytes, const std::function<void(MessageWriter&)>& write) {
-            MessageWriter writer(UDPQueue::CreateBuffers((bytes / 1000) + 2));
+            MessageWriter writer(FastTransport::Test::CreateBuffers((bytes / 1000) + 2));
             writer.SetId(messageId);
             write(writer);
             MessageReader reader(writer.GetWritedPackets());
@@ -203,7 +202,7 @@ public:
 ChangeJournal::Record MakeRecord(std::uint64_t request, MessageType type)
 {
     ChangeJournal::Record record { .context = {}, .request = request, .content = {}, .file = nullptr, .data = {} };
-    MessageWriter writer(UDPQueue::CreateBuffers(2));
+    MessageWriter writer(FastTransport::Test::CreateBuffers(2));
     writer << type << std::uint64_t { 0 };
     const auto content = std::make_shared<const std::vector<std::byte>>(writer.CopyWritten());
     record.content = *content;

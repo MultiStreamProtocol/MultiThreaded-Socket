@@ -24,13 +24,12 @@
 #include "MessageWriter.hpp"
 #include "MetadataCacheFixture.hpp"
 #include "RemoteFileHandle.hpp"
-#include "UDPQueue.hpp"
+#include "TestPacketSize.hpp"
 
 using FastTransport::FileSystem::FileHandle;
 using FastTransport::FileSystem::RemoteFileId;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::RemoteFileSystem;
 using FastTransport::Test::Attributes;
 using FastTransport::Test::FileMode;
@@ -72,7 +71,7 @@ TEST_F(OpenAnswerTest, OpenKeepsItsFlags)
 
     const auto writer = Open(file, O_WRONLY);
     ASSERT_FALSE(writer.answered);
-    MessageWriter written(UDPQueue::CreateBuffers(2));
+    MessageWriter written(FastTransport::Test::CreateBuffers(2));
     written << writer.request << 0 << ServerFile;
     Receive(FastTransport::TaskQueue::ResponseOpenInJob {}, written);
     ASSERT_EQ(session.Replies(), 1);
@@ -83,7 +82,7 @@ TEST_F(OpenAnswerTest, OpenKeepsItsFlags)
 
     const auto reader = Open(file, O_RDONLY);
     ASSERT_FALSE(reader.answered);
-    MessageWriter read(UDPQueue::CreateBuffers(2));
+    MessageWriter read(FastTransport::Test::CreateBuffers(2));
     read << reader.request << 0 << OtherServerFile;
     Receive(FastTransport::TaskQueue::ResponseOpenInJob {}, read);
     ASSERT_EQ(session.Replies(), 2);
@@ -99,7 +98,7 @@ TEST_F(OpenAnswerTest, OnlyWriteOnlyFilesAreWrittenDirectly)
     const auto isDirect = [&](int flags) {
         const auto opened = Open(file, flags);
         EXPECT_FALSE(opened.answered);
-        MessageWriter answer(UDPQueue::CreateBuffers(2));
+        MessageWriter answer(FastTransport::Test::CreateBuffers(2));
         answer << opened.request << 0 << ServerFile;
         Receive(FastTransport::TaskQueue::ResponseOpenInJob {}, answer);
         session.Replies();
@@ -137,7 +136,7 @@ TEST_F(OpenAnswerTest, CreateKeepsItsFlags)
     EXPECT_EQ(flags, Flags);
     EXPECT_EQ(mode, FileMode);
 
-    MessageWriter answer(UDPQueue::CreateBuffers(2));
+    MessageWriter answer(FastTransport::Test::CreateBuffers(2));
     answer << requestId << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << name << 0 << static_cast<fuse_ino_t>(ServerInode);
     WriteAttributes(answer, Attributes(FileMode, 0, 1));
     answer << ServerFile;
@@ -154,7 +153,7 @@ TEST_F(OpenAnswerTest, OpenDirKeepsItsFlags)
     fileInfo.flags = O_DIRECTORY;
     ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestOpenDirJob(session.NewRequest(), FUSE_ROOT_ID, &fileInfo)));
 
-    MessageWriter answer(UDPQueue::CreateBuffers(2));
+    MessageWriter answer(FastTransport::Test::CreateBuffers(2));
     answer << lastRequest << 0 << ServerFile;
     Receive(FastTransport::TaskQueue::ResponseOpenDirInJob {}, answer);
     ASSERT_EQ(session.Replies(), 1);

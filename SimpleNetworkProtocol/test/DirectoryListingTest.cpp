@@ -34,7 +34,7 @@
 #include "MessageWriter.hpp"
 #include "RemoteFileHandle.hpp"
 #include "ServerJobHelpers.hpp"
-#include "UDPQueue.hpp"
+#include "TestPacketSize.hpp"
 
 // A listing of several pages, driven through the server's request handlers.
 
@@ -47,7 +47,6 @@ using FastTransport::FileSystem::RootInode;
 using FastTransport::Protocol::IPacket;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::ResponseOpenDirJob;
 using FastTransport::TaskQueue::ResponseReadDirPlusJob;
 using FastTransport::TaskQueue::ResponseReclaimFilesJob;
@@ -84,7 +83,7 @@ Page RequestPage(FileTree& tree, RemoteFileId file, off_t offset)
     request << std::uint64_t { 0 } << fuse_ino_t {} << static_cast<fuse_ino_t>(RootInode) << PageSize << offset << file;
     ResponseReadDirPlusJob job;
     job.InitReader(MessageReader(request.GetWritedPackets()));
-    MessageWriter writer(UDPQueue::CreateBuffers(110));
+    MessageWriter writer(FastTransport::Test::CreateBuffers(110));
     job.ExecuteResponse({}, writer, tree);
 
     MessageReader reply(writer.GetWritedPackets());

@@ -45,7 +45,8 @@ RequestWriteJob::RequestWriteJob(ITaskScheduler& scheduler, fuse_req_t request, 
 
 RequestWriteJob::Data RequestWriteJob::Prepare(Protocol::SendPool& pool, Message&& packets, std::size_t size)
 {
-    Data data { .packets = packets.TryGenerate(PacketsFor(size)), .shared = nullptr };
+    const std::size_t count = PacketsFor(size, packets.front()->GetCapacity());
+    Data data { .packets = packets.TryGenerate(count), .shared = nullptr };
     pool.GiveBack(std::move(packets));
     data.shared = pool.Share(data.packets, DataOffset, size);
     return data;

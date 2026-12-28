@@ -15,9 +15,9 @@
 #include <vector>
 
 #include "FileTree.hpp"
-#include "HeaderTypes.hpp"
 #include "IConnection.hpp"
 #include "PacketPools.hpp"
+#include "PayloadSize.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -65,7 +65,7 @@ ClientSettings ClientSettings::Parse(std::span<const char* const> args)
     // Blocks read ahead must not leave the memory before they are used.
     constexpr std::uint64_t SmallestCacheMemory = 13ULL << 20U;
     constexpr std::uint64_t LargestCacheMemory = 1ULL << 40U;
-    static_assert(LargestCacheMemory / Protocol::MaxPayloadSize <= std::numeric_limits<int>::max());
+    static_assert(LargestCacheMemory / Protocol::DefaultPayloadSize <= std::numeric_limits<int>::max());
     // A healthy server sends something every KeepAliveInterval; some of it gets lost.
     constexpr std::uint64_t ShortestServerTimeout = 10;
     static_assert(std::chrono::seconds(ShortestServerTimeout) > 3 * Protocol::IConnection::KeepAliveInterval);
@@ -86,6 +86,12 @@ ClientSettings ClientSettings::Parse(std::span<const char* const> args)
             settings.cacheSize = ParseWithUnit(option, value, SizeUnits, SmallestCache, std::numeric_limits<std::uint64_t>::max());
         } else if (option == "--cache-memory") {
             settings.cacheMemory = ParseWithUnit(option, value, SizeUnits, SmallestCacheMemory, LargestCacheMemory);
+        } else if (option == "--packet-size") {
+            const auto size = Protocol::ParsePayloadSize(value);
+            if (!size) {
+                throw std::invalid_argument("bad value of " + std::string(option) + ": '" + std::string(value) + "'");
+            }
+            settings.payloadSize = *size;
         } else if (option == "--max-unsynced") {
             settings.maxUnsynced = ParseWithUnit(option, value, SizeUnits, 0, std::numeric_limits<std::uint64_t>::max());
         } else if (option == "--server-timeout") {
@@ -116,26 +122,26 @@ void ClientSettings::Apply(FileSystem::FileTree& tree) const
     tree.SetMetadataLifetime(cacheLifetime);
     tree.GetCache().SetDataLifetime(cacheLifetime);
     tree.GetCache().SetDiskLimit(cacheSize);
-    tree.GetCache().SetMemoryLimit(static_cast<int>(cacheMemory / Protocol::MaxPayloadSize));
+    tree.GetCache().SetMemoryLimit(cacheMemory);
     tree.GetClientSession().GetUnsyncedChanges().SetLimit(maxUnsynced);
     tree.GetClientSession().SetServerTimeout(serverTimeout);
 }
 
 std::size_t ClientSettings::GetSendPackets() const
 {
-    constexpr std::size_t ForOtherRequests = 4000;
     // More than --max-unsynced: the application waits for the server then, with
     // the data here. A few of the largest writes, of 1 MB.
     constexpr std::size_t ForWaitingWrites = 6000;
     constexpr std::size_t Most = 200000; // 260 MB
-    const auto forWrites = std::min<std::uint64_t>(maxUnsynced / Protocol::MaxPayloadSize, Most);
-    return std::clamp<std::size_t>(forWrites + ForOtherRequests + ForWaitingWrites, Protocol::PacketPools::DefaultSend, Most);
+    const std::size_t most = Protocol::ScalePackets(Most, payloadSize);
+    const auto forWrites = std::min<std::uint64_t>(maxUnsynced / payloadSize, most);
+    return std::clamp<std::size_t>(forWrites + Protocol::ScalePackets(PacketsForOtherRequests + ForWaitingWrites, payloadSize), Protocol::ScalePackets(Protocol::PacketPools::DefaultSend, payloadSize), most);
 }
 
 std::size_t ClientSettings::GetRecvPackets() const
 {
-    constexpr std::size_t OnTheirWay = Protocol::PacketPools::DefaultRecv - FileSystem::CacheIndex::DefaultCachePackets;
-    return OnTheirWay + static_cast<std::size_t>(cacheMemory / Protocol::MaxPayloadSize);
+    constexpr std::size_t OnTheirWay = Protocol::PacketPools::DefaultRecv - (FileSystem::CacheIndex::DefaultMemory / Protocol::DefaultPayloadSize);
+    return Protocol::ScalePackets(OnTheirWay, payloadSize) + static_cast<std::size_t>(cacheMemory / payloadSize);
 }
 
 } // namespace FastTransport::TaskQueue

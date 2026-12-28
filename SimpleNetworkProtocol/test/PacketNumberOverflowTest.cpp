@@ -1,4 +1,5 @@
 #include "PacketNumber.hpp"
+#include "TestPacketSize.hpp"
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -79,10 +80,10 @@ namespace {
             : _connection(ConnectionState::DataState, ConnectionAddr(), own, events, FirstNumber)
         {
             _connection.SetDestinationID(other);
-            _connection.SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(100)));
-            _connection.AddFreeRecvPackets(UDPQueue::CreateBuffers(2000));
+            _connection.SetServicePackets(std::make_shared<IPacket::List>(FastTransport::Test::CreateBuffers(100)));
+            _connection.AddFreeRecvPackets(FastTransport::Test::CreateBuffers(2000));
 
-            IPacket::List message = UDPQueue::CreateBuffers(PacketCount);
+            IPacket::List message = FastTransport::Test::CreateBuffers(PacketCount);
             std::uint32_t number = 0;
             for (auto& packet : message) {
                 packet->SetPayload(std::as_bytes(std::span(&number, 1)));
@@ -135,7 +136,7 @@ namespace {
     private:
         Connection _connection;
         // More than the window without the packets given to the connection.
-        IPacket::List _freePackets = UDPQueue::CreateBuffers(2000);
+        IPacket::List _freePackets = FastTransport::Test::CreateBuffers(2000);
         std::uint32_t _received = 0;
         std::size_t _acknowledged = 0;
     };

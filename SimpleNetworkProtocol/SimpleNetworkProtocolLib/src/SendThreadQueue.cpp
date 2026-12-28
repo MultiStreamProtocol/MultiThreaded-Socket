@@ -71,10 +71,10 @@ void SendThreadQueue::WriteThread(std::stop_token stop, UDPQueue& udpQueue, Send
                 packet.SetSendTime(clock::now());
             }
             const auto result = socket.SendMsg(packets, index);
-            assert(result.error != 0 || result.bytes == packets.size() * Socket::GsoSize);
+            assert(result.error != 0 || result.bytes == packets.size() * socket.GetPacketSize());
             if (result.error != 0) {
                 if (udpQueue._sendErrors.OnError(clock::now())) {
-                    LOGGER() << "cannot send: " << std::generic_category().message(result.error) << ", the packets will be sent again";
+                    LOGGER() << "cannot send: " << std::generic_category().message(result.error) << " (packets of " << socket.GetPacketSize() << " bytes), the packets will be sent again";
                 }
             } else if (udpQueue._sendErrors.OnSent(clock::now())) {
                 LOGGER() << "sending works again";

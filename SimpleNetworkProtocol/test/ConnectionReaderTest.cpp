@@ -1,5 +1,6 @@
 #include "ConnectionReader.hpp"
 #include "TestPacketBuffers.hpp"
+#include "TestPacketSize.hpp"
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -78,13 +79,13 @@ TEST(ConnectionReaderIntegrated, ReadTrivial)
     static constexpr auto TestTimeout = 10s;
 
     std::packaged_task<void(std::stop_token stop)> sendTask([](std::stop_token stop) {
-        FastTransportContext src(ConnectionAddr("127.0.0.1", 11100));
+        FastTransportContext src(ConnectionAddr("127.0.0.1", 11100), FastTransport::Test::PayloadSize());
         const ConnectionAddr dstAddr("127.0.0.1", 11200);
 
         const IConnection::Ptr srcConnection = src.Connect(dstAddr);
 
-        IPacket::List recvPackets = UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount);
-        IPacket::List sendPackets = UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount);
+        IPacket::List recvPackets = FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount());
+        IPacket::List sendPackets = FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount());
         srcConnection->AddFreeRecvPackets(std::move(recvPackets));
         srcConnection->AddFreeSendPackets(std::move(sendPackets));
 
@@ -113,15 +114,15 @@ TEST(ConnectionReaderIntegrated, ReadTrivial)
     std::jthread sendThread(std::move(sendTask));
 
     std::jthread recvThread([&ready](std::stop_token stop) {
-        FastTransportContext dst(ConnectionAddr("127.0.0.1", 11200));
+        FastTransportContext dst(ConnectionAddr("127.0.0.1", 11200), FastTransport::Test::PayloadSize());
 
         const IConnection::Ptr dstConnection = dst.Accept(stop);
         if (dstConnection == nullptr) {
             throw std::runtime_error("Accept return nullptr");
         }
 
-        IPacket::List recvPackets = UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount);
-        IPacket::List sendPackets = UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount);
+        IPacket::List recvPackets = FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount());
+        IPacket::List sendPackets = FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount());
         dstConnection->AddFreeRecvPackets(std::move(recvPackets));
         dstConnection->AddFreeSendPackets(std::move(sendPackets));
 

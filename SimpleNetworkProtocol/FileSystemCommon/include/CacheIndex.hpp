@@ -103,11 +103,11 @@ public:
     // The Leaf's cache file is gone, with this many blocks.
     void NoteCacheFileRemoved(std::size_t blocks) noexcept;
 
-    // Packets of file data in memory, and how many there may be. The client's receive
-    // pool has as many more (ClientSettings::GetRecvPackets): what is in the cache cannot
-    // be received into.
-    static constexpr int DefaultCachePackets = 10000;
-    void SetMemoryLimit(int packets) noexcept { _memoryLimit = packets; }
+    // Bytes of file data in memory, and how many there may be. A packet counts with all it
+    // can carry: the client's receive pool has room for that many bytes more
+    // (ClientSettings::GetRecvPackets), and what is in the cache cannot be received into.
+    static constexpr std::uint64_t DefaultMemory = 13'000'000;
+    void SetMemoryLimit(std::uint64_t bytes) noexcept { _memoryLimit = bytes; }
     [[nodiscard]] int GetCachedPackets() const noexcept { return _cachedPackets; }
     [[nodiscard]] bool NeedsEviction() const;
     // Bytes the cache files may take; past that the least recently used blocks go.
@@ -179,7 +179,9 @@ private:
     OldestUse _oldestInMemory {};
     OldestUse _oldestOnDisk {};
     std::atomic<int> _cachedPackets { 0 };
-    std::atomic<int> _memoryLimit { DefaultCachePackets };
+    // All packets carry the same: known since the first came.
+    std::atomic<std::uint64_t> _packetCapacity { 0 };
+    std::atomic<std::uint64_t> _memoryLimit { DefaultMemory };
     std::atomic<int> _fetches { 0 };
     std::atomic<std::uint64_t> _diskLimit { 10ULL * 1024 * 1024 * 1024 };
     std::atomic<std::uint64_t> _diskUsage { 0 };

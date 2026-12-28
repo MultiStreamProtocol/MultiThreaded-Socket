@@ -1,4 +1,5 @@
 #include "ServerJobHelpers.hpp"
+#include "TestPacketSize.hpp"
 
 #ifdef __linux__
 
@@ -42,7 +43,7 @@ IPacket::List MakeFreePackets(int count)
 {
     IPacket::List packets;
     for (int i = 0; i < count; i++) {
-        packets.push_back(std::make_unique<Packet>(1500));
+        packets.push_back(std::make_unique<Packet>(FastTransport::Test::WireSize()));
     }
     return packets;
 }

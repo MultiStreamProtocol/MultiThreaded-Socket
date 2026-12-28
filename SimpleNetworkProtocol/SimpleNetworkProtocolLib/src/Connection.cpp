@@ -355,7 +355,7 @@ void Connection::AddFreeRecvPackets(IPacket::List&& freePackets)
 {
     if (!freePackets.empty()) {
         for (auto& packet : freePackets) {
-            packet->SetPayloadSize(MaxPayloadSize);
+            packet->SetPayloadSize(packet->GetCapacity());
         }
         const std::size_t count = freePackets.size();
         _freeRecvPackets.LockedSplice(std::move(freePackets));

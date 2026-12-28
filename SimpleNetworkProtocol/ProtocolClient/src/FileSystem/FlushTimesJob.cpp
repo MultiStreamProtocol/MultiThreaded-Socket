@@ -11,10 +11,10 @@
 
 #include "FileAttributes.hpp"
 #include "FileTree.hpp"
-#include "HeaderTypes.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
+#include "PayloadSize.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[FlushTimesJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -37,7 +37,7 @@ std::size_t FlushTimesJob::GetWriterPacketsNeeded() const
     // Inode, two times and a flag for each (see ExecuteMain), and a packet
     // for the header.
     static constexpr std::size_t EntrySize = sizeof(std::uint64_t) + (2 * (sizeof(bool) + sizeof(timespec)));
-    return (std::min(_tree.GetClientSession().PendingTimesCount(), MaxFiles) * EntrySize / Protocol::MaxPayloadSize) + 2;
+    return (std::min(_tree.GetClientSession().PendingTimesCount(), MaxFiles) * EntrySize / Protocol::DefaultPayloadSize) + 2;
 }
 
 FuseNetworkJob::Message FlushTimesJob::ExecuteMain(std::stop_token /*stop*/, Writer& writer)

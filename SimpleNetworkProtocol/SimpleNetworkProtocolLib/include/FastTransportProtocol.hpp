@@ -28,7 +28,7 @@ namespace FastTransport::Protocol {
 
 class FastTransportContext : public ConnectionEvents, public UDPQueueEvents {
 public:
-    explicit FastTransportContext(const ConnectionAddr& address);
+    FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize);
     FastTransportContext(const FastTransportContext& that) = delete;
     FastTransportContext(FastTransportContext&& that) = delete;
     FastTransportContext& operator=(const FastTransportContext& that) = delete;
@@ -50,7 +50,10 @@ private:
     static constexpr int ThreadCount = 4;
     // The packets are created here, at start, and shared by the connections.
     // What the transport needs to receive with, whatever the applications hold.
+    // With larger packets fewer would do, but InitialWindow of them may arrive at once.
     static constexpr int RecvPacketsPerThread = 2048;
+    static constexpr int LeastRecvPacketsPerThread = 1024;
+    [[nodiscard]] static int GetRecvPacketsPerThread(std::size_t payloadSize);
     // What a send thread takes at once: two calls of Socket::SendMsg. With more, one
     // thread takes all there is, and the packets wait for it while the others idle.
     static constexpr int SendPacketsPerThread = 128;

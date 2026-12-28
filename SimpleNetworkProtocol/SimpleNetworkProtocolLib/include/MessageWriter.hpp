@@ -69,6 +69,8 @@ public:
     void Accept(std::size_t offset, std::size_t size);
     [[nodiscard]] IPacket::List GetPackets();
     [[nodiscard]] IPacket::List GetWritedPackets();
+    // How much each of the packets carries.
+    [[nodiscard]] std::size_t GetPayloadSize();
     [[nodiscard]] IPacket::List GetDataPackets(std::size_t size);
     void AddFreePackets(IPacket::List&& freePackets);
 
@@ -76,7 +78,7 @@ private:
     IPacket& GetPacket();
     IPacket& GetNextPacket();
     // Force the packet currently under `_packet` to advertise its full
-    // MaxPayloadSize buffer. The writer's `_offset` advances against
+    // buffer. The writer's `_offset` advances against
     // `GetPayload().size()`; if a packet enters the writer with a stale
     // shorter size in its header, that arithmetic underflows and the next
     // `subspan(_offset)` call asserts in libstdc++ debug mode.

@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #endif
 
+#include <algorithm>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -40,17 +41,13 @@ namespace FastTransport::Protocol {
 class Socket {
 public:
     static constexpr size_t UDPMaxSegments = 64;
-    static constexpr int GsoSize = 1400;
     static constexpr int DefaultBufferSize = 10 * 1024 * 1024;
 
-    explicit Socket(const ConnectionAddr& address)
-        : Socket(address, DefaultBufferSize)
-    {
-    }
-
+    // packetSize: bytes of every datagram that is sent, the header included.
     // bufferSize: bytes to ask the kernel for, in each direction.
-    Socket(const ConnectionAddr& address, int bufferSize)
+    Socket(const ConnectionAddr& address, int packetSize, int bufferSize)
         : _address(address)
+        , _packetSize(packetSize)
         , _bufferSize(bufferSize)
     {
     }
@@ -75,6 +72,10 @@ public:
     // What to log if the kernel gave the socket smaller buffers than asked for. After Init.
     [[nodiscard]] std::optional<std::string> GetBufferWarning() const;
 #endif
+
+    [[nodiscard]] std::size_t GetPacketSize() const { return static_cast<std::size_t>(_packetSize); }
+    // The kernel joins datagrams up to 64 KB: how many packets a message may fill.
+    [[nodiscard]] std::size_t GetMaxSegments() const { return std::min(UDPMaxSegments, (MaxDatagram / GetPacketSize()) + 1); }
 
     [[nodiscard]] int SendTo(std::span<const std::byte> buffer, const ConnectionAddr& addr) const;
 #ifdef __linux__
@@ -160,7 +161,10 @@ private:
 #else
     int _socket { INVALID_SOCKET };
 #endif
+    static constexpr std::size_t MaxDatagram = 65535;
+
     ConnectionAddr _address;
+    int _packetSize;
     int _bufferSize;
 
 #ifdef __linux__
@@ -176,6 +180,7 @@ private:
     // How many messages the next RecvMsg makes room for.
     static constexpr std::size_t MinRecvMessages = 2;
     mutable std::size_t _nextRecvMessages { MinRecvMessages };
+    mutable bool _otherSizeLogged = false;
 #endif
 };
 
