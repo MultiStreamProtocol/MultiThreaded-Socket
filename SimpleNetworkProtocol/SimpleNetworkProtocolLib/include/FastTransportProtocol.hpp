@@ -117,6 +117,8 @@ private:
     IPacket::List GetConnectionsFreeRecvPackets();
 
     static ConnectionID GenerateID();
+    // Send thread: the UDPQueue has sent them.
+    void GiveBackSent(std::uint32_t sender, OutgoingPacket::List&& packets);
 
     // Tells the sender of `packet` that its connection is unknown here: this
     // program was started anew.

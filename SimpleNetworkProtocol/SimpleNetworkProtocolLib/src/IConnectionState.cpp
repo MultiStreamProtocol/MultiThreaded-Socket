@@ -243,22 +243,12 @@ ConnectionState DataState::SendPackets(IConnectionInternal& connection)
         }
     }
 
-    const auto prepare = [&connection](IPacket::List& message) {
-        for (auto& packet : message) {
-            packet->SetPacketType(PacketType::Data);
-            packet->SetSrcConnectionID(connection.GetConnectionKey().GetID());
-            packet->SetDstConnectionID(connection.GetDestinationID());
-            packet->SetAddr(connection.GetConnectionKey().GetDestinaionAddr());
-        }
-    };
     auto [messages, urgent] = connection.GetSendUserData();
     for (auto& message : messages) {
-        prepare(message);
-        connection.SendDataPackets(std::move(message));
+        connection.SendDataPackets(std::move(message.packets));
     }
     for (auto& [message, needed] : urgent) {
-        prepare(message);
-        connection.SendUrgentDataPackets(std::move(message), needed);
+        connection.SendUrgentDataPackets(std::move(message.packets), needed);
     }
 
     return ConnectionState::DataState;

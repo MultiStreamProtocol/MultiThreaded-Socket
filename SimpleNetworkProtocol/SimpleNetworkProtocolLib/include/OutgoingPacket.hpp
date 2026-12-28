@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 
 #include "IPacket.hpp"
 #include "MultiList.hpp" // IWYU pragma: export
@@ -27,6 +28,9 @@ public:
     [[nodiscard]] bool NeedAck() const;
     [[nodiscard]] clock::time_point GetSendTime() const;
     void SetSendTime(clock::time_point sendTime);
+    // The connection that sent it (Connection::GetNumber); 0: none, it is a reset.
+    [[nodiscard]] std::uint32_t GetSender() const noexcept { return _sender; }
+    void SetSender(std::uint32_t sender) noexcept { _sender = sender; }
     [[nodiscard]] const SpeedController::Stamp& GetStamp() const noexcept { return _stamp; }
     // Remembers that the packet was sent before.
     void SetStamp(const SpeedController::Stamp& stamp) noexcept;
@@ -35,6 +39,7 @@ private:
     SpeedController::Stamp _stamp;
     IPacket::Ptr _packet;
     clock::time_point _sendTime;
+    std::uint32_t _sender {};
     bool _sent {};
     bool _needAck {};
 };

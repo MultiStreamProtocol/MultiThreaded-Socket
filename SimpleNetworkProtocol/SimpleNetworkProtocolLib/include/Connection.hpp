@@ -102,6 +102,8 @@ public:
     [[nodiscard]] IPacket::List OnRecvPackets(IPacket::Ptr&& packet);
 
     [[nodiscard]] const ConnectionKey& GetConnectionKey() const override;
+    // Of the process, never used again.
+    [[nodiscard]] std::uint32_t GetNumber() const noexcept { return _number; }
     [[nodiscard]] OutgoingPacket::List GetPacketsToSend();
 
     // The packets for SYN and acknowledgements, shared by all connections of a
@@ -147,6 +149,8 @@ public:
     [[nodiscard]] bool NeedsKeepAlive() const override;
 
 private:
+    inline static std::atomic<std::uint32_t> _lastNumber { 0 };
+    const std::uint32_t _number = ++_lastNumber;
     std::shared_ptr<ConnectionContext> _context;
     ConnectionKey _key;
 
@@ -180,6 +184,8 @@ private:
 
     std::atomic<ConnectionID> _destinationId { 0 };
 
+    // Send thread: they go to the UDPQueue.
+    void OnSend(OutgoingPacket::List& packets);
     void OnLost();
     void DrainSend();
 

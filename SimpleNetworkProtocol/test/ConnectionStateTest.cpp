@@ -214,6 +214,42 @@ TEST(ConnectionStateTest, SynAckArrivesWhileTheConnectionRuns)
     EXPECT_EQ(stuck, 0) << "of " << Attempts;
 }
 
+// The headers are written when the message is given, maybe before the other side is
+// known. The packets also tell who sent them, so that they find the way back.
+TEST(ConnectionStateTest, MessageGivenBeforeTheSynAckReachesTheOtherSide)
+{
+    constexpr ConnectionID Own = 1;
+    constexpr ConnectionID Peer = 2;
+    const ConnectionAddr address("127.0.0.1", 11100);
+    NullConnectionEvents events;
+    const Connection other(ConnectionState::WaitingSynAckState, address, Own + 1, events);
+    Connection connection(ConnectionState::WaitingSynAckState, address, Own, events);
+    connection.SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
+    connection.Send(UDPQueue::CreateBuffers(3));
+    connection.SendUrgent(connection.GetSession(), UDPQueue::CreateBuffers(2));
+
+    auto synAck = std::move(UDPQueue::CreateBuffers(1).front());
+    synAck->SetMagic();
+    synAck->SetPacketType(PacketType::SynAck);
+    synAck->SetSrcConnectionID(Peer);
+    synAck->SetPayload(std::span<IPacket::ElementType>());
+    (void)connection.OnRecvPackets(std::move(synAck));
+    connection.Send(UDPQueue::CreateBuffers(1));
+    connection.Run();
+
+    std::size_t data = 0;
+    for (auto& outgoing : connection.GetPacketsToSend()) {
+        const auto& packet = outgoing.GetPacket();
+        data += packet->GetPacketType() == PacketType::Data ? 1 : 0;
+        EXPECT_EQ(packet->GetDstConnectionID(), Peer);
+        EXPECT_EQ(packet->GetSrcConnectionID(), Own);
+        EXPECT_EQ(packet->GetDstAddr(), address);
+        EXPECT_EQ(outgoing.GetSender(), connection.GetNumber());
+        EXPECT_NE(outgoing.GetSender(), other.GetNumber());
+    }
+    EXPECT_EQ(data, 6U);
+}
+
 // Regression: AddFreeSendPackets did not wake a Send2 waiting for free
 // packets, so packets handed back that way were never seen by it.
 TEST(ConnectionStateTest, AddFreeSendPacketsWakesSend2)

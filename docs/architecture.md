@@ -263,8 +263,11 @@ Known exceptions and oddities:
 **Sending:** `MessageWriter` → `SendMessageJob` (network write queue) → `IConnection` →
 `SendQueue` → `UDPQueue` → `Socket`.
 
-A job writes its message straight into free packets. `SendQueue` numbers the packets when
-they are sent. After the socket has taken them they come back from the `UDPQueue`
+A job writes its message straight into free packets. The thread that gives a message to the
+`Connection` fills in the headers, since `SendThread` has the most to do; `SendThread` only
+corrects the connection ID of the other side if that was not known yet. `SendQueue` numbers
+the packets when they are sent. After the socket has taken them they come back from the
+`UDPQueue`, are given to their connection by its number (`OutgoingPacket::GetSender`),
 and wait in `InFlightQueue` until they are acknowledged or sent again. Then they are free,
 and return to the `SendPool`.
 

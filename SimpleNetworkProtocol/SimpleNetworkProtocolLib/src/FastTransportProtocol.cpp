@@ -6,10 +6,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <random>
 #include <shared_mutex>
 #include <stdexcept>
@@ -247,37 +247,33 @@ void FastTransportContext::SendQueueStep(std::stop_token stop)
         _readySend = true;
     }
 
-    OutgoingPacket::List inFlightPackets = Send(stop, packets);
+    OutgoingPacket::List sentPackets = Send(stop, packets);
 
-    const auto giveBack = [this](const ConnectionKey& connectionKey, OutgoingPacket::List&& outgoingPackets) {
-        const std::shared_lock lock(_connectionsMutex);
-        const auto connection = _connections.find(connectionKey);
-
-        if (connection != _connections.end()) {
-            connection->second->ProcessSentPackets(std::move(outgoingPackets));
-        } else {
-            for (OutgoingPacket& packet : outgoingPackets) {
-                auto& freePackets = packet.NeedAck() ? _freeSendPackets : *_servicePackets;
-                freePackets.push_back(std::move(packet.GetPacket()));
-            }
-        }
-    };
-
-    // Packets of one connection follow each other.
-    std::optional<ConnectionKey> lastKey;
-    OutgoingPacket::List samePackets;
-    for (auto& outgoingPacket : inFlightPackets) {
-        const auto& packet = outgoingPacket.GetPacket();
-        const ConnectionKey key(packet->GetDstAddr(), packet->GetSrcConnectionID());
-
-        if (lastKey && !(*lastKey == key)) {
-            giveBack(*lastKey, std::exchange(samePackets, {}));
-        }
-        lastKey = key;
-        samePackets.push_back(std::move(outgoingPacket));
+    // Packets of one connection follow each other. Only the sender is looked at: the
+    // packets themselves were last used by other threads.
+    while (!sentPackets.empty()) {
+        const std::uint32_t sender = sentPackets.front().GetSender();
+        const auto end = std::ranges::find_if(sentPackets, [sender](const OutgoingPacket& packet) { return packet.GetSender() != sender; });
+        OutgoingPacket::List samePackets;
+        samePackets.splice(sentPackets, sentPackets.begin(), end);
+        GiveBackSent(sender, std::move(samePackets));
     }
-    if (lastKey) {
-        giveBack(*lastKey, std::move(samePackets));
+}
+
+void FastTransportContext::GiveBackSent(std::uint32_t sender, OutgoingPacket::List&& packets)
+{
+    {
+        const std::shared_lock lock(_connectionsMutex);
+        const auto connection = std::ranges::find_if(_connections, [sender](const auto& pair) { return pair.second->GetNumber() == sender; });
+        if (connection != _connections.end()) {
+            connection->second->ProcessSentPackets(std::move(packets));
+            return;
+        }
+    }
+    // Resets, or the connection is gone.
+    for (OutgoingPacket& packet : packets) {
+        auto& freePackets = packet.NeedAck() ? _freeSendPackets : *_servicePackets;
+        freePackets.push_back(std::move(packet.GetPacket()));
     }
 }
 
