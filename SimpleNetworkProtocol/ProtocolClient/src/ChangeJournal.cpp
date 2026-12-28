@@ -332,22 +332,21 @@ bool ChangeJournal::IsReady()
     if (_failed && !std::exchange(_retrying, true)) {
         Push({ .kind = Task::Kind::Retry, .entry = nullptr, .client = 0, .share = 0 });
     }
-    return !_failed;
+    return !_failed && _unsaved == 0;
 }
 
 bool ChangeJournal::Add(std::uint64_t request, const JournalContext& context, Bytes head, Data data, DataPlace place)
 {
     const std::size_t dataSize = data != nullptr ? data->GetData().Size() : 0;
     const auto state = place == DataPlace::ToldLater ? State::Unplaced : State::Queued;
-    auto entry = std::make_shared<Entry>(Entry { .request = request, .context = Encode(context), .head = std::move(head), .data = std::move(data), .state = state, .replies = {}, .written = {}, .segment = nullptr, .header = nullptr, .file = nullptr, .fileOffset = 0, .dataSize = dataSize });
+    auto entry = std::make_shared<Entry>(Entry { .request = request, .context = Encode(context), .head = std::move(head), .data = std::move(data), .state = state, .written = {}, .segment = nullptr, .header = nullptr, .file = nullptr, .fileOffset = 0, .dataSize = dataSize });
     const std::scoped_lock lock(_mutex);
     if (_ownerShare == 0) {
         return false;
     }
     _entries.insert_or_assign(request, entry);
-    if (state == State::Queued) {
-        Push({ .kind = Task::Kind::Write, .entry = std::move(entry), .client = 0, .share = 0 });
-    }
+    // Its place in the order is known, though it may have to wait for Place.
+    Push({ .kind = Task::Kind::Write, .entry = std::move(entry), .client = 0, .share = 0 });
     return true;
 }
 
@@ -362,7 +361,7 @@ void ChangeJournal::Place(std::uint64_t request, CacheFile file, off_t offset)
     entry.file = std::move(file);
     entry.fileOffset = offset;
     entry.state = State::Queued;
-    Push({ .kind = Task::Kind::Write, .entry = found->second, .client = 0, .share = 0 });
+    _wake.notify_one();
 }
 
 void ChangeJournal::PlaceRest()
@@ -379,18 +378,6 @@ void ChangeJournal::PlaceRest()
     for (const auto request : unplaced) {
         Place(request, nullptr, 0);
     }
-}
-
-void ChangeJournal::WhenSafe(std::uint64_t request, Reply reply)
-{
-    {
-        const std::scoped_lock lock(_mutex);
-        if (const auto entry = _entries.find(request); entry != _entries.end() && entry->second->state != State::Written) {
-            entry->second->replies.push_back(std::move(reply));
-            return;
-        }
-    }
-    reply();
 }
 
 ChangeJournal::Data ChangeJournal::GetData(std::uint64_t request) const
@@ -423,7 +410,6 @@ ChangeJournal::Written ChangeJournal::GetWritten(std::uint64_t request) const
 
 void ChangeJournal::Answered(std::uint64_t request)
 {
-    std::vector<Reply> replies;
     std::shared_ptr<Entry> entry;
     // Its packets are free now, though the entry may wait in the queue.
     Data unwritten;
@@ -435,16 +421,16 @@ void ChangeJournal::Answered(std::uint64_t request)
         }
         entry = std::move(found->second);
         _entries.erase(found);
-        replies.swap(entry->replies);
         if (entry->state == State::Queued || entry->state == State::Unplaced) {
             entry->state = State::Dropped;
             unwritten.swap(entry->data);
-        } else if (entry->state != State::Failed && !_isAbandoned) {
+            // Others may have waited behind it.
+            _wake.notify_one();
+        } else if (entry->state == State::Failed) {
+            --_unsaved;
+        } else if (!_isAbandoned) {
             Push({ .kind = Task::Kind::Release, .entry = entry, .client = 0, .share = 0 });
         }
-    }
-    for (const auto& reply : replies) {
-        reply();
     }
 }
 
@@ -457,7 +443,13 @@ std::size_t ChangeJournal::Size() const
 void ChangeJournal::Drain()
 {
     std::unique_lock lock(_mutex);
-    _idle.wait(lock, [this] { return _tasks.empty() && !_busy; });
+    _idle.wait(lock, [this] { return !CanGoOn() && !_busy; });
+}
+
+bool ChangeJournal::HasUnwritten() const
+{
+    const std::scoped_lock lock(_mutex);
+    return !_tasks.empty() || _busy;
 }
 
 void ChangeJournal::Pause(bool paused)
@@ -465,6 +457,22 @@ void ChangeJournal::Pause(bool paused)
     const std::scoped_lock lock(_mutex);
     _paused = paused;
     _wake.notify_one();
+}
+
+// Under _mutex.
+bool ChangeJournal::CanGoOn() const
+{
+    return !_tasks.empty() && (_tasks.front().kind != Task::Kind::Write || _tasks.front().entry->state != State::Unplaced);
+}
+
+// Under _mutex.
+void ChangeJournal::NoteFailed(Entry& entry)
+{
+    // The server may have answered it meanwhile.
+    if (_entries.contains(entry.request)) {
+        entry.state = State::Failed;
+        ++_unsaved;
+    }
 }
 
 // Under _mutex.
@@ -480,8 +488,8 @@ void ChangeJournal::Run(const std::stop_token& stop)
 {
     std::unique_lock lock(_mutex);
     while (true) {
-        _wake.wait(lock, stop, [this] { return !_tasks.empty() && !_paused; });
-        if (_tasks.empty()) {
+        _wake.wait(lock, stop, [this] { return CanGoOn() && !_paused; });
+        if (!CanGoOn()) {
             return;
         }
         const Task task = std::move(_tasks.front());
@@ -491,7 +499,7 @@ void ChangeJournal::Run(const std::stop_token& stop)
         Execute(task);
         lock.lock();
         _busy = false;
-        if (_tasks.empty()) {
+        if (!CanGoOn()) {
             _idle.notify_all();
         }
     }
@@ -715,6 +723,11 @@ void ChangeJournal::WriteEntry(Entry& entry)
             entry.file.reset();
             return;
         }
+        if (_unsaved != 0) {
+            // After a crash it would be done without the one before it.
+            NoteFailed(entry);
+            return;
+        }
         entry.state = State::Writing;
     }
     // Nobody changes these while it is being written.
@@ -725,7 +738,7 @@ void ChangeJournal::WriteEntry(Entry& entry)
     const std::size_t size = Align(sizeof(RecordHeader) + entry.context.size() + name.size() + head.size() + dataSize);
     if (!Prepare(size)) {
         const std::scoped_lock lock(_mutex);
-        entry.state = State::Failed;
+        NoteFailed(entry);
         return;
     }
     const std::size_t dataBegin = _current->end + sizeof(RecordHeader) + entry.context.size() + name.size() + head.size();
@@ -739,7 +752,7 @@ void ChangeJournal::WriteEntry(Entry& entry)
                 Retire(segment);
             }
             const std::scoped_lock lock(_mutex);
-            entry.state = State::Failed;
+            NoteFailed(entry);
             _failed = true;
             return;
         }
@@ -762,7 +775,6 @@ void ChangeJournal::WriteEntry(Entry& entry)
     std::atomic_ref(header->state).store(Waiting, std::memory_order_release);
     ++_current->live;
 
-    std::vector<Reply> replies;
     Bytes writtenHead;
     Data writtenData;
     {
@@ -771,12 +783,8 @@ void ChangeJournal::WriteEntry(Entry& entry)
         entry.segment = _current;
         entry.header = header;
         entry.written = written;
-        replies.swap(entry.replies);
         writtenHead.swap(entry.head);
         writtenData.swap(entry.data);
-    }
-    for (const auto& reply : replies) {
-        reply();
     }
 }
 

@@ -278,53 +278,44 @@ TEST(ServerRestartTest, FileOpenedAfterTheLastChangeStaysOpen)
                                                            });
 }
 
-// The client's disk is slow: everything else went on hold with the journal.
-TEST(ServerRestartTest, SlowJournalHoldsUpOnlyChanges)
+// The application waits neither for the client's disk nor for the server, and sees
+// its changes at once. Only fsync waits for the server.
+TEST(ServerRestartTest, SlowJournalHoldsUpNothing)
 {
     RunWithRestartableServer("slow_journal", 44300, {
                                                         [](RestartSetup& setup) {
                                                             const auto& mount = setup.mount;
-                                                            std::ofstream(setup.server / "other") << "other";
                                                             const int file = OpenNew(mount / "file");
-                                                            const std::string text = Pattern(100000, 5);
-                                                            bool result = Check(file >= 0 && WriteAll(file, text, 0) && fsync(file) == 0, "before");
-                                                            for (const char* name : { "1", "2", "3", "4" }) {
-                                                                result = Check(mkdir((mount / name).c_str(), 0755) == 0, name) && result;
-                                                            }
-                                                            std::ofstream(mount / "3" / "old") << "x";
-                                                            result = Check(fsync(file) == 0, "all is on the server") && result;
+                                                            std::string text = Pattern(100000, 5);
+                                                            bool result = Check(file >= 0 && WriteAll(file, text, 0) && mkdir((mount / "dir").c_str(), 0755) == 0 && fsync(file) == 0, "before");
+                                                            std::ofstream(mount / "dir" / "old") << "x";
+                                                            result = Check(fsync(file) == 0 && SyncFile(mount), "all is on the server") && result;
 
-                                                            // The server has it before the disk does.
                                                             setup.journal.Pause(true);
-                                                            result = Check(WriteAll(file, "first", 0) && mkdir((mount / "1" / "dir").c_str(), 0755) == 0, "the server's answer is enough") && result;
-                                                            result = Check(fsync(file) == 0, "fsync") && result;
-
-                                                            // Neither has it: the application must not be told that it is done.
                                                             setup.link.DropAnswers(true);
-                                                            auto written = std::async(std::launch::async, [&] { return WriteAll(file, "second", 10); });
-                                                            auto made = std::async(std::launch::async, [&] { return mkdir((mount / "2" / "dir").c_str(), 0755) == 0; });
-                                                            auto removed = std::async(std::launch::async, [&] { return unlink((mount / "3" / "old").c_str()) == 0; });
-                                                            auto created = std::async(std::launch::async, [&] { return OpenNew(mount / "4" / "new"); });
-                                                            std::this_thread::sleep_for(500ms);
-                                                            result = Check(!Finishes(written, 0ms) && !Finishes(made, 0ms) && !Finishes(removed, 0ms) && !Finishes(created, 0ms), "changes wait") && result;
-                                                            setup.journal.Pause(false);
-                                                            result = Check(Finishes(written, 10s) && written.get() && Finishes(made, 10s) && made.get() && Finishes(removed, 10s) && removed.get(), "until they are in the journal") && result;
-                                                            const int fresh = Finishes(created, 10s) ? created.get() : -1;
-                                                            result = Check(fresh >= 0, "create") && result;
-
-                                                            // Requests that change nothing do not wait for the disk.
+                                                            auto changed = std::async(std::launch::async, [&] {
+                                                                bool good = true;
+                                                                for (unsigned round = 0; round < 20; ++round) {
+                                                                    const std::string more = Pattern(50000, 10 + round);
+                                                                    const std::size_t offset = std::size_t { 20000 } * round;
+                                                                    text.resize(std::max(text.size(), offset + more.size()));
+                                                                    text.replace(offset, more.size(), more);
+                                                                    good = good && WriteAll(file, more, static_cast<off_t>(offset)) && SameContent(ReadWhole(mount / "file"), text, "read after write");
+                                                                }
+                                                                const int fresh = OpenNew(mount / "dir" / "new");
+                                                                good = good && fresh >= 0 && WriteAll(fresh, "fresh", 0) && close(fresh) == 0;
+                                                                good = good && rename((mount / "dir" / "new").c_str(), (mount / "dir" / "old").c_str()) == 0;
+                                                                good = good && mkdir((mount / "dir" / "sub").c_str(), 0755) == 0 && rmdir((mount / "dir" / "sub").c_str()) == 0;
+                                                                return good && SameContent(ReadWhole(mount / "dir" / "old"), "fresh", "renamed");
+                                                            });
+                                                            result = Check(Finishes(changed, 10s) && changed.get(), "changes do not wait") && result;
+                                                            auto synced = std::async(std::launch::async, [&] { return fsync(file) == 0; });
+                                                            result = Check(!Finishes(synced, 300ms), "fsync waits for the server") && result;
                                                             setup.link.DropAnswers(false);
-                                                            result = Check(fsync(file) == 0, "fsync after the link is back") && result;
-                                                            setup.journal.Pause(true);
-                                                            auto truncated = std::async(std::launch::async, [&] { return ftruncate(file, 50000) == 0; });
-                                                            result = SameContent(ReadWhole(mount / "other"), "other", "read") && result;
-                                                            result = Check(Finishes(truncated, 10s) && truncated.get(), "truncate") && result;
+                                                            result = Check(Finishes(synced, 10s) && synced.get(), "fsync") && result;
+                                                            result = SameContent(ReadWhole(setup.server / "file"), text, "server") && result;
                                                             setup.journal.Pause(false);
-
-                                                            std::string expected = text.substr(0, 50000);
-                                                            expected.replace(0, 5, "first").replace(10, 6, "second");
-                                                            result = Check(fsync(file) == 0 && close(file) == 0 && close(fresh) == 0, "the end") && result;
-                                                            return SameContent(ReadWhole(setup.server / "file"), expected, "server") && result;
+                                                            return Check(close(file) == 0, "the end") && result;
                                                         },
                                                     });
 }

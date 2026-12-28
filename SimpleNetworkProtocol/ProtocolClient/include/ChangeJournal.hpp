@@ -73,15 +73,17 @@ struct JournalContext {
 //
 // The files are mapped: a record is in the page cache once it is copied, so it
 // survives a crash of the client, but not one of the system. On a slow disk that
-// copy may take seconds, so a thread of the journal makes it, in the order of
-// Add; until then the application is not told that the change is done (WhenSafe).
+// copy may take seconds, so a thread of the journal makes it. The application does
+// not wait for it: a crash of the client may undo the last changes, though they
+// were confirmed. But never an earlier one and not a later one: a record is
+// written only when those before it are, or the server has answered them.
 //
 // The data of a write is in the client's cache file already: then the record only
 // says where (Place), and the file is kept as long as the record needs it. A later
 // write may have changed the bytes there: that one has a record too, or was not
 // confirmed, so sending both in order gives what the client saw.
 //
-// WhenSafe, Place, GetData and GetWritten may be called on any thread, the others on the
+// Place, GetData and GetWritten may be called on any thread, the others on the
 // main queue.
 class ChangeJournal {
 public:
@@ -112,7 +114,6 @@ public:
 
     static constexpr std::size_t SegmentSize = 8UL * 1024 * 1024;
     using Bytes = std::shared_ptr<const std::vector<std::byte>>;
-    using Reply = std::function<void()>;
     // In the packets it is sent with.
     using Data = Protocol::SharedPackets::Ptr;
     using CacheFile = std::shared_ptr<const FileSystem::FileCache::CacheFile>;
@@ -145,8 +146,9 @@ public:
     // Whose changes follow, and of which exported directory. Before it nothing
     // can be added.
     void SetOwner(std::uint64_t client, std::uint64_t share);
-    // False if the disk is full or the owner not known: a change must not be made
-    // then before the server has it. Tries again meanwhile.
+    // False if the owner is not known, or a change could not be written, until the
+    // server has it and there is room: changes must not be confirmed then before the
+    // server has them. Tries again meanwhile.
     [[nodiscard]] bool IsReady();
     // The record is `head` and then `data`, which may be null. Returns at once.
     // False if it was not taken: there is no owner.
@@ -154,14 +156,10 @@ public:
     bool Add(std::uint64_t request, const JournalContext& context, Bytes head, Data data) { return Add(request, context, std::move(head), std::move(data), DataPlace::Journal); }
     // For DataPlace::ToldLater: all the data is in `file` at `offset`, and stays
     // there until Answered, or it is nowhere (null) and goes into the journal.
-    // Nothing is written before this, so WhenSafe waits.
+    // Until this, neither it nor what was added later is written.
     void Place(std::uint64_t request, CacheFile file, off_t offset);
     // Nobody calls Place any more: the data that waits for it goes into the journal.
     void PlaceRest();
-    // Runs `reply` when the change would survive the client: it is written, or
-    // the server has it. Now, or on the thread that finds out. At once for a
-    // request the journal does not have.
-    void WhenSafe(std::uint64_t request, Reply reply);
     // The `data` of a record not answered yet, as long as it is not written.
     [[nodiscard]] Data GetData(std::uint64_t request) const;
     // And then: good until Answered.
@@ -169,8 +167,7 @@ public:
     // One that is not written yet need not be any more.
     void Answered(std::uint64_t request);
     [[nodiscard]] std::size_t Size() const;
-    // Waits until all is written that can be. WhenSafe runs nothing on the
-    // journal's thread after it, unless something is added.
+    // Waits until all is written that can be: what waits for Place cannot.
     void Drain();
 
     [[nodiscard]] const std::vector<Unfinished>& GetUnfinished() const noexcept { return _unfinished; }
@@ -182,6 +179,8 @@ public:
     // For a test: the files stay as they are, as after a crash of the process, or
     // of the system.
     void Abandon(bool rebooted);
+    // For a test: a crash now would lose changes.
+    [[nodiscard]] bool HasUnwritten() const;
     // For a test: while paused nothing is written, as if the disk was slow.
     void Pause(bool paused);
 
@@ -196,7 +195,7 @@ private:
         Queued,
         Writing,
         Written,
-        // There was no room.
+        // There was no room, or none for one before it (_unsaved).
         Failed,
         // Answered before it was written.
         Dropped,
@@ -208,7 +207,6 @@ private:
         Bytes head;
         Data data;
         State state;
-        std::vector<Reply> replies;
         // Once it is written.
         std::span<const std::byte> written;
         Segment* segment;
@@ -243,6 +241,9 @@ private:
     [[nodiscard]] bool SyncCacheFiles() const;
 
     void Push(Task&& task);
+    // The next task does not have to wait for Place.
+    [[nodiscard]] bool CanGoOn() const;
+    void NoteFailed(Entry& entry);
     void Run(const std::stop_token& stop);
     // On the journal's thread.
     void Execute(const Task& task);
@@ -282,6 +283,8 @@ private:
     bool _paused = false;
     bool _failed = false;
     bool _retrying = false;
+    // Entries in the state Failed.
+    std::size_t _unsaved = 0;
     bool _isAbandoned = false;
 
     std::jthread _thread;

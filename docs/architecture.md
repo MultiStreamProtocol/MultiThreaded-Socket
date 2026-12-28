@@ -239,7 +239,7 @@ flowchart LR
 | Disk queues, 4 | Both | Each its own free disk packets | None: jobs are dealt out in turn | May block on the disk, but must not wait for the main queue |
 | Network write queue | Both | Nothing | As messages were scheduled. Urgent ones overtake later, in `SendQueue` | The disk |
 | Network read queue | Both | The message received in part | As messages arrived | Waits for messages (`IConnection::Recv`) and for the other side to come back (`Restart`), but not for the disk |
-| Journal (`ChangeJournal`) | Client | The journal's segments | As added (`Add`) | May block on the disk. It also runs the replies that wait for it (`WhenSafe`) |
+| Journal (`ChangeJournal`) | Client | The journal's segments | As added (`Add`) | May block on the disk. Nothing waits for it |
 | Housekeeper (`ClientTaskScheduler`) | Client | Nothing; wakes up each second | None | The main queue: it fails `fsync` calls when the server is gone, and the main queue may be blocked then |
 | Server write queue | Server | The write it is running | As the client sent the writes, save for those an `fsync` takes ahead | May block on the disk, but must not wait for the main queue |
 | Server inotify queue | Server | The watcher's event loop | As events arrived | The tree: it only schedules jobs for the main queue |
@@ -399,10 +399,10 @@ sequenceDiagram
     alt The client can tell the result
         C->>C: Remove the name from the tree
         C->>J: LogRequest adds the change
-        par The application is told
+        C-->>A: Success
+        par The journal
             J->>J: Write the change to the mapped file
-            J-->>A: Success (WhenSafe)
-        and The server is told
+        and The server
             C->>S: RequestUnlink
             S->>S: RequestLane runs it after the writes before it
             S-->>C: ResponseUnlink
@@ -420,9 +420,10 @@ sequenceDiagram
 - The client can tell the result if it knows the file and the directory
   (`LocalChanges::CanChange`, `FindChangeable`). The other cases in which a change waits
   for the server are in [status.md](status.md).
-- `WhenSafe` replies when the journal has written the change or the server has answered,
-  whichever is first. So a slow disk of the client does not hold the application up longer
-  than the server does.
+- The application waits neither for the journal nor for the server. A crash of the client may
+  undo the last changes it was told of; only `fsync` protects from that. The journal keeps
+  the order of the changes: none is written before those made earlier, so what is left after
+  a crash is never a later change without an earlier one.
 - `FlushTimesJob` goes first because the times of a file must reach it before its name goes.
 - If the server refuses a change the application was told is done, `LocalChanges::Refuse`
   puts the client's tree right. `fsync` or `close` of the file and `fsync` of the directory
@@ -436,8 +437,10 @@ sequenceDiagram
   on the shard and then tells the journal where it is (`ChangeJournal::Place`). The journal
   only writes a short record with that place. If the cache file could not take all of it,
   the data goes into the journal.
-- The reply needs both: `ApplyWriteToCacheJob` has run, and the journal has written the
-  record or the server has answered.
+- `RequestWriteJob` replies as soon as `ApplyWriteToCacheJob` is scheduled. A read runs on
+  the same shard, after it, so it returns the new bytes. The packets are kept until the cache
+  file has them: with a slow disk, writes wait for free packets.
+- A record waits in the journal for the place of its data, and all later ones wait behind it.
 - The data is read from the cache file again only when the write is sent once more, by this
   client or the next one (`ChangeJournal::GetWritten`, `JournalReplay`). See
   [Unconfirmed data in the cache file](#unconfirmed-data-in-the-cache-file).
@@ -536,6 +539,7 @@ What becomes of a write the application was told succeeded, if one of these cras
 
 | State of the write | Client process | Client OS | Server process | Server OS |
 |---|---|---|---|---|
+| Not in the journal yet, not answered | May be lost, with all changes made after it | Lost, unless the server had it already | Kept: sent again | As in the next row |
 | Journaled, not answered | Kept: the next client sends it, if the share is the same and the server remembers the earlier client | Lost, unless the server had it already | Kept: sent again | Sent again, unless the server had noted it as done. Then it may be lost: `EIO` once |
 | Answered | Kept | Kept | Kept: in the page cache of the server's system | May be lost: `EIO` once |
 | `fsync` succeeded | Kept | Kept | Kept | Kept |
@@ -546,7 +550,8 @@ learns of the crash. The client learns it from the boot ID in `NotifySession`.
 - **Writes that are not journaled:** those to an open file whose name is gone. They are
   confirmed all the same, so they are lost with the client process if the server did not get
   them. If the server process is started anew, such a file is lost, and its `fsync` fails.
-- **If the journal cannot be written** (the disk is full), changes wait for the server.
+- **If the journal cannot be written** (the disk is full), changes wait for the server until
+  it has all that could not be written: nothing later goes into the journal before.
 - **Past `--max-unsynced`** the application waits, so the write is not confirmed yet and the
   table does not hold for it. With `--max-unsynced=0K` every write waits for its answer.
 - **Metadata:** answered changes of names and attributes that are lost in a crash of the
@@ -572,8 +577,8 @@ Until the server has answered a write, its cache file may have the only copy. So
   (`BlockCache::MayStoreFetched`).
 - **A later write may go over an earlier one.** Then the earlier one is sent again with the
   newer bytes. That is right, since the later one follows it. If the client crashed before
-  the later one was confirmed, the server may get a part of it, as after a crash in the middle
-  of a write to a local file.
+  the journal had the later one, the server may get its bytes, or a part of them, without the
+  changes made between the two, as after a crash with local files that were not synced.
 - **If the file is gone** when the next client starts, or too short, the write is not sent, and
   the log tells. If it cannot be read when a write is sent again, the server is made to refuse
   that write with `EIO` (`RequestWriteJob::Repeat`): `fsync` or `close` report it.
@@ -709,6 +714,7 @@ tests use them.
 | State belongs to one queue | It needs no lock | [Threads and queues](#threads-and-queues); [SKILL.md, Threads](../.claude/skills/architecture/SKILL.md#extensibility-questions) |
 | The journal is a mapped file, not synced per change | A record survives a crash of the client once it is copied. To survive one of the system is what `fsync` is for | [ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp); [status.md](status.md) |
 | The journal refers to the data of a write in the cache file | It is there anyway, and as safe as in the journal: a second copy costs disk and memory bandwidth | [Unconfirmed data in the cache file](#unconfirmed-data-in-the-cache-file) |
+| Only `fsync` waits (the user's decision, 2026-12-28) | A write need not wait for a disk to be read back right. A crash of the client may take the last changes, as one of the system does with local files | [What a write adds](#local-change-unlink) |
 | The journal has its own thread | On a slow disk the copy may take seconds | [ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp) |
 | Changes keep one common order | The recovery relies on it | [RequestOrder](../SimpleNetworkProtocol/FileSystemCommon/include/RequestOrder.hpp) |
 | The server writes files on a thread of its own | The disk may be slow, and the main queue must not wait for it | [RequestLane](../SimpleNetworkProtocol/ProtocolServer/include/RequestLane.hpp) |

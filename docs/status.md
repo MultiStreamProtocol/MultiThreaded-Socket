@@ -93,9 +93,9 @@ done in the client's tree, answered at once and sent without waiting
   operating system (nothing is synced to the disk per change; `fsync` is for that).
   The next client sends them under the old client's ID before its own requests
   (`JournalReplay`). A thread of the journal writes it, so a slow disk does not hold up
-  the main queue; the application is told of a change when it is written or when the
-  server has answered, whichever is first (`ChangeJournal::WhenSafe`). A job must call
-  `LogRequest` before it answers the application, answer with `WhenSafe`, and set
+  the main queue; nor does the application wait for it, so a crash of the client may undo
+  the last changes, but never an earlier one and not a later one. A job must call `LogRequest`
+  before it answers the application, and set
   `GetContext()` to what a server that knows nothing of the client must be told first.
   If the journal cannot be written (disk full), changes wait for the server.
   The data of a write is not in the journal but in the cache file, once
@@ -180,6 +180,11 @@ client requested, for the same N minutes. The cache also has a size limit.
 Defaults to start with: N = 30 minutes, 10 GB. Both are settings of the client; the
 server has none of its own and follows the client's forgets. Implemented.
 Writes are confirmed before the server has them; `fsync` waits for the server.
+
+Decided by the user (2026-12-28): a write does not wait for the cache file and the
+journal either. Only `fsync` waits, for all writes to be on the server. A read after
+the reply must return the written data. Implemented, for the other changes too; an
+`ftruncate` still waits for its turn on the cache shard.
 
 Decided by the user (2026-12-24): if a file changed on the client and on the server,
 the client's data stays in the ranges the client wrote, the rest comes from the

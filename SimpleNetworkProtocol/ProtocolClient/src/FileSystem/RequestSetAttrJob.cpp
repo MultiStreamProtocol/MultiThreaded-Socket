@@ -189,13 +189,10 @@ void RequestSetAttrJob::ReplyLocally(const LocalReply& local)
     const auto reply = [stbuf = local.attr, timeout = GetTree()->GetKernelTimeout()](fuse_req_t request) { return fuse_reply_attr(request, &stbuf, timeout); };
     if (local.leaf != nullptr) {
         // The kernel must not read the old data after the reply.
-        auto replyWhenSafe = [gate = GetGate(), reply](fuse_req_t request) {
-            gate([reply, request] { FUSE_ASSERT_REPLY(reply(request)); });
-            return 0;
-        };
-        _scheduler->Schedule(std::make_unique<ResizeLeafCacheJob>(local.leaf, _inode, static_cast<std::uintmax_t>(_attr.st_size), ResizeLeafCacheJob::OwnTruncate {}, std::exchange(_request, nullptr), std::move(replyWhenSafe)));
+        _scheduler->Schedule(std::make_unique<ResizeLeafCacheJob>(local.leaf, _inode, static_cast<std::uintmax_t>(_attr.st_size), ResizeLeafCacheJob::OwnTruncate {}, std::exchange(_request, nullptr), reply));
     } else {
-        WhenSafe([reply, waiting = std::exchange(_request, nullptr)] { FUSE_ASSERT_REPLY(reply(FUSE_UNTRACK(waiting))); });
+        auto* const waiting = std::exchange(_request, nullptr);
+        FUSE_ASSERT_REPLY(reply(FUSE_UNTRACK(waiting)));
     }
 }
 

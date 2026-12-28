@@ -169,6 +169,10 @@ void RunWithRestartableServer(const std::string& name, uint16_t clientPort, cons
                 .mount = mountPoint,
                 .server = serverRoot,
                 .crash = [&] {
+                    // The last changes may be lost with the client: the tests are about those that are not.
+                    while (journal.HasUnwritten()) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
                     std::promise<void> crashed;
                     scheduler->Schedule(std::make_unique<CrashJob>(journal, crashed));
                     crashed.get_future().wait();

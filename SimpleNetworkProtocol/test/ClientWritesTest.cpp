@@ -80,10 +80,10 @@ TEST_F(MetadataCacheTest, OlderRepliesShowConfirmedWrites)
     file.Client().InvalidateAttributes();
     const auto write = [&](off_t offset) {
         ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, offset, FastTransport::Test::MakeWriteData(100))));
+        EXPECT_EQ(session.Replies(), offset / 100) << "confirmed without the server and the cache file";
         scheduler.RunCacheTreeJobs(tree);
     };
     write(100);
-    EXPECT_EQ(session.Replies(), 1) << "confirmed without the server";
     EXPECT_EQ(file.GetSize(), 200U);
     ASSERT_TRUE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(file), RemoteFileId::Invalid)));
     const auto getattr = lastRequest;

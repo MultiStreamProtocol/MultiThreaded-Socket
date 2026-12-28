@@ -160,7 +160,7 @@ protected:
         expected.resize(std::max(expected.size(), end));
         expected.replace(static_cast<std::size_t>(offset), data.size(), data);
         const auto bytes = std::as_bytes(std::span(data));
-        FastTransport::TaskQueue::ApplyWriteToCacheJob(leaf, inode, offset, FastTransport::Test::MakeSharedData(bytes), nullptr, [&](Change::File file, off_t /*offset*/) {
+        FastTransport::TaskQueue::ApplyWriteToCacheJob(leaf, inode, offset, FastTransport::Test::MakeSharedData(bytes), [&](Change::File file, off_t /*offset*/) {
             unsent.push_back({ .offset = offset, .size = data.size(), .file = std::move(file), .data = data });
         }).ExecuteCachedTree(scheduler, {}, tree);
         if (unsent.back().file != nullptr) {

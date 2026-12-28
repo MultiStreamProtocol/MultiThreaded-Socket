@@ -81,12 +81,8 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
     auto& leaf = *ToClientLeaf(_inode);
     const timespec now = LocalChanges::Now();
     leaf.Client().NoteWriteSent(static_cast<std::uintmax_t>(_offset) + size, now);
-    FileSystem::UnsyncedChanges::Reply reply = [gate = GetGate(), request = _request, length = size](int error) {
-        if (error != 0) {
-            FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
-            return;
-        }
-        gate([request, length] { FUSE_ASSERT_REPLY(fuse_reply_write(FUSE_UNTRACK(request), length)); });
+    FileSystem::UnsyncedChanges::Reply reply = [request = _request, length = size](int error) {
+        FUSE_ASSERT_REPLY(error != 0 ? fuse_reply_err(FUSE_UNTRACK(request), error) : fuse_reply_write(FUSE_UNTRACK(request), length));
     };
     const auto writeId = GetTree()->GetClientSession().GetUnsyncedChanges().AddWrite(leaf.shared_from_this(), _offset, size, reply);
 
@@ -112,7 +108,12 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
     // From here, not from the FUSE thread: a block that a read asks for after
     // the shard ran this job is requested after the write was sent, so the
     // server reads it with the new bytes.
-    _scheduler.get().Schedule(std::make_unique<ApplyWriteToCacheJob>(leaf.shared_from_this(), _inode, _offset, std::move(_data.shared), std::move(reply), GetPlacer()));
+    _scheduler.get().Schedule(std::make_unique<ApplyWriteToCacheJob>(leaf.shared_from_this(), _inode, _offset, std::move(_data.shared), GetPlacer()));
+    // Not before: a read that follows the reply runs on the shard after that job,
+    // so it finds the bytes.
+    if (reply) {
+        reply(0);
+    }
 
     return {};
 }

@@ -67,17 +67,13 @@ public:
     using Log = std::function<void(Writer& writer)>;
     void SetLog(Log log) { _log = std::move(log); }
     // The message is complete. A job that tells the application of a change
-    // before the server has it calls this first, and replies with WhenSafe. The
-    // scheduler calls it for the others. Takes the change.
+    // before the server has it calls this first. The scheduler calls it for the
+    // others. Takes the change.
     void LogRequest(Writer& writer);
     [[nodiscard]] const JournalContext& GetLoggedContext() const noexcept { return _context; }
     [[nodiscard]] const ChangeJournal::Data& GetLoggedData() const noexcept { return _data; }
     [[nodiscard]] ChangeJournal::DataPlace GetDataPlace() const noexcept { return _placer ? _dataPlace : ChangeJournal::DataPlace::Journal; }
 
-    // Runs a reply once the logged change outlives the process.
-    using Reply = ChangeJournal::Reply;
-    using Gate = std::function<void(Reply reply)>;
-    void SetGate(Gate gate) { _gate = std::move(gate); }
     // Tells the journal which cache file has the logged data (ChangeJournal::Place).
     using Placer = std::function<void(ChangeJournal::CacheFile file, off_t offset)>;
     void SetPlacer(Placer placer) { _placer = std::move(placer); }
@@ -140,15 +136,6 @@ protected:
     }
     [[nodiscard]] const Placer& GetPlacer() const noexcept { return _placer; }
 
-    // After LogRequest. `reply` runs now or later, on any thread, perhaps after
-    // the job is gone.
-    void WhenSafe(Reply reply) const { GetGate()(std::move(reply)); }
-    // The same for a reply that others make; may be called on any thread.
-    [[nodiscard]] Gate GetGate() const
-    {
-        return _gate ? _gate : [](const Reply& reply) { reply(); };
-    }
-
 private:
     FileSystem::FileTree* _tree = nullptr;
     RequestLog* _requests = nullptr;
@@ -161,7 +148,6 @@ private:
     ChangeJournal::Data _data;
     ChangeJournal::DataPlace _dataPlace = ChangeJournal::DataPlace::Journal;
     Log _log;
-    Gate _gate;
     Placer _placer;
     Reader _reader;
 };

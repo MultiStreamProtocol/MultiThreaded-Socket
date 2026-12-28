@@ -71,9 +71,8 @@ FuseNetworkJob::Message RequestMknodJob::ExecuteMain(std::stop_token /*stop*/, W
 
     if (entry) {
         TRACER() << "created on the client" << " request: " << _request;
-        WhenSafe([waiting = std::exchange(_request, nullptr), reply = *entry] {
-            FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(waiting), &reply));
-        });
+        auto* const waiting = std::exchange(_request, nullptr);
+        FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(waiting), &*entry));
     }
 
     return {};

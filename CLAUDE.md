@@ -46,7 +46,7 @@ Read `.claude/skills/architecture/SKILL.md` before you plan, implement or review
   - main queue: the `Leaf` tree, `ClientMetadata`, `ServerFiles`, `ClientSession`, `SessionRecovery`;
   - the inode's `cacheTreeQueue` shard: `BlockCache` with its parts, the entries of `CacheIndex`.
 - **Packets are created only at start** and destroyed at the end, on client and server. Each one returns to the pool it came from, on every path.
-- **A change the client has confirmed must not get lost.** If the server's file changed too, the ranges the client wrote win, the rest comes from the server, and it is logged.
+- **A change covered by `fsync` must not get lost.** Without it, a crash of the client may undo the last changes, but never an earlier one and not a later one. If the server's file changed too, the ranges the client wrote win, the rest comes from the server, and it is logged.
 - **A claim about speed needs a measurement** (RelWithDebInfo, before and after).
 - Keep a refactoring and a change in behaviour in separate pull requests.
 

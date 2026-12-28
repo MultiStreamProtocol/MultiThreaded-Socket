@@ -10,7 +10,6 @@
 #include <sys/types.h>
 #include <utility>
 
-#include "FileCache/ReplyWriteJob.hpp"
 #include "FileCache/ResizeLeafCacheJob.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
@@ -86,7 +85,7 @@ ResponseInFuseNetworkJob::Message ResponseWriteInJob::ExecuteResponse(ITaskSched
         }));
 
     while (auto confirmed = unsynced.TakeConfirmed()) {
-        scheduler.Schedule(std::make_unique<ReplyWriteJob>(std::move(confirmed->leaf), std::move(confirmed->reply)));
+        confirmed->reply(0);
     }
 
     return GetFreeReadPackets();
