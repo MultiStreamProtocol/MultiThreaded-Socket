@@ -328,8 +328,7 @@ int Socket::RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr
             for (size_t i = 0; i < unusedNumber; i++) {
                 ++unusedEnd;
             }
-            freePackets.splice(packets, packetIterator, unusedEnd);
-            packetIterator = unusedEnd;
+            packetIterator = freePackets.splice(packets, packetIterator, unusedEnd);
         }
     }
 

@@ -42,7 +42,7 @@ TEST(NodeAllocatorTest, FreedNodeIsUsedAgain)
 // More than a thread keeps, made by one thread and freed by another that ends.
 TEST(NodeAllocatorTest, NodesGoToAnotherThread)
 {
-    static constexpr int Count = 40000;
+    static constexpr int Count = 600000;
     MultiList<int> list;
     for (int round = 0; round < 3; ++round) {
         for (int i = 0; i < Count; ++i) {
