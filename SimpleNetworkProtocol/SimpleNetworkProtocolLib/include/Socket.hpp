@@ -93,6 +93,8 @@ public:
     // Only the socket's read thread: it uses the buffers below.
     // Leaves the filled packets in `packets`, each with its received size, and
     // returns the others. It drops nothing: IsValid tells which ones are bad.
+    // After an error that may pass it returns all packets and leaves none in `packets`.
+    // It throws only for a bug in the process.
     [[nodiscard]] IPacket::List RecvMsg(IPacket::List& packets, size_t index) const;
 #endif
 

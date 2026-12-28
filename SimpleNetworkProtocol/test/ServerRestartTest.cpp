@@ -4,7 +4,6 @@
 
 #include <cerrno>
 #include <chrono>
-#include <cstddef>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
@@ -35,6 +34,7 @@ using FastTransport::Test::SameContent;
 using FastTransport::Test::SyncFile;
 using FastTransport::Test::WaitFor;
 using FastTransport::Test::WriteAll;
+using FastTransport::Test::WriteBacklog;
 
 // The server is stopped and started again under a mounted filesystem. Open
 // files and directories, unsynced data and waiting calls all go on.
@@ -234,10 +234,7 @@ TEST(ServerRestartTest, WhatAnFsyncHurriedIsNotDoneTwice)
                                                                const std::string text = Pattern(8UL * 1024 * 1024, 12);
                                                                const int big = OpenNew(mount / "big");
                                                                bool result = Check(big >= 0 && fsync(big) == 0, "before");
-                                                               constexpr std::size_t Part = 65536;
-                                                               for (std::size_t offset = 0; offset < text.size() && result; offset += Part) {
-                                                                   result = Check(WriteAll(big, text.substr(offset, Part), static_cast<off_t>(offset)), "write");
-                                                               }
+                                                               result = result && WriteBacklog(setup.link, big, text, server / "big");
                                                                const int file = OpenNew(mount / "file");
                                                                result = Check(file >= 0 && WriteAll(file, "first content", 0) && fsync(file) == 0, "fsync") && result;
                                                                // The server has not done these.

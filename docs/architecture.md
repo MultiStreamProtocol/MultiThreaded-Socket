@@ -231,7 +231,7 @@ flowchart LR
 
 | Thread | Side | Owns | Order | Must not block on |
 |---|---|---|---|---|
-| FUSE threads, up to 100 (`FileSystem::Start`) | Client | Nothing: they make jobs, and answer a few requests themselves | None between threads. It begins at the queue the job goes to | The server. A write may wait here for free packets (`RemoteFileSystem::FuseWriteBuf`) |
+| FUSE threads, up to 100 (`FileSystem::Start`) | Client | Nothing: they make jobs, and answer a few requests themselves. `FileSystem::Start` does not change the working directory of the process | None between threads. It begins at the queue the job goes to | The server. A write may wait here for free packets (`RemoteFileSystem::FuseWriteBuf`) |
 | `FuseNotifier` | Client | Its queue of notifications | As they were queued | May block in the kernel; that is why it exists. No job queue may make these calls itself |
 | Main queue | Client | `Leaf` tree, `ClientMetadata`, `ClientSession`, `SessionRecovery`, `RequestLog`, `PendingRequests` | As scheduled. This is the order in which changes get their request IDs | Kernel notifications, file data on the disk, packets that only a later job of this queue gives back |
 | Main queue | Server | `Leaf` tree, `ServerFiles`, `RequestLane` | As scheduled; the lane keeps the client's order | File data on the disk, packets that only a later job of this queue gives back |
@@ -280,6 +280,11 @@ counts as lost, so the timeout sends it again.
 `Socket` notes how many bytes of each buffer arrived. `RecvThread` drops a packet that is
 shorter than its header, or whose payload is larger than what arrived (`IPacket::IsValid`): it
 counts it for the connection with that address (`IStatistics::GetDroppedPackets`) and frees it.
+The packets of a truncated message get the size 0, so they are dropped the same way. A receive
+error that may pass returns all buffers, and `ReadThread` goes on; one that means a bug in the
+process, e.g. `EBADF`, ends it.
+A packet the connection does not expect in its state is counted there too and freed. Nothing
+that is received may throw on `RecvThread`: it has no `catch`, so the process would end.
 
 The job gives the packets back when it has read them. The window the receiver announces
 follows the packets given back, so a slow application stops the sender.
@@ -333,6 +338,8 @@ stateDiagram-v2
 - When the other side was started anew, the connection is lost (`IsLost`).
   `Connection::Restart` begins the next session with the same packets, at `SendingSyn` on
   the connecting side and at `SendingSynAck` on the accepting side.
+- `SendingSyn` ignores all packets: they are late, from the session before or from before the
+  SYN is repeated.
 
 ## Flows
 

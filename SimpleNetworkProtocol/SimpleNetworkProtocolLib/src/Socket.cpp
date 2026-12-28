@@ -17,7 +17,6 @@
 #include <vector>
 
 #ifdef __linux__
-#include <cassert>
 #include <cerrno>
 #include <memory>
 #include <netinet/in.h>
@@ -107,7 +106,7 @@ int Socket::SendTo(std::span<const std::byte> buffer, const ConnectionAddr& addr
 #ifdef __linux__
 
 namespace {
-    // Any other error of sendmmsg may come from the network and pass.
+    // Any other error of sendmmsg or recvmmsg may pass, e.g. one that comes from the network.
     bool IsProcessBug(int error)
     {
         return error == EBADF || error == ENOTSOCK || error == EFAULT;
@@ -284,7 +283,11 @@ int Socket::RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr
         result = recvmmsg(_socket, _recvMessages.data(), messagesSize, MSG_WAITFORONE, &time);
     }
     if (result < 0) {
-        assert(false);
+        const int error = errno;
+        if (IsProcessBug(error)) {
+            throw std::system_error(error, std::generic_category(), "recvmmsg");
+        }
+        // This is normal: select may report data that is gone by the time of the call.
         freePackets.splice(std::move(packets));
         return freePackets;
     }
@@ -293,18 +296,21 @@ int Socket::RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr
 
     auto packetIterator = packets.begin();
     for (const mmsghdr& message : _recvMessages | std::views::take(result)) {
-        if (((static_cast<std::size_t>(message.msg_hdr.msg_flags)) & (static_cast<std::size_t>(MSG_CTRUNC) | MSG_TRUNC)) != 0) {
-            throw std::runtime_error("Not implemented");
-        }
+        const auto flags = static_cast<std::size_t>(message.msg_hdr.msg_flags);
+        // The datagram did not fit, so it filled every buffer of the message.
+        const bool buffersFull = (flags & static_cast<std::size_t>(MSG_TRUNC)) != 0;
+        const bool truncated = buffersFull || (flags & static_cast<std::size_t>(MSG_CTRUNC)) != 0;
 
-        const size_t packetNumber = (message.msg_len + GsoSize - 1) / GsoSize;
+        const size_t packetNumber = buffersFull ? message.msg_hdr.msg_iovlen : (message.msg_len + GsoSize - 1) / GsoSize;
 
         // Otherwise a buffer holds several datagrams, or a part of one. This protocol
         // sends neither: the packets get the size 0, so they are not valid.
+        // A truncated message is dropped the same way: a part of the data is missing, or
+        // (MSG_CTRUNC) maybe the size of the joined datagrams.
         constexpr auto BufferSize = static_cast<std::size_t>(GsoSize);
         const std::size_t messageSize = message.msg_len;
         const std::size_t datagramSize = GetDatagramSize(message);
-        const bool oneDatagramEach = datagramSize == BufferSize || messageSize <= std::min(datagramSize, BufferSize);
+        const bool oneDatagramEach = !truncated && (datagramSize == BufferSize || messageSize <= std::min(datagramSize, BufferSize));
 
         for (size_t i = 0; i < packetNumber; i++) {
             (*packetIterator)->SetReceivedSize(oneDatagramEach ? std::min(BufferSize, messageSize - (i * BufferSize)) : 0);

@@ -183,8 +183,6 @@ void FileSystem::Start(std::stop_token stop)
 
     // FUSE is mounted — start multi-threaded event loop in background thread and return.
     _fuseThread = std::jthread([this, stop = std::move(stop)](std::stop_token threadStop) {
-        fuse_daemonize(1);
-
         const std::stop_callback onStop(stop, [this] {
             LOGGER() << "[FileSystem] Stop requested, exiting FUSE session";
             FUSE_DUMP_PENDING();

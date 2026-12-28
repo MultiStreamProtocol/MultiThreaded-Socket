@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -93,7 +94,11 @@ ClientSettings ClientSettings::Parse(std::span<const char* const> args)
     settings.bindAddress = positional[0];
     settings.bindPort = ParsePort(positional[1]);
     settings.mountPoint = positional[2];
-    settings.cacheDir = positional[3];
+    std::error_code error;
+    settings.cacheDir = std::filesystem::absolute(positional[3], error).string();
+    if (error) {
+        throw std::invalid_argument("bad cache directory: '" + std::string(positional[3]) + "'");
+    }
     if (positional.size() > 4) {
         settings.fuseOptions = positional[4];
     }
