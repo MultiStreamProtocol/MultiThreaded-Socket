@@ -398,8 +398,13 @@ flowchart TD
   reads the new bytes.
 - The packets of a block are copied into one buffer of the thread for the reply
   (`ReplyBufVec`): the kernel pins the memory of each piece separately, which took longer.
-- While a file is read in order, `TriggerPrefetch` asks for the next blocks too. `ReadAhead`
+- While a file is read in order (`ReadAhead::MinRun`), `TriggerPrefetch` asks for the next blocks too. `ReadAhead`
   tells how many.
+- A small read (up to `BlockCache::MaxPartialRead`) out of order asks only for 16 KB from its
+  start on (`BlockCache::GetNeeded`), not for a block of 128 KB. They go to the cache file, like the
+  ranges the client wrote (`BlockCache::MergeBlock`). The second read that misses in the
+  same block gets the rest of it, so many small reads in one place cost at most two round
+  trips per block.
 
 ### Directory listing
 

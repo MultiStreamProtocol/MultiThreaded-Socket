@@ -492,34 +492,57 @@ std::pair<off_t, off_t> BlockCache::GetMissing(std::size_t blockIndex) const
     return gaps.empty() ? std::pair { begin, begin } : std::pair { gaps.front().first, gaps.back().second };
 }
 
-std::pair<BlockCache::Merge, off_t> BlockCache::MergeBlock(std::size_t blockIndex, off_t offset, std::size_t size, Data& data)
+std::pair<off_t, off_t> BlockCache::GetNeeded(std::size_t blockIndex, off_t offset, std::size_t size) const
 {
-    const auto written = _written.find(blockIndex);
+    const auto blockBegin = static_cast<off_t>(blockIndex) * BlockSize;
+    const off_t blockEnd = EndOfBlock(blockIndex);
+    const auto fileEnd = static_cast<off_t>(_size.load());
+    if (size > MaxPartialRead || HasWrittenRanges(blockIndex) || std::min(blockEnd, fileEnd) - blockBegin <= static_cast<off_t>(MaxPartialRead)) {
+        return GetMissing(blockIndex);
+    }
+    const off_t readEnd = offset + std::min(static_cast<off_t>(std::max(size, PartialReadSize)), fileEnd - offset);
+    const bool withNext = readEnd > blockEnd && GetStatus(blockIndex + 1) == PieceStatus::NotFound;
+    return { std::max(offset, blockBegin), withNext ? readEnd : std::min(readEnd, blockEnd) };
+}
+
+std::pair<BlockCache::Merge, off_t> BlockCache::MergeBlock(std::size_t blockIndex, off_t offset, std::size_t size, off_t wanted, Data& data)
+{
+    const auto known = _written.find(blockIndex);
     const auto file = _disk.IsStoring(blockIndex) || !MayStoreFetched(blockIndex) ? nullptr : OpenCacheFile();
-    if (written == _written.end() || file == nullptr) {
+    if (file == nullptr) {
         (void)DropBlocks(blockIndex, blockIndex);
         return { Merge::FetchAgain, 0 };
     }
     // The next block can have newer bytes in the cache file.
     const off_t end = std::min(offset + static_cast<off_t>(size), EndOfBlock(blockIndex));
     const Protocol::PayloadParts fetched(data, 0, size);
-    for (const auto& [gapBegin, gapEnd] : written->second.ranges.GetGaps(offset, end)) {
+    const auto gaps = (known == _written.end() ? ByteRanges() : known->second.ranges).GetGaps(offset, end);
+    for (const auto& [gapBegin, gapEnd] : gaps) {
         if (file->Write(fetched.Sub(static_cast<std::size_t>(gapBegin - offset), static_cast<std::size_t>(gapEnd - gapBegin)), gapBegin) != 0) {
             (void)DropBlocks(blockIndex, blockIndex);
             return { Merge::FetchAgain, 0 };
         }
     }
     _leaf.GetTree()->GetCache().NoteBlockOnDisk(_leaf, blockIndex);
-    const auto blockBegin = static_cast<off_t>(blockIndex) * BlockSize;
-    const off_t blockEnd = std::min(EndOfBlock(blockIndex), static_cast<off_t>(_size.load()));
     (void)AddWritten(blockIndex, offset, end);
-    if (IsOnDisk(blockBegin, static_cast<std::size_t>(std::max<off_t>(blockEnd - blockBegin, 0)))) {
+    wanted = std::min({ wanted, EndOfBlock(blockIndex), static_cast<off_t>(_size.load()) });
+    if (IsOnDisk(offset, static_cast<std::size_t>(std::max<off_t>(wanted - offset, 0)))) {
         return { Merge::Done, 0 };
     }
-    const auto& ranges = _written.at(blockIndex).ranges;
-    const off_t runEnd = ranges.GetRunEnd(blockBegin);
-    // Something after the gap: the server had not got that write yet.
-    return ranges.GetEnd() > runEnd ? std::pair { Merge::FetchAgain, off_t { 0 } } : std::pair { Merge::EndsEarly, runEnd };
+    const auto written = _written.find(blockIndex);
+    if (written == _written.end()) {
+        return { Merge::EndsEarly, offset };
+    }
+    const off_t runEnd = written->second.ranges.GetRunEnd(offset);
+    if (written->second.ranges.GetEnd() <= runEnd) {
+        return { Merge::EndsEarly, runEnd };
+    }
+    if (!HasPendingWrite(blockIndex)) {
+        // The server has had all writes: its file got shorter, and what is known after
+        // this end is old. Asked again with it, the same answer would come.
+        (void)DropBlocks(blockIndex, blockIndex);
+    }
+    return { Merge::FetchAgain, 0 };
 }
 
 void BlockCache::KeepTail(std::size_t blockIndex, off_t offset, std::size_t size, Data& data)

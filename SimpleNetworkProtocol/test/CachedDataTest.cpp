@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "BlockCache.hpp"
 #include "FileCache/ApplyWriteToCacheJob.hpp"
 #include "FileCache/FuseReadFileJob.hpp"
 #include "FileSystem/FlushTimesJob.hpp"
@@ -27,6 +28,7 @@
 #include "FileSystem/ResponseWriteInJob.hpp"
 #include "FileTree.hpp"
 #include "HeaderTypes.hpp"
+#include "IPacket.hpp"
 #include "IPendingJob.hpp"
 #include "InodeOf.hpp"
 #include "Leaf.hpp"
@@ -41,6 +43,7 @@
 #include "UDPQueue.hpp"
 
 using FastTransport::FileCache::FuseReadFileJob;
+using FastTransport::FileSystem::BlockCache;
 using FastTransport::FileSystem::CacheIndex;
 using FastTransport::FileSystem::FileTree;
 using FastTransport::FileSystem::Leaf;
@@ -435,7 +438,23 @@ TEST_F(MetadataCacheTest, ReadAheadStopsAtTheLimitOfFetches)
     file.CancelAllPendingJobs();
 }
 
-#endif // __linux__
+namespace {
+
+// What a RequestReadFileJob asks for: [begin, end) in the file.
+std::pair<off_t, off_t> ReadRequestedRange(FastTransport::Protocol::IPacket::List&& message)
+{
+    MessageReader reader(std::move(message));
+    MessageType type {};
+    const fuse_req* request = nullptr;
+    fuse_ino_t inode = 0;
+    std::size_t size = 0;
+    off_t offset = 0;
+    off_t skipped = 0;
+    reader >> type >> request >> inode >> size >> offset >> skipped;
+    return { offset + skipped, offset + static_cast<off_t>(size) };
+}
+
+} // namespace
 
 // The client has the bytes it wrote: the server sends only what is between the
 // first and the last gap, the rest would be thrown away.
@@ -461,15 +480,34 @@ TEST_F(MetadataCacheTest, OnlyTheMissingPartOfABlockIsRequested)
     const auto requests = scheduler.TakeRequests();
     ASSERT_EQ(requests.size(), 1U) << "both gaps with one";
     ASSERT_TRUE(Send(std::move(*requests.front())));
-    MessageReader reader(std::exchange(sent, {}));
-    MessageType type {};
-    const fuse_req* request = nullptr;
-    fuse_ino_t inode = 0;
-    std::size_t size = 0;
-    off_t offset = 0;
-    off_t skipped = 0;
-    reader >> type >> request >> inode >> size >> offset >> skipped;
-    EXPECT_EQ(offset + skipped, FirstGap);
-    EXPECT_EQ(offset + static_cast<off_t>(size), LastGapEnd);
+    EXPECT_EQ(ReadRequestedRange(std::exchange(sent, {})), std::pair(FirstGap, LastGapEnd));
     std::filesystem::remove_all(tree.GetCache().GetCacheFolder());
 }
+
+// Regression guard: a read of 4 KB anywhere fetched a block of 128 KB.
+TEST_F(MetadataCacheTest, OnlyReadsInOrderFetchWholeBlocks)
+{
+    constexpr off_t Block = Leaf::BlockSize;
+    constexpr off_t Read = 4096;
+    auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100 * Block, 1));
+    const auto requested = [&](off_t offset, off_t size) {
+        FuseReadFileJob(session.NewRequest(), InodeOf(leaf), static_cast<std::size_t>(size), offset, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+        std::vector<std::pair<off_t, off_t>> ranges;
+        for (const auto& request : scheduler.TakeRequests()) {
+            EXPECT_TRUE(Send(std::move(*request)));
+            ranges.push_back(ReadRequestedRange(std::exchange(sent, {})));
+        }
+        return ranges;
+    };
+    const std::vector<std::pair<off_t, off_t>> part { { (50 * Block) + Read, (50 * Block) + Read + static_cast<off_t>(BlockCache::PartialReadSize) } };
+    EXPECT_EQ(requested((50 * Block) + Read, Read), part);
+    const std::vector<std::pair<off_t, off_t>> whole { { 10 * Block, 11 * Block } };
+    EXPECT_EQ(requested(10 * Block, 100000), whole) << "a large read";
+
+    const auto inOrder = requested((10 * Block) + 100000, Read);
+    ASSERT_EQ(inOrder.size(), ReadAhead::Min) << "the blocks after it";
+    EXPECT_EQ(inOrder.front(), std::pair(11 * Block, 12 * Block));
+    leaf.CancelAllPendingJobs();
+}
+
+#endif // __linux__

@@ -59,7 +59,7 @@ void EofBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::sto
     off_t end = eofOffset;
     if (again && !fetch.stale && !blocks.HasPendingWrite(blockIndex)) {
         Protocol::IPacket::List none;
-        const auto [result, endOfData] = blocks.MergeBlock(blockIndex, eofOffset, 0, none);
+        const auto [result, endOfData] = blocks.MergeBlock(blockIndex, eofOffset, 0, _offset + Leaf::BlockSize, none);
         if (result == FileSystem::BlockCache::Merge::EndsEarly) {
             again = false;
             end = endOfData;

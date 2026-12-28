@@ -189,7 +189,22 @@ protected:
         if (!leaf->Blocks().SetInFlight(block)) {
             return false;
         }
-        const auto [begin, end] = leaf->Blocks().GetMissing(block);
+        Request(block, leaf->Blocks().GetMissing(block));
+        return true;
+    }
+    // For a small read out of order.
+    bool FetchFor(off_t offset, std::size_t size)
+    {
+        const auto block = static_cast<std::size_t>(offset / Block);
+        if (!leaf->Blocks().SetInFlight(block)) {
+            return false;
+        }
+        Request(block, leaf->Blocks().GetNeeded(block, offset, size));
+        return true;
+    }
+    void Request(std::size_t block, std::pair<off_t, off_t> range)
+    {
+        const auto [begin, end] = range;
         requests.emplace_back([this, block, begin, end] {
             const off_t offset = static_cast<off_t>(block) * Block;
             const auto from = static_cast<std::size_t>(begin);
@@ -204,7 +219,6 @@ protected:
                 }
             });
         });
-        return true;
     }
     // The server does the oldest request; its answer arrives.
     void Serve() { RunFirst(requests); }
@@ -580,6 +594,81 @@ TEST_F(WrittenRangesTest, FileThatShrankToTheWrittenPartEndsTheRead)
     EXPECT_EQ(read, "end 200");
 }
 
+// A small read out of order takes 16 KB from there on, the next one in the block the rest.
+TEST_F(WrittenRangesTest, SmallReadTakesAPartOfABlock)
+{
+    Start(std::string(static_cast<std::size_t>(3 * Block), 's'));
+    ASSERT_TRUE(FetchFor(50000, 4096));
+    Drain();
+    EXPECT_TRUE(Has(50000, 4096));
+    EXPECT_FALSE(leaf->Blocks().IsOnDisk(49999, 1));
+    constexpr off_t Ahead = 13 * Payload;
+    EXPECT_TRUE(Has(50000, Ahead)) << "16 KB, in whole packets";
+    EXPECT_FALSE(leaf->Blocks().IsOnDisk(50000 + Ahead, 1));
+    ASSERT_TRUE(FetchFor(90000, 4096));
+    Drain();
+    EXPECT_TRUE(Has(0, static_cast<std::size_t>(Block)));
+
+    // Over the end of a block: with one request.
+    ASSERT_TRUE(FetchFor((2 * Block) - 1000, 4096));
+    Drain();
+    EXPECT_TRUE(Has((2 * Block) - 1000, 16384));
+    EXPECT_FALSE(leaf->Blocks().IsOnDisk(Block, 1));
+}
+
+TEST_F(WrittenRangesTest, LargeReadOrSmallFileTakesTheWholeBlock)
+{
+    Start(std::string(static_cast<std::size_t>(Block) + 20000, 's'));
+    constexpr std::pair<off_t, off_t> First { 0, Block };
+    constexpr std::pair<off_t, off_t> Second { Block, 2 * Block };
+    EXPECT_EQ(leaf->Blocks().GetNeeded(0, 5000, 128UL * 1024), First);
+    EXPECT_EQ(leaf->Blocks().GetNeeded(1, Block + 5000, 4096), Second) << "little more than the read";
+}
+
+// Someone else cut the file, and the client has old bytes after its new end. A
+// read that asked for the missing part again would do so until the client learns
+// the new size.
+TEST_F(WrittenRangesTest, OldPartAfterTheEndDoesNotKeepAReadWaiting)
+{
+    Start(std::string(static_cast<std::size_t>(Block), 's'));
+    ASSERT_TRUE(FetchFor(50000, 4096));
+    Drain();
+    server.resize(200);
+    std::string read;
+    for (int fetches = 0; fetches < 3 && !read.starts_with("end"); ++fetches) {
+        ASSERT_TRUE(Fetch(0));
+        leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(read));
+        Drain();
+    }
+    EXPECT_EQ(read, "end 200");
+
+    // Nothing at all is left where the read is.
+    (void)tree.GetCache().InvalidateData(*leaf);
+    ASSERT_TRUE(FetchFor(70000, 4096));
+    leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(read));
+    Drain();
+    EXPECT_EQ(read, "end 70000");
+}
+
+// The file changed while a part was on its way.
+TEST_F(WrittenRangesTest, PartFromBeforeAChangeIsNotUsed)
+{
+    Start(std::string(static_cast<std::size_t>(Block), 's'));
+    ASSERT_TRUE(FetchFor(50000, 4096));
+    Serve();
+    std::string read;
+    leaf->Blocks().AddPendingJob(0, std::make_unique<WaitingRead>(read));
+    server.replace(50000, 5, "other");
+    expected = server;
+    (void)tree.GetCache().ReplaceRange(*leaf, 50000, 5, expected.size());
+    Answer();
+    EXPECT_EQ(read, "again");
+    EXPECT_FALSE(leaf->Blocks().IsOnDisk(50000, 5));
+    ASSERT_TRUE(FetchFor(50000, 4096));
+    Drain();
+    EXPECT_TRUE(Has(50000, 4096));
+}
+
 // The rest of the block was dropped while the missing part was on its way.
 TEST_F(WrittenRangesTest, PartOfADroppedBlockIsNotUsed)
 {
@@ -793,7 +882,7 @@ TEST_F(WrittenRangesTest, FetchedBlockDoesNotOverwriteAnUnconfirmedWrite)
     // An answer from before the write, for a part of the block.
     Write(5000, "later");
     auto fetched = ToPackets(old);
-    (void)leaf->Blocks().MergeBlock(0, 0, old.size(), fetched);
+    (void)leaf->Blocks().MergeBlock(0, 0, old.size(), static_cast<off_t>(old.size()), fetched);
     EXPECT_EQ(SendFromCacheFiles(), expected);
     // The same for the whole block, which goes to the disk from the memory.
     fetched = ToPackets(old);
@@ -832,7 +921,7 @@ TEST_F(WrittenRangesTest, CachedBytesAreAlwaysRight)
     constexpr std::size_t MaxSize = 4UL * static_cast<std::size_t>(Block);
     std::size_t cached = 0;
     for (int step = 0; step < 6000; ++step) {
-        switch (upTo(18)) {
+        switch (upTo(20)) {
         case 0:
         case 1:
         case 2:
@@ -845,6 +934,10 @@ TEST_F(WrittenRangesTest, CachedBytesAreAlwaysRight)
         case 5:
         case 6:
             Fetch(upTo((expected.size() / static_cast<std::size_t>(Block)) + 1));
+            break;
+        case 18:
+        case 19:
+            FetchFor(static_cast<off_t>(upTo(expected.size() + 1)), 1 + upTo(20000));
             break;
         case 7:
         case 8:

@@ -11,16 +11,24 @@ namespace FastTransport::FileSystem {
 
 bool ReadAhead::NoteRead(off_t offset, std::size_t size)
 {
-    const bool sequential = offset == 0 || (offset >= _readEnd && offset - _readEnd <= CacheBlockSize);
+    // One that is not known to read in order yet leaves out no more than it reads.
+    const off_t maxGap = _run >= MinRun ? CacheBlockSize : std::min(static_cast<off_t>(size), CacheBlockSize);
+    const bool continues = offset >= _readEnd && offset - _readEnd <= maxGap;
     // The kernel sends the reads of its own read-ahead together, and they may
     // come in another order: only a jump past those is another place to read.
     constexpr off_t Jump = static_cast<off_t>(Min) * CacheBlockSize;
-    if (!sequential && std::abs(offset - _readEnd) > Jump) {
+    const bool jumps = offset != 0 && std::abs(offset - _readEnd) > Jump;
+    if (jumps) {
         _blocks = Min;
         _widenFrom = static_cast<std::size_t>(offset / CacheBlockSize) + Min;
     }
+    if (offset == 0) {
+        _run = MinRun;
+    } else if (_run < MinRun || jumps) {
+        _run = std::min(continues ? _run + size : size, MinRun);
+    }
     _readEnd = offset + static_cast<off_t>(size);
-    return sequential;
+    return offset == 0 || (continues && _run >= MinRun);
 }
 
 void ReadAhead::NoteReaderWaits(std::size_t blockIndex) noexcept

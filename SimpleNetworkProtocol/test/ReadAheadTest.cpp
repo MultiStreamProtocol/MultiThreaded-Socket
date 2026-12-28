@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <sys/types.h>
 
 #include "BlockSize.hpp"
 
@@ -19,9 +20,28 @@ TEST(ReadAheadTest, TellsSequentialFromRandomReads)
     EXPECT_TRUE(readAhead.NoteRead(3 * ReadSize, ReadSize));
     EXPECT_FALSE(readAhead.NoteRead(50 * CacheBlockSize, ReadSize));
     EXPECT_FALSE(readAhead.NoteRead(10 * CacheBlockSize, ReadSize));
-    EXPECT_TRUE(readAhead.NoteRead((10 * CacheBlockSize) + ReadSize, ReadSize));
+    // In order there too, but only after some reads.
+    std::size_t read = ReadSize;
+    for (; read + ReadSize < ReadAhead::MinRun; read += ReadSize) {
+        EXPECT_FALSE(readAhead.NoteRead((10 * CacheBlockSize) + static_cast<off_t>(read), ReadSize)) << read;
+    }
+    EXPECT_TRUE(readAhead.NoteRead((10 * CacheBlockSize) + static_cast<off_t>(read), ReadSize));
     // Back to the start of the file: a new pass.
     EXPECT_TRUE(readAhead.NoteRead(0, ReadSize));
+}
+
+// Regression guard: two small reads in one block made the client fetch 4 MB.
+TEST(ReadAheadTest, SmallReadsNearEachOtherAreNotInOrder)
+{
+    ReadAhead readAhead;
+    constexpr off_t ReadSize = 4096;
+    for (off_t place = 100 * CacheBlockSize; place < 1000 * CacheBlockSize; place += 100 * CacheBlockSize) {
+        EXPECT_FALSE(readAhead.NoteRead(place, ReadSize));
+        EXPECT_FALSE(readAhead.NoteRead(place + ReadSize, ReadSize));
+        for (off_t next = 5; next < 30; next += 5) {
+            EXPECT_FALSE(readAhead.NoteRead(place + (next * ReadSize), ReadSize));
+        }
+    }
 }
 
 // The window grows only for a reader that has to wait, once per window, and

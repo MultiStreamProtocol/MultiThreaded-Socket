@@ -49,18 +49,19 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
     auto& blocks = leaf.Blocks();
     auto fetch = blocks.FinishFetch(blockIndex);
 
-    if (!fetch.stale && _request == nullptr && blocks.HasWrittenRanges(blockIndex)) {
+    // Only a part was asked for: BlockCache::GetMissing, GetNeeded.
+    const bool isPart = _request == nullptr && (_skipped != 0 || std::cmp_less(_size, FileSystem::Leaf::BlockSize));
+    if (!fetch.stale && (isPart || (_request == nullptr && blocks.HasWrittenRanges(blockIndex)))) {
         if (!fetch.nextChanged) {
             blocks.KeepTail(blockIndex, _offset + _skipped, readed, _data);
         }
-        MergeWithWrites(leaf, blockIndex, readed, fetch.reads);
+        MergePart(leaf, blockIndex, readed, fetch.reads);
         EvictCacheJob::Run(scheduler, tree, EvictCacheJob::Store::Disk, FileSystem::CacheIndex::ShardForInode(_inode));
         scheduler.ReturnFreeRecvPackets(std::move(_data));
         return;
     }
-    if (_request == nullptr && (_skipped != 0 || std::cmp_less(_size, FileSystem::Leaf::BlockSize))) {
-        // Only a part was asked for (BlockCache::GetMissing), and the rest was
-        // dropped meanwhile: of no use alone.
+    if (isPart) {
+        // The block was dropped meanwhile.
         for (const auto& pendingJob : FileSystem::BlockFetches::TakeAllReads(fetch)) {
             pendingJob->Execute();
         }
@@ -104,9 +105,9 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
     }
 }
 
-void ApplyBlockCacheJob::MergeWithWrites(FileSystem::Leaf& leaf, std::size_t blockIndex, std::size_t size, const FileSystem::BlockFetches::Reads& reads)
+void ApplyBlockCacheJob::MergePart(FileSystem::Leaf& leaf, std::size_t blockIndex, std::size_t size, const FileSystem::BlockFetches::Reads& reads)
 {
-    const auto [result, end] = leaf.Blocks().MergeBlock(blockIndex, _offset + _skipped, size, _data);
+    const auto [result, end] = leaf.Blocks().MergeBlock(blockIndex, _offset + _skipped, size, _offset + static_cast<off_t>(_size), _data);
     for (const auto& pendingJob : reads) {
         if (result == FileSystem::BlockCache::Merge::EndsEarly) {
             pendingJob->Eof(end);

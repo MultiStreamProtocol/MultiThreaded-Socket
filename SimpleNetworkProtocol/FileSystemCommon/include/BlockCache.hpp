@@ -86,24 +86,33 @@ public:
     [[nodiscard]] ReadAhead& GetReadAhead() noexcept { return _readAhead; }
     // Whether these bytes, of a block that is not in memory, are in the cache file.
     [[nodiscard]] bool IsOnDisk(off_t offset, std::size_t size) const;
-    // The block is in the cache file in part: what the client wrote.
+    // The block is in the cache file in part: what the client wrote, or what reads
+    // out of order needed (GetNeeded).
     [[nodiscard]] bool HasWrittenRanges(std::size_t blockIndex) const { return _written.contains(blockIndex); }
     // What to ask the server for, as [begin, end) in the file: the whole block, or
     // of one with written ranges what is from the first gap to the last. Empty if
     // nothing is missing.
     [[nodiscard]] std::pair<off_t, off_t> GetMissing(std::size_t blockIndex) const;
-    // The server's `size` bytes at `offset` for such a block. It may have read
-    // them before a write reached it, so they only fill the gaps between the
-    // written ranges. `data` stays the caller's. What goes on into the next block
-    // is for KeepTail.
+    // The same if nothing but a small read of [offset, offset + size), out of order,
+    // needs the block: at least PartialReadSize from `offset` on, for the reads that
+    // follow, but not a block for 4 KB. What of it is in the next block comes along
+    // (KeepTail). All that is missing if a part of the block is here: more than one
+    // place in it is read, and one more request gets the rest.
+    [[nodiscard]] std::pair<off_t, off_t> GetNeeded(std::size_t blockIndex, off_t offset, std::size_t size) const;
+    // The server's `size` bytes at `offset` for a part of a block; it was asked for
+    // those up to `wanted`. It may have read them before a write reached it, so they
+    // only fill the gaps between the written ranges. `data` stays the caller's. What
+    // goes on into the next block is for KeepTail.
     enum class Merge : std::uint8_t {
+        // All that was asked for is here.
         Done,
         // The server's file ends before the client's: returned with that end.
         EndsEarly,
-        // The block was dropped, or a gap is left that a new fetch fills.
+        // The block was dropped, or the server had not got a write yet that comes after
+        // the end it saw.
         FetchAgain,
     };
-    [[nodiscard]] std::pair<Merge, off_t> MergeBlock(std::size_t blockIndex, off_t offset, std::size_t size, Data& data);
+    [[nodiscard]] std::pair<Merge, off_t> MergeBlock(std::size_t blockIndex, off_t offset, std::size_t size, off_t wanted, Data& data);
     // The server sends whole packets, so that answer may end in the next block.
     // Keeps those bytes where nothing is known of the block. Not to be called
     // if it changed since (BlockFetches::Finished::nextChanged).
@@ -166,6 +175,9 @@ public:
 
     static constexpr std::size_t MaxKernelRead = MaxKernelReadSize;
     static constexpr ssize_t BlockSize = CacheBlockSize;
+    // A larger read takes whole blocks (GetNeeded).
+    static constexpr std::size_t MaxPartialRead = 32UL * 1024;
+    static constexpr std::size_t PartialReadSize = 16UL * 1024;
 
     // NotFound past the end. It changes only in here.
     [[nodiscard]] PieceStatus GetStatus(std::size_t index) const { return index < _piecesStatus.Size() ? _piecesStatus.GetStatus(index) : PieceStatus::NotFound; }
