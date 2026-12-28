@@ -16,8 +16,8 @@
 
 namespace FastTransport::Test {
 
-// Block size must match Leaf::BlockSize (101 * 1300)
-inline constexpr size_t FuseBlockSize = 101UL * 1300UL;
+// Block size must match Leaf::BlockSize
+inline constexpr size_t FuseBlockSize = 128UL * 1024;
 
 void CreateTestFileAt(const std::filesystem::path& path, size_t size, char seed);
 

@@ -50,7 +50,7 @@ using FastTransport::TaskQueue::EvictCacheJob;
 
 constexpr std::size_t PacketSize = 1300;
 constexpr auto BlockSize = static_cast<std::size_t>(Leaf::BlockSize);
-constexpr std::size_t PacketsPerBlock = BlockSize / PacketSize;
+constexpr std::size_t PacketsPerBlock = (BlockSize + PacketSize - 1) / PacketSize;
 
 // NOLINTBEGIN(cppcoreguidelines-rvalue-reference-param-not-moved)
 class CacheScheduler : public FastTransport::TaskQueue::IClientTaskScheduler { // NOLINT(fuchsia-multiple-inheritance,misc-multiple-inheritance)

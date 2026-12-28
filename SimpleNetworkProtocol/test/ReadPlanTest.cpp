@@ -55,7 +55,7 @@ protected:
             for (auto& packet : data) {
                 packet->SetPayloadSize(MaxPayloadSize);
             }
-            (void)blocks.AddData(static_cast<off_t>(index * BlockSize), packets * MaxPayloadSize, std::move(data));
+            (void)blocks.AddData(static_cast<off_t>(index * BlockSize), std::min(packets * MaxPayloadSize, BlockSize), std::move(data));
         };
         // Zero to begin with.
         if (state != Block::Zero) {
@@ -72,10 +72,10 @@ protected:
             add(1);
             break;
         case Block::Memory:
-            add(BlockSize / MaxPayloadSize);
+            add((BlockSize + MaxPayloadSize - 1) / MaxPayloadSize);
             break;
         case Block::Disk: {
-            add(BlockSize / MaxPayloadSize);
+            add((BlockSize + MaxPayloadSize - 1) / MaxPayloadSize);
             const auto extracted = blocks.ExtractBlock(index);
             ASSERT_TRUE(blocks.BeginStore(index, extracted.eviction));
             blocks.FinishStore(index, extracted.eviction, true);

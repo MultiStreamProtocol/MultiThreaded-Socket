@@ -229,7 +229,7 @@ TEST(FuseReadShrunkFileTest, ReadAcrossServerEofReturnsBytesBeforeIt)
     Context context;
     context.leaf = &context.tree.GetRoot().AddChild(FileName, std::filesystem::file_type::regular, ClientFileSize);
     // Block 0 is cached in full.
-    context.leaf->Blocks().AddData(0, static_cast<size_t>(Leaf::BlockSize), MakePackets(static_cast<size_t>(Leaf::BlockSize) / PacketPayload));
+    context.leaf->Blocks().AddData(0, static_cast<size_t>(Leaf::BlockSize), MakePackets((static_cast<size_t>(Leaf::BlockSize) + PacketPayload - 1) / PacketPayload));
     ASSERT_EQ(context.leaf->Blocks().GetStatus(0), PieceStatus::InCache);
 
     fuse_lowlevel_ops operations {};

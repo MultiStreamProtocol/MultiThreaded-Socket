@@ -178,6 +178,8 @@ public:
     // A larger read takes whole blocks (GetNeeded).
     static constexpr std::size_t MaxPartialRead = 32UL * 1024;
     static constexpr std::size_t PartialReadSize = 32UL * 1024;
+    // More than what an answer has of the next block (KeepTail): less than a packet.
+    static constexpr off_t MaxTail = 9000;
 
     // NotFound past the end. It changes only in here.
     [[nodiscard]] PieceStatus GetStatus(std::size_t index) const { return index < _piecesStatus.Size() ? _piecesStatus.GetStatus(index) : PieceStatus::NotFound; }
@@ -207,6 +209,8 @@ public:
     void DropFetchPin() noexcept { _fetches.DropPin(); }
 
 private:
+    // Something was read or written there, besides the end of an answer for the block before.
+    [[nodiscard]] bool HasMoreThanATail(std::size_t blockIndex) const;
     [[nodiscard]] std::shared_ptr<NativeFile> OpenCacheFile();
     // The file grows to `size` with a write at `offset`.
     [[nodiscard]] Data Extend(off_t offset, std::uintmax_t size);

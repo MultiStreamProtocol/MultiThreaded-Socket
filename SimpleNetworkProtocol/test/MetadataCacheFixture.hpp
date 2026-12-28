@@ -273,10 +273,13 @@ protected:
         ReceiveGetAttr(lastRequest, leaf, attr);
     }
 
+    // Of a whole block. The server fills the last one too, with bytes of the next block.
+    static constexpr std::size_t BlockPackets = (static_cast<std::size_t>(FileSystem::Leaf::BlockSize) + Protocol::MaxPayloadSize - 1) / Protocol::MaxPayloadSize;
+
     // The block fetched from the server; empty: the server is at EOF there.
     void ReceiveBlock(const FileSystem::Leaf& leaf, std::size_t index, bool empty)
     {
-        ReceivePackets(leaf, index, empty ? 0 : static_cast<std::size_t>(FileSystem::Leaf::BlockSize) / FastTransport::Protocol::MaxPayloadSize);
+        ReceivePackets(leaf, index, empty ? 0 : BlockPackets);
     }
 
     static constexpr std::byte FetchedByte { 'f' };
@@ -290,7 +293,7 @@ protected:
         if (packets > 0) {
             data = Protocol::UDPQueue::CreateBuffers(packets);
             for (auto& packet : data) {
-                packet->SetPayloadSize(FastTransport::Protocol::MaxPayloadSize);
+                packet->SetPayloadSize(Protocol::MaxPayloadSize);
                 std::ranges::fill(packet->GetPayload(), FetchedByte);
             }
         }

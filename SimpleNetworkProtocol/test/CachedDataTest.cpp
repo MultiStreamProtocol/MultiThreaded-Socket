@@ -356,7 +356,6 @@ void MoveToDisk(FileTree& tree, Leaf& leaf, std::size_t index, char fill)
 TEST_F(MetadataCacheTest, ShortBlockAfterOneOnDiskIsFetchedAgain)
 {
     constexpr std::size_t Packet = 1000;
-    constexpr std::size_t BlockPackets = static_cast<std::size_t>(Leaf::BlockSize) / FastTransport::Protocol::MaxPayloadSize;
     auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 3 * Leaf::BlockSize, 1));
     ReceivePackets(leaf, 0, BlockPackets);
     ReceivePackets(leaf, 1, 1); // 1300 bytes
@@ -386,7 +385,7 @@ TEST_F(MetadataCacheTest, ReadFromDiskEndsWhereTheServersFileDoes)
     constexpr std::size_t Part = 1000;
     constexpr std::size_t Packet = FastTransport::Protocol::MaxPayloadSize;
     auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 3 * Leaf::BlockSize, 1));
-    ReceivePackets(leaf, 0, static_cast<std::size_t>(Leaf::BlockSize) / Packet);
+    ReceivePackets(leaf, 0, BlockPackets);
     ReceivePackets(leaf, 1, 1);
     MoveToDisk(tree, leaf, 0, 'a');
     const int before = session.Replies();

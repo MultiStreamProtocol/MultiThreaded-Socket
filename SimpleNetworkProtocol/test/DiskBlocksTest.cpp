@@ -47,7 +47,6 @@ TEST(DiskBlocksTest, BlocksInUseAreNotFreed)
 TEST(DiskBlocksTest, HoleGoesToWholePagesNextToFreeBlocks)
 {
     constexpr off_t Page = 4096;
-    static_assert(CacheBlockSize % Page != 0);
     DiskBlocks blocks;
     for (std::size_t index = 0; index < 3; ++index) {
         blocks.Add(index);

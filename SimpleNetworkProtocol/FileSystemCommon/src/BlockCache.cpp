@@ -487,12 +487,23 @@ std::pair<off_t, off_t> BlockCache::GetMissing(std::size_t blockIndex) const
     return gaps.empty() ? std::pair { begin, begin } : std::pair { gaps.front().first, gaps.back().second };
 }
 
+bool BlockCache::HasMoreThanATail(std::size_t blockIndex) const
+{
+    const auto written = _written.find(blockIndex);
+    if (written == _written.end()) {
+        return false;
+    }
+    const auto begin = static_cast<off_t>(blockIndex) * BlockSize;
+    const auto gaps = written->second.ranges.GetGaps(begin, EndOfBlock(blockIndex));
+    return gaps.size() != 1 || gaps.front().second != EndOfBlock(blockIndex) || gaps.front().first - begin >= MaxTail;
+}
+
 std::pair<off_t, off_t> BlockCache::GetNeeded(std::size_t blockIndex, off_t offset, std::size_t size) const
 {
     const auto blockBegin = static_cast<off_t>(blockIndex) * BlockSize;
     const off_t blockEnd = EndOfBlock(blockIndex);
     const auto fileEnd = static_cast<off_t>(_size.load());
-    if (size > MaxPartialRead || HasWrittenRanges(blockIndex) || std::min(blockEnd, fileEnd) - blockBegin <= static_cast<off_t>(MaxPartialRead)) {
+    if (size > MaxPartialRead || HasMoreThanATail(blockIndex) || std::min(blockEnd, fileEnd) - blockBegin <= static_cast<off_t>(MaxPartialRead)) {
         return GetMissing(blockIndex);
     }
     const off_t readEnd = offset + std::min(static_cast<off_t>(std::max(size, PartialReadSize)), fileEnd - offset);

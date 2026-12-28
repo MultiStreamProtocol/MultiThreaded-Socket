@@ -69,7 +69,9 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
         return;
     }
 
-    auto freePackets = tree.GetCache().AddData(leaf, _offset + _skipped, readed, std::move(_data));
+    // The server fills the last packet: it may go on into the next block.
+    const size_t blockBytes = std::min(readed, static_cast<size_t>(FileSystem::Leaf::BlockSize));
+    auto freePackets = tree.GetCache().AddData(leaf, _offset + _skipped, blockBytes, std::move(_data));
 
     if (_request != nullptr) {
         auto bufView = tree.GetData(_inode, _offset, replySize);

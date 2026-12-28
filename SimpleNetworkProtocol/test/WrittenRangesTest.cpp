@@ -470,8 +470,12 @@ TEST_F(WrittenRangesTest, EndOfAnAnswerIsKeptForTheNextBlock)
     ASSERT_TRUE(Fetch(0));
     Write(Block + 50, "own");
     Drain();
-    EXPECT_TRUE(Has(Block, 100));
-    EXPECT_FALSE(Has(Block, 101)) << "the server sent 100 bytes more than the block";
+    // It sent whole packets from byte 100 on.
+    constexpr auto Asked = static_cast<std::size_t>(Block) - 100;
+    constexpr std::size_t Tail = ((Asked + Payload - 1) / Payload * Payload) - Asked;
+    static_assert(Tail > 53);
+    EXPECT_TRUE(Has(Block, Tail));
+    EXPECT_FALSE(Has(Block, Tail + 1));
     ASSERT_TRUE(Fetch(1));
     Drain();
     EXPECT_TRUE(Has(0, static_cast<std::size_t>(2 * Block)));
@@ -613,7 +617,7 @@ TEST_F(WrittenRangesTest, SmallReadTakesAPartOfABlock)
     ASSERT_TRUE(FetchFor((2 * Block) - 1000, 4096));
     Drain();
     EXPECT_TRUE(Has((2 * Block) - 1000, 32768));
-    EXPECT_FALSE(leaf->Blocks().IsOnDisk(Block, 1));
+    EXPECT_FALSE(leaf->Blocks().IsOnDisk(Block + Payload, 1)) << "not all of the block, though the answer before had its first bytes";
 }
 
 TEST_F(WrittenRangesTest, LargeReadOrSmallFileTakesTheWholeBlock)
