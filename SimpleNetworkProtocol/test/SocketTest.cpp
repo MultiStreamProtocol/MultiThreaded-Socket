@@ -568,6 +568,64 @@ TEST(SocketTest, JoinedDatagramsOfAnotherSizeAreInvalid)
     EXPECT_FALSE(buffers.front()->IsValid());
 }
 
+// select may report data that is gone by the time of the call. That ended a Debug build.
+TEST(SocketTest, RecvMsgWithoutDataReturnsAllBuffers)
+{
+    Socket dst(ConnectionAddr("0.0.0.0", 13206));
+    dst.Init();
+
+    IPacket::List buffers;
+    std::set<const IPacket*> before;
+    for (std::size_t i = 0; i < Socket::UDPMaxSegments; ++i) {
+        buffers.push_back(std::make_unique<Packet>(Socket::GsoSize));
+        before.insert(buffers.back().get());
+    }
+
+    const auto freePackets = dst.RecvMsg(buffers, 0);
+
+    EXPECT_TRUE(buffers.empty());
+    EXPECT_EQ(buffers.size(), 0U);
+    EXPECT_EQ(freePackets.size(), Socket::UDPMaxSegments);
+    std::set<const IPacket*> after;
+    for (const auto& packet : freePackets) {
+        after.insert(packet.get());
+    }
+    EXPECT_EQ(after, before);
+}
+
+// A datagram larger than all buffers of a message used to throw.
+TEST(SocketTest, TruncatedMessageIsInvalid)
+{
+    static_assert(Socket::UDPMaxSegments * HeaderSize < static_cast<std::size_t>(Socket::GsoSize));
+
+    Socket src(ConnectionAddr("0.0.0.0", 13105));
+    Socket dst(ConnectionAddr("0.0.0.0", 13207));
+    src.Init();
+    dst.Init();
+
+    IPacket::List buffers;
+    std::set<const IPacket*> before;
+    for (std::size_t i = 0; i < Socket::UDPMaxSegments; ++i) {
+        buffers.push_back(std::make_unique<Packet>(static_cast<int>(HeaderSize)));
+        before.insert(buffers.back().get());
+    }
+
+    // The first buffer gets a complete header without a payload: only the size makes it invalid.
+    const auto data = MakeDatagram(Socket::GsoSize, PacketType::Data, 0);
+    ASSERT_EQ(src.SendTo(data, ConnectionAddr("127.0.0.1", 13207)), Socket::GsoSize);
+
+    const auto freePackets = ReceiveMessage(dst, buffers);
+
+    EXPECT_EQ(buffers.size(), Socket::UDPMaxSegments);
+    EXPECT_TRUE(freePackets.empty());
+    std::set<const IPacket*> after;
+    for (const auto& packet : buffers) {
+        after.insert(packet.get());
+        EXPECT_FALSE(packet->IsValid());
+    }
+    EXPECT_EQ(after, before);
+}
+
 #endif
 
 } // namespace FastTransport::Protocol

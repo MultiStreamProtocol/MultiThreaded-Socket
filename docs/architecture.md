@@ -277,6 +277,9 @@ counts as lost, so the timeout sends it again.
 `Socket` notes how many bytes of each buffer arrived. `RecvThread` drops a packet that is
 shorter than its header, or whose payload is larger than what arrived (`IPacket::IsValid`): it
 counts it for the connection with that address (`IStatistics::GetDroppedPackets`) and frees it.
+The packets of a truncated message get the size 0, so they are dropped the same way. A receive
+error that may pass returns all buffers, and `ReadThread` goes on; one that means a bug in the
+process, e.g. `EBADF`, ends it.
 A packet the connection does not expect in its state is counted there too and freed. Nothing
 that is received may throw on `RecvThread`: it has no `catch`, so the process would end.
 
