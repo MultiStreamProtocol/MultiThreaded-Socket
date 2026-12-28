@@ -12,6 +12,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 #include <utility>
 
 #include "FileHandle.hpp"
@@ -45,6 +46,7 @@ using FastTransport::Test::RunJob;
 using FastTransport::Test::RunOpen;
 using FastTransport::Test::RunRelease;
 using FastTransport::Test::RunWrite;
+using FastTransport::Test::RunWriteByUser;
 using FastTransport::Test::TempDir;
 
 // The client did not wait for the open: nothing to answer, and the ID it chose
@@ -67,6 +69,31 @@ TEST(RemoteFileHandleRegistryTest, OpenUnderTheClientsIdIsNotAnswered)
     const FileHandle handle;
     EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile, &handle).error, 0);
     EXPECT_EQ(leaf.GetNlookup(), 1U);
+}
+
+// The kernel of the client leaves it to the server if the write is direct.
+TEST(RemoteFileHandleRegistryTest, WriteByAUserDropsTheSetUserIdBits)
+{
+    const TempDir dir;
+    const auto path = dir.WriteFile("file", "0123456789");
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+    const auto& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 10);
+    leaf.AddRef();
+    ASSERT_TRUE(RunOpen(tree, leaf, O_WRONLY, ClientFile).empty());
+
+    const auto modeAfter = [&](mode_t mode, bool byUser) {
+        EXPECT_EQ(chmod(path.c_str(), mode), 0);
+        EXPECT_EQ(byUser ? RunWriteByUser(tree, ClientFile) : RunWrite(tree, ClientFile), 0);
+        struct stat status {};
+        EXPECT_EQ(stat(path.c_str(), &status), 0);
+        return status.st_mode & 07777U;
+    };
+    EXPECT_EQ(modeAfter(06755, true), 0755U);
+    EXPECT_EQ(modeAfter(06745, true), 02745U) << "not executable by the group: no set-group-ID program";
+    EXPECT_EQ(modeAfter(01644, true), 01644U);
+    if (geteuid() == 0) {
+        EXPECT_EQ(modeAfter(06755, false), 06755U);
+    }
 }
 
 // The client waits: the answer is the ID of the file and nothing else.

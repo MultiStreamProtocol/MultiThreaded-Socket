@@ -6,6 +6,7 @@
 #include <stop_token>
 
 #include "ClientLeaf.hpp"
+#include "DirectWrites.hpp"
 #include "FuseRequestTracker.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
@@ -47,6 +48,7 @@ ResponseInFuseNetworkJob::Message ResponseCreateInJob::ExecuteResponse(ITaskSche
         GetFileHandle(&fileInfo).failedWritesSeen = leaf->Client().GetFailedWrites();
         fileTree.GetClientSession().NoteFileOpened(GetFileHandle(&fileInfo).remoteFile, { .serverInode = leaf->GetServerInode(), .flags = fileInfo.flags, .directory = false });
     }
+    SetDirectWrites(fileInfo);
     ReplyEntry(scheduler, request, entry, [entry, fileInfo](fuse_req_t req) { return fuse_reply_create(req, &entry, &fileInfo); });
 
     return GetFreeReadPackets();

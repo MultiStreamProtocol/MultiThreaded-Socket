@@ -431,6 +431,13 @@ sequenceDiagram
 
 **What a write adds:**
 
+- A file opened for writing only is written directly (`SetDirectWrites`): the kernel hands
+  the data over without a copy in its page cache, and drops the pages other open files of
+  the inode have read. Only with Linux 6.9 or later (`FuseInit`): an old kernel may keep a
+  page that was read while the write went on.
+- Such a write by anybody but root drops the set-user-ID and set-group-ID bits on the
+  server (`ResponseWriteJob`): the kernel does so itself only for writes through its page
+  cache.
 - `FuseWriteBuf` waits on its FUSE thread for free packets and reads the data into them.
   They are the message, and the cache file is written from them too (`SharedPackets`).
 - The client's disk gets the data once. `ApplyWriteToCacheJob` puts it into the cache file
@@ -721,6 +728,7 @@ tests use them.
 | A journal for another share, or of a client the server has forgotten, is kept but not sent | Changes made twice, or in another directory, could destroy files | [ResponseHelloJob](../SimpleNetworkProtocol/ProtocolServer/src/FileSystem/ResponseHelloJob.cpp) |
 | Kernel notifications have their own thread | The kernel may block them until a job queue has sent a reply | [FuseNotifier](../SimpleNetworkProtocol/FileSystemClient/include/FuseNotifier.hpp) |
 | The kernel's writeback cache is off | With it the kernel ignores the size the server reports. It was also slower: 225 s against 183 s | `FuseInit` in [FileSystem](../SimpleNetworkProtocol/FileSystemClient/src/FileSystem.cpp); [SKILL.md, Measuring](../.claude/skills/architecture/SKILL.md#measuring) |
+| Only write-only files are written directly | Nobody reads through them. A file open for reading too gains from the page cache, and may be mapped | [DirectWrites](../SimpleNetworkProtocol/ProtocolClient/include/FileSystem/DirectWrites.hpp) |
 | Congestion control follows BBR | Lost packets alone must not slow it down: a radio link loses some at any speed | [SpeedController](../SimpleNetworkProtocol/SimpleNetworkProtocolLib/include/SpeedController.hpp) |
 | Packet numbers have 64 bits inside and 32 in the packet | A connection must not stop after 2^32 packets. The wire format stays, and 300 acknowledgements still fit into a packet | [PacketNumber](../SimpleNetworkProtocol/Packet/include/PacketNumber.hpp) |
 | Custom UDP instead of TCP or QUIC | Rationale not recorded | - |

@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "FileHandle.hpp"
+#include "FileSystem/RemoteFileSystem.hpp"
 #include "FileSystem/RequestOpenDirJob.hpp"
 #include "FileSystem/ResponseCreateInJob.hpp"
 #include "FileSystem/ResponseOpenDirInJob.hpp"
@@ -30,6 +31,7 @@ using FastTransport::FileSystem::RemoteFileId;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
 using FastTransport::Protocol::UDPQueue;
+using FastTransport::TaskQueue::RemoteFileSystem;
 using FastTransport::Test::Attributes;
 using FastTransport::Test::FileMode;
 using FastTransport::Test::MetadataCacheTest;
@@ -88,6 +90,30 @@ TEST_F(OpenAnswerTest, OpenKeepsItsFlags)
     EXPECT_EQ(FileOf(session.LastOpen().fh), OtherServerFile);
     EXPECT_NE(session.LastOpen().open_flags & FOPEN_NOFLUSH, 0U);
     ExpectOpen(OtherServerFile, ServerInode + 1, O_RDONLY, false);
+}
+
+// The kernel copies nothing into its page cache for a file nobody reads through.
+TEST_F(OpenAnswerTest, OnlyWriteOnlyFilesAreWrittenDirectly)
+{
+    const auto& file = tree.GetRoot().AddOrReplaceChild("unknown", std::filesystem::file_type::regular, 1, ServerInode + 1);
+    const auto isDirect = [&](int flags) {
+        const auto opened = Open(file, flags);
+        EXPECT_FALSE(opened.answered);
+        MessageWriter answer(UDPQueue::CreateBuffers(2));
+        answer << opened.request << 0 << ServerFile;
+        Receive(FastTransport::TaskQueue::ResponseOpenInJob {}, answer);
+        session.Replies();
+        EXPECT_EQ(session.LastError(), 0);
+        return (session.LastOpen().open_flags & FOPEN_DIRECT_IO) != 0;
+    };
+    const bool before = RemoteFileSystem::directWritesSafe.exchange(false);
+    EXPECT_FALSE(isDirect(O_WRONLY)) << "an old kernel may keep stale pages";
+    RemoteFileSystem::directWritesSafe = true;
+    EXPECT_TRUE(isDirect(O_WRONLY));
+    EXPECT_TRUE(isDirect(O_WRONLY | O_APPEND)); // NOLINT(bugprone-signed-bitwise)
+    EXPECT_FALSE(isDirect(O_RDWR)) << "it may be mapped";
+    EXPECT_FALSE(isDirect(O_RDONLY));
+    RemoteFileSystem::directWritesSafe = before;
 }
 
 TEST_F(OpenAnswerTest, CreateKeepsItsFlags)

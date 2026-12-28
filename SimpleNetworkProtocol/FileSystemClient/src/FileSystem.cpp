@@ -85,6 +85,8 @@ FileSystem::FileSystem(std::string_view mountpoint, std::string_view mountOption
 {
 }
 
+std::atomic<bool> FileSystem::directWritesSafe { false }; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+
 std::string FileSystem::GetMountOptions(std::string_view options, bool isRoot)
 {
     std::string result(options);
@@ -361,6 +363,12 @@ void FileSystem::FuseInit(void* userdata, struct fuse_conn_info* conn)
     conn->max_readahead = 4 * 1024 * 1024;
     // Must match the max_read mount option (FileSystem::Start).
     conn->max_read = BlockCache::MaxKernelRead;
+
+    // Since Linux 6.7 a direct write also drops the pages that a read put into the
+    // page cache while the write was going on. 7.40 is the protocol of Linux 6.9.
+    constexpr unsigned Major = 7;
+    constexpr unsigned Minor = 40;
+    directWritesSafe = conn->proto_major > Major || (conn->proto_major == Major && conn->proto_minor >= Minor);
 }
 
 void FileSystem::BufferAddFile(fuse_req_t req, struct dirbuf* buffer, const char* name,

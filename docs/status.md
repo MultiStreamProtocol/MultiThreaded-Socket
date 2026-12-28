@@ -330,6 +330,11 @@ Every exception is logged with the name of the job. What is missing:
   (`NoXattrsFlag`). The kernel asks for `security.capability` before each write, about
   10 us per call; `FUSE_CAP_HANDLE_KILLPRIV_V2` would end that, but then the server has to
   drop the set-user-ID bits.
+- What was written through a write-only file is not in the kernel's page cache (see "What a
+  write adds" in [architecture.md](architecture.md)): the first read afterwards asks the
+  client. Files open for reading and writing are still written through the page cache.
+- After a write by a user drops the set-user-ID bits, `stat` may show them for a moment:
+  the kernel is told on another thread (`RequestWriteJob`).
 - Symbolic links: the server never follows one (`ResponseFuseNetworkJob::FollowsLinks`),
   the kernel of the client does. The target is kept as long as the attributes
   (`ClientMetadata::GetLinkTarget`), but a listing does not bring it: `ls -l` waits for a round trip

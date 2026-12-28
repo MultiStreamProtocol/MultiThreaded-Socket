@@ -73,21 +73,35 @@ IPacket::List RunOpen(FileTree& tree, const Leaf& leaf, int flags, RemoteFileId 
     return writer.GetWritedPackets();
 }
 
+namespace {
+
+    int RunWriteBy(FileTree& tree, RemoteFileId remoteFile, std::uint8_t byUser)
+    {
+        const std::vector<std::byte> data(10);
+        MessageWriter request(MakeFreePackets(4));
+        request << std::uint64_t { 1 } << remoteFile << off_t { 0 } << timespec {} << byUser << std::span<const std::byte>(data);
+        FastTransport::TaskQueue::ResponseWriteJob job;
+        job.InitReader(MessageReader(request.GetWritedPackets()));
+        MessageWriter writer(MakeFreePackets(4));
+        job.ExecuteResponse({}, writer, tree);
+        MessageReader reader(writer.GetWritedPackets());
+        MessageType type {};
+        std::uint64_t writeId = 0;
+        int error = -1;
+        reader >> type >> writeId >> error;
+        return error;
+    }
+
+} // namespace
+
 int RunWrite(FileTree& tree, RemoteFileId remoteFile)
 {
-    const std::vector<std::byte> data(10);
-    MessageWriter request(MakeFreePackets(4));
-    request << std::uint64_t { 1 } << remoteFile << off_t { 0 } << timespec {} << std::span<const std::byte>(data);
-    FastTransport::TaskQueue::ResponseWriteJob job;
-    job.InitReader(MessageReader(request.GetWritedPackets()));
-    MessageWriter writer(MakeFreePackets(4));
-    job.ExecuteResponse({}, writer, tree);
-    MessageReader reader(writer.GetWritedPackets());
-    MessageType type {};
-    std::uint64_t writeId = 0;
-    int error = -1;
-    reader >> type >> writeId >> error;
-    return error;
+    return RunWriteBy(tree, remoteFile, 0);
+}
+
+int RunWriteByUser(FileTree& tree, RemoteFileId remoteFile)
+{
+    return RunWriteBy(tree, remoteFile, 1);
 }
 
 int RunFsync(FileTree& tree, RemoteFileId remoteFile)

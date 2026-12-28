@@ -20,6 +20,25 @@
 
 namespace FastTransport::TaskQueue {
 
+namespace {
+
+    // The server may run as root, and then its kernel keeps them.
+    void DropSpecialBits(int file)
+    {
+        struct stat status {};
+        if (fstat(file, &status) != 0) {
+            return;
+        }
+        // Without the right to execute, set-group-ID means something else.
+        const mode_t dropped = (status.st_mode & S_IXGRP) != 0 ? S_ISUID | S_ISGID : S_ISUID; // NOLINT(bugprone-signed-bitwise)
+        constexpr mode_t Bits = 07777;
+        if ((status.st_mode & dropped) != 0 && fchmod(file, status.st_mode & Bits & ~dropped) != 0) {
+            LOGGER() << "[ResponseWriteJob] " << "cannot drop the set-user-ID bits, errno: " << errno;
+        }
+    }
+
+} // namespace
+
 ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_token /*stop*/, Writer& writer, FileTree& fileTree)
 {
     ZoneScopedN("ResponseWriteJob::ExecuteResponse");
@@ -28,10 +47,12 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     off_t offset = 0;
     timespec mtime {};
+    std::uint8_t byUser = 0;
     reader >> writeId;
     reader >> remoteFile;
     reader >> offset;
     reader >> mtime;
+    reader >> byUser;
     // It goes to the file from the packets.
     const auto data = reader.ReadParts();
 
@@ -68,6 +89,9 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
         // The main queue may see the events of the write before Add.
         fileTree.GetServerFiles().GetOwnChanges().Begin(file->GetPath());
         error = SetResult(file->Write(data, offset));
+        if (error == 0 && byUser != 0) {
+            DropSpecialBits(file->GetHandle());
+        }
         // The client shows the time of its write at once. A server that does not
         // own the file cannot set it: then the answer brings its own.
         const std::array<timespec, 2> times { timespec { .tv_sec = 0, .tv_nsec = UTIME_OMIT }, mtime };

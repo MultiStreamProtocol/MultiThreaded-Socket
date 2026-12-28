@@ -10,11 +10,13 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <sys/stat.h>
 #include <utility>
 
 #include "ApplyWriteToCacheJob.hpp"
 #include "ClientLeaf.hpp"
 #include "FileTree.hpp"
+#include "FuseNotifier.hpp"
 #include "FuseRequestTracker.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
@@ -22,6 +24,7 @@
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "NativeFile.hpp"
+#include "RemoteFileSystem.hpp"
 #include "SendPool.hpp"
 #include "UnsyncedChanges.hpp"
 
@@ -80,6 +83,11 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
     // The kernel holds the inode for the whole request, so its Leaf is alive.
     auto& leaf = *ToClientLeaf(_inode);
     const timespec now = LocalChanges::Now();
+    // Such a write drops the set-user-ID bits. The kernel leaves that to the file
+    // system if the write is direct (SetDirectWrites), and still knows the old mode.
+    const bool byUser = fuse_req_ctx(_request)->uid != 0;
+    const auto& attributes = leaf.Client().GetAttributes();
+    const bool kernelHasOldMode = byUser && (!attributes || (attributes->mode & (S_ISUID | S_ISGID)) != 0); // NOLINT(bugprone-signed-bitwise)
     leaf.Client().NoteWriteSent(static_cast<std::uintmax_t>(_offset) + size, now);
     FileSystem::UnsyncedChanges::Reply reply = [request = _request, length = size](int error) {
         FUSE_ASSERT_REPLY(error != 0 ? fuse_reply_err(FUSE_UNTRACK(request), error) : fuse_reply_write(FUSE_UNTRACK(request), length));
@@ -93,6 +101,7 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
     writer << _remoteFile;
     writer << _offset;
     writer << now;
+    writer << static_cast<std::uint8_t>(byUser ? 1 : 0);
     writer << static_cast<std::uint64_t>(size);
     writer.Accept(DataOffset, size);
 
@@ -113,6 +122,9 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
     // so it finds the bytes.
     if (reply) {
         reply(0);
+    }
+    if (auto* const notifier = RemoteFileSystem::notifier.load(); kernelHasOldMode && notifier != nullptr) {
+        notifier->InvalidateAttributes(_inode);
     }
 
     return {};

@@ -31,7 +31,7 @@ using Writer = Protocol::MessageWriter;
 class RequestWriteJob : public FuseNetworkJob {
 public:
     // Where the data begins in the first packet: after the fields ExecuteMain writes.
-    static constexpr std::size_t DataOffset = Writer::HeaderSize + sizeof(MessageType) + sizeof(std::uint64_t) + sizeof(FileSystem::RemoteFileId) + sizeof(off_t) + sizeof(timespec) + sizeof(std::uint64_t);
+    static constexpr std::size_t DataOffset = Writer::HeaderSize + sizeof(MessageType) + sizeof(std::uint64_t) + sizeof(FileSystem::RemoteFileId) + sizeof(off_t) + sizeof(timespec) + sizeof(std::uint8_t) + sizeof(std::uint64_t);
     [[nodiscard]] static constexpr std::size_t PacketsFor(std::size_t size) { return (DataOffset + size + Protocol::MaxPayloadSize - 1) / Protocol::MaxPayloadSize; }
 
     struct Data {

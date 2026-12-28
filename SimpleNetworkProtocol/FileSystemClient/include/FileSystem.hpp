@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <stop_token>
@@ -46,6 +47,10 @@ public:
     [[nodiscard]] fuse_session* GetSession() const noexcept { return _session; }
     // Kernel cache invalidations must go through this (never call
     // fuse_lowlevel_notify_* from a job queue — see FuseNotifier.hpp).
+    // Whether the kernel drops every page a direct write makes stale. The kernel
+    // tells its version when it is mounted. Any thread.
+    static std::atomic<bool> directWritesSafe; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+
     // Valid after Init(); nullptr before.
     [[nodiscard]] FuseNotifier* GetNotifier() const noexcept { return _notifier.get(); }
     // Stop the FUSE session loop and wait for the fuse thread to exit.

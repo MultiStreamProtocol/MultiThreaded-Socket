@@ -6,6 +6,7 @@
 #include <fuse3/fuse_lowlevel.h>
 
 #include "ClientLeaf.hpp"
+#include "DirectWrites.hpp"
 #include "FileHandle.hpp"
 #include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
@@ -81,6 +82,7 @@ void RequestOpenJob::ReplyLocally(FileSystem::Leaf& leaf, FileSystem::RemoteFile
     _fileInfo.noflush = (_fileInfo.flags & O_ACCMODE) == O_RDONLY ? 1 : 0; // NOLINT(bugprone-signed-bitwise)
     // The client tells the kernel when someone else changes the file.
     _fileInfo.keep_cache = leaf.Client().TakeKernelPagesStale() ? 0 : 1;
+    SetDirectWrites(_fileInfo);
     FUSE_ASSERT_REPLY(fuse_reply_open(FUSE_UNTRACK(_request), &_fileInfo));
 }
 

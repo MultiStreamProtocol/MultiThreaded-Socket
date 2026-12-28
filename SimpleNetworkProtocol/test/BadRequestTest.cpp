@@ -371,7 +371,7 @@ TEST_F(BadRequestTest, ReadDir)
 
 TEST_F(BadRequestTest, Write)
 {
-    ExpectRefused<ResponseWriteJob>(ErrorAfter(1, 0), Waiting, ClientFile, off_t { 0 }, timespec {}, std::string("written"));
+    ExpectRefused<ResponseWriteJob>(ErrorAfter(1, 0), Waiting, ClientFile, off_t { 0 }, timespec {}, std::uint8_t { 0 }, std::string("written"));
 }
 
 TEST_F(BadRequestTest, Read)

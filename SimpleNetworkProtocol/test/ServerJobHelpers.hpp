@@ -92,6 +92,7 @@ Protocol::IPacket::List RunOpen(FileSystem::FileTree& tree, const FileSystem::Le
 
 // The error in the reply to a write, after its type and ID.
 int RunWrite(FileSystem::FileTree& tree, FileSystem::RemoteFileId remoteFile);
+int RunWriteByUser(FileSystem::FileTree& tree, FileSystem::RemoteFileId remoteFile);
 
 int RunFsync(FileSystem::FileTree& tree, FileSystem::RemoteFileId remoteFile);
 
