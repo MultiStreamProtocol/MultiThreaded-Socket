@@ -277,6 +277,8 @@ counts as lost, so the timeout sends it again.
 `Socket` notes how many bytes of each buffer arrived. `RecvThread` drops a packet that is
 shorter than its header, or whose payload is larger than what arrived (`IPacket::IsValid`): it
 counts it for the connection with that address (`IStatistics::GetDroppedPackets`) and frees it.
+A packet the connection does not expect in its state is counted there too and freed. Nothing
+that is received may throw on `RecvThread`: it has no `catch`, so the process would end.
 
 The job gives the packets back when it has read them. The window the receiver announces
 follows the packets given back, so a slow application stops the sender.
@@ -330,6 +332,8 @@ stateDiagram-v2
 - When the other side was started anew, the connection is lost (`IsLost`).
   `Connection::Restart` begins the next session with the same packets, at `SendingSyn` on
   the connecting side and at `SendingSynAck` on the accepting side.
+- `SendingSyn` ignores all packets: they are late, from the session before or from before the
+  SYN is repeated.
 
 ## Flows
 

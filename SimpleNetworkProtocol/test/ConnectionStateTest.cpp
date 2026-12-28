@@ -30,7 +30,9 @@
 #include "FastTransportProtocol.hpp"
 #include "HeaderTypes.hpp"
 #include "IConnection.hpp"
+#include "IRecvQueue.hpp"
 #include "IncomingSyns.hpp"
+#include "LockedList.hpp"
 #include "PacketNumber.hpp"
 #include "UDPQueue.hpp"
 
@@ -247,7 +249,101 @@ namespace {
         packet->SetPayload(std::span<IPacket::ElementType>());
         return packet;
     }
+
+    // The state, and how many of the packet types it has no use for.
+    class EveryPacketTypeTest : public testing::TestWithParam<std::pair<ConnectionState, std::uint64_t>> { };
 } // namespace
+
+// Regression: a packet in a state that did not expect any threw an exception on the
+// receive thread, which ended the process.
+TEST_P(EveryPacketTypeTest, ComesBack)
+{
+    const auto& [state, expectedDrops] = GetParam();
+    NullConnectionEvents events;
+    std::uint64_t dropped = 0;
+    for (const PacketType type : { PacketType::None, PacketType::Syn, PacketType::Ack, PacketType::SynAck, PacketType::Data, PacketType::Sack, PacketType::Fin, PacketType::Close }) {
+        SCOPED_TRACE(static_cast<int>(type));
+        Connection connection(state, ConnectionAddr(), 1, events);
+        connection.SetDestinationID(2);
+        auto packet = MakePacket(type, 2, 1);
+        packet->SetSeqNumber(ToWire(FirstPacketNumber));
+        const IPacket* const sent = packet.get();
+
+        IPacket::List returned = connection.OnRecvPackets(std::move(packet));
+        if (returned.empty()) {
+            // Taken as data: it comes back from the application.
+            connection.ProcessRecvPackets();
+            IPacket::List data;
+            connection.GetRecvQueue().GetUserData().LockedSwap(data);
+            connection.AddFreeRecvPackets(std::move(data));
+            returned = connection.GetFreeRecvPackets();
+        }
+        ASSERT_EQ(returned.size(), 1U);
+        EXPECT_EQ(returned.front().get(), sent);
+        dropped += connection.GetStatistics().GetDroppedPackets();
+    }
+    EXPECT_EQ(dropped, expectedDrops);
+}
+
+INSTANTIATE_TEST_SUITE_P(ConnectionStateTest, EveryPacketTypeTest,
+    testing::Values(
+        std::pair { ConnectionState::SendingSynState, std::uint64_t { 8 } },
+        // Not SynAck, Data and Sack.
+        std::pair { ConnectionState::WaitingSynAckState, std::uint64_t { 5 } },
+        // Not Syn.
+        std::pair { ConnectionState::SendingSynAckState, std::uint64_t { 7 } },
+        // Not Syn, SynAck, Data and Sack.
+        std::pair { ConnectionState::DataState, std::uint64_t { 4 } },
+        std::pair { ConnectionState::ClosingState, std::uint64_t { 8 } },
+        std::pair { ConnectionState::ClosedState, std::uint64_t { 8 } }));
+
+// Regression: between Restart and the next run of the send thread, a packet of the old
+// session ended the process.
+TEST(ConnectionStateTest, LatePacketAfterARestartIsIgnored)
+{
+    NullConnectionEvents events;
+    Connection connection(ConnectionState::SendingSynState, ConnectionAddr(), 1, events);
+    connection.SetServicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(10)));
+    connection.ExpectRestart();
+    connection.Run();
+    // The send side drains only when the UDPQueue holds none of its packets.
+    connection.ProcessSentPackets(connection.GetPacketsToSend());
+    (void)connection.OnRecvPackets(MakePacket(PacketType::SynAck, 2, 1));
+    connection.OnReset(2);
+    ASSERT_TRUE(connection.IsLost());
+    connection.Run();
+    connection.ProcessRecvPackets();
+    const std::stop_source stop;
+    ASSERT_TRUE(connection.Restart(stop.get_token()));
+
+    auto late = MakePacket(PacketType::Data, 2, 1);
+    late->SetSeqNumber(ToWire(FirstPacketNumber));
+    EXPECT_EQ(connection.OnRecvPackets(std::move(late)).size(), 1U);
+    EXPECT_EQ(connection.GetStatistics().GetDroppedPackets(), 1U);
+    EXPECT_EQ(connection.GetStatistics().GetReceivedPackets(), 0U);
+    EXPECT_FALSE(connection.IsConnected());
+    EXPECT_EQ(connection.GetDestinationID(), 0);
+
+    connection.Run();
+    auto packets = connection.GetPacketsToSend();
+    ASSERT_EQ(packets.size(), 1U);
+    EXPECT_EQ(packets.front().GetPacket()->GetPacketType(), PacketType::Syn);
+    (void)connection.OnRecvPackets(MakePacket(PacketType::SynAck, 3, 1));
+    EXPECT_TRUE(connection.IsConnected());
+    EXPECT_EQ(connection.GetDestinationID(), 3);
+}
+
+TEST(ConnectionStateTest, PacketOfAnEarlierSessionIsCounted)
+{
+    NullConnectionEvents events;
+    Connection connection(ConnectionState::DataState, ConnectionAddr(), 1, events);
+    connection.SetDestinationID(2);
+    auto late = MakePacket(PacketType::Data, 9, 1);
+    late->SetSeqNumber(ToWire(FirstPacketNumber));
+    EXPECT_EQ(connection.OnRecvPackets(std::move(late)).size(), 1U);
+    EXPECT_EQ(connection.GetStatistics().GetDroppedPackets(), 1U);
+    EXPECT_EQ(connection.GetStatistics().GetReceivedPackets(), 0U);
+}
 
 // The SYN-ACK got lost: the next packet of the other side tells the same.
 // It used to end the process.

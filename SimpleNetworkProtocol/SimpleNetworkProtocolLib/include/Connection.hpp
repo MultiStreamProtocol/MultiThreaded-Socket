@@ -121,6 +121,7 @@ public:
     void ReSendPackets(OutgoingPacket::List&& packets) override;
 
     [[nodiscard]] IPacket::Ptr RecvPacket(IPacket::Ptr&& packet) override;
+    void CountDroppedPacket() override { _statistics.AddDroppedPackets(); }
 
     [[nodiscard]] IPacket::List ProcessAcks() override;
     [[nodiscard]] OutgoingPacket::List CheckTimeouts() override;
