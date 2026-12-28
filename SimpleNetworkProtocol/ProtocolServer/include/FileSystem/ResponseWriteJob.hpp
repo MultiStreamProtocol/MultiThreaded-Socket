@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <ctime>
 #include <sys/types.h>
+#include <utility>
 
 #include "MessageReader.hpp"
 #include "RemoteFileHandle.hpp"
@@ -25,6 +26,7 @@ public:
     [[nodiscard]] std::size_t GetWriterPacketsNeeded() const override { return 1; }
     Message ExecuteResponse(std::stop_token stop, Writer& writer, FileTree& fileTree) override;
     [[nodiscard]] bool ChangesFiles() const override { return true; }
+    [[nodiscard]] FollowUp TakeFollowUp() override { return std::move(_followUp); }
 
 private:
     std::uint64_t _writeId = 0;
@@ -32,5 +34,6 @@ private:
     off_t _offset = 0;
     timespec _mtime {};
     std::uint8_t _byUser = 0;
+    FollowUp _followUp;
 };
 } // namespace FastTransport::TaskQueue

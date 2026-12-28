@@ -68,6 +68,8 @@ ServerTaskScheduler::~ServerTaskScheduler() // NOLINT(bugprone-exception-escape)
     for (auto& queue : _writeQueues) {
         queue.Join();
     }
+    _writebackQueue.RequestStop();
+    _writebackQueue.Join();
     ShutdownCommonQueues();
 }
 
@@ -322,6 +324,9 @@ void ServerTaskScheduler::RunDiskJob(const std::stop_token& stop, ResponseDiskJo
         LogIfBad(job);
     }
     Message freeRecvPackets = job.GetFreeReadPackets();
+    if (auto followUp = job.TakeFollowUp(); followUp) {
+        _writebackQueue.Async([followUp = std::move(followUp)](const std::stop_token& /*stop*/) mutable { followUp(); });
+    }
 
     auto writedPackets = writer.GetWritedPackets();
     TRACER() << "RunDiskJob writedPackets.size(): " << writedPackets.size();

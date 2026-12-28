@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 
@@ -30,6 +31,10 @@ public:
     [[nodiscard]] virtual std::uint64_t GetWrittenFile(FileTree& /*fileTree*/) const { return 0; }
     // Send packets the reply needs.
     [[nodiscard]] virtual std::size_t GetWriterPacketsNeeded() const = 0;
+    // After ExecuteResponse: what is left to do for the disk, null if nothing. No
+    // request waits for it, and it may never run. It must not need the job.
+    using FollowUp = std::move_only_function<void()>;
+    [[nodiscard]] virtual FollowUp TakeFollowUp() { return {}; }
 };
 
 } // namespace FastTransport::TaskQueue

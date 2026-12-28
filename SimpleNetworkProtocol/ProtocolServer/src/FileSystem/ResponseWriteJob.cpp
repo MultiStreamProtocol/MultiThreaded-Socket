@@ -112,6 +112,10 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
             (void)futimens(file->GetHandle(), times.data());
         }
         fileTree.GetServerFiles().GetOwnChanges().Add(file->GetPath());
+        if (error == 0 && FileSystem::NativeFile::GetFinishedParts(_offset, data.Size()).size != 0) {
+            // It keeps the file open.
+            _followUp = [handleOwner, file, offset = _offset, size = data.Size()] { file->StartWriteback(offset, size); };
+        }
     }
     struct stat stbuf {};
     if (error == 0 && fstat(file->GetHandle(), &stbuf) != 0) {

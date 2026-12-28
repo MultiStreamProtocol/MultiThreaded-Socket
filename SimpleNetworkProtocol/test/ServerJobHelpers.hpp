@@ -9,9 +9,11 @@
 #include <memory>
 #include <stop_token>
 #include <string>
+#include <sys/types.h>
 #include <unistd.h>
 
 #include "FileHandle.hpp"
+#include "FileSystem/ResponseDiskJob.hpp"
 #include "FileSystem/ResponseFuseNetworkJob.hpp"
 #include "FileTree.hpp"
 #include "HeaderTypes.hpp"
@@ -93,6 +95,8 @@ Protocol::IPacket::List RunOpen(FileSystem::FileTree& tree, const FileSystem::Le
 // The error in the reply to a write, after its type and ID.
 int RunWrite(FileSystem::FileTree& tree, FileSystem::RemoteFileId remoteFile);
 int RunWriteByUser(FileSystem::FileTree& tree, FileSystem::RemoteFileId remoteFile);
+// 10 bytes at `offset`. Sets what the job leaves to do afterwards.
+int RunWriteAt(FileSystem::FileTree& tree, FileSystem::RemoteFileId remoteFile, off_t offset, TaskQueue::ResponseDiskJob::FollowUp& followUp);
 
 int RunFsync(FileSystem::FileTree& tree, FileSystem::RemoteFileId remoteFile);
 

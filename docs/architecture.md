@@ -184,6 +184,7 @@ flowchart LR
     main["Main queue"]
     writes["Server write queues x4"]
     disk["Disk queues x4"]
+    writeback["Server writeback queue"]
     inotify["Server inotify queue"]
     write["Network write queue"]
 
@@ -192,6 +193,7 @@ flowchart LR
     main -->|"writes, copies"| writes
     main -->|"reads, fsync"| disk
     writes -->|"done"| main
+    writes -->|"parts of big files"| writeback
     disk -->|"done ahead of order"| main
     inotify --> main
     main --> write
@@ -242,6 +244,7 @@ flowchart LR
 | Journal (`ChangeJournal`) | Client | The journal's segments | As added (`Add`) | May block on the disk. Nothing waits for it |
 | Housekeeper (`ClientTaskScheduler`) | Client | Nothing; wakes up each second | None | The main queue: it fails `fsync` calls when the server is gone, and the main queue may be blocked then |
 | Server write queues, 4 | Server | The write it is running | One file's writes as the client sent them, on one queue as long as some wait; none between files. An `fsync` takes some ahead | May block on the disk, but must not wait for the main queue |
+| Server writeback queue | Server | Nothing | As the writes ended | May block on the disk. Nothing waits for it |
 | Server inotify queue | Server | The watcher's event loop | As events arrived | The tree: it only schedules jobs for the main queue |
 | `SendThread` | Both | `SendQueue`, `SpeedController`, `InFlightQueue` except the acknowledgements that come in | Per connection | The application, the disk |
 | `RecvThread` | Both | The transport's free receive packets; fills `RecvQueue` | Restores the order of the packets | The application, the disk |
@@ -475,6 +478,9 @@ sequenceDiagram
   run one after another: the kernel lets only one at a time write a file. Those to different
   files run at the same time (`RequestLane`). A write for which no single file is known, such
   as a copy, runs alone, and any other request waits for all writes before it.
+- When a write passes the end of a part of 8 MB, the server has the kernel begin to write that
+  part to the disk (`NativeFile::StartWriteback`, on the writeback queue). Otherwise the `fsync` of a big file waits
+  for all of it. A part that is overwritten later may be written twice.
 - The answers still go out in the order of the requests, since the client takes one as a
   sign that all before it are done. An `fsync` gets those it needs at once.
 - A write that ended before an earlier one is not noted as done (`RequestProgress`) until
@@ -653,7 +659,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `TaskQueue` | One thread and its jobs | - | `ProtocolCommon/include/Queue.hpp` |
 | `TaskSchedulerBase` | The queues both sides have | Any | `ProtocolCommon/include/TaskScheduler.hpp` |
 | `ClientTaskScheduler` | Adds the client's jobs and the housekeeper; owns `RequestLog` and `SessionRecovery` | Any | `ProtocolClient/include/ClientTaskScheduler.hpp` |
-| `ServerTaskScheduler` | Adds the server's jobs, the write queues and the inotify queue; owns `RequestLane` and `RequestProgress` | Any | `ProtocolServer/include/ServerTaskScheduler.hpp` |
+| `ServerTaskScheduler` | Adds the server's jobs, the write queues, the writeback queue and the inotify queue; owns `RequestLane` and `RequestProgress` | Any | `ProtocolServer/include/ServerTaskScheduler.hpp` |
 | `FuseNetworkJob` | Client: a FUSE request. Answers it, sends a message to the server, or both | Main | `ProtocolClient/include/FileSystem/FuseNetworkJob.hpp` |
 | `ResponseFuseNetworkJob` | Server: does a request and writes the answer | Main | `ProtocolServer/include/FileSystem/ResponseFuseNetworkJob.hpp` |
 | `ResponseDiskJob` | Server: the same for a request that may block on the disk | Disk, or a write queue if it changes files | `ProtocolServer/include/FileSystem/ResponseDiskJob.hpp` |

@@ -46,6 +46,18 @@ public:
     // Fills `parts` with what is at `offset`. Returns 0 or an errno; ENODATA if the
     // file ends before.
     [[nodiscard]] int Read(const std::vector<std::span<std::byte>>& parts, off_t offset) const;
+    // After a write: once it passes the end of a part of WritebackStep bytes, has the
+    // kernel begin to write that part to the disk. Otherwise it may keep all of a big
+    // file until the fsync, which then waits for the whole of it. Only a hint: does not
+    // wait for the disk to finish, and an error is left to fsync.
+    void StartWriteback(off_t offset, std::size_t size) const;
+    struct Range {
+        off_t offset;
+        off_t size;
+    } __attribute__((aligned(16)));
+    static constexpr off_t WritebackStep = off_t { 8 } * 1024 * 1024;
+    // What StartWriteback begins to write; the size 0 for nothing.
+    [[nodiscard]] static Range GetFinishedParts(off_t offset, std::size_t size);
     // fsync, or fdatasync. Returns 0 or an errno.
     [[nodiscard]] int Sync(bool dataOnly) const;
     // Syncs the directory that holds the file's name now: without its entry a

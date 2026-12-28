@@ -73,6 +73,10 @@ private:
     // The writes of the lane, those of a file in order. A disk slower than the
     // network does not hold up what overtakes them.
     std::array<TaskQueue, WriteThreadCount> _writeQueues;
+    // Has the kernel begin to write big files to the disk. That takes as long as a
+    // write to its page cache, so it would hold up the writes, or the reads and fsyncs
+    // of the disk queues.
+    TaskQueue _writebackQueue;
     // Dedicated queue for InotifyWatcherJob so it doesn't block the mainQueue.
     TaskQueue _inotifyQueue;
 };

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "FileHandle.hpp"
+#include "FileSystem/ResponseDiskJob.hpp"
 #include "FileSystem/ResponseFsyncJob.hpp"
 #include "FileSystem/ResponseOpenJob.hpp"
 #include "FileSystem/ResponseWriteJob.hpp"
@@ -75,16 +76,19 @@ IPacket::List RunOpen(FileTree& tree, const Leaf& leaf, int flags, RemoteFileId 
 
 namespace {
 
-    int RunWriteBy(FileTree& tree, RemoteFileId remoteFile, std::uint8_t byUser)
+    int RunWriteBy(FileTree& tree, RemoteFileId remoteFile, std::uint8_t byUser, off_t offset, FastTransport::TaskQueue::ResponseDiskJob::FollowUp* followUp)
     {
         const std::vector<std::byte> data(10);
         MessageWriter request(MakeFreePackets(4));
-        request << std::uint64_t { 1 } << remoteFile << off_t { 0 } << timespec {} << byUser << std::span<const std::byte>(data);
+        request << std::uint64_t { 1 } << remoteFile << offset << timespec {} << byUser << std::span<const std::byte>(data);
         FastTransport::TaskQueue::ResponseWriteJob job;
         job.InitReader(MessageReader(request.GetWritedPackets()));
         job.ReadRequest();
         MessageWriter writer(MakeFreePackets(4));
         job.ExecuteResponse({}, writer, tree);
+        if (followUp != nullptr) {
+            *followUp = job.TakeFollowUp();
+        }
         MessageReader reader(writer.GetWritedPackets());
         MessageType type {};
         std::uint64_t writeId = 0;
@@ -97,12 +101,17 @@ namespace {
 
 int RunWrite(FileTree& tree, RemoteFileId remoteFile)
 {
-    return RunWriteBy(tree, remoteFile, 0);
+    return RunWriteBy(tree, remoteFile, 0, 0, nullptr);
 }
 
 int RunWriteByUser(FileTree& tree, RemoteFileId remoteFile)
 {
-    return RunWriteBy(tree, remoteFile, 1);
+    return RunWriteBy(tree, remoteFile, 1, 0, nullptr);
+}
+
+int RunWriteAt(FileTree& tree, RemoteFileId remoteFile, off_t offset, FastTransport::TaskQueue::ResponseDiskJob::FollowUp& followUp)
+{
+    return RunWriteBy(tree, remoteFile, 0, offset, &followUp);
 }
 
 int RunFsync(FileTree& tree, RemoteFileId remoteFile)

@@ -90,6 +90,28 @@ void NativeFile::Open(int flags)
     _file = open(_name.c_str(), flags | O_CLOEXEC); // NOLINT(hicpp-vararg, cppcoreguidelines-pro-type-vararg, bugprone-signed-bitwise)
 }
 
+NativeFile::Range NativeFile::GetFinishedParts(off_t offset, std::size_t size)
+{
+    const off_t first = offset / WritebackStep;
+    const off_t end = (offset + static_cast<off_t>(size)) / WritebackStep;
+    return { .offset = first * WritebackStep, .size = (end - first) * WritebackStep };
+}
+
+void NativeFile::StartWriteback(off_t offset, std::size_t size) const
+{
+#ifdef __linux__
+    const auto parts = GetFinishedParts(offset, size);
+    if (parts.size != 0) {
+        const int error = errno;
+        (void)sync_file_range(_file, parts.offset, parts.size, SYNC_FILE_RANGE_WRITE);
+        errno = error;
+    }
+#else
+    (void)offset;
+    (void)size;
+#endif // __linux__
+}
+
 int NativeFile::Sync(bool dataOnly) const
 {
     return (dataOnly ? fdatasync(_file) : fsync(_file)) == 0 ? 0 : errno;
