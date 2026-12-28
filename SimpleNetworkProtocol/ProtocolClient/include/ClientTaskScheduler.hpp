@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -11,6 +13,7 @@
 #include "IClientTaskScheduler.hpp"
 #include "IMessageSender.hpp"
 #include "MessageWriter.hpp"
+#include "Queue.hpp"
 #include "RequestLog.hpp"
 #include "SendPool.hpp"
 #include "SessionRecovery.hpp"
@@ -36,6 +39,7 @@ public:
     void ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>&& job) override;
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<ResponseInFuseNetworkJob>&& job) override;
     void ScheduleFlushTimes() override;
+    void ScheduleReadReply(std::unique_ptr<FileCache::ReadReplyJob>&& job) override;
     void FailRequest(std::uint64_t requestId) override;
     [[nodiscard]] std::shared_ptr<Protocol::SendPool> GetSendPool() override { return _sendPool; }
     void OnServerReady(std::stop_token stop, std::uint64_t done, std::uint64_t begun) override;
@@ -57,10 +61,16 @@ private:
     void SendMessage(const std::stop_token& stop, std::uint64_t messageId, std::size_t packets, const std::function<void(Protocol::MessageWriter&)>& write) override;
     void SendPackets(Message&& packets) override;
 
+    static constexpr std::size_t ReplyThreadCount = 4;
+
     std::shared_ptr<Protocol::SendPool> _sendPool;
     RequestLog _requestLog;
     ChangeJournal* _journal;
     SessionRecovery _recovery;
+
+    // Not the disk queues: a reply would wait there for the cache file.
+    std::atomic<std::size_t> _nextReplyQueue { 0 };
+    std::array<TaskQueue, ReplyThreadCount> _replyQueues;
 
     // Sends the file times set on the client to the server once a second, and
     // drops the data nobody uses any more.

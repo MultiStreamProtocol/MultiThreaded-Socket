@@ -94,6 +94,13 @@ public:
         Process(FUSE_GETATTR, fuse_getattr_in {});
         return std::exchange(_request, nullptr);
     }
+    // From now on a reply waits while more than about `bytes` were not read by Replies().
+    void LimitUnreadReplies(int bytes)
+    {
+        if (setsockopt(fuse_session_fd(_session), SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes)) != 0) {
+            throw std::runtime_error("setsockopt failed");
+        }
+    }
     // Replies sent so far.
     int Replies()
     {

@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include "FileCache/ReadFileCacheJob.hpp"
+#include "FileCache/ReadReplyJob.hpp"
 #include "FileHandle.hpp"
 #include "FileSystem/ResponseReleaseDirInJob.hpp"
 #include "FileSystem/ResponseReleaseInJob.hpp"
@@ -74,6 +75,7 @@ public:
     void ScheduleFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::FuseNetworkJob>&& /*job*/) override { }
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
     void ScheduleFlushTimes() override { }
+    void ScheduleReadReply(std::unique_ptr<FastTransport::FileCache::ReadReplyJob>&& job) override { job->Reply(); }
 };
 // NOLINTEND(cppcoreguidelines-rvalue-reference-param-not-moved)
 

@@ -28,6 +28,7 @@
 #include "FileCache/ApplyWriteToCacheJob.hpp"
 #include "FileCache/CacheFile.hpp"
 #include "FileCache/EofBlockCacheJob.hpp"
+#include "FileCache/ReadReplyJob.hpp"
 #include "FileCache/WriteFileCacheJob.hpp"
 #include "FileTree.hpp"
 #include "IClientTaskScheduler.hpp"
@@ -70,6 +71,7 @@ public:
     void ScheduleFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::FuseNetworkJob>&& /*job*/) override { }
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
     void ScheduleFlushTimes() override { }
+    void ScheduleReadReply(std::unique_ptr<FastTransport::FileCache::ReadReplyJob>&& job) override { job->Reply(); }
 
     // The jobs of the cache thread, not those of the disk threads.
     void RunCacheJobs(FileTree& tree)

@@ -23,6 +23,7 @@
 #include "DiskJob.hpp"
 #include "FileCache/EvictCacheJob.hpp"
 #include "FileCache/FileCache.hpp"
+#include "FileCache/ReadReplyJob.hpp"
 #include "FileCache/WriteFileCacheJob.hpp"
 #include "FileTree.hpp"
 #include "IClientTaskScheduler.hpp"
@@ -68,6 +69,7 @@ public:
     void ScheduleFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::FuseNetworkJob>&& /*job*/) override { }
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
     void ScheduleFlushTimes() override { }
+    void ScheduleReadReply(std::unique_ptr<FastTransport::FileCache::ReadReplyJob>&& job) override { job->Reply(); }
 
     void RunAll(FileTree& tree)
     {

@@ -16,6 +16,7 @@
 #include <fuse3/fuse_lowlevel.h>
 
 #include "CacheTreeJob.hpp"
+#include "FileCache/ReadReplyJob.hpp"
 #include "FileSystem/ResponseReadFileInJob.hpp"
 #include "FileTree.hpp"
 #include "IClientTaskScheduler.hpp"
@@ -58,6 +59,7 @@ public:
     void ScheduleFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::FuseNetworkJob>&& /*job*/) override { }
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
     void ScheduleFlushTimes() override { }
+    void ScheduleReadReply(std::unique_ptr<FastTransport::FileCache::ReadReplyJob>&& job) override { job->Reply(); }
 
     void RunCacheTreeJobs(FileTree& tree)
     {

@@ -23,6 +23,7 @@
 #include "PrefixDiskReadFileCacheJob.hpp"
 #include "ReadFileCacheJob.hpp"
 #include "ReadPlan.hpp"
+#include "ReadReplyJob.hpp"
 #include "RequestReadFileJob.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[FuseReadFileJob] " // NOLINT(cppcoreguidelines-macro-usage)
@@ -223,7 +224,11 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
     switch (plan.kind) {
     case ReadPlan::Kind::Memory: {
         TriggerPrefetch(leaf, blockIndex, tree, scheduler);
-        const auto pinned = buildPinnedBufVec(std::move(plan.memory));
+        auto pinned = buildPinnedBufVec(std::move(plan.memory));
+        if (_size >= ReadReplyJob::MinSize) {
+            scheduler.Schedule(std::make_unique<ReadReplyJob>(std::exchange(_request, nullptr), std::move(pinned)));
+            break;
+        }
         FUSE_REPLY_SHUTDOWN(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), pinned.get()));
         break;
     }

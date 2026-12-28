@@ -27,6 +27,7 @@
 #include "CacheTreeJob.hpp"
 #include "DiskJob.hpp"
 #include "FakeSession.hpp"
+#include "FileCache/ReadReplyJob.hpp"
 #include "FileHandle.hpp"
 #include "FileSystem/NotifySessionJob.hpp"
 #include "FileSystem/RequestCreateJob.hpp"
@@ -85,6 +86,17 @@ public:
     void ScheduleFuseNetworkJob(std::unique_ptr<TaskQueue::FuseNetworkJob>&& job) override { _requests.push_back(std::move(job)); }
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
     void ScheduleFlushTimes() override { }
+    void ScheduleReadReply(std::unique_ptr<FastTransport::FileCache::ReadReplyJob>&& job) override
+    {
+        if (_holdsReadReplies) {
+            _readReplies.push_back(std::move(job));
+        } else {
+            job->Reply();
+        }
+    }
+    // Replies to reads do not run from now on: the test takes them.
+    void HoldReadReplies() { _holdsReadReplies = true; }
+    std::vector<std::unique_ptr<FastTransport::FileCache::ReadReplyJob>> TakeReadReplies() { return std::exchange(_readReplies, {}); }
     [[nodiscard]] std::set<std::shared_ptr<FileSystem::Leaf>> GetUnansweredWrites(std::uint64_t done) const override
     {
         return _requestLog != nullptr ? _requestLog->GetWritten(done) : std::set<std::shared_ptr<FileSystem::Leaf>> {};
@@ -126,6 +138,8 @@ private:
     std::vector<std::unique_ptr<TaskQueue::FuseNetworkJob>> _requests;
     std::vector<std::unique_ptr<TaskQueue::CacheTreeJob>> _cacheTreeJobs;
     std::vector<std::unique_ptr<TaskQueue::DiskJob>> _diskJobs;
+    std::vector<std::unique_ptr<FastTransport::FileCache::ReadReplyJob>> _readReplies;
+    bool _holdsReadReplies = false;
     const TaskQueue::RequestLog* _requestLog = nullptr;
 };
 // NOLINTEND(cppcoreguidelines-rvalue-reference-param-not-moved)

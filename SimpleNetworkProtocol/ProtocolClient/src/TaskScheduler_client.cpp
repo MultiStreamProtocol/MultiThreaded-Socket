@@ -20,6 +20,7 @@
 #include "ChangeJournal.hpp"
 #include "FileSystem/DropUnusedMetadataJob.hpp"
 #include "FileSystem/FileCache/DropUnusedCacheJob.hpp"
+#include "FileSystem/FileCache/ReadReplyJob.hpp"
 #include "FileSystem/FlushTimesJob.hpp"
 #include "FileSystem/NotifySessionJob.hpp"
 #include "FileTree.hpp"
@@ -85,6 +86,13 @@ ClientTaskScheduler::~ClientTaskScheduler() // NOLINT(bugprone-exception-escape)
     // ~TaskSchedulerBase happens with no live workers that could observe a
     // half-changed vtable via virtual dispatch on `*this`.
     ShutdownCommonQueues();
+    // After the shards, which fill them. A job left there replies with EIO.
+    for (auto& queue : _replyQueues) {
+        queue.RequestStop();
+    }
+    for (auto& queue : _replyQueues) {
+        queue.Join();
+    }
     // No answer will come now, and the FUSE session is still there.
     GetPendingRequests().FailAll(EIO);
     if (_journal != nullptr) {
@@ -92,6 +100,15 @@ ClientTaskScheduler::~ClientTaskScheduler() // NOLINT(bugprone-exception-escape)
         _journal->PlaceRest();
         _journal->Drain();
     }
+}
+
+void ClientTaskScheduler::ScheduleReadReply(std::unique_ptr<FileCache::ReadReplyJob>&& job)
+{
+    const std::size_t index = _nextReplyQueue.fetch_add(1, std::memory_order_relaxed) % ReplyThreadCount;
+    _replyQueues.at(index).Async([job = std::move(job)](const std::stop_token& /*stop*/) {
+        ZoneScopedN("TaskScheduler::ScheduleReadReply");
+        RunJob(*job, [&] { job->Reply(); });
+    });
 }
 
 void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>&& job)

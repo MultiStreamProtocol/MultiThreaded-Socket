@@ -20,6 +20,7 @@
 #include "BlockCache.hpp"
 #include "FileCache/ApplyWriteToCacheJob.hpp"
 #include "FileCache/FuseReadFileJob.hpp"
+#include "FileCache/ReadReplyJob.hpp"
 #include "FileSystem/FlushTimesJob.hpp"
 #include "FileSystem/RequestGetAttrJob.hpp"
 #include "FileSystem/RequestLookupJob.hpp"
@@ -43,6 +44,7 @@
 #include "TestPacketSize.hpp"
 
 using FastTransport::FileCache::FuseReadFileJob;
+using FastTransport::FileCache::ReadReplyJob;
 using FastTransport::FileSystem::BlockCache;
 using FastTransport::FileSystem::CacheIndex;
 using FastTransport::FileSystem::FileTree;
@@ -519,6 +521,75 @@ TEST_F(MetadataCacheTest, PinAssignedOverIsReleased)
     EXPECT_EQ(file.Blocks().GetFirstBlockIndex(), SIZE_MAX);
     view = {};
     EXPECT_EQ(file.Blocks().GetFirstBlockIndex(), 0U);
+}
+
+// Replies to large reads run on threads of their own, so the file's shard goes on meanwhile.
+TEST_F(MetadataCacheTest, LargeReadIsAnsweredOnAnotherThread)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    ASSERT_TRUE(file.Blocks().SetInFlight(0));
+    ReceiveBlock(file, 0, false);
+    scheduler.HoldReadReplies();
+    const auto read = [&](std::size_t size) {
+        FuseReadFileJob(session.NewRequest(), InodeOf(file), size, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    };
+    read(ReadReplyJob::MinSize - 4096);
+    EXPECT_EQ(session.Replies(), 1) << "a small one at once";
+
+    read(ReadReplyJob::MinSize);
+    EXPECT_EQ(session.Replies(), 1);
+    auto replies = scheduler.TakeReadReplies();
+    ASSERT_EQ(replies.size(), 1U);
+    EXPECT_EQ(file.Blocks().GetFirstBlockIndex(), SIZE_MAX) << "the block must stay until then";
+    replies.front()->Reply();
+    EXPECT_EQ(session.Replies(), 2);
+    EXPECT_EQ(session.LastError(), 0);
+    EXPECT_EQ(session.LastReplySize(), ReadReplyJob::MinSize);
+    EXPECT_EQ(session.LastReplyText().find_first_not_of(static_cast<char>(FetchedByte)), std::string::npos);
+    EXPECT_EQ(file.Blocks().GetFirstBlockIndex(), 0U) << "it may be evicted, though the job is still there";
+    replies.clear();
+    EXPECT_EQ(session.Replies(), 2);
+}
+
+TEST_F(MetadataCacheTest, ReadReplyThatNeverRunsIsAnError)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    ASSERT_TRUE(file.Blocks().SetInFlight(0));
+    ReceiveBlock(file, 0, false);
+    scheduler.HoldReadReplies();
+    FuseReadFileJob(session.NewRequest(), InodeOf(file), ReadReplyJob::MinSize, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    ASSERT_EQ(scheduler.TakeReadReplies().size(), 1U);
+    EXPECT_EQ(session.Replies(), 1);
+    EXPECT_EQ(session.LastError(), -EIO);
+    EXPECT_EQ(file.Blocks().GetFirstBlockIndex(), 0U);
+}
+
+// The reply that waits has the bytes from before; its packets go back to the pool after it.
+TEST_F(MetadataCacheTest, WriteAndTruncateLeaveAWaitingReadReplyAlone)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    std::filesystem::create_directories(tree.GetCache().GetCacheFolder());
+    ASSERT_TRUE(file.Blocks().SetInFlight(0));
+    ReceiveBlock(file, 0, false);
+    scheduler.HoldReadReplies();
+    const auto read = [&] {
+        FuseReadFileJob(session.NewRequest(), InodeOf(file), ReadReplyJob::MinSize, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    };
+    read();
+    const auto waiting = scheduler.TakeReadReplies();
+    ASSERT_EQ(waiting.size(), 1U);
+
+    const auto data = FastTransport::Test::MakeSharedData(std::vector<std::byte>(ReadReplyJob::MinSize, std::byte { 'w' }));
+    ApplyWriteToCacheJob(file.shared_from_this(), InodeOf(file), 0, data, nullptr).ExecuteCachedTree(scheduler, {}, tree);
+    EXPECT_TRUE(file.Blocks().Truncate(ReadReplyJob::MinSize / 2).empty());
+    EXPECT_TRUE(file.Blocks().TakeReleasedRetiredPackets().empty()) << "the reply needs them";
+
+    waiting.front()->Reply();
+    EXPECT_EQ(session.Replies(), 1);
+    EXPECT_EQ(session.LastReplySize(), ReadReplyJob::MinSize);
+    EXPECT_EQ(session.LastReplyText().find_first_not_of(static_cast<char>(FetchedByte)), std::string::npos);
+    EXPECT_EQ(file.Blocks().TakeReleasedRetiredPackets().size(), BlockPackets());
+    std::filesystem::remove_all(tree.GetCache().GetCacheFolder());
 }
 
 #endif // __linux__

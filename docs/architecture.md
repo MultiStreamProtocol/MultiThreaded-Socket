@@ -150,6 +150,7 @@ flowchart LR
     main["Main queue"]
     shards["cacheTreeQueue x4"]
     disk["Disk queues x4"]
+    reply["Reply queues x4"]
     journal["Journal"]
     house["Housekeeper"]
     notifier["FuseNotifier"]
@@ -163,6 +164,8 @@ flowchart LR
     fuse -->|"reads of files"| shards
     main <--> shards
     shards <--> disk
+    shards -->|"large reads"| reply
+    reply --> kernel
     main --> journal
     main --> write
     write --> transport
@@ -239,6 +242,7 @@ flowchart LR
 | Main queue | Server | `Leaf` tree, `ServerFiles`, `RequestLane` | As scheduled; the lane keeps the client's order | File data on the disk, packets that only a later job of this queue gives back |
 | `cacheTreeQueue`, 4 shards | Client | `BlockCache` with its parts and the entries of `CacheIndex`, for the inodes of the shard | As scheduled for one inode; none between shards | The server. It does write the client's own bytes to the cache file |
 | Disk queues, 4 | Both | Each its own free disk packets | None: jobs are dealt out in turn. Only those that store blocks in one cache file run in order on one thread (`DiskJob::GetWrittenInode`) | May block on the disk, but must not wait for the main queue |
+| Reply queues, 4 (`ClientTaskScheduler`) | Client | A buffer each | None: replies to large reads are dealt out in turn | The disk and the other queues. The kernel takes a reply without waiting for anybody |
 | Network write queue | Both | Nothing | As messages were scheduled. Urgent ones overtake later, in `SendQueue` | The disk |
 | Network read queue | Both | The message received in part | As messages arrived | Waits for messages (`IConnection::Recv`) and for the other side to come back (`Restart`), but not for the disk |
 | Journal (`ChangeJournal`) | Client | The journal's segments | As added (`Add`) | May block on the disk. Nothing waits for it |
@@ -377,7 +381,7 @@ flowchart TD
     job --> size{"Offset at or past the file size?"}
     size -->|"yes"| empty(["Reply with 0 bytes"])
     size -->|"no"| plan{"PlanRead: where is the data?"}
-    plan -->|"in memory, or zeros after a truncate"| memory(["Reply on the shard"])
+    plan -->|"in memory, or zeros after a truncate"| memory(["Reply on the shard, from 64 KB on ReadReplyJob on a reply queue"])
     plan -->|"in the cache file, alone or with memory"| opened{"Does the cache file open?"}
     opened -->|"yes"| disk(["ReadFileCacheJob or PrefixDiskReadFileCacheJob replies on a disk queue"])
     opened -->|"no"| waits
@@ -406,6 +410,11 @@ flowchart TD
   reads the new bytes.
 - The packets of a block are copied into one buffer of the thread for the reply
   (`ReplyBufVec`): the kernel pins the memory of each piece separately, which took longer.
+- The shard only finds the packets for a read of 64 KB or more. A reply queue copies them and
+  replies (`ReadReplyJob`): the kernel sends the reads of one file several at a time, and one
+  thread copying for all of them was the limit. The packets stay pinned until they are copied
+  (`RangePin`), so a write or a truncate meanwhile does not change the reply, and they go back to
+  their pool before the kernel has it.
 - While a file is read in order (`ReadAhead::MinRun`), `TriggerPrefetch` asks for the next blocks too. `ReadAhead`
   tells how many.
 - A small read (up to `BlockCache::MaxPartialRead`) out of order asks only for 32 KB from its
@@ -697,6 +706,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `ResponseFuseNetworkJob` | Server: does a request and writes the answer | Main | `ProtocolServer/include/FileSystem/ResponseFuseNetworkJob.hpp` |
 | `ResponseDiskJob` | Server: the same for a request that may block on the disk | Disk, or a write queue if it changes files | `ProtocolServer/include/FileSystem/ResponseDiskJob.hpp` |
 | `ResponseInFuseNetworkJob` | Client: applies a message of the server | Main | `ProtocolClient/include/FileSystem/ResponseInFuseNetworkJob.hpp` |
+| `ReadReplyJob` | Client: replies to a large read with data in memory | Reply | `ProtocolClient/include/FileSystem/FileCache/ReadReplyJob.hpp` |
 | `CacheTreeJob` | Works on the cached data of one file | The inode's `cacheTreeQueue` shard | `ProtocolCommon/include/FileSystem/FileCache/CacheTreeJob.hpp` |
 | `DiskJob` | Reads or writes a file | Disk | `ProtocolCommon/include/DiskJob.hpp` |
 | `MessageTypeReadJob` | Takes a message from the connection and makes the job for it; one subclass per side | Network read | `ProtocolCommon/include/MessageTypeReadJob.hpp` |
