@@ -396,6 +396,8 @@ flowchart TD
 - The request overtakes others if no change of the same file waits
   (`FuseNetworkJob::OvertakeOthers`). Otherwise it follows that change, so the server
   reads the new bytes.
+- The packets of a block are copied into one buffer of the thread for the reply
+  (`ReplyBufVec`): the kernel pins the memory of each piece separately, which took longer.
 - While a file is read in order, `TriggerPrefetch` asks for the next blocks too. `ReadAhead`
   tells how many.
 
