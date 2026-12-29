@@ -92,32 +92,36 @@ about 15 % slower, and a file is read again from the client's cache about 15 % s
 
 ### 2026-12-29, the server's files on a disk
 
-Write + `fsync` of 1 GB with packets of 8 KB, MB/s, 5 rounds. On the disk above, btrfs with checksums:
+Write + `fsync` of 1 GB with packets of 8 KB, MB/s, 5 rounds. `4a152a2` chooses the way of large
+writes for each file. All on the disk above:
 
-| | `edbb236` | `60d7a60` |
-|---|---|---|
-| Through the page cache | 1559 (1508-1637) | 1557 (1369-1603) |
-| `--direct-writes` | 1714 (1682-1761) | 1497 (1159-1504) |
-
-Other file systems, in images of 4 GB on the same disk (loop devices with direct I/O), medians of
-5. The script that made the images is not in the repository. A loop device wants memory aligned to
-512 bytes, the disk itself only to 4, so on a partition `edbb236` may do better:
-
-| | `edbb236`, page cache | `edbb236`, `--direct-writes` | `60d7a60`, page cache | `60d7a60`, `--direct-writes` |
+| | Way | `edbb236` | `60d7a60` | `4a152a2` |
 |---|---|---|---|---|
-| XFS | 1664 | 1123 | 1696 | 1850 |
-| ext4 | 1647 | 1106 | 1642 | 1862 |
-| btrfs with checksums | 1576 | 1690 | 1537 | 1439 |
+| btrfs with checksums | page cache | 1600 (1558-1626) | 1619 (1595-1661) | 1580 (1543-1651) |
+| | `--direct-writes` | 1745 (1663-1796) | 1517 (1497-1556) | 1726 (1320-1787) |
+| btrfs without (`chattr +C` on the folder) | page cache | | 1676 (1596-1698) | 1696 (1591-1732) |
+| | `--direct-writes` | | 1898 (1775-1922) | 1866 (1810-1944) |
+| ext4, image | page cache | 1640 (983-1694) | | 1674 (1596-1739) |
+| | `--direct-writes` | 1097 (1086-1114) | | 1859 (1837-1864) |
+| XFS, image | page cache | 1672 (1645-1700) | | 1669 (1611-1695) |
+| | `--direct-writes` | 1131 (1087-1148) | | 1852 (1786-1897) |
 
-btrfs with checksums copies the data of a direct write into a buffer of its own, and then the
-page cache is faster.
+The images are files of 4 GB on that disk, behind loop devices with direct I/O. The script for them
+is not in the repository. They have to be filled first, in a folder with `chattr +C`, and made
+without discarding (`mkfs.ext4 -E nodiscard`, `mkfs.xfs -K`): in images with holes
+`--direct-writes` gave only 1300 to 1400, less than the page cache. A loop device wants memory
+aligned to 512 bytes, the disk itself only to 4, so on a partition `edbb236` may do better.
+
+Other ways to write to btrfs with checksums, tried with 7 rounds: an `O_DIRECT` write, which it
+copies, 1502; the page cache alone 1602; with `sync_file_range` after each write 1634; that and
+dropping the pages (what `4a152a2` does) 1726; `RWF_DONTCACHE` 1092.
 
 ## Not measured
 
 - Two machines. On one, client and server share the memory, which limits large reads.
 - A network with delay or loss.
 - NFS on the same machine, the reference for the goal of this project.
-- ZFS.
+- ZFS, and ext4 or XFS on a partition of their own.
 
 ## A new entry
 
