@@ -7,7 +7,7 @@
 namespace FastTransport::Protocol {
 
 // Tells when to log that sending fails, so that it is not done per packet.
-// Used by all write threads.
+// Used by all threads that send.
 class SendErrors {
 public:
     using clock = std::chrono::steady_clock;

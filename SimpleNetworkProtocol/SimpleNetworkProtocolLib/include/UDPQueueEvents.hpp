@@ -12,6 +12,8 @@ public:
     virtual ~UDPQueueEvents() = default;
 
     virtual void OnOutgoingPackets() = 0;
+    // A thread of a socket has added packets to those that TakeReceived returns.
+    virtual void OnIncomingPackets() = 0;
 };
 
 } // namespace FastTransport::Protocol

@@ -148,13 +148,14 @@ void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex,
     ZoneScopedN("FuseReadFileJob::TriggerPrefetch");
     auto& blocks = leaf.Blocks();
     // ReadAhead::GetBlocks ahead of a reader that goes through the file in
-    // order, kept that far ahead on every read; nothing for random reads, which would only
-    // fetch blocks nobody reads.
+    // order, up to ReadAhead::Step less until that many can be asked for together;
+    // nothing for random reads, which would only fetch blocks nobody reads.
     if (!_sequential) {
         return;
     }
     const int maxFetches = tree.GetCache().GetMaxFetches();
     const size_t ahead = std::min(blocks.GetReadAhead().GetBlocks(), static_cast<size_t>(maxFetches));
+    bool begun = false;
     for (size_t i = 1; i <= ahead && tree.GetCache().GetFetches() < maxFetches; i++) {
         const size_t prefetchBlockIndex = blockIndex + i;
         const auto prefetchOffset = static_cast<off_t>(prefetchBlockIndex * static_cast<size_t>(Leaf::BlockSize));
@@ -162,7 +163,15 @@ void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex,
             break;
         }
         const auto missing = blocks.GetMissing(prefetchBlockIndex);
-        if (missing.first != missing.second && blocks.SetInFlight(prefetchBlockIndex)) {
+        if (missing.first == missing.second || blocks.GetStatus(prefetchBlockIndex) != FileSystem::PieceStatus::NotFound) {
+            continue;
+        }
+        if (!begun && i + FileSystem::ReadAhead::Step > ahead + 1) {
+            // All before it are there or on their way.
+            break;
+        }
+        begun = true;
+        if (blocks.SetInFlight(prefetchBlockIndex)) {
             Request(leaf, prefetchBlockIndex, missing, scheduler);
         }
     }

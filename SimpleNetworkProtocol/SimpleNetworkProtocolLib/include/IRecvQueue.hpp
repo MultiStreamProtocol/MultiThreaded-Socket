@@ -33,7 +33,7 @@ public:
     virtual void AddCredit(std::size_t packets) = 0;
 
     // The other side should hear of the window though there is nothing to acknowledge.
-    // Begins a new stream of packets (receive thread, while nothing is sent).
+    // Begins a new stream of packets (receiver, while nothing is sent).
     // Returns those that arrived out of order. The credit the application gave
     // and has not used stays.
     [[nodiscard]] virtual IPacket::List Reset() = 0;

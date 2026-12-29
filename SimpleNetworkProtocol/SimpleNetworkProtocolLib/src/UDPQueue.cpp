@@ -33,6 +33,11 @@ namespace {
     // for long, while others that were just used are still in the CPU's cache.
     constexpr std::size_t RecvRefill = 4;
 
+    // Up to so many bytes the thread that has packets to send does it itself: to wake another
+    // costs more. Acknowledgements and requests are far smaller. A packet of data of 8 KB fits,
+    // but more would keep that thread from its other work.
+    constexpr std::size_t SendNowBytes = 16UL * 1024;
+
     struct Page {
         std::array<std::byte, PageSize> bytes;
     } __attribute__((aligned(PageSize)));
@@ -84,38 +89,99 @@ void UDPQueue::Init()
 
 IPacket::List UDPQueue::Recv(std::stop_token stop, IPacket::List&& freeBuffers)
 {
-    if (!freeBuffers.empty()) {
-        _recvFreeQueue.LockedSpliceFront(std::move(freeBuffers));
-        _recvFreeQueue.NotifyAll();
-    }
-
-    IPacket::List result;
+    AddFreeBuffers(std::move(freeBuffers));
     {
         ZoneScopedN("UDPQueue::Recv::WaitFor");
         _recvQueue.WaitFor(stop);
     }
-    {
-        ZoneScopedN("UDPQueue::Recv::LockedSwap");
-        _recvQueue.LockedSwap(result);
-    }
+    return TakeReceived();
+}
 
+IPacket::List UDPQueue::TakeReceived()
+{
+    IPacket::List result;
+    _recvQueue.LockedSwap(result);
     return result;
+}
+
+bool UDPQueue::HasReceived() const
+{
+    return !_recvQueue.LockedEmpty();
+}
+
+void UDPQueue::AddFreeBuffers(IPacket::List&& freeBuffers)
+{
+    if (!freeBuffers.empty()) {
+        _recvFreeQueue.LockedSpliceFront(std::move(freeBuffers));
+        _recvFreeQueue.NotifyAll();
+    }
 }
 
 OutgoingPacket::List UDPQueue::Send(std::stop_token /*stop*/, OutgoingPacket::List&& data)
 {
+    OutgoingPacket::List result;
+#ifdef __linux__
+    if (!data.empty() && TrySendNow(data)) {
+        result.splice(std::move(data));
+        data = OutgoingPacket::List();
+    }
+#endif
+
     if (!data.empty()) {
+        // Only as many threads as these packets need. Most often one takes them all, and to
+        // wake the others for nothing cost more than to send.
+        const std::size_t threads = (data.size() + _sendQueueSizePerThread - 1) / _sendQueueSizePerThread;
         _sendQueue.LockedSplice(std::move(data));
-        _sendQueue.NotifyAll();
+        _sendQueue.Notify(std::min(threads, _threadCount));
     }
 
-    OutgoingPacket::List result;
     {
-        _sendFreeQueue.LockedSwap(result);
+        OutgoingPacket::List sentBefore;
+        _sendFreeQueue.LockedSwap(sentBefore);
+        result.splice(std::move(sentBefore));
     }
 
     return result;
 }
+
+#ifdef __linux__
+bool UDPQueue::TrySendNow(OutgoingPacket::List& packets)
+{
+    std::size_t bytes = 0;
+    for (const auto& packet : packets) {
+        const auto datagram = GetDatagram(*packet.GetPacket());
+        bytes += datagram.header.size() + datagram.payload.size();
+        if (bytes > SendNowBytes) {
+            return false;
+        }
+    }
+
+    // In turn, as with the write threads: a network may limit what goes between two ports.
+    const std::size_t index = _nextSocket;
+    if (!_sockets[index]->WaitWrite(0us)) {
+        return false;
+    }
+    _nextSocket = (index + 1) % _sockets.size();
+    SendOn(*_sockets[index], index, packets, _sendBuffers);
+    return true;
+}
+
+void UDPQueue::SendOn(const Socket& socket, std::size_t index, OutgoingPacket::List& packets, Socket::SendBuffers& buffers)
+{
+    using clock = std::chrono::steady_clock;
+    for (auto& packet : packets) {
+        packet.SetSendTime(clock::now());
+    }
+    const auto result = socket.SendMsg(packets, index, buffers);
+    if (result.error != 0) {
+        if (_sendErrors.OnError(clock::now())) {
+            LOGGER() << "cannot send: " << std::generic_category().message(result.error) << " (packets of up to " << socket.GetPacketSize() << " bytes), the packets will be sent again";
+        }
+    } else if (_sendErrors.OnSent(clock::now())) {
+        LOGGER() << "sending works again";
+    }
+}
+#endif
 
 size_t UDPQueue::GetRecvQueueSizePerThread() const
 {
@@ -213,6 +279,9 @@ void UDPQueue::ReadThread(std::stop_token stop, UDPQueue& udpQueue, RecvThreadQu
             queue.swap(recvThreadQueue._recvThreadQueue);
             udpQueue._recvQueue.LockedSplice(std::move(queue));
             udpQueue._recvQueue.NotifyAll();
+            for (const auto& subscriber : udpQueue._eventSubscribers) {
+                subscriber.get().OnIncomingPackets();
+            }
         }
     }
 }

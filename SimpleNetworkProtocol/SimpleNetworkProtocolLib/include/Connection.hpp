@@ -93,7 +93,7 @@ public:
     // Returns false if the SYN is not about this connection. Otherwise the caller
     // passes it on (OnRecvPackets).
     [[nodiscard]] bool OnSyn(ConnectionID peer, std::uint32_t instance);
-    // The other side does not know the connection `peer` of ours (receive thread).
+    // The other side does not know the connection `peer` of ours (receiver).
     void OnReset(ConnectionID peer);
     void SetPeerInstance(std::uint32_t instance) { _peerInstance = instance; }
     // What our SYN carries.
@@ -208,10 +208,10 @@ private:
     std::mutex _sessionMutex;
     std::atomic<bool> _lost { false };
     std::atomic<std::uint32_t> _session { 0 };
-    std::uint32_t _peerInstance = 0; // receive thread, or under _sessionMutex
+    std::uint32_t _peerInstance = 0; // receiver, or under _sessionMutex
     Peer _nextPeer; // under _sessionMutex
     // The queues hold nothing of the lost session: set by the send thread, then
-    // by the receive thread.
+    // by the receiver.
     std::atomic<bool> _sendDrained { false };
     std::atomic<bool> _recvDrained { false };
     std::size_t _packetsInUdp = 0; // send thread

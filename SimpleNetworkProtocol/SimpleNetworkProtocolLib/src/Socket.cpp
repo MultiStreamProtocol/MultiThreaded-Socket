@@ -193,23 +193,23 @@ std::optional<std::string> Socket::GetBufferWarning() const
     return std::format("the kernel cut the socket buffers, which can slow the connection down: {}; see SimpleNetworkProtocol/sysctl.conf", cut);
 }
 
-Socket::SendResult Socket::SendMsg(const OutgoingPacket::List& packets, size_t index) const
+Socket::SendResult Socket::SendMsg(const OutgoingPacket::List& packets, size_t index, SendBuffers& buffers) const
 {
     ZoneScopedN("Socket::SendMsg");
     // The kernel cuts a message into packets of _packetSize, and only the last one may be
     // shorter. It takes less than 64 KB.
     const std::size_t maxMessagePackets = std::min<std::size_t>(UDPMaxSegments, 65000 / GetPacketSize());
 
-    _sendAddresses.clear();
-    _sendMessages.clear();
+    buffers.addresses.clear();
+    buffers.messages.clear();
     // The messages point into the first two: they must not move.
-    _sendIov.resize(packets.size() * PacketParts);
-    _sendAddresses.reserve(packets.size());
+    buffers.iov.resize(packets.size() * PacketParts);
+    buffers.addresses.reserve(packets.size());
 
     // Packets to one address follow each other: a message is as many as it takes, or ends
     // with a short one.
     [[maybe_unused]] std::size_t size = 0;
-    auto freeParts = std::span(_sendIov);
+    auto freeParts = std::span(buffers.iov);
     std::size_t messagePackets = 0;
     std::size_t lastSize = 0;
     for (const OutgoingPacket& outgoing : packets) {
@@ -217,11 +217,11 @@ Socket::SendResult Socket::SendMsg(const OutgoingPacket::List& packets, size_t i
         auto destination = packet->GetDstAddr();
         destination.SetPort(destination.GetPort() + index);
 
-        if (_sendMessages.empty() || messagePackets == maxMessagePackets || lastSize < GetPacketSize() || !(_sendAddresses.back() == destination)) {
-            _sendAddresses.push_back(destination);
-            _sendMessages.push_back(mmsghdr {
+        if (buffers.messages.empty() || messagePackets == maxMessagePackets || lastSize < GetPacketSize() || !(buffers.addresses.back() == destination)) {
+            buffers.addresses.push_back(destination);
+            buffers.messages.push_back(mmsghdr {
                 .msg_hdr = {
-                    .msg_name = const_cast<void*>(static_cast<const void*>(&_sendAddresses.back().GetAddr())), // NOLINT(cppcoreguidelines-pro-type-const-cast)
+                    .msg_name = const_cast<void*>(static_cast<const void*>(&buffers.addresses.back().GetAddr())), // NOLINT(cppcoreguidelines-pro-type-const-cast)
                     .msg_namelen = sizeof(sockaddr),
                     .msg_iov = freeParts.data(),
                 },
@@ -234,15 +234,15 @@ Socket::SendResult Socket::SendMsg(const OutgoingPacket::List& packets, size_t i
         size += lastSize;
         const std::size_t parts = SetParts(freeParts, datagram.header, datagram.payload);
         freeParts = freeParts.subspan(parts);
-        _sendMessages.back().msg_hdr.msg_iovlen += parts;
+        buffers.messages.back().msg_hdr.msg_iovlen += parts;
         ++messagePackets;
     }
 
     SendResult sendResult;
     std::size_t messageIndex = 0;
-    while (messageIndex < _sendMessages.size()) {
+    while (messageIndex < buffers.messages.size()) {
         ZoneScopedN("sendmmsg");
-        const int result = sendmmsg(_socket, &_sendMessages[messageIndex], _sendMessages.size() - messageIndex, /*MSG_CONFIRM*/ 0);
+        const int result = sendmmsg(_socket, &buffers.messages[messageIndex], buffers.messages.size() - messageIndex, /*MSG_CONFIRM*/ 0);
         if (result < 0) {
             const int error = errno;
             if (error == EINTR) {
@@ -262,7 +262,7 @@ Socket::SendResult Socket::SendMsg(const OutgoingPacket::List& packets, size_t i
         messageIndex += result;
     }
 
-    for (const auto& header : _sendMessages) {
+    for (const auto& header : buffers.messages) {
         sendResult.bytes += header.msg_len;
     }
     assert(sendResult.error != 0 || sendResult.bytes == size);

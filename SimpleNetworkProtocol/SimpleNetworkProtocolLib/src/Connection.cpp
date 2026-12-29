@@ -682,7 +682,7 @@ void Connection::Run()
     }
     ConnectionState current = _connectionState;
     const auto& connectionState = _states[current];
-    // The receive thread may change the state meanwhile (OnRecvPackets). Its
+    // The receiver may change the state meanwhile (OnRecvPackets). Its
     // change stands: it came from the other side, ours from the old state.
     if (clock::now() - _lastPacketReceive.load() > connectionState->GetTimeout()) {
         _connectionState.compare_exchange_strong(current, connectionState->OnTimeOut(*this));

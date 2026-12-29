@@ -173,6 +173,82 @@ These machines have no guaranteed network speed and only 2 CPUs, so this does no
 can do at 40 Gbit/s. The scripts are in the private repository `ec2-performance-tests`; `measure.py`
 there is a later rewrite of those that gave these numbers.
 
+### 2026-12-29, the same with fewer wakeups of threads
+
+`2a2f122` (PR 114) and `4defaa4` before it, on two new machines of the same type and set up in the same
+way, with `measure.py`. All systems took turns in each of 3 rounds. Medians in MB/s (lowest-highest), and
+the CPU of the whole client machine, of 200 %. Packets of 8 KB:
+
+| Test | Before | `2a2f122` | NFS, 1 connection | NFS, `nconnect=8` |
+|---|---|---|---|---|
+| Read, `O_DIRECT` | 1086 (1056-1100), 195 % | 1135 (1083-1196), 192 % | 591 (591-591), 31 % | 988 (987-996), 47 % |
+| The same again | 4406 (4365-4492), 166 % | 4389 (4388-4421), 167 % | 591 (591-591), 29 % | 994 (987-998), 45 % |
+| Read through the page cache | 831 (811-842), 196 % | 854 (845-860), 194 % | 591 (591-591), 41 % | 1476 (1474-1476), 94 % |
+| Write + `fsync` | 1125 (1078-1155), 196 % | 1134 (1124-1140), 198 % | 543 (540-543), 45 % | 1191 (1186-1191), 105 % |
+| Create 5000 files of 4 KB, files/s | 4834 (4678-5021), 168 % | 5408 (5368-5412), 156 % | 2287 (2276-2349), 16 % | 2321 (2268-2329), 16 % |
+| List and stat them, files/s | 105,624 (104,124-109,930), 62 % | 108,006 (106,209-108,757), 43 % | 222,300 (221,130-228,863), 44 % | 214,263 (208,717-221,427), 44 % |
+
+Packets of 1300 bytes:
+
+| Test | Before | `2a2f122` |
+|---|---|---|
+| Read, `O_DIRECT` | 605 (595-606), 177 % | 608 (597-608), 159 % |
+| The same again | 3910 (3901-3938), 168 % | 4004 (4003-4008), 172 % |
+| Read through the page cache | 576 (568-583), 192 % | 582 (580-586), 189 % |
+| Write + `fsync` | 611 (610-611), 196 % | 612 (607-617), 196 % |
+| Create 5000 files of 4 KB, files/s | 4591 (4354-4734), 172 % | 5170 (5003-5206), 161 % |
+| List and stat them, files/s | 99,895 (98,819-104,593), 21 % | 103,370 (98,967-107,460), 40 % |
+
+`iperf3` gave the same as in the entry before. CPU of the client machine in seconds per GB, from the medians:
+
+| 8 KB | Before | `2a2f122` | NFS, 1 connection | NFS, `nconnect=8` |
+|---|---|---|---|---|
+| Read, `O_DIRECT` | 1.84 | 1.73 | 0.54 | 0.49 |
+| Read through the page cache | 2.42 | 2.33 | 0.71 | 0.65 |
+| Write + `fsync` | 1.78 | 1.79 | 0.85 | 0.90 |
+
+- **Creating small files is 12 to 13 % faster**, with less CPU.
+- **Reads take 3 to 6 % less CPU per byte**, with packets of 1300 bytes and `O_DIRECT` 11 %. Writes take
+  the same here.
+- **The CPU of the client is still the limit with 8 KB.** NFS needs 3.2 to 3.6 times less per byte for
+  reads and 2.0 to 2.1 times less for writes. With 8 connections it is faster through the page cache
+  (1.7 times) and a little for writes, and slower with `O_DIRECT`.
+
+### 2026-12-29, two machines in EC2, with the shorter path of a read
+
+`b43e2d6` (all of PR 114) and `4defaa4` before the PR, on two new machines, everything else as in the entry
+above. The network was another one: `iperf3` gave 9.5 Gbit/s for one TCP flow, not 5, and 12.4 for four
+again. So compare NFS only within this entry. Packets of 8 KB:
+
+| Test | Before | `b43e2d6` | NFS, 1 connection | NFS, `nconnect=8` |
+|---|---|---|---|---|
+| Read, `O_DIRECT` | 1137 (849-1149), 189 % | 1057 (1056-1147), 185 % | 1134 (1134-1134), 44 % | 1472 (1471-1472), 56 % |
+| The same again | 4512 (4471-4633), 163 % | 4618 (4402-4652), 159 % | 1134 (1134-1134), 43 % | 1477 (1477-1477), 58 % |
+| Read through the page cache | 868 (857-887), 195 % | 913 (881-915), 193 % | 1135 (1135-1135), 64 % | 1364 (1253-1477), 84 % |
+| Write + `fsync` | 1220 (1204-1254), 198 % | 1252 (1238-1274), 194 % | 968 (967-968), 76 % | 1198 (1189-1200), 106 % |
+| Create 5000 files of 4 KB, files/s | 5101 (5072-5154), 173 % | 5878 (5858-6017), 153 % | 4490 (4414-4499), 22 % | 4431 (4308-4490), 23 % |
+| List and stat them, files/s | 118,897 (118,164-119,411), 48 % | 118,185 (117,085-120,125), 47 % | 236,926 (229,302-241,951), 92 % | 238,909 (232,757-240,407), 93 % |
+
+Packets of 1300 bytes:
+
+| Test | Before | `b43e2d6` |
+|---|---|---|
+| Read, `O_DIRECT` | 603 (602-607), 170 % | 584 (581-602), 149 % |
+| The same again | 4029 (3966-4046), 163 % | 4028 (3971-4048), 167 % |
+| Read through the page cache | 580 (529-605), 191 % | 574 (528-598), 181 % |
+| Write + `fsync` | 611 (611-615), 194 % | 614 (612-617), 195 % |
+| Create 5000 files of 4 KB, files/s | 4898 (4760-5029), 174 % | 5630 (5616-5699), 160 % |
+| List and stat them, files/s | 111,933 (105,012-114,901), 46 % | 118,088 (115,664-118,551), 46 % |
+
+- **The PR gains far less here than on one machine at 10 Gbit/s**, where the client took 27 to 32 % less CPU
+  for reads. Both versions fill the 2 CPUs here. Presumably threads that are always behind find more work at
+  once and sleep less, so there is less to save: on one machine without a limit the gain is smaller too.
+- **Creating small files is 15 % faster**, reads through the page cache 5 %, writes 3 %.
+- **Reads with `O_DIRECT` did not get faster**: the medians are 7 % apart, but one of the rounds before the
+  PR gave 849 MB/s, so 3 rounds do not tell.
+- **NFS needs 3.4 to 4.6 times less CPU per byte for reads** and 1.8 to 2.0 times less for writes. With one
+  connection it is as fast as `O_DIRECT` and 1.2 times as fast through the page cache.
+
 ### 2026-12-29, loss and a long round trip
 
 One computer (the machine above), client and server in network namespaces, `netem` on the way between
@@ -197,8 +273,17 @@ With one stream `quinn` closed the connection ("too many gaps in stream buffer")
 A link that loses packets only because it is full (round trip 40 ms, no queue, 49 MB/s at most): reads 41 on
 both, a write 40 on both, a write right after a read 27 to 32 on master and 39 on the branch.
 
-Without loss and delay nothing changed: 3 rounds at full speed, both packet sizes, speed and CPU are within the
-noise or up to 3 % better.
+After merging PR 114, a link of 10 Gbit/s with packets of 8 KB, medians of 3 runs (lowest-highest). A read of 1 GB, a
+write of 512 MB with `fsync`. With a long round trip much of the time goes to the start:
+
+| Round trip, loss each way | Read | Its second half | Write | Write, `--max-unsynced=256M` |
+|---|---|---|---|---|
+| 1 ms, 0 % | 1178 (1178-1178) | 1186 | 1167 (1166-1169) | 1168 (1163-1168) |
+| 100 ms, 0 % | 385 (378-389) | 710 | 291 (290-293) | 362 (342-584) |
+| 100 ms, 2 % | 154 (128-166) | 265 | 98 (92-100) | 237 (226-245) |
+
+Without loss and delay nothing changed against master with PR 114, packets of 8 KB: 5 rounds at 10 Gbit/s and 6 at
+full speed, speed and CPU are within the noise.
 
 ## What limits it
 
@@ -230,12 +315,16 @@ the code of that day. Compare only the numbers within one line.
 | FUSE over io_uring (libfuse built with liburing) | One file about 1410 against 1450 MB/s, read again from the client's cache 1463 against 2355 MB/s, small files 4489 against 4822 per second. Each CPU has a thread and buffer of its own, and the scheduler moves the application |
 | Reading from `/dev/fuse` straight into the packets (`readv`) | 1091 against 1340 MB/s with a buffer; with packets of 8 KB 1806 against 1964. It saves a copy, but the kernel pins the memory of each piece anew, and the buffer is warm |
 | Replies straight from packets of 8 KB, not gathered first | 2092 against 2359 MB/s with `O_DIRECT` |
+| Replies from memory where a block lies in one piece, or in pieces of 56 KB, as if packets were received that way (simulated with other memory) | At 10 Gbit/s 1.71 to 1.73 against 1.72 s of CPU per GB through the page cache, 1.38 to 1.39 against 1.35 with `O_DIRECT`. The copy that gathers the packets costs because the data is not in the CPU's cache; without it the kernel's copy pays for that |
 | `O_DIRECT` for the client's cache file | The first read of 2 GB 10 to 30 % faster on ext4, XFS and btrfs without checksums, the same with them. Reading again falls from 10,700 to between 2300 and 3800 MB/s |
 | `RWF_DONTCACHE` for the server's writes on btrfs | 1092 against 1602 MB/s |
 | Several threads writing one file through the page cache | The same: the kernel lets in one at a time |
 | The client's cache of one file in several files | At most 11 % faster, for a rework of journal, recovery and eviction |
 | Less read-ahead, so that the data stays in the CPU's cache | 4 MB instead of up to 24: 6 to 7 % less traffic to the memory, the same speed. 1 or 2 MB are slower |
 | Requests and blocks of 1 MB | 1534 against 1359 MB/s in order, but random reads took 2.4 times as long |
+| A futex of our own in `LockedList` and for `SendThread` instead of `std::condition_variable_any` | 222 instead of 240 system calls per MB, but the same CPU per byte: those calls wake nobody and cost little |
+| The shard replies to a read itself when nothing else waits for it | The client takes 3 % more CPU per byte at 10 Gbit/s with `O_DIRECT` and through the page cache, `O_DIRECT` at full speed 2582 against 2684 MB/s. It does not save sleeps |
+| Larger steps of glibc's heap (`top_pad`, `trim_threshold`) | The same CPU per byte, though the heap makes 6 `mprotect` calls per MB |
 | The kernel's writeback cache | `basic.list` of xfstests took 225 instead of 183 s |
 
 `MSG_ZEROCOPY` cannot be judged here: over loopback the kernel copies anyway.
