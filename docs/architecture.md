@@ -531,6 +531,10 @@ sequenceDiagram
 - The data is read from the cache file again only when the write is sent once more, by this
   client or the next one (`ChangeJournal::GetWritten`, `JournalReplay`). See
   [Unconfirmed data in the cache file](#unconfirmed-data-in-the-cache-file).
+- The main queue has its own size of the file (`ClientMetadata::GetSize`): it sees each write,
+  truncate and answer first, while the `Leaf`'s size changes later, on the shard. The size in an answer
+  counts only if it answers the newest change (`GetSizeAfter`): an `fsync` has later changes
+  done and answered ahead of the answers to earlier ones.
 - Past `--max-unsynced` the reply is held back (`UnsyncedChanges::AddWrite`) until the
   server has caught up (`TakeConfirmed`).
 - The server runs writes on its four write queues, not on the main queue. Those to one file

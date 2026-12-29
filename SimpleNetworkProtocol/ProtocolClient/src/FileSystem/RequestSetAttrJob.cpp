@@ -92,6 +92,9 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
         KeepFileOrder(*leaf);
         if (truncates) {
             GetChange().written = leaf->shared_from_this();
+            if (!_localReply) {
+                leaf->Client().NoteTruncateAsked();
+            }
         }
     } else {
         KeepOrder(leaf);

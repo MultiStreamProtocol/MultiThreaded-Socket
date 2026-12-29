@@ -46,7 +46,7 @@ FuseNetworkJob::Message RequestCopyRangeJob::ExecuteMain(std::stop_token /*stop*
     auto& target = *ToClientLeaf(_to.inode);
     const timespec now = LocalChanges::Now();
     // As far as the client knows; the answer tells.
-    const std::uintmax_t sourceSize = source.Client().GetLocalSize().value_or(source.GetSize());
+    const std::uintmax_t sourceSize = source.Client().GetSize();
     const auto begin = static_cast<std::uintmax_t>(_from.offset);
     const std::uintmax_t expected = std::min<std::uintmax_t>(_length, sourceSize > begin ? sourceSize - begin : 0);
     target.Client().NoteWriteSent(expected == 0 ? 0 : static_cast<std::uintmax_t>(_to.offset) + expected, now);
@@ -63,6 +63,7 @@ FuseNetworkJob::Message RequestCopyRangeJob::ExecuteMain(std::stop_token /*stop*
             }
         },
     });
+    target.Client().NoteNewestWrite(copyId);
 
     // Not KeepFileOrder: an fsync of one file must not take its changes past a
     // copy that needs those of the other.

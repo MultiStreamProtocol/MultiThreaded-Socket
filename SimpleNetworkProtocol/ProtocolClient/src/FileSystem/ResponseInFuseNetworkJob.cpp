@@ -221,11 +221,12 @@ ResponseInFuseNetworkJob::DataChange ResponseInFuseNetworkJob::CheckData(Leaf& l
         leaf.Client().NoteForeignChange();
         return DataChange::Foreign;
     }
-    return leaf.GetSize() != static_cast<std::uintmax_t>(attr.st_size) ? DataChange::Resized : DataChange::None;
+    return leaf.Client().GetSize() != static_cast<std::uintmax_t>(attr.st_size) ? DataChange::Resized : DataChange::None;
 }
 
 void ResponseInFuseNetworkJob::UpdateData(ITaskScheduler& scheduler, Leaf& leaf, fuse_ino_t inode, std::uintmax_t size, DataChange change, fuse_req_t request, std::function<int(fuse_req_t)> reply)
 {
+    leaf.Client().NoteSize(size);
     if (change == DataChange::Foreign) {
         TRACE_LOGGER() << "[ResponseInFuseNetworkJob] " << "changed by someone else, cache dropped: " << leaf.GetName() << " inode: " << inode;
         scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, size,

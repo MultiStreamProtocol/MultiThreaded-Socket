@@ -103,6 +103,7 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
         FUSE_ASSERT_REPLY(error != 0 ? fuse_reply_err(FUSE_UNTRACK(request), error) : fuse_reply_write(FUSE_UNTRACK(request), length));
     };
     const auto writeId = GetTree()->GetClientSession().GetUnsyncedChanges().AddWrite(leaf.shared_from_this(), _offset, size, reply);
+    leaf.Client().NoteNewestWrite(writeId);
 
     KeepFileOrder(leaf);
     GetChange().written = leaf.shared_from_this();
