@@ -2,8 +2,11 @@
 
 #include <Tracy.hpp>
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <functional>
+#include <memory>
+#include <span>
 #include <stop_token>
 #include <utility>
 #include <vector>
@@ -29,6 +32,10 @@ namespace {
     // How many messages a ReadThread takes free packets for at once. More would lie unused
     // for long, while others that were just used are still in the CPU's cache.
     constexpr std::size_t RecvRefill = 4;
+
+    struct Page {
+        std::array<std::byte, PageSize> bytes;
+    } __attribute__((aligned(PageSize)));
 
 } // namespace
 UDPQueue::UDPQueue(const ConnectionAddr& address, std::size_t payloadSize, int threadCount, int sendQueueSizePerThread, int recvQueueSizePerThread)
@@ -123,6 +130,15 @@ size_t UDPQueue::GetThreadCount() const
 IPacket::List UDPQueue::CreateBuffers(std::size_t count, std::size_t payloadSize)
 {
     IPacket::List buffers;
+    if (HoldsWholePages(payloadSize)) {
+        // One after another in memory of all these packets: apart, each would need a page more.
+        const std::size_t pages = payloadSize / PageSize;
+        const auto memory = std::make_shared<std::vector<Page>>(count * pages);
+        for (std::size_t i = 0; i < count; i++) {
+            buffers.push_back(std::make_unique<Packet>(memory, std::as_writable_bytes(std::span(*memory).subspan(i * pages, pages))));
+        }
+        return buffers;
+    }
     for (size_t i = 0; i < count; i++) {
         buffers.push_back(std::make_unique<Packet>(GetPacketSize(payloadSize)));
     }
@@ -173,7 +189,8 @@ void UDPQueue::ReadThread(std::stop_token stop, UDPQueue& udpQueue, RecvThreadQu
             ZoneScopedN("RecvQueueLoop");
             IPacket::Ptr& packet = *it;
             ConnectionAddr connectionAddr;
-            const int result = socket.RecvFrom(packet->GetElement(), connectionAddr);
+            std::vector<std::byte> datagram(socket.GetPacketSize());
+            const int result = socket.RecvFrom(datagram, connectionAddr);
             // WSAEWOULDBLOCK
             if (result <= 0) {
                 break;
@@ -181,7 +198,7 @@ void UDPQueue::ReadThread(std::stop_token stop, UDPQueue& udpQueue, RecvThreadQu
 
             connectionAddr.SetPort(connectionAddr.GetPort() - index);
             packet->SetAddr(connectionAddr);
-            packet->SetReceivedSize(static_cast<std::size_t>(result));
+            packet->SetDatagram(std::span(datagram).first(static_cast<std::size_t>(result)));
 
             IPacket::List::Iterator temp = it;
             recvThreadQueue._recvThreadQueue.push_back(std::move(*temp));

@@ -42,15 +42,18 @@ static constexpr size_t ControlMessageSpace { CMSG_SPACE(sizeof(int)) + CMSG_SPA
 namespace FastTransport::Protocol {
 
 namespace {
+    // A packet takes at most so many parts of a message.
+    constexpr std::size_t PacketParts = 2;
+
     bool BeginsConnection(const IPacket& packet)
     {
         return packet.GetPacketType() == PacketType::Syn || packet.GetPacketType() == PacketType::SynAck;
     }
 } // namespace
 
-std::span<const std::byte> GetDatagram(IPacket& packet)
+Datagram GetDatagram(IPacket& packet)
 {
-    return BeginsConnection(packet) ? std::span(packet.GetElement()) : packet.GetBuffer();
+    return { .header = packet.GetHeader(), .payload = BeginsConnection(packet) ? packet.GetPayloadBuffer() : packet.GetPayload() };
 }
 
 void Socket::Init()
@@ -108,7 +111,7 @@ void Socket::Init()
     }
 
     constexpr size_t MaxRecvMessages = 64;
-    _recvIov.resize(MaxRecvMessages * GetMaxSegments());
+    _recvIov.resize(MaxRecvMessages * GetMaxSegments() * PacketParts);
     _recvControl.resize(ControlMessageSpace * MaxRecvMessages);
     _recvAddresses.resize(MaxRecvMessages);
     _recvMessages.resize(MaxRecvMessages);
@@ -138,6 +141,20 @@ namespace {
         }
         // Linux doubles the size it was asked for, for its own bookkeeping, and reports that.
         return size / 2;
+    }
+
+    // Returns how many it took: one if the payload follows the header, as it does unless it
+    // begins at a page.
+    std::size_t SetParts(std::span<iovec> parts, std::span<const std::byte> header, std::span<const std::byte> payload)
+    {
+        auto* const begin = const_cast<std::byte*>(header.data()); // NOLINT(cppcoreguidelines-pro-type-const-cast): to send, it only reads them
+        if (payload.empty() || std::to_address(header.end()) == payload.data()) {
+            parts[0] = { .iov_base = begin, .iov_len = header.size() + payload.size() };
+            return 1;
+        }
+        parts[0] = { .iov_base = begin, .iov_len = header.size() };
+        parts[1] = { .iov_base = const_cast<std::byte*>(payload.data()), .iov_len = payload.size() }; // NOLINT(cppcoreguidelines-pro-type-const-cast)
+        return PacketParts;
     }
 
     // The kernel may join datagrams of one size (UDP_GRO), and tells that size then.
@@ -183,39 +200,42 @@ Socket::SendResult Socket::SendMsg(const OutgoingPacket::List& packets, size_t i
     // shorter. It takes less than 64 KB.
     const std::size_t maxMessagePackets = std::min<std::size_t>(UDPMaxSegments, 65000 / GetPacketSize());
 
-    _sendIov.clear();
     _sendAddresses.clear();
     _sendMessages.clear();
     // The messages point into the first two: they must not move.
-    _sendIov.reserve(packets.size());
+    _sendIov.resize(packets.size() * PacketParts);
     _sendAddresses.reserve(packets.size());
 
     // Packets to one address follow each other: a message is as many as it takes, or ends
     // with a short one.
     [[maybe_unused]] std::size_t size = 0;
+    auto freeParts = std::span(_sendIov);
+    std::size_t messagePackets = 0;
+    std::size_t lastSize = 0;
     for (const OutgoingPacket& outgoing : packets) {
         const auto& packet = outgoing.GetPacket();
         auto destination = packet->GetDstAddr();
         destination.SetPort(destination.GetPort() + index);
 
-        if (_sendMessages.empty() || _sendMessages.back().msg_hdr.msg_iovlen == maxMessagePackets || _sendIov.back().iov_len < GetPacketSize() || !(_sendAddresses.back() == destination)) {
+        if (_sendMessages.empty() || messagePackets == maxMessagePackets || lastSize < GetPacketSize() || !(_sendAddresses.back() == destination)) {
             _sendAddresses.push_back(destination);
             _sendMessages.push_back(mmsghdr {
                 .msg_hdr = {
                     .msg_name = const_cast<void*>(static_cast<const void*>(&_sendAddresses.back().GetAddr())), // NOLINT(cppcoreguidelines-pro-type-const-cast)
                     .msg_namelen = sizeof(sockaddr),
-                    .msg_iov = _sendIov.data() + _sendIov.size(), // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+                    .msg_iov = freeParts.data(),
                 },
             });
+            messagePackets = 0;
         }
 
         const auto datagram = GetDatagram(*packet);
-        size += datagram.size();
-        _sendIov.push_back({
-            .iov_base = const_cast<std::byte*>(datagram.data()), // NOLINT(cppcoreguidelines-pro-type-const-cast): it only reads them
-            .iov_len = datagram.size(),
-        });
-        ++_sendMessages.back().msg_hdr.msg_iovlen;
+        lastSize = datagram.header.size() + datagram.payload.size();
+        size += lastSize;
+        const std::size_t parts = SetParts(freeParts, datagram.header, datagram.payload);
+        freeParts = freeParts.subspan(parts);
+        _sendMessages.back().msg_hdr.msg_iovlen += parts;
+        ++messagePackets;
     }
 
     SendResult sendResult;
@@ -275,8 +295,7 @@ void Socket::TakeApart(IPacket::List& free, IPacket::List& filled) const
             auto& packet = *packets.front();
             const auto left = std::span(joined.data).subspan(joined.taken);
             const auto datagram = left.first(std::min(left.size(), joined.datagramSize));
-            std::ranges::copy(datagram, packet.GetElement().begin());
-            packet.SetReceivedSize(datagram.size());
+            packet.SetDatagram(datagram);
             packet.SetAddr(joined.source);
             joined.taken += datagram.size();
             filled.splice(std::move(packets));
@@ -314,17 +333,17 @@ void Socket::LogOtherSize(std::size_t size) const
 
     auto packetIt = packets.begin();
     for (size_t i = 0; i < messagesSize; i++) {
-        const auto iovSpan = std::span(_recvIov).subspan(i * segments, segments);
+        const auto iovSpan = std::span(_recvIov).subspan(i * segments * PacketParts, segments * PacketParts);
+        std::size_t parts = 0;
         const auto ctrlSpan = std::span(_recvControl).subspan(i * ControlMessageSpace, ControlMessageSpace);
         for (size_t j = 0; j < segments; j++, ++packetIt) {
-            iovSpan[j].iov_base = (*packetIt)->GetElement().data();
-            iovSpan[j].iov_len = (*packetIt)->GetElement().size();
+            parts += SetParts(iovSpan.subspan(parts), (*packetIt)->GetHeader(), (*packetIt)->GetPayloadBuffer());
         }
         _recvMessages[i].msg_hdr = msghdr {
             .msg_name = &_recvAddresses[i],
             .msg_namelen = sizeof(sockaddr),
             .msg_iov = iovSpan.data(),
-            .msg_iovlen = segments,
+            .msg_iovlen = parts,
             .msg_control = ctrlSpan.data(),
             .msg_controllen = ControlMessageSpace,
             .msg_flags = 0,
@@ -377,7 +396,7 @@ void Socket::LogOtherSize(std::size_t size) const
         }
         size_t packetNumber = 0;
         if (buffersFull) {
-            packetNumber = message.msg_hdr.msg_iovlen;
+            packetNumber = segments;
         } else if (!joined) {
             packetNumber = (messageSize + bufferSize - 1) / bufferSize;
         }
@@ -408,7 +427,7 @@ void Socket::LogOtherSize(std::size_t size) const
 
         // Move the unused buffers of this message out with one splice instead of
         // a push_back + erase (list node malloc/free) per packet.
-        const size_t unusedNumber = message.msg_hdr.msg_iovlen - packetNumber;
+        const size_t unusedNumber = segments - packetNumber;
         if (unusedNumber > 0) {
             auto unusedEnd = packetIterator;
             for (size_t i = 0; i < unusedNumber; i++) {

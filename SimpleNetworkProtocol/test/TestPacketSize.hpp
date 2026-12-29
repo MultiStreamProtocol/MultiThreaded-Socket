@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <optional>
 #include <stdexcept>
+#include <vector>
 
 #include "IPacket.hpp"
 #include "PayloadSize.hpp"
@@ -30,5 +31,14 @@ inline std::size_t PayloadSize()
 inline int WireSize() { return Protocol::GetPacketSize(PayloadSize()); }
 
 inline Protocol::IPacket::List CreateBuffers(std::size_t count) { return Protocol::UDPQueue::CreateBuffers(count, PayloadSize()); }
+
+// As they are sent.
+inline std::vector<std::byte> GetBytes(Protocol::IPacket& packet)
+{
+    std::vector<std::byte> bytes;
+    bytes.append_range(packet.GetHeader());
+    bytes.append_range(packet.GetPayload());
+    return bytes;
+}
 
 } // namespace FastTransport::Test

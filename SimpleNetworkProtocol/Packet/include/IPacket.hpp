@@ -4,7 +4,6 @@
 #include <memory> // IWYU pragma: export
 #include <span>
 #include <utility>
-#include <vector>
 
 #include "HeaderTypes.hpp"
 #include "MultiList.hpp" // IWYU pragma: export
@@ -58,8 +57,11 @@ public:
     // The most it can carry. All packets of a connection have the same.
     [[nodiscard]] virtual std::size_t GetCapacity() const = 0;
 
-    virtual std::vector<ElementType>& GetElement() = 0;
-    virtual std::span<ElementType> GetBuffer() = 0;
+    // The header and all the room for the payload. They need not lie next to each other.
+    virtual std::span<ElementType> GetHeader() = 0;
+    virtual std::span<ElementType> GetPayloadBuffer() = 0;
+    // Copies what arrived: header and payload in a row.
+    virtual void SetDatagram(std::span<const ElementType> datagram) = 0;
 
     // Others need its data too: it goes back to them, not to the free ones
     // (SendPool::GiveBack). `index` is its place in the message.

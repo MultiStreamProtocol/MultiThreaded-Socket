@@ -43,7 +43,11 @@ namespace FastTransport::Protocol {
 // What is sent of a packet: the header and the payload. A packet that begins a connection
 // is sent at its full size, so that the other side sees which size this one uses, and that
 // such datagrams arrive.
-[[nodiscard]] std::span<const std::byte> GetDatagram(IPacket& packet);
+struct Datagram {
+    std::span<const std::byte> header;
+    std::span<const std::byte> payload;
+} __attribute__((aligned(32)));
+[[nodiscard]] Datagram GetDatagram(IPacket& packet);
 
 class Socket {
 public:

@@ -318,6 +318,13 @@ an unknown type is only skipped. The server drops the requests that wait
 when the connection is closed. They are not counted as done, so the client sends them again
 to the next run of the server.
 
+**Memory:** the header and the payload of a packet lie in a row, unless the payload holds whole
+pages (8K). Then the payloads of all packets that are created together lie one after another in
+one block, each from the start of a page, and the headers in the `Packet` objects
+(`UDPQueue::CreateBuffers`). So a disk can take the data from a packet itself, and no memory is
+lost between them. `Socket` gives the kernel such a packet in two parts; what is sent is the
+same. Only `GetHeader` and `GetPayload` tell where they are.
+
 **Size:** what a packet carries is chosen at start (`--packet-size`, `PayloadSize.hpp`), the
 same on both sides, since packets are created only then. Every packet knows it
 (`IPacket::GetCapacity`), and so do the `SendPool` and the `MessageWriter`; nothing else may

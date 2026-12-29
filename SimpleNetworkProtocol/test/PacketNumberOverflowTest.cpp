@@ -99,7 +99,7 @@ namespace {
             const auto now = Clock::now();
             for (auto& packet : packets) {
                 packet.SetSendTime(now);
-                link.Send(packet.GetPacket()->GetBuffer(), now);
+                link.Send(FastTransport::Test::GetBytes(*packet.GetPacket()), now);
             }
             _connection.ProcessSentPackets(std::move(packets));
             _acknowledged += _connection.TryGetFreeSendPackets().size();
@@ -111,7 +111,7 @@ namespace {
                 ASSERT_FALSE(_freePackets.empty()) << "more than the window";
                 IPacket::Ptr packet = std::move(_freePackets.back());
                 _freePackets.pop_back();
-                std::ranges::copy(data, packet->GetElement().begin());
+                packet->SetDatagram(data);
                 _freePackets.splice(_connection.OnRecvPackets(std::move(packet)));
             }
             _connection.ProcessRecvPackets();

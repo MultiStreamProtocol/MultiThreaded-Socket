@@ -261,7 +261,7 @@ TEST(SocketTest, RecvMsgReturnsUnusedBuffers)
         size_t iterated = 0;
         for (auto& packet : buffers) {
             after.insert(packet.get());
-            receivedTags.push_back(packet->GetElement().front());
+            receivedTags.push_back(packet->GetHeader().front());
             ++iterated;
         }
         for (const auto& packet : freePackets) {
@@ -466,7 +466,10 @@ namespace {
         packet.SetMagic();
         packet.SetPacketType(type);
         packet.SetPayloadSize(payloadSize);
-        std::vector<std::byte> data = packet.GetElement();
+        // Not GetPayload: the header may tell more than there is.
+        std::vector<std::byte> data;
+        data.append_range(packet.GetHeader());
+        data.append_range(packet.GetPayloadBuffer());
         data.resize(size);
         return data;
     }
@@ -546,8 +549,7 @@ namespace {
             packet.SetSeqNumber(static_cast<SeqNumberType>(i));
             const std::vector<std::byte> payload(length - HeaderSize, static_cast<std::byte>(i + 1));
             packet.SetPayload(payload);
-            const auto datagram = packet.GetBuffer();
-            data.insert(data.end(), datagram.begin(), datagram.end());
+            data.append_range(FastTransport::Test::GetBytes(packet));
         }
         const int file = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0); // NOLINT(bugprone-signed-bitwise, hicpp-signed-bitwise)
         const bool isSet = setsockopt(file, SOL_UDP, UDP_SEGMENT, &size, sizeof(size)) == 0;
@@ -556,6 +558,64 @@ namespace {
         return isSet && std::cmp_equal(sent, data.size());
     }
 } // namespace
+
+// The payload of a packet of whole pages does not lie behind its header. What is sent is the
+// same: a side with the one layout understands the other.
+TEST(SocketTest, PayloadApartFromTheHeader)
+{
+    static constexpr std::size_t PayloadSize = 2 * PageSize;
+    static constexpr std::size_t Count = 40;
+    static constexpr std::size_t ShortSize = 5000;
+    static constexpr int PacketSize = GetPacketSize(PayloadSize);
+    Socket src(ConnectionAddr("0.0.0.0", 13106), PacketSize, Socket::DefaultBufferSize);
+    Socket dst(ConnectionAddr("0.0.0.0", 13206), PacketSize, Socket::DefaultBufferSize);
+    src.Init();
+    dst.Init();
+
+    const auto create = [](bool apart, std::size_t count) {
+        if (apart) {
+            return UDPQueue::CreateBuffers(count, PayloadSize);
+        }
+        IPacket::List packets;
+        for (std::size_t i = 0; i < count; ++i) {
+            packets.push_back(std::make_unique<Packet>(PacketSize));
+        }
+        return packets;
+    };
+    for (const auto& [sentApart, receivedApart] : { std::pair(true, true), std::pair(true, false), std::pair(false, true) }) {
+        OutgoingPacket::List sent;
+        std::size_t number = 0;
+        for (auto& packet : create(sentApart, Count)) {
+            packet->SetMagic();
+            packet->SetPacketType(PacketType::Data);
+            packet->SetSeqNumber(static_cast<SeqNumberType>(number));
+            // Every tenth is short: it ends a message.
+            packet->SetPayload(std::vector<std::byte>(number % 10 == 9 ? ShortSize : PayloadSize, static_cast<std::byte>(number + 1)));
+            packet->SetAddr(ConnectionAddr("127.0.0.1", 13206));
+            sent.push_back(OutgoingPacket(std::move(packet), true));
+            ++number;
+        }
+        const auto result = src.SendMsg(sent, 0);
+        EXPECT_EQ(result.error, 0);
+        EXPECT_EQ(result.bytes, (Count * HeaderSize) + (Count / 10 * ((9 * PayloadSize) + ShortSize)));
+
+        std::set<SeqNumberType> numbers;
+        while (numbers.size() < Count) {
+            auto buffers = create(receivedApart, 4 * dst.GetMaxSegments());
+            const auto freePackets = ReceiveMessage(dst, buffers);
+            ASSERT_FALSE(buffers.empty()) << "only " << numbers.size();
+            EXPECT_EQ(buffers.size() + freePackets.size(), 4 * dst.GetMaxSegments());
+            for (auto& packet : buffers) {
+                ASSERT_TRUE(packet->IsValid());
+                const auto seq = packet->GetSeqNumber();
+                EXPECT_TRUE(numbers.insert(seq).second);
+                const auto payload = packet->GetPayload();
+                EXPECT_EQ(payload.size(), seq % 10 == 9 ? ShortSize : PayloadSize);
+                EXPECT_TRUE(std::ranges::all_of(payload, [seq](std::byte byte) { return byte == static_cast<std::byte>(seq + 1); })) << seq;
+            }
+        }
+    }
+}
 
 // The kernel joins datagrams of one size (UDP_GRO), so a buffer may hold several short ones,
 // such as requests or acknowledgements. Also more of them than there are packets.

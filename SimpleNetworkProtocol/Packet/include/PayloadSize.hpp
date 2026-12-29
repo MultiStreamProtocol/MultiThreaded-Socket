@@ -16,6 +16,13 @@ static constexpr std::size_t DefaultPayloadSize = 1300;
 // Fits an MTU of 9000 bytes with the headers.
 static constexpr std::size_t LargestPayloadSize = 8872;
 
+// Of the memory, and of files for a direct write.
+static constexpr std::size_t PageSize = 4096;
+
+// Such a payload begins at a page (UDPQueue::CreateBuffers): a disk can take whole pages
+// from the packet itself.
+[[nodiscard]] constexpr bool HoldsWholePages(std::size_t payloadSize) { return payloadSize != 0 && payloadSize % PageSize == 0; }
+
 // Of a packet with a full payload: the largest datagram.
 [[nodiscard]] constexpr int GetPacketSize(std::size_t payloadSize) { return static_cast<int>(payloadSize + HeaderSize); }
 

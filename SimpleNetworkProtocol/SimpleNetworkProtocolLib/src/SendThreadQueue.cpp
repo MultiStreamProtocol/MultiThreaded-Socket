@@ -88,7 +88,9 @@ void SendThreadQueue::WriteThread(std::stop_token stop, UDPQueue& udpQueue, Send
         for (auto& packet : sendQueue) {
             ZoneScopedN("SendQueueLoop");
             packet.SetSendTime(clock::now());
-            auto data = GetDatagram(*packet.GetPacket());
+            const auto datagram = GetDatagram(*packet.GetPacket());
+            std::vector<std::byte> data(datagram.header.begin(), datagram.header.end());
+            data.insert(data.end(), datagram.payload.begin(), datagram.payload.end());
             ConnectionAddr sockaddr = packet.GetPacket()->GetDstAddr();
             sockaddr.SetPort(sockaddr.GetPort() + index);
 
