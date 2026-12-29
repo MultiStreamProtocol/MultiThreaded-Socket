@@ -28,7 +28,9 @@ public:
         Clock::duration roundTrip;
         std::size_t queue; // packets
         double loss = 0;
-    } __attribute__((aligned(32)));
+        // What the application has to send each BurstTime; 0: always something.
+        std::size_t burst = 0;
+    } __attribute__((aligned(64)));
 
     explicit Link(const Properties& properties)
         : _link(properties)
@@ -63,6 +65,7 @@ public:
 
 private:
     static constexpr auto Step = 500us;
+    static constexpr auto BurstTime = 250ms;
 
     struct Sent {
         SpeedController::Stamp stamp;
@@ -99,7 +102,15 @@ private:
 
     void Send()
     {
-        const std::size_t count = _controller.GetAllowance(_now);
+        std::size_t count = _controller.GetAllowance(_now);
+        if (_link.burst != 0) {
+            if (_now >= _nextBurst) {
+                _nextBurst = _now + BurstTime;
+                _toSend = _link.burst;
+            }
+            count = std::min(count, _toSend + _toRepeat);
+            _toSend -= std::min(_toSend, count - std::min(count, _toRepeat));
+        }
         const auto stamp = _controller.OnSend(count, _now);
         _sent += count;
         for (std::size_t i = 0; i < count; ++i) {
@@ -128,6 +139,8 @@ private:
     Clock::time_point _free;
     std::deque<Sent> _onWay;
     std::mt19937 _random { 3 }; // NOLINT(cert-msc32-c,cert-msc51-cpp,bugprone-random-generator-seed)
+    Clock::time_point _nextBurst;
+    std::size_t _toSend = 0;
     std::size_t _toRepeat = 0;
     std::size_t _arrived = 0;
     std::size_t _maxQueue = 0;
@@ -180,6 +193,66 @@ TEST(SpeedControllerTest, ManyRandomLossesDoNotStopIt)
     Link link({ .speed = Speed, .roundTrip = RoundTrip, .queue = 1000, .loss = 0.05 });
     link.Run(2s);
     EXPECT_GT(link.Run(20s), 0.8 * Speed);
+}
+
+// 1 Gbit/s over 100 ms holds 9000 packets. Each of the first rounds loses some, long
+// before the link is full.
+TEST(SpeedControllerTest, RandomLossDoesNotStopTheStartOnALongLink)
+{
+    for (const double loss : { 0.02, 0.05 }) {
+        Link link({ .speed = 90000, .roundTrip = 100ms, .queue = 9000, .loss = loss });
+        link.Run(2s);
+        EXPECT_GT(link.Run(3s), 0.8 * 90000) << loss;
+        EXPECT_GT(link.Run(10s), 0.85 * 90000) << loss;
+    }
+}
+
+// The application waits now and then, so the rounds tell less of the link. The start
+// ends all the same: at its pace each burst would overflow the queue.
+TEST(SpeedControllerTest, StartEndsWhenThereAreBreaks)
+{
+    Link link({ .speed = 90000, .roundTrip = 100ms, .queue = 4500, .loss = 0.02, .burst = 12000 });
+    link.Run(3s);
+    EXPECT_GT(link.Run(10s), 0.95 * 48000);
+    EXPECT_LT(link.GetRepeated(), 0.03);
+}
+
+// Requests for blocks, a few packets each, say nothing about what the link can do. The
+// data that comes after them does not begin at their speed.
+TEST(SpeedControllerTest, SmallRequestsDoNotEndTheStart)
+{
+    for (const std::size_t burst : { 40U, 100U, 130U, 200U, 300U, 600U }) {
+        Link link({ .speed = 90000, .roundTrip = 100ms, .queue = 9000, .loss = 0.02, .burst = burst });
+        link.Run(5s);
+        // The answers fill the queue of the way back, where the acks wait too.
+        link.Set({ .speed = 90000, .roundTrip = 140ms, .queue = 9000, .loss = 0.02, .burst = burst });
+        link.Run(5s);
+        link.Set({ .speed = 90000, .roundTrip = 100ms, .queue = 9000, .loss = 0.02 });
+        link.Run(2s);
+        EXPECT_GT(link.Run(2s), 0.8 * 90000) << burst;
+    }
+}
+
+// Losses of the queue still count when the link loses packets by itself, too.
+TEST(SpeedControllerTest, ShortQueueWithRandomLoss)
+{
+    for (const double loss : { 0.02, 0.05 }) {
+        Link link({ .speed = Speed, .roundTrip = RoundTrip, .queue = LinkPackets / 5, .loss = loss });
+        link.Run(5s);
+        EXPECT_GT(link.Run(10s), 0.8 * Speed) << loss;
+        EXPECT_LT(link.GetRepeated(), loss + 0.05) << loss;
+    }
+}
+
+// The link gets slower and has nearly no queue: what is too much is lost at once.
+TEST(SpeedControllerTest, SlowerLinkWithoutAQueue)
+{
+    Link link({ .speed = Speed, .roundTrip = RoundTrip, .queue = LinkPackets / 10, .loss = 0.02 });
+    link.Run(5s);
+    link.Set({ .speed = Speed / 4, .roundTrip = RoundTrip, .queue = LinkPackets / 40, .loss = 0.02 });
+    link.Run(5s);
+    EXPECT_GT(link.Run(10s), 0.7 * Speed / 4);
+    EXPECT_LT(link.GetRepeated(), 0.12);
 }
 
 TEST(SpeedControllerTest, FollowsTheLink)
