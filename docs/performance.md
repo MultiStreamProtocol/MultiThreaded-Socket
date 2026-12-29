@@ -173,6 +173,47 @@ These machines have no guaranteed network speed and only 2 CPUs, so this does no
 can do at 40 Gbit/s. The scripts are in the private repository `ec2-performance-tests`; `measure.py`
 there is a later rewrite of those that gave these numbers.
 
+### 2026-12-29, the same with fewer wakeups of threads
+
+`2a2f122` (PR 114) and `4defaa4` before it, on two new machines of the same type and set up in the same
+way, with `measure.py`. All systems took turns in each of 3 rounds. Medians in MB/s (lowest-highest), and
+the CPU of the whole client machine, of 200 %. Packets of 8 KB:
+
+| Test | Before | `2a2f122` | NFS, 1 connection | NFS, `nconnect=8` |
+|---|---|---|---|---|
+| Read, `O_DIRECT` | 1086 (1056-1100), 195 % | 1135 (1083-1196), 192 % | 591 (591-591), 31 % | 988 (987-996), 47 % |
+| The same again | 4406 (4365-4492), 166 % | 4389 (4388-4421), 167 % | 591 (591-591), 29 % | 994 (987-998), 45 % |
+| Read through the page cache | 831 (811-842), 196 % | 854 (845-860), 194 % | 591 (591-591), 41 % | 1476 (1474-1476), 94 % |
+| Write + `fsync` | 1125 (1078-1155), 196 % | 1134 (1124-1140), 198 % | 543 (540-543), 45 % | 1191 (1186-1191), 105 % |
+| Create 5000 files of 4 KB, files/s | 4834 (4678-5021), 168 % | 5408 (5368-5412), 156 % | 2287 (2276-2349), 16 % | 2321 (2268-2329), 16 % |
+| List and stat them, files/s | 105,624 (104,124-109,930), 62 % | 108,006 (106,209-108,757), 43 % | 222,300 (221,130-228,863), 44 % | 214,263 (208,717-221,427), 44 % |
+
+Packets of 1300 bytes:
+
+| Test | Before | `2a2f122` |
+|---|---|---|
+| Read, `O_DIRECT` | 605 (595-606), 177 % | 608 (597-608), 159 % |
+| The same again | 3910 (3901-3938), 168 % | 4004 (4003-4008), 172 % |
+| Read through the page cache | 576 (568-583), 192 % | 582 (580-586), 189 % |
+| Write + `fsync` | 611 (610-611), 196 % | 612 (607-617), 196 % |
+| Create 5000 files of 4 KB, files/s | 4591 (4354-4734), 172 % | 5170 (5003-5206), 161 % |
+| List and stat them, files/s | 99,895 (98,819-104,593), 21 % | 103,370 (98,967-107,460), 40 % |
+
+`iperf3` gave the same as in the entry before. CPU of the client machine in seconds per GB, from the medians:
+
+| 8 KB | Before | `2a2f122` | NFS, 1 connection | NFS, `nconnect=8` |
+|---|---|---|---|---|
+| Read, `O_DIRECT` | 1.84 | 1.73 | 0.54 | 0.49 |
+| Read through the page cache | 2.42 | 2.33 | 0.71 | 0.65 |
+| Write + `fsync` | 1.78 | 1.79 | 0.85 | 0.90 |
+
+- **Creating small files is 12 to 13 % faster**, with less CPU.
+- **Reads take 3 to 6 % less CPU per byte**, with packets of 1300 bytes and `O_DIRECT` 11 %. Writes take
+  the same here.
+- **The CPU of the client is still the limit with 8 KB.** NFS needs 3.2 to 3.6 times less per byte for
+  reads and 2.0 to 2.1 times less for writes. With 8 connections it is faster through the page cache
+  (1.7 times) and a little for writes, and slower with `O_DIRECT`.
+
 ## What limits it
 
 On one machine it is mostly the memory: client, server and the "network" share it. Reading 1 GB
