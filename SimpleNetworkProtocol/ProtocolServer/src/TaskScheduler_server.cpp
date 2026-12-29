@@ -233,8 +233,10 @@ void ServerTaskScheduler::BeginHurry(const std::stop_token& stop, std::unique_pt
     const auto hurry = std::make_shared<Hurry>();
     hurry->session = session;
     // All of them have arrived: they were sent before this one.
-    for (const std::uint64_t request : job->GetNeededRequests()) {
-        hurry->steps.push_back({ .request = request, .taken = _lane.Take(stop, request) });
+    const auto needed = job->GetNeededRequests();
+    auto taken = _lane.TakeAll(stop, needed);
+    for (std::size_t index = 0; index < needed.size(); ++index) {
+        hurry->steps.push_back({ .request = needed[index], .taken = std::move(taken.at(index)) });
     }
     hurry->job = std::move(job);
     GoOn(stop, hurry);

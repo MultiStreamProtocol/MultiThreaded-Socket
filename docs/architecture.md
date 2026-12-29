@@ -593,6 +593,8 @@ sequenceDiagram
 - Overtaking saves the wait for the data of other files. When an `fsync` of a file must keep
   the common order is listed in [status.md](status.md). It
   also does so when only its own changes wait: there is nothing to overtake.
+- The server takes these changes out of the `RequestLane` from the last to the first (`TakeAll`). Behind one that is
+  taken out a write thread would find the next, run it too early, and leave old bytes where both wrote.
 - An `fsync` of a directory overtakes only if the server has done all requests about the
   directory. It never takes changes along.
 - Changes other than writes that are taken along, such as a create or a setattr, run on the

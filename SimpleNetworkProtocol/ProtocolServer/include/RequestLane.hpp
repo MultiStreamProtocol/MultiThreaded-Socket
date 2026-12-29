@@ -203,6 +203,17 @@ public:
         _early.insert(requestId);
         return Prepare(stop, request);
     }
+    // The same for several, in the order of the requests. The last one goes first: behind
+    // one that is taken out a thread would find the next, and run it too early. So what
+    // is not taken out is done, or running, and all after it wait for it (Watch).
+    std::vector<std::optional<Taken>> TakeAll(const std::stop_token& stop, std::span<const std::uint64_t> requests)
+    {
+        std::vector<std::optional<Taken>> taken(requests.size());
+        for (std::size_t index = requests.size(); index-- > 0;) {
+            taken.at(index) = Take(stop, requests[index]);
+        }
+        return taken;
+    }
     // One that was taken out is done.
     void OnEarly(const std::stop_token& stop, std::uint64_t requestId)
     {
