@@ -49,5 +49,5 @@ fi
 # --privileged: it mounts FUSE and tmpfs, and counts the memory traffic with perf.
 docker run --rm --init --privileged --network none --device /dev/fuse --security-opt label=disable \
     "${MOUNTS[@]}" --mount type=bind,src="$SCRIPT_DIR",dst=/bench-scripts,readonly \
-    "$IMAGE" -c 'mkdir -p /bench && mount -t tmpfs -o size=7g,huge=always tmpfs /bench && exec python3 /bench-scripts/bench.py "$@"' \
+    "$IMAGE" -c 'mkdir -p /bench /bench-small && mount -t tmpfs -o size=7g,huge=always tmpfs /bench && mount -t tmpfs -o size=2g,huge=never tmpfs /bench-small && exec python3 /bench-scripts/bench.py "$@"' \
     bench "${ARGS[@]}" "$@"

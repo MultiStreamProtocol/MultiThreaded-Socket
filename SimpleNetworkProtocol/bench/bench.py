@@ -19,9 +19,15 @@ import sys
 import time
 from pathlib import Path
 
+# tmpfs with huge pages: with normal ones it is the limit of large reads and writes.
 ROOT = Path("/bench")
+# tmpfs with pages of 4 KB, for small files and sparse ones: in the other each file or piece
+# takes 2 MB, which the kernel clears, and splits again when the space runs out.
+SMALL_ROOT = Path("/bench-small")
 # On a disk, if run.sh was given one.
-SHARE = Path("/disk/snp-bench") if os.path.ismount("/disk") else ROOT / "share"
+ON_DISK = os.path.ismount("/disk")
+SHARE = Path("/disk/snp-bench") if ON_DISK else ROOT / "share"
+SMALL_SHARE = SHARE if ON_DISK else SMALL_ROOT / "share"
 MOUNT = Path("/mnt/snp-bench")
 MIB = 1 << 20
 FILE_MIB = 1024
@@ -88,16 +94,20 @@ class Daemons:
 
     port = 30000
 
-    def __init__(self, binaries, options, server_options):
+    def __init__(self, binaries, options, server_options, test):
+        # The client's cache of a file read here and there is sparse.
+        root = SMALL_ROOT if test in ("small", "random") else ROOT
+        share = SMALL_SHARE if test == "small" else SHARE
         Daemons.port += 10
         server, client = str(Daemons.port), str(Daemons.port + 1000)
         for name in ("client-cache", "server-cache"):
-            shutil.rmtree(ROOT / name, ignore_errors=True)
-            (ROOT / name).mkdir()
+            for old in (ROOT, SMALL_ROOT):
+                shutil.rmtree(old / name, ignore_errors=True)
+            (root / name).mkdir()
         self._log = open(ROOT / "log", "w+", encoding="utf-8")
         self._processes = [
-            self._start(binaries / "SimpleNetworkProtocolClient", "127.0.0.1", client, MOUNT, ROOT / "client-cache", "fsname=bench", *options),
-            self._start(binaries / "SimpleNetworkProtocolServer", "127.0.0.1", server, "127.0.0.1", client, SHARE, ROOT / "server-cache", *options, *server_options),
+            self._start(binaries / "SimpleNetworkProtocolClient", "127.0.0.1", client, MOUNT, root / "client-cache", "fsname=bench", *options),
+            self._start(binaries / "SimpleNetworkProtocolServer", "127.0.0.1", server, "127.0.0.1", client, share, root / "server-cache", *options, *server_options),
         ]
 
     def _start(self, *command):
@@ -201,6 +211,7 @@ def main():
     options = [] if arguments.packet_size == "1300" else [f"--packet-size={arguments.packet_size}"]
 
     SHARE.mkdir()
+    SMALL_SHARE.mkdir(exist_ok=True)
     MOUNT.mkdir(parents=True, exist_ok=True)
     block = os.urandom(MIB)
     for name in "ab":
@@ -212,10 +223,10 @@ def main():
     for current in range(arguments.rounds):
         for test in arguments.tests.split(","):
             for name in names[current % len(names):] + names[:current % len(names)]:
-                with Daemons(Path(binaries[name]), options, arguments.server_options.split()):
+                with Daemons(Path(binaries[name]), options, arguments.server_options.split(), test):
                     getattr(bench, test)(name)
                 # Not before: the server may still have been writing.
-                shutil.rmtree(SHARE / "small", ignore_errors=True)
+                shutil.rmtree(SMALL_SHARE / "small", ignore_errors=True)
                 (SHARE / "written").unlink(missing_ok=True)
     shutil.rmtree(SHARE)
     print(f"CPU: {cpu_model()}, kernel: {platform.release()}, packets: {arguments.packet_size}, rounds: {arguments.rounds}: median (lowest-highest)\n")
