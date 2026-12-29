@@ -244,6 +244,7 @@ the code of that day. Compare only the numbers within one line.
 | FUSE over io_uring (libfuse built with liburing) | One file about 1410 against 1450 MB/s, read again from the client's cache 1463 against 2355 MB/s, small files 4489 against 4822 per second. Each CPU has a thread and buffer of its own, and the scheduler moves the application |
 | Reading from `/dev/fuse` straight into the packets (`readv`) | 1091 against 1340 MB/s with a buffer; with packets of 8 KB 1806 against 1964. It saves a copy, but the kernel pins the memory of each piece anew, and the buffer is warm |
 | Replies straight from packets of 8 KB, not gathered first | 2092 against 2359 MB/s with `O_DIRECT` |
+| Replies from memory where a block lies in one piece, or in pieces of 56 KB, as if packets were received that way (simulated with other memory) | At 10 Gbit/s 1.71 to 1.73 against 1.72 s of CPU per GB through the page cache, 1.38 to 1.39 against 1.35 with `O_DIRECT`. The copy that gathers the packets costs because the data is not in the CPU's cache; without it the kernel's copy pays for that |
 | `O_DIRECT` for the client's cache file | The first read of 2 GB 10 to 30 % faster on ext4, XFS and btrfs without checksums, the same with them. Reading again falls from 10,700 to between 2300 and 3800 MB/s |
 | `RWF_DONTCACHE` for the server's writes on btrfs | 1092 against 1602 MB/s |
 | Several threads writing one file through the page cache | The same: the kernel lets in one at a time |
