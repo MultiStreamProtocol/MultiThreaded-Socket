@@ -415,6 +415,8 @@ TEST_F(ChangeJournalTest, DiskCannotBeWritten)
     EXPECT_FALSE(Write(*journal, 1, 100));
     EXPECT_EQ(journal->GetData(1)->GetData().Size(), 50U) << "it may have to be sent again";
 
+    // It looks again already, since Write asked IsReady.
+    journal->Drain();
     std::filesystem::create_directories(directory);
     EXPECT_FALSE(journal->IsReady()) << "looks again in the background";
     journal->Drain();
