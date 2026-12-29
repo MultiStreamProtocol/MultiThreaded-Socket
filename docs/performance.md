@@ -214,6 +214,41 @@ Packets of 1300 bytes:
   reads and 2.0 to 2.1 times less for writes. With 8 connections it is faster through the page cache
   (1.7 times) and a little for writes, and slower with `O_DIRECT`.
 
+### 2026-12-29, two machines in EC2, with the shorter path of a read
+
+`b43e2d6` (all of PR 114) and `4defaa4` before the PR, on two new machines, everything else as in the entry
+above. The network was another one: `iperf3` gave 9.5 Gbit/s for one TCP flow, not 5, and 12.4 for four
+again. So compare NFS only within this entry. Packets of 8 KB:
+
+| Test | Before | `b43e2d6` | NFS, 1 connection | NFS, `nconnect=8` |
+|---|---|---|---|---|
+| Read, `O_DIRECT` | 1137 (849-1149), 189 % | 1057 (1056-1147), 185 % | 1134 (1134-1134), 44 % | 1472 (1471-1472), 56 % |
+| The same again | 4512 (4471-4633), 163 % | 4618 (4402-4652), 159 % | 1134 (1134-1134), 43 % | 1477 (1477-1477), 58 % |
+| Read through the page cache | 868 (857-887), 195 % | 913 (881-915), 193 % | 1135 (1135-1135), 64 % | 1364 (1253-1477), 84 % |
+| Write + `fsync` | 1220 (1204-1254), 198 % | 1252 (1238-1274), 194 % | 968 (967-968), 76 % | 1198 (1189-1200), 106 % |
+| Create 5000 files of 4 KB, files/s | 5101 (5072-5154), 173 % | 5878 (5858-6017), 153 % | 4490 (4414-4499), 22 % | 4431 (4308-4490), 23 % |
+| List and stat them, files/s | 118,897 (118,164-119,411), 48 % | 118,185 (117,085-120,125), 47 % | 236,926 (229,302-241,951), 92 % | 238,909 (232,757-240,407), 93 % |
+
+Packets of 1300 bytes:
+
+| Test | Before | `b43e2d6` |
+|---|---|---|
+| Read, `O_DIRECT` | 603 (602-607), 170 % | 584 (581-602), 149 % |
+| The same again | 4029 (3966-4046), 163 % | 4028 (3971-4048), 167 % |
+| Read through the page cache | 580 (529-605), 191 % | 574 (528-598), 181 % |
+| Write + `fsync` | 611 (611-615), 194 % | 614 (612-617), 195 % |
+| Create 5000 files of 4 KB, files/s | 4898 (4760-5029), 174 % | 5630 (5616-5699), 160 % |
+| List and stat them, files/s | 111,933 (105,012-114,901), 46 % | 118,088 (115,664-118,551), 46 % |
+
+- **The PR gains far less here than on one machine at 10 Gbit/s**, where the client took 27 to 32 % less CPU
+  for reads. Both versions fill the 2 CPUs here. Presumably threads that are always behind find more work at
+  once and sleep less, so there is less to save: on one machine without a limit the gain is smaller too.
+- **Creating small files is 15 % faster**, reads through the page cache 5 %, writes 3 %.
+- **Reads with `O_DIRECT` did not get faster**: the medians are 7 % apart, but one of the rounds before the
+  PR gave 849 MB/s, so 3 rounds do not tell.
+- **NFS needs 3.4 to 4.6 times less CPU per byte for reads** and 1.8 to 2.0 times less for writes. With one
+  connection it is as fast as `O_DIRECT` and 1.2 times as fast through the page cache.
+
 ## What limits it
 
 On one machine it is mostly the memory: client, server and the "network" share it. Reading 1 GB

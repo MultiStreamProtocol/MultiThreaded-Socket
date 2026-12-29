@@ -8,7 +8,7 @@ the failures described were not reproduced. Remove an entry when it is done.
 1. **Sessions for several clients.** The server listens, clients connect.
    Keepalive, a restart of either side and repeated requests work for one client.
 2. **CPU per byte.** The comparison with NFS ([performance.md](performance.md)) shows it as the
-   largest gap: with packets of 8 KB the client takes 3.2 to 3.6 times as much for reads and twice
+   largest gap: with packets of 8 KB the client takes 3.2 to 4.6 times as much for reads and twice
    as much for writes, which limits it on small machines.
 3. **Remaining file semantics and scaling.**
 
