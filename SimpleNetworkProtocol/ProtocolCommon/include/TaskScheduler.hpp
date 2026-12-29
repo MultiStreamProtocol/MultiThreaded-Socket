@@ -35,6 +35,7 @@ public:
 
     void ScheduleMainJob(std::unique_ptr<MainJob>&& job) override;
     void ScheduleMainReadJob(std::unique_ptr<MainReadJob>&& job) override;
+    // Runs it at once, on any thread.
     void ScheduleWriteNetworkJob(std::unique_ptr<WriteNetworkJob>&& job) override;
     void ScheduleReadNetworkJob(std::unique_ptr<ReadNetworkJob>&& job) override;
     void ScheduleDiskJob(std::unique_ptr<DiskJob>&& job) override;
@@ -96,7 +97,6 @@ private:
     // Common worker queues. Derived destructors call ShutdownCommonQueues()
     // before returning so all workers are joined before these LockedList
     // members are destroyed AND before the vptr transitions to the base.
-    TaskQueue _writeNetworkQueue;
     TaskQueue _readNetworkQueue;
     TaskQueue _mainQueue;
     std::array<TaskQueue, DiskThreadCount> _diskQueues;

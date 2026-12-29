@@ -154,7 +154,6 @@ flowchart LR
     journal["Journal"]
     house["Housekeeper"]
     notifier["FuseNotifier"]
-    write["Network write queue"]
     read["Network read queue"]
     transport["Transport threads"]
     kernel(["Kernel"])
@@ -167,8 +166,7 @@ flowchart LR
     shards -->|"large reads"| reply
     reply --> kernel
     main --> journal
-    main --> write
-    write --> transport
+    main --> transport
     transport --> read
     read --> main
     house --> main
@@ -189,7 +187,6 @@ flowchart LR
     disk["Disk queues x4"]
     writeback["Server writeback queue"]
     inotify["Server inotify queue"]
-    write["Network write queue"]
 
     transport --> read
     read --> main
@@ -199,10 +196,9 @@ flowchart LR
     writes -->|"parts of big files"| writeback
     disk -->|"done ahead of order"| main
     inotify --> main
-    main --> write
-    writes --> write
-    disk --> write
-    write --> transport
+    main --> transport
+    writes --> transport
+    disk --> transport
 ```
 
 Left out of both diagrams: every queue gives received packets back to the connection
@@ -214,7 +210,7 @@ the packets are queued behind it.
 
 ```mermaid
 flowchart LR
-    write["Network write queue"]
+    write["Queue that has a message"]
     send["SendThread"]
     writers["WriteThread x4"]
     readers["ReadThread x4"]
@@ -243,7 +239,6 @@ flowchart LR
 | `cacheTreeQueue`, 4 shards | Client | `BlockCache` with its parts and the entries of `CacheIndex`, for the inodes of the shard | As scheduled for one inode; none between shards | The server. It does write the client's own bytes to the cache file |
 | Disk queues, 4 | Both | Each its own free disk packets | None: jobs are dealt out in turn. Only those that store blocks in one cache file run in order on one thread (`DiskJob::GetWrittenInode`) | May block on the disk, but must not wait for the main queue |
 | Reply queues, 4 (`ClientTaskScheduler`) | Client | A buffer each | None: replies to large reads are dealt out in turn | The disk and the other queues. The kernel takes a reply without waiting for anybody |
-| Network write queue | Both | Nothing | As messages were scheduled. Urgent ones overtake later, in `SendQueue` | The disk |
 | Network read queue | Both | The message received in part | As messages arrived | Waits for messages (`IConnection::Recv`) and for the other side to come back (`Restart`), but not for the disk |
 | Journal (`ChangeJournal`) | Client | The journal's segments | As added (`Add`) | May block on the disk. Nothing waits for it |
 | Housekeeper (`ClientTaskScheduler`) | Client | Nothing; wakes up each second | None | The main queue: it fails `fsync` calls when the server is gone, and the main queue may be blocked then |
@@ -267,7 +262,7 @@ Known exceptions and oddities:
 
 ## Data path
 
-**Sending:** `MessageWriter` → `SendMessageJob` (network write queue) → `IConnection` →
+**Sending:** `MessageWriter` → `SendMessageJob` → `IConnection` →
 `SendQueue` → `UDPQueue` → `Socket`.
 
 A job writes its message straight into free packets. The thread that gives a message to the
@@ -729,7 +724,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `CacheTreeJob` | Works on the cached data of one file | The inode's `cacheTreeQueue` shard | `ProtocolCommon/include/FileSystem/FileCache/CacheTreeJob.hpp` |
 | `DiskJob` | Reads or writes a file | Disk | `ProtocolCommon/include/DiskJob.hpp` |
 | `MessageTypeReadJob` | Takes a message from the connection and makes the job for it; one subclass per side | Network read | `ProtocolCommon/include/MessageTypeReadJob.hpp` |
-| `SendMessageJob` | Gives a message to the connection | Network write | `ProtocolCommon/include/SendMessageJob.hpp` |
+| `SendMessageJob` | Gives a message to the connection, at once | The queue that made the message | `ProtocolCommon/include/SendMessageJob.hpp` |
 
 ### Tree and cache
 
