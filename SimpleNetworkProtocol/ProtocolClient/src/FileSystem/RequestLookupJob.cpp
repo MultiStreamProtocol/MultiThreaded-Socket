@@ -4,6 +4,7 @@
 #include <climits>
 #include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
+#include <memory>
 
 #include "ClientLeaf.hpp"
 #include "FileTree.hpp"
@@ -12,6 +13,7 @@
 #include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
+#include "RequestDirectoryJob.hpp"
 #include "ServerInode.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[RequestLookupJob] " // NOLINT(cppcoreguidelines-macro-usage)
@@ -78,6 +80,10 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
     writer << WaitForAnswer(_request);
     writer << ToServerInode(_parent);
     writer << _name;
+    if (parent != nullptr && parent->TakeListingTurn()) {
+        // Where one name is asked for, others follow.
+        SetNext(std::make_unique<RequestDirectoryJob>(parent->shared_from_this()));
+    }
 
     return {};
 }

@@ -167,31 +167,9 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
 
     Leaf& parentLeaf = GetLeaf(clientInode, fileTree);
 
-    // A file whose data is not what the client knew. Every read the kernel
-    // sends after this reply runs after the update, on the same shard; the
-    // attributes the client keeps are as old as the data.
     const auto checkData = [&scheduler, &sent, &linkTargets](Leaf& leaf, fuse_ino_t inode, const struct stat& attr, bool noXattrs) {
-        if (leaf.Client().ChangedSince(sent.changes)) {
-            return;
-        }
-        const DataChange change = CheckData(leaf, attr);
-        if (change != DataChange::None) {
-            leaf.Client().InvalidateAttributes();
-        }
-        // The server watches the listed directory, so it tells of changes of the files in it, but
-        // not of what happens in the directories.
-        if (leaf.GetType() != std::filesystem::file_type::directory) {
-            struct stat known = attr;
-            leaf.Client().UpdateAttributes(known);
-        }
-        if (const auto target = linkTargets.find(leaf.GetServerInode()); target != linkTargets.end()) {
-            leaf.Client().SetLinkTarget(target->second);
-        }
-        leaf.Client().SetNoXattrs(noXattrs);
-        if (change == DataChange::None) {
-            return;
-        }
-        UpdateData(scheduler, leaf, inode, static_cast<std::uintmax_t>(attr.st_size), change, nullptr, [](fuse_req_t) { return 0; });
+        const auto target = linkTargets.find(leaf.GetServerInode());
+        TakeListed(scheduler, leaf, inode, attr, noXattrs, target != linkTargets.end() ? target->second : std::string(), sent);
     };
 
     // The listing overtook a change of the file.

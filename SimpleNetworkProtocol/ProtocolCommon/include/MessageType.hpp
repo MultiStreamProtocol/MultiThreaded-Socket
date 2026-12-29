@@ -78,6 +78,9 @@ enum class MessageType {
     // copy_file_range(2), done by the server.
     RequestCopyRange = 58,
     ResponseCopyRange = 59,
+    // Everything in a directory the client begins to use (RequestDirectoryJob).
+    RequestDirectory = 60,
+    ResponseDirectory = 61,
 };
 
 // So many requests may be done ahead of their order at a time: those an fsync

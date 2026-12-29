@@ -101,13 +101,19 @@ int RunWriteAt(FileSystem::FileTree& tree, FileSystem::RemoteFileId remoteFile, 
 int RunFsync(FileSystem::FileTree& tree, FileSystem::RemoteFileId remoteFile);
 
 template <class Job>
-Protocol::IPacket::List RunJob(FileSystem::FileTree& tree, Protocol::MessageWriter& request)
+Protocol::IPacket::List RunJob(FileSystem::FileTree& tree, Protocol::MessageWriter& request, int replyPackets)
 {
     Job job;
     job.InitReader(Protocol::MessageReader(request.GetWritedPackets()));
-    Protocol::MessageWriter writer(MakeFreePackets(4));
+    Protocol::MessageWriter writer(MakeFreePackets(replyPackets));
     job.ExecuteResponse({}, writer, tree);
     return writer.GetWritedPackets();
+}
+
+template <class Job>
+Protocol::IPacket::List RunJob(FileSystem::FileTree& tree, Protocol::MessageWriter& request)
+{
+    return RunJob<Job>(tree, request, 4);
 }
 
 using Repeat = FastTransport::TaskQueue::ResponseFuseNetworkJob::Repeat;

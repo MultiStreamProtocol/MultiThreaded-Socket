@@ -224,6 +224,32 @@ ResponseInFuseNetworkJob::DataChange ResponseInFuseNetworkJob::CheckData(Leaf& l
     return leaf.GetSize() != static_cast<std::uintmax_t>(attr.st_size) ? DataChange::Resized : DataChange::None;
 }
 
+void ResponseInFuseNetworkJob::TakeListed(ITaskScheduler& scheduler, Leaf& leaf, fuse_ino_t inode, const struct stat& attr, bool noXattrs, const std::string& linkTarget, const FileSystem::ClientSession::SentRequest& sent)
+{
+    // Every read the kernel sends after the reply to a listing runs after the
+    // update, on the same shard; the attributes the client keeps are as old as the data.
+    if (leaf.Client().ChangedSince(sent.changes)) {
+        return;
+    }
+    const DataChange change = CheckData(leaf, attr);
+    if (change != DataChange::None) {
+        leaf.Client().InvalidateAttributes();
+    }
+    // The server watches the listed directory, so it tells of changes of the files in it, but
+    // not of what happens in the directories.
+    if (leaf.GetType() != std::filesystem::file_type::directory) {
+        struct stat known = attr;
+        leaf.Client().UpdateAttributes(known);
+    }
+    if (!linkTarget.empty()) {
+        leaf.Client().SetLinkTarget(linkTarget);
+    }
+    leaf.Client().SetNoXattrs(noXattrs);
+    if (change != DataChange::None) {
+        UpdateData(scheduler, leaf, inode, static_cast<std::uintmax_t>(attr.st_size), change, nullptr, [](fuse_req_t) { return 0; });
+    }
+}
+
 void ResponseInFuseNetworkJob::UpdateData(ITaskScheduler& scheduler, Leaf& leaf, fuse_ino_t inode, std::uintmax_t size, DataChange change, fuse_req_t request, std::function<int(fuse_req_t)> reply)
 {
     if (change == DataChange::Foreign) {

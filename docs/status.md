@@ -66,7 +66,9 @@ done in the client's tree, answered at once and sent without waiting
   parent is set-group-ID, a set-user-ID bit is involved, the server's user does not own
   the file, a special file, `RENAME_EXCHANGE`, or a directory that is replaced. The
   same holds past `UnsyncedChanges::MaxOthers` (4096) unanswered changes and with
-  `--max-unsynced 0`. The first change in a directory so often costs one lookup.
+  `--max-unsynced 0`. The first change in a directory so often costs one lookup;
+  it brings the whole directory, unless that has more than 1000 entries or 256 KB
+  (`ResponseDirectoryJob`): there each new name costs one.
 - If the server refuses such a change, the client puts its tree right and reports the
   error once from `fsync` or `close` of the file and `fsync` of the directory. An
   application that calls neither does not hear of it: only the log tells.
@@ -383,6 +385,9 @@ Every exception is logged with the name of the job. What is missing:
 
 ## Cache consistency
 
+- Once the client knows a directory (`Leaf::ChildrenKnown`: after a listing or the first
+  lookup in it), a file someone else makes there is missing until the notification
+  arrives, about half a round trip later.
 - A lost notification is caught by the file's mtime (`ClientMetadata::NoteServerMtime`) when
   the client next asks for attributes, at most `GetMetadataLifetime` plus the
   kernel's timeout later. After `IN_Q_OVERFLOW` the server sends `NotifyInvalAll` and

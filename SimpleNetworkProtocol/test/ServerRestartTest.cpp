@@ -8,9 +8,11 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <iterator>
 #include <string>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <system_error>
 #include <thread>
 #include <unistd.h>
 
@@ -62,11 +64,18 @@ TEST(ServerRestartTest, WorkGoesOn)
                                                                       std::string content(11, '\0');
                                                                       return pread(reader, content.data(), content.size(), 0) == 11 && content == "old content";
                                                                   });
+                                                                  // mkdir need not wait: the client knows what is in the directory.
+                                                                  auto list = std::async(std::launch::async, [&] {
+                                                                      std::error_code error;
+                                                                      const std::filesystem::directory_iterator entries(mount / "deep" / "er", error);
+                                                                      return !error && std::distance(begin(entries), end(entries)) == 1;
+                                                                  });
                                                                   auto sync = std::async(std::launch::async, [&] { return fsync(file); });
                                                                   std::this_thread::sleep_for(300ms);
-                                                                  result = Check(!Finishes(create, 0ms) && !Finishes(sync, 0ms), "calls wait for the server") && result;
+                                                                  result = Check(!Finishes(list, 0ms) && !Finishes(sync, 0ms), "calls wait for the server") && result;
                                                                   setup.remote.Start();
                                                                   result = Check(Finishes(create, 20s) && create.get(), "mkdir") && result;
+                                                                  result = Check(Finishes(list, 20s) && list.get(), "listing") && result;
                                                                   result = Check(Finishes(read, 20s) && read.get(), "read by the old handle") && result;
                                                                   result = Check(Finishes(sync, 20s) && sync.get() == 0, "fsync") && result;
                                                                   result = result && SameContent(ReadWhole(setup.server / "file"), text, "server");

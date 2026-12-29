@@ -51,6 +51,8 @@ public:
 
     // The ID of the message ExecuteMain writes (RequestLog).
     void SetRequestId(std::uint64_t requestId) noexcept { _requestId = requestId; }
+    // A request that goes to the server right after this one, or nullptr. After ExecuteMain.
+    [[nodiscard]] std::unique_ptr<FuseNetworkJob> TakeNext() noexcept { return std::move(_next); }
     // What ExecuteMain did in the client's tree without waiting for the answer.
     [[nodiscard]] LocalChange TakeChange() { return std::exchange(_change, {}); }
 
@@ -120,6 +122,8 @@ protected:
     [[nodiscard]] bool MayOvertakeSince(std::uint64_t request) const noexcept;
     void Overtake() noexcept { _overtakes = true; }
 
+    void SetNext(std::unique_ptr<FuseNetworkJob> next) noexcept { _next = std::move(next); }
+
     [[nodiscard]] const std::vector<std::uint64_t>& GetNeededRequests() const noexcept { return _needed; }
     [[nodiscard]] FileSystem::FileTree* GetTree() const noexcept { return _tree; }
 
@@ -142,6 +146,7 @@ private:
     RequestLog* _requests = nullptr;
     FileSystem::PendingRequests* _pendingRequests = nullptr;
     std::vector<std::uint64_t> _needed;
+    std::unique_ptr<FuseNetworkJob> _next;
     std::uint64_t _requestId = 0;
     bool _overtakes = false;
     LocalChange _change;

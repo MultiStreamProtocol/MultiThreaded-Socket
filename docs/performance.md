@@ -332,6 +332,15 @@ The client keeps the attributes a listing brings, so the kernel's `getattr` afte
 
 A listing also brings the targets of symbolic links: `ls -l` of 50 links goes from 5.5 s to 0.5 s, same conditions.
 
+The first lookup in a directory brings everything in it (at most 1000 entries). Files of 4 KB, the application's time, same conditions:
+
+| | Before | After |
+|---|---|---|
+| Create 50 files in a directory the client does not know | 5.1 s | 0.21 s |
+| Read 20 small files of such a directory, one after another | 4.1 s | 2.2 s |
+| Append to a file there, change 100 bytes, rename it | 0.1 s each | below 1 ms each |
+| Write a new file, `fsync`, rename it over another | 0.2 s | 0.1 s |
+
 A read of more than 32 KB brings its whole block of 128 KB, about 100 packets: too many for copies.
 
 ## What limits it

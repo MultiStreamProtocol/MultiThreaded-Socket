@@ -472,6 +472,24 @@ The kernel asks for a directory page by page (`RequestReadDirPlusJob`), and
 - The targets of symbolic links go in front of the entries, not in them, because the kernel gets the entries as they
   are. At most 64 KB per page; the client asks for the others (`RequestReadlinkJob`).
 
+### A directory in advance
+
+With the first name the application looks up in a directory the client does not know, the client also asks for
+everything in it (`Leaf::TakeListingTurn`, `RequestDirectoryJob`). It does so once per metadata lifetime.
+
+- The client asks, the server does not send on its own: both messages leave together, so the answers come together too.
+  The request is repeated after a lost connection like any other.
+- `ResponseDirectoryJob` watches the directory, then reads it: from then on the server tells the client of every change in
+  it (`ProcessInotifyEventJob`) until the client forgets it. It sends names, attributes and targets of links, or
+  nothing if there are more than 1000 entries or 256 KB: with some of the names the client would still have to ask for each.
+  It does not touch what is mounted in the directory: that may be the client of this server, and both would wait for
+  each other. Then the client does not take the names for all.
+- `ResponseDirectoryInJob` puts them into the tree as a listing does (`TakeListed`) and then knows all names
+  (`Leaf::SetChildrenKnown`): it answers lookups, creates files and renames without waiting. A name the client is
+  changing stays as the client has it, also if the change was made after the request.
+- The kernel hears nothing of the entries and holds none. The client counts a lookup for each (`NoteServerLookup`) and
+  gives it back when the entry was not used for the lifetime.
+
 ### Local change: unlink
 
 ```mermaid
