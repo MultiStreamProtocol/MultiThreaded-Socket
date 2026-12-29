@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <deque>
@@ -9,7 +10,9 @@
 #include <memory>
 #include <random>
 #include <stop_token>
+#include <thread>
 #include <utility>
+#include <vector>
 
 #include "MultiList.hpp"
 
@@ -24,6 +27,74 @@ TEST(LockedListTest, Wait)
     list.LockedPushBack(1);
 
     EXPECT_TRUE(list.Wait(token));
+}
+
+// To wake all of them for one packet cost more than to send it.
+TEST(LockedListTest, NotifyWakesOnlyAsManyAsAsked)
+{
+    constexpr int Threads = 4;
+    constexpr int Times = 200;
+    LockedList<int> list;
+    std::atomic<int> looks = 0;
+    {
+        std::vector<std::jthread> waiting;
+        waiting.reserve(Threads);
+        for (int i = 0; i < Threads; i++) {
+            // Each looks once before it sleeps, under the lock, and once when it is woken.
+            waiting.emplace_back([&](const std::stop_token& stop) { list.Wait(stop, [&looks] { looks++; return false; }); });
+        }
+        while (looks < Threads) {
+            std::this_thread::yield();
+        }
+        for (int i = 0; i < Times; i++) {
+            const int before = looks;
+            list.Notify(1);
+            while (looks == before) {
+                std::this_thread::yield();
+            }
+        }
+        // A few more: a thread may wake without a reason. NotifyAll wakes many more.
+        EXPECT_LT(looks, Threads + Times + 20);
+    }
+}
+
+TEST(LockedListTest, NotifiedThreadsTakeEverything)
+{
+    constexpr std::size_t Most = 128;
+    constexpr int Batches = 2000;
+    LockedList<int> list;
+    std::atomic<std::size_t> taken = 0;
+    std::size_t added = 0;
+
+    std::vector<std::jthread> threads;
+    threads.reserve(4);
+    for (int i = 0; i < 4; i++) {
+        threads.emplace_back([&](const std::stop_token& stop) {
+            while (list.Wait(stop)) {
+                taken += list.LockedTryGenerate(Most).size();
+            }
+        });
+    }
+
+    std::mt19937 random(1); // NOLINT(cert-msc32-c,cert-msc51-cpp,bugprone-random-generator-seed)
+    for (int i = 0; i < Batches; i++) {
+        const std::size_t size = (random() % (3 * Most)) + 1;
+        MultiList<int> batch;
+        for (std::size_t element = 0; element < size; element++) {
+            batch.push_back(1);
+        }
+        added += size;
+        list.LockedSplice(std::move(batch));
+        list.Notify((size + Most - 1) / Most);
+        // Sometimes all of them sleep before the next.
+        while (i % 4 == 0 && taken < added) {
+            std::this_thread::yield();
+        }
+    }
+    while (taken < added) {
+        std::this_thread::yield();
+    }
+    EXPECT_EQ(taken, added);
 }
 
 TEST(LockedListTest, WaitWithPredicate)

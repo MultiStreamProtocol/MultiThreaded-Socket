@@ -71,7 +71,18 @@ public:
     [[nodiscard]] IPacket::List GetFreeSendPackets(std::stop_token /*stop*/) override { return _sendPool->TakeAll(); }
     [[nodiscard]] IPacket::List TryGetFreeSendPackets() override { return _sendPool->TakeAll(); }
     [[nodiscard]] std::shared_ptr<SendPool> GetSendPool() override { return _sendPool; }
-    void Send(IPacket::List&& data) override { _sendPool->GiveBack(std::move(data)); }
+    void Send(IPacket::List&& data) override
+    {
+        MessageReader message(std::move(data));
+        MessageType type {};
+        message >> type;
+        {
+            const std::scoped_lock lock(_mutex);
+            _sent.emplace_back(type, message.GetId());
+            _changed.notify_all();
+        }
+        _sendPool->GiveBack(message.GetPackets());
+    }
     [[nodiscard]] IPacket::List Send2(std::stop_token /*stop*/, IPacket::List&& data) override
     {
         Send(std::move(data));
@@ -110,6 +121,22 @@ public:
         _delivered.splice(std::move(packets));
         _changed.notify_all();
     }
+    // The IDs of the messages of this type sent so far, at least `count` unless it takes too long.
+    [[nodiscard]] std::vector<std::uint64_t> WaitForSent(MessageType type, std::size_t count)
+    {
+        std::vector<std::uint64_t> ids;
+        std::unique_lock lock(_mutex);
+        _changed.wait_for(lock, Patience(), [&] {
+            ids.clear();
+            for (const auto& [sentType, sentId] : _sent) {
+                if (sentType == type) {
+                    ids.push_back(sentId);
+                }
+            }
+            return ids.size() >= count;
+        });
+        return ids;
+    }
     // From now on Recv throws.
     void Break()
     {
@@ -140,6 +167,7 @@ private:
     bool _broken = false;
     IPacket::List _delivered;
     IPacket::List _returned;
+    std::vector<std::pair<MessageType, std::uint64_t>> _sent;
 };
 
 // Fails before it has taken its request.
@@ -173,6 +201,34 @@ IPacket::List MakeAnswer(MessageType type, std::uint64_t requestId, int error)
     writer << type << requestId << error;
     return writer.GetWritedPackets();
 }
+
+// The answer to a block fetch that failed.
+IPacket::List MakeReadError(std::uint64_t requestId, const FastTransport::FileSystem::Leaf& leaf, int error)
+{
+    MessageWriter writer(FastTransport::Test::CreateBuffers(2));
+    writer.SetId(requestId);
+    writer << MessageType::ResponseRead << NoWaitingRequest << FastTransport::Test::InodeOf(leaf)
+           << static_cast<std::size_t>(leaf.GetSize()) << off_t { 0 } << off_t { 0 } << FastTransport::FileSystem::RemoteFileId::Invalid << error;
+    return writer.GetWritedPackets();
+}
+
+// Holds the main queue until it may go on.
+class HoldMainQueueJob : public ResponseInFuseNetworkJob {
+public:
+    explicit HoldMainQueueJob(std::shared_future<void> release)
+        : _release(std::move(release))
+    {
+    }
+
+    Message ExecuteResponse(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& /*fileTree*/) override
+    {
+        _release.wait();
+        return {};
+    }
+
+private:
+    std::shared_future<void> _release;
+};
 
 bool WaitForReplies(FakeSession& session, int replies)
 {
@@ -338,6 +394,62 @@ TEST(TaskSchedulerTest, AnswerThatThrowsFailsItsRequest)
         EXPECT_TRUE(connection.WaitForReturned(1));
     }
     EXPECT_EQ(session.Replies(), 1) << "it has its reply";
+}
+
+// Each block woke the main queue, which only passed it on to the shard.
+TEST(TaskSchedulerTest, BlocksDoNotWaitForTheMainQueue)
+{
+    FakeSession session;
+    FullConnection connection;
+    FastTransport::FileSystem::FileTree tree("/", std::filesystem::temp_directory_path());
+    const auto& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 4096);
+    std::promise<void> release;
+    FastTransport::TaskQueue::ClientTaskScheduler scheduler(connection, tree);
+    scheduler.Schedule(FastTransport::TaskQueue::ClientMessageTypeReadJob::Create(tree, {}));
+    scheduler.Schedule(ReadAll(session, leaf));
+    const auto requests = connection.WaitForSent(MessageType::RequestRead, 1);
+    ASSERT_EQ(requests.size(), 1U);
+
+    scheduler.Schedule(std::make_unique<HoldMainQueueJob>(release.get_future().share()));
+    connection.Deliver(MakeReadError(requests.front(), leaf, ENXIO));
+    EXPECT_TRUE(WaitForReplies(session, 1));
+    EXPECT_EQ(session.LastError(), -ENXIO);
+    EXPECT_TRUE(connection.WaitForReturned(1));
+    release.set_value();
+}
+
+// The main queue does not see the answer. If it did not know of it either, it would ask a
+// new server for the block again, and the answer would name a file that may be gone.
+TEST(TaskSchedulerTest, AnsweredReadIsNotSentToANewServer)
+{
+    FakeSession session;
+    FullConnection connection;
+    FastTransport::FileSystem::FileTree tree("/", std::filesystem::temp_directory_path());
+    const auto& answered = tree.GetRoot().AddChild("answered", std::filesystem::file_type::regular, 4096);
+    const auto& waiting = tree.GetRoot().AddChild("waiting", std::filesystem::file_type::regular, 4096);
+    FastTransport::TaskQueue::ClientTaskScheduler scheduler(connection, tree);
+    scheduler.Schedule(FastTransport::TaskQueue::ClientMessageTypeReadJob::Create(tree, {}));
+    scheduler.Schedule(ReadAll(session, answered));
+    ASSERT_EQ(connection.WaitForSent(MessageType::RequestRead, 1).size(), 1U);
+    scheduler.Schedule(ReadAll(session, waiting));
+    auto requests = connection.WaitForSent(MessageType::RequestRead, 2);
+    ASSERT_EQ(requests.size(), 2U);
+    connection.Deliver(MakeReadError(requests.front(), answered, ENXIO));
+    ASSERT_TRUE(WaitForReplies(session, 1));
+
+    scheduler.OnConnectionRestarted();
+    MessageWriter ready(FastTransport::Test::CreateBuffers(2));
+    ready << MessageType::NotifySession << std::string("boot") << std::uint64_t { 0 } << std::uint64_t { 0 };
+    ready << uid_t { 0 } << gid_t { 0 } << mode_t { 0755 } << std::uint64_t { 2 } << std::uint64_t { 0 };
+    connection.Deliver(ready.GetWritedPackets());
+
+    // Which one was sent again, and no other before the next message.
+    requests = connection.WaitForSent(MessageType::RequestRead, 3);
+    ASSERT_EQ(requests.size(), 3U);
+    EXPECT_EQ(requests.at(2), requests.at(1));
+    connection.Deliver(MakeReadError(requests.at(1), waiting, ENXIO));
+    EXPECT_TRUE(WaitForReplies(session, 2));
+    EXPECT_EQ(connection.WaitForSent(MessageType::RequestRead, 3).size(), 3U);
 }
 
 // The process went on with a mount that hangs.

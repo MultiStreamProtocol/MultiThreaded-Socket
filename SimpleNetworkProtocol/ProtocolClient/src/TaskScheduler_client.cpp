@@ -115,6 +115,7 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
 {
     PostToMainQueue([job = std::move(job), this](std::stop_token stop) mutable {
         ZoneScopedN("TaskScheduler::ScheduleFuseNetworkJob");
+        NoteAnsweredHere();
         static constexpr size_t MaxWriterPackets = 1100;
         // The longest paths need a few.
         static constexpr size_t MinWriterPackets = 8;
@@ -203,6 +204,7 @@ void ClientTaskScheduler::SendPackets(Message&& packets)
 
 void ClientTaskScheduler::BeginSession(std::stop_token stop)
 {
+    NoteAnsweredHere();
     _recovery.OnServerRestarted(stop);
 }
 
@@ -257,10 +259,49 @@ void ClientTaskScheduler::FailPending(std::uint64_t requestId)
     FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(request), EIO));
 }
 
+void ClientTaskScheduler::RunAnswerHere(ResponseInFuseNetworkJob& job)
+{
+    ZoneScopedN("TaskScheduler::RunAnswerHere");
+    if (const std::uint64_t answered = job.GetReader().GetId(); answered != 0) {
+        _answeredHere.LockedPushBack(std::uint64_t { answered });
+    }
+    Message freePackets;
+    try {
+        freePackets = RunJob(job, [&] { return job.ExecuteResponse(*this, {}, Tree()); });
+    } catch (const std::exception& e) {
+        // The thread that received it must go on with the next message.
+        LOGGER() << "[ClientTaskScheduler] " << "an answer failed: " << e.what();
+    }
+    freePackets.splice(job.GetFreeReadPackets());
+    if (!freePackets.empty()) {
+        ReturnFreeRecvPackets(std::move(freePackets));
+    }
+}
+
+void ClientTaskScheduler::NoteAnsweredHere()
+{
+    Containers::MultiList<std::uint64_t> answered;
+    _answeredHere.LockedSwap(answered);
+    if (answered.empty()) {
+        return;
+    }
+    for (const std::uint64_t request : answered) {
+        (void)_requestLog.Answered(request);
+    }
+    Tree().GetClientSession().GetRequestOrder().NoteDone(_requestLog.GetDone());
+}
+
 void ClientTaskScheduler::ScheduleResponseInFuseNetworkJob(std::unique_ptr<ResponseInFuseNetworkJob>&& job)
 {
+    // A replay at the start gets no such answers: nothing was asked for yet.
+    if (!job->NeedsMainQueue()) {
+        const auto here = std::move(job);
+        RunAnswerHere(*here);
+        return;
+    }
     PostToMainQueue([job = std::move(job), this](std::stop_token stop) mutable {
         ZoneScopedN("TaskScheduler::ScheduleResponseInFuseNetworkJob");
+        NoteAnsweredHere();
         if (_recovery.IsReplaying() && dynamic_cast<NotifySessionJob*>(job.get()) == nullptr) {
             _recovery.NoteReplayAnswer(job->GetReader());
             ReturnFreeRecvPackets(job->GetFreeReadPackets());

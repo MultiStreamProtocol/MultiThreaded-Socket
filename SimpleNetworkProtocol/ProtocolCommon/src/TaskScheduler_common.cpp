@@ -70,10 +70,8 @@ void TaskSchedulerBase::ShutdownCommonQueues() noexcept
     }
     _mainQueue.RequestStop();
     _readNetworkQueue.RequestStop();
-    _writeNetworkQueue.RequestStop();
 
     // Phase 2: join all common workers.
-    _writeNetworkQueue.Join();
     _readNetworkQueue.Join();
     _mainQueue.Join();
     for (auto& diskQueue : _diskQueues) {
@@ -134,10 +132,11 @@ void TaskSchedulerBase::ScheduleMainReadJob(std::unique_ptr<MainReadJob>&& job)
 
 void TaskSchedulerBase::ScheduleWriteNetworkJob(std::unique_ptr<WriteNetworkJob>&& job)
 {
-    _writeNetworkQueue.Async([job = std::move(job), this](std::stop_token stop) mutable {
-        ZoneScopedN("TaskScheduler::ScheduleWriteNetworkJob");
-        RunJob(*job, [&] { job->ExecuteWriteNetwork(stop, *this, _connection); });
-    });
+    // Here, not on a queue of its own: the connection only notes the message and wakes
+    // its thread. To wake another one for that cost more.
+    ZoneScopedN("TaskScheduler::ScheduleWriteNetworkJob");
+    const auto now = std::move(job);
+    RunJob(*now, [&] { now->ExecuteWriteNetwork({}, *this, _connection); });
 }
 
 void TaskSchedulerBase::ScheduleReadNetworkJob(std::unique_ptr<ReadNetworkJob>&& job)

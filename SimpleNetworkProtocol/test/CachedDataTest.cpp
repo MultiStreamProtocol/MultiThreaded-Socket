@@ -510,6 +510,33 @@ TEST_F(MetadataCacheTest, OnlyReadsInOrderFetchWholeBlocks)
     leaf.CancelAllPendingJobs();
 }
 
+// One request for each read woke every thread on its way, on both sides.
+TEST_F(MetadataCacheTest, BlocksAheadAreAskedForSeveralAtATime)
+{
+    constexpr std::size_t Blocks = 100;
+    auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, Blocks * Leaf::BlockSize, 1));
+    std::vector<int> asked(Blocks);
+    const auto read = [&](std::size_t block) {
+        FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 4096, static_cast<off_t>(block) * Leaf::BlockSize, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+        const auto requests = scheduler.TakeRequests();
+        for (const auto& request : requests) {
+            EXPECT_TRUE(Send(std::move(*request)));
+            asked.at(static_cast<std::size_t>(ReadRequestedRange(std::exchange(sent, {})).first / Leaf::BlockSize))++;
+        }
+        return requests.size();
+    };
+    EXPECT_EQ(read(0), 1 + ReadAhead::Min);
+    for (std::size_t block = 1; block < ReadAhead::Step; ++block) {
+        EXPECT_EQ(read(block), 0U) << block;
+    }
+    EXPECT_EQ(read(ReadAhead::Step), ReadAhead::Step);
+    for (std::size_t block = ReadAhead::Step + 1; block < Blocks; ++block) {
+        read(block);
+    }
+    EXPECT_EQ(asked, std::vector<int>(Blocks, 1)) << "each block once, the last ones too";
+    leaf.CancelAllPendingJobs();
+}
+
 // Regression guard: assigned over, a pin was forgotten and not released. A read from memory
 // and a cache file that cannot be opened does that, and the block was never evicted again.
 TEST_F(MetadataCacheTest, PinAssignedOverIsReleased)

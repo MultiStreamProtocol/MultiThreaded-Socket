@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -95,9 +96,21 @@ public:
         int error = 0; // errno of the first message that was not sent, 0 if all were
     } __attribute__((aligned(8)));
 
-    // Only the socket's write thread: it uses the buffers below.
+    // Of SendMsg. They keep their memory for the next call.
+    struct SendBuffers {
+        std::vector<iovec> iov;
+        std::vector<ConnectionAddr> addresses;
+        std::vector<mmsghdr> messages;
+    } __attribute__((aligned(128)));
+
+    // Any thread, each with buffers of its own.
     // A message the network refuses is skipped, the others are still sent.
-    [[nodiscard]] SendResult SendMsg(const OutgoingPacket::List& packets, size_t index) const;
+    [[nodiscard]] SendResult SendMsg(const OutgoingPacket::List& packets, size_t index, SendBuffers& buffers) const;
+    [[nodiscard]] SendResult SendMsg(const OutgoingPacket::List& packets, size_t index) const
+    {
+        SendBuffers buffers;
+        return SendMsg(packets, index, buffers);
+    }
 #endif
 
     [[nodiscard]] int RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr) const;
@@ -145,7 +158,9 @@ public:
     }
 
     // Also false if a signal ended the wait, as WaitRead.
-    [[nodiscard]] bool WaitWrite() const
+    [[nodiscard]] bool WaitWrite() const { return WaitWrite(std::chrono::milliseconds(100)); }
+    // Less than a second.
+    [[nodiscard]] bool WaitWrite(std::chrono::microseconds patience) const
     {
         fd_set WriteSet {};
         FD_ZERO(&WriteSet); // NOLINT
@@ -153,7 +168,7 @@ public:
 
         struct timeval timeout {
             .tv_sec = 0,
-            .tv_usec = 100000,
+            .tv_usec = patience.count(),
         };
 
         const int result = select(_socket + 1, nullptr, &WriteSet, nullptr, &timeout);
@@ -199,11 +214,6 @@ private:
     int _bufferSize;
 
 #ifdef __linux__
-    // Of SendMsg. They keep their memory for the next call.
-    mutable std::vector<iovec> _sendIov;
-    mutable std::vector<ConnectionAddr> _sendAddresses;
-    mutable std::vector<mmsghdr> _sendMessages;
-
     mutable std::vector<iovec> _recvIov;
     mutable std::vector<char> _recvControl;
     mutable std::vector<sockaddr_storage> _recvAddresses;

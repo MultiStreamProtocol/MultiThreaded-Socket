@@ -38,6 +38,11 @@ protected:
 public:
     virtual Message ExecuteResponse(ITaskScheduler& scheduler, std::stop_token stop, FileTree& fileTree) = 0;
 
+    // Asked first, once. Otherwise ExecuteResponse runs at once on the thread that
+    // received the message: before the messages that came earlier and need the main queue. It
+    // must not touch what belongs to that queue, nor throw away a wrong answer.
+    [[nodiscard]] virtual bool NeedsMainQueue() { return true; }
+
     // What the client did when it sent the request (FuseNetworkJob::TakeChange).
     void SetChange(LocalChange&& change) { _change = std::move(change); }
 

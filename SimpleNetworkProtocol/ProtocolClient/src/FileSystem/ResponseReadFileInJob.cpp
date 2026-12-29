@@ -20,18 +20,30 @@
 
 namespace FastTransport::TaskQueue {
 
+std::uint64_t ResponseReadFileInJob::ReadRequestId()
+{
+    if (!_requestId) {
+        GetReader() >> _requestId.emplace(NoWaitingRequest);
+    }
+    return *_requestId;
+}
+
+bool ResponseReadFileInJob::NeedsMainQueue()
+{
+    return ReadRequestId() != NoWaitingRequest;
+}
+
 ResponseInFuseNetworkJob::Message ResponseReadFileInJob::ExecuteResponse(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& /*fileTree*/)
 {
     ZoneScopedN("ResponseReadFileInJob::ExecuteResponse");
     auto& reader = GetReader();
-    std::uint64_t requestId = NoWaitingRequest;
+    const std::uint64_t requestId = ReadRequestId();
     int error = 0;
     fuse_ino_t inode = 0;
     size_t size = 0;
     off_t offset = 0;
     off_t skipped = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
-    reader >> requestId;
     reader >> inode;
     reader >> size;
     reader >> offset;
@@ -78,8 +90,7 @@ ResponseInFuseNetworkJob::Message ResponseReadFileInJob::ExecuteResponse(ITaskSc
         return {};
     }
 
-    // Hand the leaf/tree work off to the cacheTreeQueue so this mainQueue
-    // thread is immediately free to process the next incoming response.
+    // The leaf belongs to the cacheTreeQueue, and this thread is free for the next answer.
     dynamic_cast<IClientTaskScheduler&>(scheduler).ScheduleCacheTreeJob(std::make_unique<ApplyBlockCacheJob>(
         request, inode, size, offset, skipped, std::move(data)));
 

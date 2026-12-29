@@ -18,6 +18,7 @@ class WriteNetworkJob : public Job {
 public:
     void Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>&& job) override; // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
 
+    // Any thread, that of the queue which schedules it: it must not wait.
     virtual void ExecuteWriteNetwork(std::stop_token stop, ITaskScheduler& scheduler, Protocol::IConnection& connection) = 0;
 };
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -45,6 +47,9 @@ public:
 
     void OnSendPacket() override;
     void OnOutgoingPackets() override;
+    // The thread of a socket: processes what was received, unless another thread does. That
+    // one takes the new packets too, so nobody waits.
+    void OnIncomingPackets() override;
 
 private:
     static constexpr int ThreadCount = 4;
@@ -60,6 +65,12 @@ private:
     // They come back as soon as they are sent.
     static constexpr std::size_t ServicePackets = 2000;
 
+    // For the time in which nothing is received: closed connections, packets given back.
+    static constexpr std::chrono::milliseconds HousekeepingInterval { 50 };
+
+    // Whoever has it is the receiver for now: the only one to use _freeRecvPackets and
+    // the receiving side of the connections. A thread of a socket does not wait for it.
+    std::mutex _receiving;
     IPacket::List _freeRecvPackets;
     IPacket::List _freeSendPackets;
     std::shared_ptr<IPacket::List> _servicePackets;
@@ -114,7 +125,8 @@ private:
 
     void ConnectionsRun(std::stop_token stop);
     void SendQueueStep(std::stop_token stop);
-    void RecvQueueStep(std::stop_token stop);
+    // The receiver.
+    void Receive();
     void CheckRecvQueue();
 
     void RemoveRecvClosedConnections();
