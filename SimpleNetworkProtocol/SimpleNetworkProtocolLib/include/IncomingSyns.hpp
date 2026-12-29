@@ -24,7 +24,7 @@ struct IncomingSyn {
 
 // The SYNs that wait for FastTransportContext::Accept. Anyone can send one, so
 // they cost little, and there is a limit to their number and age.
-// The receive thread adds, the threads in Accept take.
+// The receiver adds, the threads in Accept take.
 class IncomingSyns {
 public:
     using clock = std::chrono::steady_clock;

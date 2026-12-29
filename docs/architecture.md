@@ -213,8 +213,7 @@ flowchart LR
     write["Queue that has a message"]
     send["SendThread"]
     writers["WriteThread x4"]
-    readers["ReadThread x4"]
-    recv["RecvThread"]
+    readers["ReadThread x4, one at a time is the receiver"]
     read["Network read queue"]
     net(["Network"])
 
@@ -223,9 +222,8 @@ flowchart LR
     writers -->|"sent packets"| send
     writers --> net
     net --> readers
-    readers -->|"UDPQueue"| recv
-    recv -->|"RecvQueue"| read
-    recv -->|"acknowledgements"| send
+    readers -->|"RecvQueue"| read
+    readers -->|"acknowledgements"| send
 ```
 
 ### Who owns what
@@ -246,8 +244,9 @@ flowchart LR
 | Server writeback queue | Server | Nothing | As the writes ended | May block on the disk. Nothing waits for it |
 | Server inotify queue | Server | The watcher's event loop | As events arrived | The tree: it only schedules jobs for the main queue |
 | `SendThread` | Both | `SendQueue`, `SpeedController`, `InFlightQueue` except the acknowledgements that come in | Per connection | The application, the disk |
-| `RecvThread` | Both | The transport's free receive packets; fills `RecvQueue` | Restores the order of the packets | The application, the disk |
-| `WriteThread` x4, `ReadThread` x4 | Both | Each uses one socket (`SendThread` sends through all of them) | None between threads | Anything but the socket and `UDPQueue` |
+| The receiver: the `ReadThread` that has `FastTransportContext::_receiving`, or `RecvThread` | Both | The transport's free receive packets; fills `RecvQueue` | Restores the order of the packets | The application, the disk |
+| `RecvThread` | Both | Nothing. 20 times a second it is the receiver, for what must happen when no packets come: closed connections, packets given back | None | As the receiver |
+| `WriteThread` x4, `ReadThread` x4 | Both | Each uses one socket (`SendThread` sends through all of them) | None between threads | Anything but the socket and `UDPQueue`. A `ReadThread` does not wait to be the receiver |
 
 Known exceptions and oddities:
 
@@ -288,12 +287,17 @@ counts as lost, so the timeout sends it again.
 **Receiving:** `Socket` → `UDPQueue` → `RecvQueue` → `IConnection::Recv` →
 `MessageTypeReadJob` (network read queue) → `MessageReader` → the job for the message.
 
-`RecvThread` passes on packets in a row for the same connection together. The connection
+A `ReadThread` adds what it received to `UDPQueue` and tries to be the receiver
+(`FastTransportContext::OnIncomingPackets`). If another thread is, that one takes these packets
+too, so nobody waits, and no thread has to be woken for them. There is one receiver at a time, as if it
+were one thread.
+
+The receiver passes on packets in a row for the same connection together. The connection
 restores their order first and wakes `SendThread` once after that, so that one cumulative
 acknowledgement tells of all of them. Only what is still missing something before it is
 acknowledged one by one.
 
-`Socket` notes how many bytes of each buffer arrived. `RecvThread` drops a packet that is
+`Socket` notes how many bytes of each buffer arrived. The receiver drops a packet that is
 shorter than its header, or whose payload is larger than what arrived (`IPacket::IsValid`): it
 counts it for the connection with that address (`IStatistics::GetDroppedPackets`) and frees it.
 The packets of a truncated message get the size 0, so they are dropped the same way. The kernel
@@ -302,7 +306,7 @@ of their own (`TakeApart`), and gives those for which it has no packet with the 
 error that may pass returns all buffers, and `ReadThread` goes on; one that means a bug in the
 process, e.g. `EBADF`, ends it.
 A packet the connection does not expect in its state is counted there too and freed. Nothing
-that is received may throw on `RecvThread`: it has no `catch`, so the process would end.
+that is received may throw in the receiver: its threads have no `catch`, so the process would end.
 
 The job gives the packets back when it has read them. The window the receiver announces
 follows the packets given back, so a slow application stops the sender.
@@ -772,13 +776,13 @@ An application that calls `fsync` before it closes the file is not affected.
 |---|---|---|---|
 | `IConnection` | What the application sees of the transport | Any | `SimpleNetworkProtocolLib/include/IConnection.hpp` |
 | `FastTransportContext` | Owns the connections, the sockets and the transport threads | Any | `SimpleNetworkProtocolLib/include/FastTransportProtocol.hpp` |
-| `IncomingSyns` | Part of `FastTransportContext`: the SYNs that wait for `Accept`, limited in number and age | `RecvThread` adds, the thread in `Accept` takes | `SimpleNetworkProtocolLib/include/IncomingSyns.hpp` |
-| `Connection` | State machine of one connection, with the three queues below | `SendThread`, `RecvThread` | `SimpleNetworkProtocolLib/include/Connection.hpp` |
+| `IncomingSyns` | Part of `FastTransportContext`: the SYNs that wait for `Accept`, limited in number and age | The receiver adds, the thread in `Accept` takes | `SimpleNetworkProtocolLib/include/IncomingSyns.hpp` |
+| `Connection` | State machine of one connection, with the three queues below | `SendThread`, the receiver | `SimpleNetworkProtocolLib/include/Connection.hpp` |
 | `SendQueue` | Messages and packets that wait to be sent | `SendThread` | `SimpleNetworkProtocolLib/include/SendQueue.hpp` |
-| `InFlightQueue` | Packets sent and not acknowledged | `SendThread`; acknowledgements come on `RecvThread` | `SimpleNetworkProtocolLib/include/InFlightQueue.hpp` |
-| `RecvQueue` | Puts received packets in order; its window follows the packets given back | `RecvThread` | `SimpleNetworkProtocolLib/include/RecvQueue.hpp` |
+| `InFlightQueue` | Packets sent and not acknowledged | `SendThread`; acknowledgements come from the receiver | `SimpleNetworkProtocolLib/include/InFlightQueue.hpp` |
+| `RecvQueue` | Puts received packets in order; its window follows the packets given back | The receiver | `SimpleNetworkProtocolLib/include/RecvQueue.hpp` |
 | `SpeedController` | Congestion control after BBR: how many packets may go now, and which are lost | `SendThread` | `SimpleNetworkProtocolLib/include/SpeedController.hpp` |
-| `UDPQueue` | The sockets and their threads | `SendThread`, `RecvThread` | `SimpleNetworkProtocolLib/include/UDPQueue.hpp` |
+| `UDPQueue` | The sockets and their threads | `SendThread`, the receiver | `SimpleNetworkProtocolLib/include/UDPQueue.hpp` |
 | `SendErrors` | Part of `UDPQueue`: when to log that sending fails, and that it works again | `WriteThread` x4, `SendThread` | `SimpleNetworkProtocolLib/include/SendErrors.hpp` |
 | `MessageWriter`, `MessageReader` | `<<` and `>>` over the packets of a message. Reading past the end gives zeros and sets `IsBad` | The job that has it | `SimpleNetworkProtocolLib/include/MessageWriter.hpp`, `MessageReader.hpp` |
 

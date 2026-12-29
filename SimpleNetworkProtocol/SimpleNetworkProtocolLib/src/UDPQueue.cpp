@@ -89,22 +89,32 @@ void UDPQueue::Init()
 
 IPacket::List UDPQueue::Recv(std::stop_token stop, IPacket::List&& freeBuffers)
 {
-    if (!freeBuffers.empty()) {
-        _recvFreeQueue.LockedSpliceFront(std::move(freeBuffers));
-        _recvFreeQueue.NotifyAll();
-    }
-
-    IPacket::List result;
+    AddFreeBuffers(std::move(freeBuffers));
     {
         ZoneScopedN("UDPQueue::Recv::WaitFor");
         _recvQueue.WaitFor(stop);
     }
-    {
-        ZoneScopedN("UDPQueue::Recv::LockedSwap");
-        _recvQueue.LockedSwap(result);
-    }
+    return TakeReceived();
+}
 
+IPacket::List UDPQueue::TakeReceived()
+{
+    IPacket::List result;
+    _recvQueue.LockedSwap(result);
     return result;
+}
+
+bool UDPQueue::HasReceived() const
+{
+    return !_recvQueue.LockedEmpty();
+}
+
+void UDPQueue::AddFreeBuffers(IPacket::List&& freeBuffers)
+{
+    if (!freeBuffers.empty()) {
+        _recvFreeQueue.LockedSpliceFront(std::move(freeBuffers));
+        _recvFreeQueue.NotifyAll();
+    }
 }
 
 OutgoingPacket::List UDPQueue::Send(std::stop_token /*stop*/, OutgoingPacket::List&& data)
@@ -269,6 +279,9 @@ void UDPQueue::ReadThread(std::stop_token stop, UDPQueue& udpQueue, RecvThreadQu
             queue.swap(recvThreadQueue._recvThreadQueue);
             udpQueue._recvQueue.LockedSplice(std::move(queue));
             udpQueue._recvQueue.NotifyAll();
+            for (const auto& subscriber : udpQueue._eventSubscribers) {
+                subscriber.get().OnIncomingPackets();
+            }
         }
     }
 }

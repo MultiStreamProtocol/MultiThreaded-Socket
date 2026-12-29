@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -309,20 +310,29 @@ void FastTransportContext::GiveBackSent(std::uint32_t sender, OutgoingPacket::Li
     }
 }
 
-void FastTransportContext::RecvQueueStep(std::stop_token stop)
+void FastTransportContext::OnIncomingPackets()
 {
-    ZoneScopedN("RecvQueueStep");
-    // TODO: get 1k freePackets
+    // The check comes after the lock is released: who failed to get it has added the
+    // packets before.
+    while (_udpQueue.HasReceived()) {
+        const std::unique_lock lock(_receiving, std::try_to_lock);
+        if (!lock) {
+            // The one that has it takes them too.
+            return;
+        }
+        Receive();
+    }
+}
+
+void FastTransportContext::Receive()
+{
+    ZoneScopedN("Receive");
+    _freeRecvPackets.splice(OnReceive(_udpQueue.TakeReceived()));
+    _freeRecvPackets.splice(GetConnectionsFreeRecvPackets());
+
     IPacket::List freePackets;
     freePackets.swap(_freeRecvPackets);
-
-    auto receivedPackets = _udpQueue.Recv(stop, std::move(freePackets));
-
-    auto freeRecvPackets = OnReceive(std::move(receivedPackets));
-
-    freeRecvPackets.splice(GetConnectionsFreeRecvPackets());
-
-    _freeRecvPackets.splice(std::move(freeRecvPackets));
+    _udpQueue.AddFreeBuffers(std::move(freePackets));
 }
 
 void FastTransportContext::CheckRecvQueue()
@@ -404,10 +414,20 @@ void FastTransportContext::RecvThread(std::stop_token stop, FastTransportContext
     SetThreadName("RecvThread");
     ZoneScopedN("RecvThread");
 
+    std::mutex mutex;
+    std::condition_variable_any never;
     while (!stop.stop_requested()) {
-        context.RemoveRecvClosedConnections();
-        context.RecvQueueStep(stop);
-        context.CheckRecvQueue();
+        {
+            const std::scoped_lock lock(context._receiving);
+            context.RemoveRecvClosedConnections();
+            context.Receive();
+            context.CheckRecvQueue();
+        }
+        // Packets that came meanwhile: their thread did not wait for the lock.
+        context.OnIncomingPackets();
+
+        std::unique_lock lock(mutex);
+        never.wait_for(lock, stop, HousekeepingInterval, [] { return false; });
     }
 }
 

@@ -36,7 +36,13 @@ public:
     ~UDPQueue();
     void Init();
 
+    // Waits for received packets, for one that does not subscribe.
     IPacket::List Recv(std::stop_token stop, IPacket::List&& freeBuffers);
+    // Any thread: what was received, in this order.
+    [[nodiscard]] IPacket::List TakeReceived();
+    [[nodiscard]] bool HasReceived() const;
+    // Any thread: to receive with.
+    void AddFreeBuffers(IPacket::List&& freeBuffers);
     // One thread. Few bytes are sent at once, the rest by the write threads. Returns
     // packets that were sent, those of now or of before.
     OutgoingPacket::List Send(std::stop_token stop, OutgoingPacket::List&& data);
