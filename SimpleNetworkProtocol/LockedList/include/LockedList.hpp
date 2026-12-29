@@ -32,6 +32,9 @@ public:
     template <class Predicate>
     bool WaitFor(std::stop_token stop, const Predicate& predicate);
     void NotifyAll() noexcept;
+    // Wakes at most `count` of those that wait. Enough only if each of them could take
+    // what was added, and looks at the list again before it waits.
+    void Notify(size_t count) noexcept;
     void LockedSplice(LockedList&& list) = delete;
     void LockedSplice(MultiList<T>&& list);
     // They are the next to be taken. For free packets: those used last are likely still
@@ -117,6 +120,14 @@ template <class T>
 void LockedList<T>::NotifyAll() noexcept
 {
     _condition.notify_all();
+}
+
+template <class T>
+void LockedList<T>::Notify(size_t count) noexcept
+{
+    for (; count > 0; count--) {
+        _condition.notify_one();
+    }
 }
 
 template <class T>

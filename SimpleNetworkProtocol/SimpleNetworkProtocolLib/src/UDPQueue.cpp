@@ -105,8 +105,11 @@ IPacket::List UDPQueue::Recv(std::stop_token stop, IPacket::List&& freeBuffers)
 OutgoingPacket::List UDPQueue::Send(std::stop_token /*stop*/, OutgoingPacket::List&& data)
 {
     if (!data.empty()) {
+        // Only as many threads as these packets need. Most often one takes them all, and to
+        // wake the others for nothing cost more than to send.
+        const std::size_t threads = (data.size() + _sendQueueSizePerThread - 1) / _sendQueueSizePerThread;
         _sendQueue.LockedSplice(std::move(data));
-        _sendQueue.NotifyAll();
+        _sendQueue.Notify(std::min(threads, _threadCount));
     }
 
     OutgoingPacket::List result;

@@ -283,7 +283,7 @@ Free packets are used again in the reverse order (`LockedList::LockedSpliceFront
 the free receive packets of the `UDPQueue`: those used last are likely still in the CPU's cache. In turn, each one would come from memory.
 
 The four send threads of the `UDPQueue` take at most `SendPacketsPerThread` packets at a
-time, so that all of them have work.
+time, so that all of them have work. `SendThread` wakes only as many as its packets need.
 
 A packet the socket refuses, e.g. because the network is down, comes back the same way. It
 counts as lost, so the timeout sends it again.
