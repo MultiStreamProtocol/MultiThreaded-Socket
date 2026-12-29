@@ -20,26 +20,12 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 REPO=$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)
-BASE_IMAGE=${BASE_IMAGE:-clang-tidy-image}
+export BASE_IMAGE=${BASE_IMAGE:-clang-tidy-image}
 IMAGE=snp-bench-image
 
 if [ -z "${BUILD_DIR:-}" ]; then
     BUILD_DIR=SimpleNetworkProtocol/build-bench
-    mkdir -p "$REPO/$BUILD_DIR"
-    echo '*' >"$REPO/$BUILD_DIR/.gitignore"
-    echo "Building server and client (RelWithDebInfo, no sanitizers) in $BUILD_DIR" >&2
-    docker run --rm -u "$(id -u):$(id -g)" --security-opt label=disable \
-        --mount type=bind,src="$REPO",dst=/build --entrypoint bash "$BASE_IMAGE" -c "
-            set -e
-            CC=clang CXX=clang++ cmake -S /build/SimpleNetworkProtocol -B /build/$BUILD_DIR -G Ninja \
-                -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_TESTS=OFF \
-                -DENABLE_TSAN=OFF -DENABLE_ASAN=OFF -DENABLE_UBSAN=OFF >/dev/null
-            cmake --build /build/$BUILD_DIR --target SimpleNetworkProtocolServer SimpleNetworkProtocolClient
-        " >"$REPO/$BUILD_DIR/build.log" 2>&1 || {
-        tail -n 40 "$REPO/$BUILD_DIR/build.log" >&2
-        echo "error: build failed, see $BUILD_DIR/build.log" >&2
-        exit 2
-    }
+    "$SCRIPT_DIR/build.sh" "$BUILD_DIR"
 fi
 
 docker build --quiet --build-arg BASE_IMAGE="$BASE_IMAGE" --tag "$IMAGE" "$SCRIPT_DIR" >/dev/null

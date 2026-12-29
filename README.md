@@ -122,6 +122,14 @@ The script builds the `snp-xfstests-image` image (`clang-tidy-image` plus a pinn
 
 Some tests still fail. `SimpleNetworkProtocol/xfstests/expected-failures.list` lists the known failures. `run.sh` exits with an error only when a test fails that is not on that list, and it prints the tests from the list that now pass. After a change fixes tests, run `run.sh --update-baseline` to rewrite the list.
 
+### Kill the server while files are written
+
+```bash
+SimpleNetworkProtocol/killtest/run.sh
+```
+
+It kills the server about 30 times in 35 s while six files are written through the mount, then compares each file on both sides with what was written. The Long Checks run it every night.
+
 ### Measure the speed
 
 ```bash
