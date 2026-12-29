@@ -12,6 +12,7 @@
 #include "ChangeJournal.hpp"
 #include "IClientTaskScheduler.hpp"
 #include "IMessageSender.hpp"
+#include "LockedList.hpp"
 #include "MessageWriter.hpp"
 #include "Queue.hpp"
 #include "RequestLog.hpp"
@@ -49,6 +50,11 @@ protected:
     void BeginSession(std::stop_token stop) override;
 
 private:
+    // Of an answer that does not need the main queue.
+    void RunAnswerHere(ResponseInFuseNetworkJob& job);
+    // Main queue, before it does anything with _requestLog.
+    void NoteAnsweredHere();
+
     // Ends the waiting fsyncs with EIO when the server has been silent for too
     // long (ClientSession::GetServerTimeout). Their data stays queued.
     void FailSyncsIfServerIsGone();
@@ -65,6 +71,10 @@ private:
 
     std::shared_ptr<Protocol::SendPool> _sendPool;
     RequestLog _requestLog;
+    // Requests whose answers did not come to the main queue. It is not woken for them, but
+    // they are there before any later message: a request that was answered must not be
+    // sent again to a new server.
+    Containers::LockedList<std::uint64_t> _answeredHere;
     ChangeJournal* _journal;
     SessionRecovery _recovery;
 

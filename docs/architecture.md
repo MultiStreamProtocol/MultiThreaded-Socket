@@ -169,6 +169,7 @@ flowchart LR
     main --> transport
     transport --> read
     read --> main
+    read -->|"blocks"| shards
     house --> main
     house --> shards
     main --> notifier
@@ -404,7 +405,7 @@ flowchart TD
     waits --> flying{"Is the block on its way already?"}
     flying -->|"no"| request["RequestReadFileJob (client main queue)"]
     request --> server["ResponseReadFileJob (server disk queue)"]
-    server --> response["ResponseReadFileInJob (client main queue)"]
+    server --> response["ResponseReadFileInJob (client network read queue)"]
     flying -->|"yes: wait for the same answer"| response
     response -->|"data"| apply["ApplyBlockCacheJob (shard)"]
     response -->|"error"| fail["FailBlockCacheJob (shard)"]
@@ -418,6 +419,11 @@ flowchart TD
 
 - `FuseRead` schedules the job straight on the inode's shard, not on the main queue. So a
   read of cached data does not wait for changes of names or for the server.
+- The answer with a block goes from the network read queue straight to the shard
+  (`ResponseInFuseNetworkJob::NeedsMainQueue`): the main queue would only pass it on. That queue learns
+  which requests were answered before it does anything else with the `RequestLog`
+  (`ClientTaskScheduler::NoteAnsweredHere`), but is not woken for it. So a new server is not asked again
+  for a block that came.
 - The read runs again, instead of using the block that came, because another block it needs
   may have been evicted meanwhile.
 - The request overtakes others if no change of the same file waits
