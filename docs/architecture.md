@@ -247,7 +247,7 @@ flowchart LR
 | Network read queue | Both | The message received in part | As messages arrived | Waits for messages (`IConnection::Recv`) and for the other side to come back (`Restart`), but not for the disk |
 | Journal (`ChangeJournal`) | Client | The journal's segments | As added (`Add`) | May block on the disk. Nothing waits for it |
 | Housekeeper (`ClientTaskScheduler`) | Client | Nothing; wakes up each second | None | The main queue: it fails `fsync` calls when the server is gone, and the main queue may be blocked then |
-| Server write queues, 4 | Server | The write it is running | One file's writes as the client sent them, on one queue as long as some wait; none between files, nor between those that bypass the page cache (`--direct-writes`). An `fsync` takes some ahead | May block on the disk, but must not wait for the main queue |
+| Server write queues, 4 | Server | The write it is running | One file's writes as the client sent them, on one queue as long as some wait; none between files, nor between those that go to the disk at once (`--direct-writes`). An `fsync` takes some ahead | May block on the disk, but must not wait for the main queue |
 | Server writeback queue | Server | Nothing | As the writes ended | May block on the disk. Nothing waits for it |
 | Server inotify queue | Server | The watcher's event loop | As events arrived | The tree: it only schedules jobs for the main queue |
 | `SendThread` | Both | `SendQueue`, `SpeedController`, `InFlightQueue` except the acknowledgements that come in | Per connection | The application, the disk |
@@ -524,14 +524,17 @@ sequenceDiagram
   run one after another: the kernel lets only one at a time write a file through its page
   cache. Those to different files run at the same time (`RequestLane`). A write for which no single file is known, such
   as a copy, runs alone, and any other request waits for all writes before it.
-- With `--direct-writes` the server writes large writes from the packets to the disk, past
-  its page cache (`O_DIRECT`, `DirectWrites`). They wait for the disk, so up to four of one
+- With `--direct-writes` the server writes large writes to the disk at once and keeps nothing
+  of them in its page cache (`DirectWrites`). It chooses the way for each open file: from the
+  packets (`O_DIRECT`), or, where the file system would copy the data for its checksums (btrfs
+  unless the file has none, ZFS), through the page cache, then it waits for the disk and drops
+  the pages. If the file system refuses `O_DIRECT`, it is not asked again for that file. They wait for the disk, so up to four of one
   file run at the same time. Each must begin where the ones before it end
   (`WrittenPlace`, `MayRunBeside`): then they do not overlap, and the answer to the last one has
   the right size of the file. All other writes to the file wait for them, and they for those.
   It takes writes of whole pages of 4 KB, from 64 KB on, in packets of 8 KB: the client ends the
   first packet after the fields then, so that the data begins in the next one
-  (`RequestWriteJob::LayOut`). If the file system refuses, the page cache is used.
+  (`RequestWriteJob::LayOut`).
 - They may end in another order than they were made. The file gets the time of the latest that
   has ended (`DirectWrites::Finish`), so in the end that of the last one.
 - When a write passes the end of a part of 8 MB, the server has the kernel begin to write that
@@ -789,7 +792,7 @@ tests use them.
 | Class | Role | Thread | Header |
 |---|---|---|---|
 | `IPacket` | The unit of the network: header (type, connection IDs, sequence and acknowledgement numbers) and payload | One holder at a time | `Packet/include/IPacket.hpp` |
-| `DirectWrites` | Writes of one open file on the server that bypass its page cache | Any; it locks | `FileSystemCommon/include/DirectWrites.hpp` |
+| `DirectWrites` | Large writes of one open file on the server that go to the disk at once, not kept in its page cache | Any; it locks | `FileSystemCommon/include/DirectWrites.hpp` |
 | `PacketPools` | The packets an application gives its connection, created at start | At start | `SimpleNetworkProtocolLib/include/PacketPools.hpp` |
 | `SendPool` | The free packets for what the application sends | Any | `Packet/include/SendPool.hpp` |
 | `SharedPackets` | Packets of a message whose data is needed for more than sending it | Any | `Packet/include/SharedPackets.hpp` |
@@ -813,7 +816,7 @@ tests use them.
 | Only `fsync` waits (the user's decision, 2026-12-28) | A write need not wait for a disk to be read back right. A crash of the client may take the last changes, as one of the system does with local files | [What a write adds](#local-change-unlink) |
 | The journal has its own thread | On a slow disk the copy may take seconds | [ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp) |
 | Changes keep one common order | The recovery relies on it | [RequestOrder](../SimpleNetworkProtocol/FileSystemCommon/include/RequestOrder.hpp) |
-| The server writes files on threads of their own, one file on one of them unless its writes bypass the page cache | The disk may be slow, and the main queue must not wait for it. Writing one file from several threads gains nothing through the page cache: the kernel locks it. Past it (`--direct-writes`) it does | [RequestLane](../SimpleNetworkProtocol/ProtocolServer/include/RequestLane.hpp) |
+| The server writes files on threads of their own, one file on one of them unless its writes go to the disk at once | The disk may be slow, and the main queue must not wait for it. Writing one file from several threads gains nothing through the page cache: the kernel locks it. If each write waits for the disk (`--direct-writes`) it does | [RequestLane](../SimpleNetworkProtocol/ProtocolServer/include/RequestLane.hpp) |
 | A journal for another share, or of a client the server has forgotten, is kept but not sent | Changes made twice, or in another directory, could destroy files | [ResponseHelloJob](../SimpleNetworkProtocol/ProtocolServer/src/FileSystem/ResponseHelloJob.cpp) |
 | Kernel notifications have their own thread | The kernel may block them until a job queue has sent a reply | [FuseNotifier](../SimpleNetworkProtocol/FileSystemClient/include/FuseNotifier.hpp) |
 | The kernel's writeback cache is off | With it the kernel ignores the size the server reports. It was also slower: 225 s against 183 s | `FuseInit` in [FileSystem](../SimpleNetworkProtocol/FileSystemClient/src/FileSystem.cpp); [SKILL.md, Measuring](../.claude/skills/architecture/SKILL.md#measuring) |

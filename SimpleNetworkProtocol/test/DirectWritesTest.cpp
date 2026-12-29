@@ -3,17 +3,21 @@
 #ifdef __linux__
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
 #include <fcntl.h>
 #include <filesystem>
+#include <linux/fs.h>
+#include <linux/magic.h>
 #include <memory>
 #include <optional>
 #include <string>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <thread>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -208,6 +212,41 @@ TEST_F(DirectWritesTest, ErrorOfADirectWriteIsNotTheEnd)
     ASSERT_NE(file, nullptr);
     EXPECT_EQ(handle->directWrites.Write(*file, data, 0), 0);
     EXPECT_TRUE(ReadWhole(path) == std::string(Size, 'x'));
+}
+
+// A refusal costs time, and the next write is no different.
+TEST_F(DirectWritesTest, FileSystemThatRefusesIsNotAskedAgain)
+{
+    static int asked = 0;
+    static int answer = 0;
+    const auto writeToDisk = [](int /*file*/, const PayloadParts& /*data*/, off_t /*offset*/) { ++asked; return answer; };
+    const auto* const file = dynamic_cast<const NativeFile*>(handle->file2.get());
+    ASSERT_NE(file, nullptr);
+    const std::vector<std::byte> bytes(Size, std::byte { 'x' });
+    PayloadParts data;
+    data.Add(bytes);
+    // A full disk may have space later.
+    for (const auto& [error, expected] : { std::pair(EINVAL, 1), std::pair(EOPNOTSUPP, 1), std::pair(ENOSPC, 2) }) {
+        asked = 0;
+        answer = error;
+        ASSERT_EQ(truncate(path.c_str(), 0), 0);
+        DirectWrites writes(writeToDisk);
+        EXPECT_EQ(writes.Write(*file, data, 0), 0);
+        EXPECT_EQ(writes.Write(*file, data, static_cast<off_t>(Size)), 0);
+        EXPECT_EQ(asked, expected) << "errno " << error;
+        EXPECT_TRUE(ReadWhole(path) == std::string(2 * Size, 'x'));
+    }
+}
+
+TEST(DirectWritesFileSystemTest, PageCacheIsUsedWhereADirectWriteIsCopied)
+{
+    constexpr std::uint64_t Zfs = 0x2FC12FC1;
+    EXPECT_TRUE(DirectWrites::CopiesDirectWrites(BTRFS_SUPER_MAGIC, 0));
+    EXPECT_TRUE(DirectWrites::CopiesDirectWrites(BTRFS_SUPER_MAGIC, FS_COMPR_FL));
+    EXPECT_FALSE(DirectWrites::CopiesDirectWrites(BTRFS_SUPER_MAGIC, FS_NOCOW_FL));
+    EXPECT_TRUE(DirectWrites::CopiesDirectWrites(Zfs, 0));
+    EXPECT_FALSE(DirectWrites::CopiesDirectWrites(EXT4_SUPER_MAGIC, 0));
+    EXPECT_FALSE(DirectWrites::CopiesDirectWrites(XFS_SUPER_MAGIC, 0));
 }
 
 #endif // __linux__

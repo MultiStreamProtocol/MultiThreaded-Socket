@@ -67,7 +67,7 @@ SimpleNetworkProtocolClient <bind_addr> <bind_port> <mount_point> <cache_dir> [f
 
 The server connects to the client, so `<dst_addr>` and `<dst_port>` are the address and port the client binds to. Addresses are IPv4, or names that have an IPv4 address; IPv6 is not supported. Each side uses four consecutive UDP ports, beginning with `<bind_port>`. Run the client without arguments to see its options.
 
-On a network with jumbo frames (an MTU of 9000 on both cards and every switch between them) start both programs with `--packet-size=8K`. The default, 1300 bytes, passes everywhere. The two sides must use the same size. The server can then write large files past its page cache with `--direct-writes`, which pays off with a fast disk.
+On a network with jumbo frames (an MTU of 9000 on both cards and every switch between them) start both programs with `--packet-size=8K`. The default, 1300 bytes, passes everywhere. The two sides must use the same size. With `--direct-writes` the server then writes large files to the disk at once, past its page cache where that is faster, which pays off with a fast disk.
 
 The directories may be relative to the directory the program is started in.
 

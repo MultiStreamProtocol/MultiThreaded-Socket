@@ -108,9 +108,9 @@ try {
                   << "  --packet-size=SIZE  data in a packet, 1300 to 8872 bytes (default 1300); the client must\n"
                   << "                      use the same. More than 1452 bytes need jumbo frames on the whole\n"
                   << "                      way: 8K an MTU of at least 8240\n"
-                  << "  --direct-writes     large writes go to the disk past the page cache (O_DIRECT). For\n"
-                  << "                      --packet-size=8K and a fast disk; a file just written is read\n"
-                  << "                      from the disk then\n";
+                  << "  --direct-writes     large writes go to the disk at once, past the page cache where the\n"
+                  << "                      file system gains from it (O_DIRECT). For --packet-size=8K and a\n"
+                  << "                      fast disk; a file just written is read from the disk then\n";
         return 1;
     }
     const std::string_view srcAddress = args[1];
