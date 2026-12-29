@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 option(ENABLE_PRECOMPILE_HEADERS "Enable Precompile Headers" ON)
+option(ENABLE_CCACHE "Compile with ccache if it is installed" ON)
 option(ENABLE_TRACY "Enable Tracy" OFF)
 option(ENABLE_TSAN "Enable Thread Sanitizer for tests" ON)
 option(ENABLE_ASAN "Enable Address Sanitizer for tests" OFF)
@@ -33,6 +34,19 @@ endif()
 
 if(TSAN_ACTIVE AND ASAN_ACTIVE)
   message(FATAL_ERROR "ENABLE_TSAN and ENABLE_ASAN are mutually exclusive")
+endif()
+
+if(ENABLE_CCACHE AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
+  find_program(CCACHE_PROGRAM ccache)
+  if(CCACHE_PROGRAM)
+    # Without these ccache does not take files that use a precompiled header.
+    set(CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_COMMAND} -E env CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime ${CCACHE_PROGRAM})
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+      add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fpch-preprocess>)
+    else()
+      add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xclang -fno-pch-timestamp>")
+    endif()
+  endif()
 endif()
 
 if(CMAKE_BUILD_TYPE MATCHES "Release|RelWithDebInfo" AND NOT TSAN_ACTIVE AND NOT ASAN_ACTIVE AND NOT UBSAN_ACTIVE)

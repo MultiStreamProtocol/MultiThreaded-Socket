@@ -19,6 +19,7 @@ RUN dnf install -y \
     make \
     openssl-devel \
     ninja-build \
+    ccache \
     fuse3-devel \
     fuse3 \
     nfs-utils \
