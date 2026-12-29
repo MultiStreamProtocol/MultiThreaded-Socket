@@ -122,6 +122,14 @@ The script builds the `snp-xfstests-image` image (`clang-tidy-image` plus a pinn
 
 Some tests still fail. `SimpleNetworkProtocol/xfstests/expected-failures.list` lists the known failures. `run.sh` exits with an error only when a test fails that is not on that list, and it prints the tests from the list that now pass. After a change fixes tests, run `run.sh --update-baseline` to rewrite the list.
 
+### Measure the speed
+
+```bash
+SimpleNetworkProtocol/bench/run.sh
+```
+
+It runs a server and a client on this machine and prints a table. How to compare two commits, and the results so far with the machine they come from: [docs/performance.md](docs/performance.md).
+
 ### CMake options
 
 | Option | Default | Purpose |

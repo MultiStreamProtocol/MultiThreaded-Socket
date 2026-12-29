@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Performance tests: a server and a client on 127.0.0.1. Files are on tmpfs.
+
+Runs inside snp-bench-image as root; start it through run.sh. Each round starts a new
+server and client for each binary and test, and the binaries take turns, so that a slow
+phase of the machine hits all of them. The result is the median of the rounds, with the
+lowest and the highest value.
+"""
+
+import argparse
+import os
+import platform
+import random
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path("/bench")
+# On a disk, if run.sh was given one.
+SHARE = Path("/disk/snp-bench") if os.path.ismount("/disk") else ROOT / "share"
+MOUNT = Path("/mnt/snp-bench")
+MIB = 1 << 20
+FILE_MIB = 1024
+SMALL_FILES = 10_000
+RANDOM_READERS = 16
+READS_PER_READER = 400
+PAGE = 4096
+
+# Of the memory controllers of AMD Zen 2; other CPUs have others, and get no such line.
+MEMORY_EVENTS = ",".join(
+    f"amd_df/event={event},umask={umask}/" for event in ("0x07", "0x47") for umask in ("0x20", "0x08")
+)
+
+
+class MemoryTraffic:
+    """Bytes read from and written to RAM by the whole machine."""
+
+    def __init__(self):
+        self.available = Path("/sys/bus/event_source/devices/amd_df").exists() and "Ryzen 5 3600" in cpu_model()
+        self.idle = 0.0
+        if self.available:
+            self.idle = statistics.median(self._count(lambda: time.sleep(0.5)) / 0.5 for _ in range(5))
+
+    @staticmethod
+    def _count(action):
+        output = Path("/tmp/perf")
+        with subprocess.Popen(
+            ["perf", "stat", "-a", "-x,", "-o", output, "-e", MEMORY_EVENTS],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ) as perf:
+            time.sleep(0.2)
+            action()
+            perf.send_signal(signal.SIGINT)
+        counts = [line.split(",")[0] for line in output.read_text().splitlines() if "amd_df" in line]
+        return sum(int(count) for count in counts if count.isdigit()) * 64
+
+    def measure(self, action):
+        """The seconds `action` took, and the bytes or None."""
+        seconds = 0.0
+
+        def timed():
+            nonlocal seconds
+            start = time.monotonic()
+            action()
+            seconds = time.monotonic() - start
+
+        if not self.available:
+            timed()
+            return seconds, None
+        traffic = self._count(timed)
+        return seconds, traffic - self.idle * seconds
+
+
+def cpu_model():
+    for line in Path("/proc/cpuinfo").read_text().splitlines():
+        if line.startswith("model name"):
+            return line.split(":")[1].strip()
+    return platform.machine()
+
+
+class Daemons:
+    """A server and a client that has mounted its files."""
+
+    port = 30000
+
+    def __init__(self, binaries, options, server_options):
+        Daemons.port += 10
+        server, client = str(Daemons.port), str(Daemons.port + 1000)
+        for name in ("client-cache", "server-cache"):
+            shutil.rmtree(ROOT / name, ignore_errors=True)
+            (ROOT / name).mkdir()
+        self._log = open(ROOT / "log", "w+", encoding="utf-8")
+        self._processes = [
+            self._start(binaries / "SimpleNetworkProtocolClient", "127.0.0.1", client, MOUNT, ROOT / "client-cache", "fsname=bench", *options),
+            self._start(binaries / "SimpleNetworkProtocolServer", "127.0.0.1", server, "127.0.0.1", client, SHARE, ROOT / "server-cache", *options, *server_options),
+        ]
+
+    def _start(self, *command):
+        return subprocess.Popen([str(part) for part in command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=self._log)
+
+    def __enter__(self):
+        deadline = time.monotonic() + 15
+        while not os.path.ismount(MOUNT):
+            if time.monotonic() > deadline or any(process.poll() is not None for process in self._processes):
+                self._log.seek(0)
+                sys.exit(f"error: no mount\n{self._log.read()[-2000:]}")
+            time.sleep(0.05)
+        os.listdir(MOUNT)
+        time.sleep(0.5)
+        return self
+
+    def __exit__(self, *_):
+        subprocess.run(["umount", MOUNT], check=False)
+        for process in self._processes:
+            process.kill()
+            process.wait()
+        self._log.close()
+
+
+def dd(*arguments):
+    subprocess.run(["dd", "bs=1M", "status=none", *arguments], check=True)
+
+
+class Bench:
+    def __init__(self):
+        self.memory = MemoryTraffic()
+        self.results = {}
+
+    def note(self, name, binary, value):
+        self.results.setdefault(name, {}).setdefault(binary, []).append(value)
+
+    def _copy(self, name, binary, *arguments):
+        seconds, traffic = self.memory.measure(lambda: dd(*arguments))
+        self.note(f"{name}, MB/s", binary, FILE_MIB / seconds)
+        if traffic is not None:
+            self.note(f"{name}, RAM bytes per byte", binary, traffic / (FILE_MIB * MIB))
+
+    def read(self, binary):
+        self._copy("Read, O_DIRECT", binary, f"if={MOUNT}/a", "of=/dev/null", "iflag=direct")
+        self._copy("The same again, from the client's cache", binary, f"if={MOUNT}/a", "of=/dev/null", "iflag=direct")
+        self._copy("Read through the kernel's page cache", binary, f"if={MOUNT}/b", "of=/dev/null")
+
+    def write(self, binary):
+        self._copy("Write + fsync", binary, f"if={SHARE}/a", f"of={MOUNT}/written", "conv=fsync")
+
+    def small(self, binary):
+        """What the application waits for: the server may still write the last files."""
+        data = os.urandom(PAGE)
+        folder = MOUNT / "small"
+        start = time.monotonic()
+        folder.mkdir()
+        for number in range(SMALL_FILES):
+            (folder / str(number)).write_bytes(data)
+        self.note("Create files of 4 KB, files/s", binary, SMALL_FILES / (time.monotonic() - start))
+
+    def random(self, binary):
+        descriptor = os.open(MOUNT / "b", os.O_RDONLY)
+        os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_RANDOM)
+        places = random.Random(1).sample(range(FILE_MIB * MIB // (32 * PAGE)), RANDOM_READERS * READS_PER_READER)
+        start = time.monotonic()
+        children = []
+        for reader in range(RANDOM_READERS):
+            child = os.fork()
+            if child == 0:
+                for place in places[reader::RANDOM_READERS]:
+                    os.pread(descriptor, PAGE, place * 32 * PAGE)
+                os._exit(0)
+            children.append(child)
+        failed = any(os.waitpid(child, 0)[1] != 0 for child in children)
+        seconds = time.monotonic() - start
+        os.close(descriptor)
+        if failed:
+            sys.exit("error: a random read failed")
+        self.note(f"Random reads of 4 KB, {RANDOM_READERS} processes, reads/s", binary, len(places) / seconds)
+
+    def print(self, names):
+        print(f"| Test | {' | '.join(names)} |")
+        print(f"|---|{'---|' * len(names)}")
+        for test, values in self.results.items():
+            digits = 1 if "per byte" in test else 0
+            cells = [f"{statistics.median(values[name]):.{digits}f} ({min(values[name]):.{digits}f}-{max(values[name]):.{digits}f})" for name in names]
+            print(f"| {test} | {' | '.join(cells)} |")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--bin", action="append", required=True, metavar="NAME=DIR", help="binaries to measure; may be given more than once")
+    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--packet-size", default="1300")
+    parser.add_argument("--server-options", default="", help='more options of the server, such as "--direct-writes"')
+    parser.add_argument("--tests", default="read,write,small,random", help="a list of: read, write, small, random")
+    arguments = parser.parse_args()
+    binaries = dict(entry.split("=", 1) for entry in arguments.bin)
+    names = list(binaries)
+    # Versions before this option have only that size.
+    options = [] if arguments.packet_size == "1300" else [f"--packet-size={arguments.packet_size}"]
+
+    SHARE.mkdir()
+    MOUNT.mkdir(parents=True, exist_ok=True)
+    block = os.urandom(MIB)
+    for name in "ab":
+        with open(SHARE / name, "wb") as file:
+            for _ in range(FILE_MIB):
+                file.write(block)
+
+    bench = Bench()
+    for current in range(arguments.rounds):
+        for test in arguments.tests.split(","):
+            for name in names[current % len(names):] + names[:current % len(names)]:
+                with Daemons(Path(binaries[name]), options, arguments.server_options.split()):
+                    getattr(bench, test)(name)
+                # Not before: the server may still have been writing.
+                shutil.rmtree(SHARE / "small", ignore_errors=True)
+                (SHARE / "written").unlink(missing_ok=True)
+    shutil.rmtree(SHARE)
+    print(f"CPU: {cpu_model()}, kernel: {platform.release()}, packets: {arguments.packet_size}, rounds: {arguments.rounds}: median (lowest-highest)\n")
+    bench.print(names)
+
+
+if __name__ == "__main__":
+    main()
