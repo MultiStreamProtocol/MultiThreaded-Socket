@@ -32,6 +32,7 @@ public:
 
     [[nodiscard]] std::span<const PacketNumber> TakeSelectiveAcks() override;
     [[nodiscard]] PacketNumber GetLastAck() const override;
+    [[nodiscard]] std::size_t CountOutOfOrder() const override { return _held.load(std::memory_order_relaxed); }
 
 private:
     static constexpr std::size_t QueueSize = 65536;
@@ -41,11 +42,16 @@ private:
     [[nodiscard]] PacketNumber GetWindowEnd() const;
 
     std::vector<IPacket::Ptr> _queue;
+    // How many are in it. Only the receive thread writes it.
+    std::atomic<std::size_t> _held { 0 };
     LockedList<IPacket::Ptr> _data;
     Thread::SpinLock _selectiveAcksMutex;
     std::vector<PacketNumber> _selectiveAcks;
     // The two change places, so that both keep their memory.
     std::vector<PacketNumber> _takenAcks;
+    // So many of them were not taken before; the others are repeated.
+    std::size_t _newAcks = 0;
+    std::vector<PacketNumber> _repeatedAcks;
     std::atomic<PacketNumber> _beginFullRecievedAck;
     // Moves on by the packets the application gives (back). So the queue and the
     // application together never hold more than that, plus InitialWindow, which

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string_view>
 
 #include "ConnectionContext.hpp"
 
@@ -17,7 +18,8 @@ namespace FastTransport::Protocol {
 // Follows the idea of BBR: it measures how fast the other side gets the packets
 // and the shortest round trip, and keeps about as much on its way as the link
 // holds. Lost packets alone do not slow it down, as a radio link loses some at any
-// speed; many of them limit what is on its way (_inflightLimit).
+// speed; many more than the link loses anyway limit what is on its way
+// (_inflightLimit).
 class SpeedController : private ConnectionContext::Subscriber {
 public:
     using clock = std::chrono::steady_clock;
@@ -55,6 +57,9 @@ public:
     void OnAcksEnd(clock::time_point now);
     // Whether to send it again; it is no longer on its way then.
     [[nodiscard]] bool CheckLost(clock::time_point sent, clock::time_point now);
+    // Whether a packet that was lost and sent again at `sent` goes once more, though nobody
+    // knows yet if it arrived; it is no longer on its way then.
+    [[nodiscard]] bool CheckCopy(clock::time_point sent, clock::time_point now);
     // After CheckLost of all packets.
     void OnLostEnd();
 
@@ -63,6 +68,12 @@ public:
     [[nodiscard]] std::size_t GetWindow() const;
     [[nodiscard]] std::size_t GetInFlight() const noexcept { return _inFlight; }
     [[nodiscard]] clock::duration GetTimeout() const noexcept { return _timeout; }
+
+    // The usual round trip and the shortest one; 0 if not measured yet.
+    [[nodiscard]] clock::duration GetSmoothRtt() const noexcept { return _smoothRtt; }
+    [[nodiscard]] clock::duration GetMinRtt() const noexcept { return _minRtt == clock::duration::max() ? clock::duration::zero() : _minRtt; }
+    // For the log.
+    [[nodiscard]] std::string_view GetPhaseName() const noexcept;
 
     static constexpr std::size_t InitialWindow = 128;
 
@@ -82,6 +93,10 @@ private:
     void MeasureRtt(clock::duration rtt, clock::time_point now);
     void MeasureSpeed(clock::time_point now);
     void EndRound();
+    // Whether the round lost more than the link loses at any speed.
+    [[nodiscard]] bool CheckManyLost();
+    void StartAgain();
+    void Cruise(clock::time_point now);
     void UpdatePhase(clock::time_point now);
     void EndProbeRtt(clock::time_point now);
     [[nodiscard]] double GetGain() const noexcept;
@@ -102,6 +117,8 @@ private:
     std::uint64_t _roundEnd = 0;
     std::uint64_t _roundDelivered = 0;
     std::uint64_t _roundLost = 0;
+    // The most that was on its way.
+    std::size_t _roundInFlight = 0;
 
     // The best speed of each of the last rounds.
     static constexpr std::size_t SpeedRounds = 10;
@@ -110,6 +127,11 @@ private:
         double speed = 0;
     } __attribute__((aligned(16)));
     std::array<RoundSpeed, SpeedRounds> _speeds {};
+
+    // The lost part of each of the last rounds. More rounds than CruiseGains has
+    // steps, so that one that sent less is among them.
+    static constexpr std::size_t LossRounds = 10;
+    std::array<double, LossRounds> _lossRates {};
 
     // The newest acked packet since OnAcksEnd.
     bool _acked = false;
@@ -134,6 +156,8 @@ private:
     double _startupSpeed = 0;
     std::size_t _startupWindow = InitialWindow;
     std::size_t _cruiseStep = 0;
+    // At the beginning of this turn of the steps.
+    double _cruiseSpeed = 0;
     clock::time_point _stepStart;
     clock::time_point _probeEnd;
     double _inflightLimit;

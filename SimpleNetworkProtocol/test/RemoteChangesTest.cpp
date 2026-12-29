@@ -373,7 +373,8 @@ bool RenameOpsBody(const char* mountPoint) // NOLINT(readability-function-cognit
     result = result && SameContent(ReadWhole(mount / "a" / "f"), "first", "read a/f (now cached)");
 
     result = result && Check(rename((mount / "a" / "f").c_str(), (mount / "b" / "g").c_str()) == 0, "rename a/f -> b/g");
-    result = result && Check(SyncFile(mount), "fsync the root");
+    // That of the root would not wait for a change in another directory.
+    result = result && Check(SyncFile(mount / "b"), "fsync b");
     result = result && Check(!std::filesystem::exists(server / "a" / "f"), "server a/f gone");
     result = result && SameContent(ReadWhole(server / "b" / "g"), "first", "server b/g");
     struct stat mountStat {};
@@ -383,7 +384,7 @@ bool RenameOpsBody(const char* mountPoint) // NOLINT(readability-function-cognit
 
     result = result && Check(CreateWith(mount / "b" / "h", "second"), "create b/h");
     result = result && Check(rename((mount / "b" / "g").c_str(), (mount / "b" / "h").c_str()) == 0, "rename over b/h");
-    result = result && Check(SyncFile(mount), "fsync the root");
+    result = result && Check(SyncFile(mount / "b"), "fsync b");
     result = result && SameContent(ReadWhole(server / "b" / "h"), "first", "server b/h replaced");
     result = result && SameContent(ReadWhole(mount / "b" / "h"), "first", "mount reads the replaced b/h");
 

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string_view>
 #include <utility>
 
 #include "IConnection.hpp"
@@ -21,6 +24,14 @@ public:
     // With packets of DefaultPayloadSize.
     static constexpr std::size_t DefaultRecv = 40000;
     static constexpr std::size_t DefaultSend = 30000;
+
+    // What the programs take for data on its way (--network-memory). A link holds its
+    // speed times the round trip, and with loss two or three times that is on its way:
+    // the packets after a lost one wait until it was sent again.
+    static constexpr std::uint64_t DefaultMemory = 256ULL * 1024 * 1024;
+    static constexpr std::uint64_t LeastMemory = 32ULL * 1024 * 1024;
+    // Such as 256M or 1G. Nothing if it is no size or out of range.
+    [[nodiscard]] static std::optional<std::uint64_t> ParseMemory(std::string_view value);
 
     // For the same amount of data, whatever a packet carries.
     explicit PacketPools(std::size_t payloadSize)

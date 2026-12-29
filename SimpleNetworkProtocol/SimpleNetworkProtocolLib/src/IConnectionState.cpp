@@ -236,11 +236,8 @@ ConnectionState DataState::SendPackets(IConnectionInternal& connection)
         connection.SendServicePackets(std::move(packets));
     }
 
-    {
-        OutgoingPacket::List packets = connection.CheckTimeouts();
-        if (!packets.empty()) {
-            connection.ReSendPackets(std::move(packets));
-        }
+    if (auto repeated = connection.CheckTimeouts(); !repeated.lost.empty() || !repeated.copies.empty()) {
+        connection.ReSendPackets(std::move(repeated));
     }
 
     auto [messages, urgent] = connection.GetSendUserData();

@@ -45,6 +45,8 @@ public:
     // What to acknowledge since the last call. Valid until the next one. Send thread.
     [[nodiscard]] virtual std::span<const PacketNumber> TakeSelectiveAcks() = 0;
     [[nodiscard]] virtual PacketNumber GetLastAck() const = 0;
+    // How many packets wait for one before them. Any thread.
+    [[nodiscard]] virtual std::size_t CountOutOfOrder() const = 0;
 };
 
 } // namespace FastTransport::Protocol

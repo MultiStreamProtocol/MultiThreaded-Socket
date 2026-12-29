@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <limits>
 #include <memory>
+#include <string_view>
 
 #include "ConnectionContext.hpp"
 
@@ -25,8 +26,15 @@ namespace {
     constexpr std::array CruiseGains { 1.25, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
     constexpr double ProbeRttGain = 0.5;
     constexpr int StartupRounds = 3;
+    constexpr double StartupFull = 1.5;
+    // In one turn of CruiseGains, which send up to 1.25 times the known speed.
+    constexpr double StillGrows = 1.15;
     constexpr double ClearGain = 1.25;
-    // Of the packets of one round.
+    // Startup sends up to twice what the link holds: a full one with a short queue
+    // loses about that part of a round, and one with a long queue takes longer.
+    constexpr double StartupLost = 0.2;
+    constexpr double StartupRttGain = 1.25;
+    // Of the packets of one round, more than the link loses anyway.
     constexpr double ManyLost = 0.02;
     constexpr std::uint64_t MinLost = 8;
 
@@ -46,6 +54,10 @@ namespace {
     constexpr auto TimeoutMargin = 50ms;
     // Packets go through several sockets and threads and overtake each other.
     constexpr SpeedController::clock::duration MinReordering = 5ms;
+    // Links lose packets that go one after another together.
+    constexpr auto CopyDelay = 2ms;
+    // With a shorter round trip a copy saves little.
+    constexpr auto CopyRtt = 10ms;
 } // namespace
 
 SpeedController::SpeedController(const std::shared_ptr<ConnectionContext>& context)
@@ -59,6 +71,21 @@ SpeedController::SpeedController(const std::shared_ptr<ConnectionContext>& conte
 double SpeedController::GetSpeed() const noexcept
 {
     return std::ranges::max(_speeds, {}, &RoundSpeed::speed).speed;
+}
+
+std::string_view SpeedController::GetPhaseName() const noexcept
+{
+    switch (_phase) {
+    case Phase::Startup:
+        return "startup";
+    case Phase::Drain:
+        return "drain";
+    case Phase::Cruise:
+        return "cruise";
+    case Phase::ProbeRtt:
+        break;
+    }
+    return "probe-rtt";
 }
 
 double SpeedController::GetGain() const noexcept
@@ -133,6 +160,7 @@ SpeedController::Stamp SpeedController::OnSend(std::size_t count, clock::time_po
         _deliveredTime = now;
     }
     _inFlight += count;
+    _roundInFlight = std::max(_roundInFlight, _inFlight);
     _tokens -= static_cast<double>(count);
     if (count < _allowance) {
         _idleUntil = _delivered + _inFlight;
@@ -220,22 +248,46 @@ void SpeedController::MeasureSpeed(clock::time_point now)
     best = { .round = _round, .speed = std::max(best.speed, speed) };
 }
 
+bool SpeedController::CheckManyLost()
+{
+    const auto lost = static_cast<double>(_roundLost);
+    const auto all = static_cast<double>(_roundLost + _roundDelivered);
+    if (all > 0) {
+        _lossRates.at(_round % LossRounds) = lost / all;
+    }
+    // A full queue loses packets only while too many are sent, and some rounds send
+    // less (CruiseGains). A radio link loses about the same part in each round.
+    const double usual = std::ranges::min(_lossRates);
+    return _roundLost >= MinLost && lost > (usual + ManyLost) * all;
+}
+
 void SpeedController::EndRound()
 {
-    const bool manyLost = _roundLost >= MinLost
-        && static_cast<double>(_roundLost) > ManyLost * static_cast<double>(_roundLost + _roundDelivered);
+    const bool manyLost = CheckManyLost();
+    const auto all = static_cast<double>(_roundLost + _roundDelivered);
     if (_phase == Phase::Startup) {
-        if (GetSpeed() >= _startupSpeed * ClearGain) {
+        const bool faster = GetSpeed() >= _startupSpeed * ClearGain;
+        // Tells also in a round with breaks, when the application had no more to send.
+        const bool full = !faster && 2 * all > static_cast<double>(_startupWindow)
+            && (static_cast<double>(_roundLost) > StartupLost * all
+                || Seconds(_smoothRtt) > (StartupRttGain * Seconds(_minRtt)) + Seconds(MinReordering));
+        if (faster) {
             _startupSpeed = GetSpeed();
             _roundsWithoutGain = 0;
-        } else if (!_ackedStamp.idle) {
+        } else if (!_ackedStamp.idle && static_cast<double>(_roundInFlight) >= StartupFull * GetLinkPackets(clock::duration::zero())) {
+            // With less on its way the speed could not grow, whatever the link can do.
             ++_roundsWithoutGain;
         }
-        if (_roundsWithoutGain >= StartupRounds || manyLost) {
+        // Fewer lost packets do not end it: the link may lose them by itself.
+        if (_roundsWithoutGain >= StartupRounds || full) {
             _phase = Phase::Drain;
         } else if (!_ackedStamp.idle && static_cast<double>(_startupWindow) < StartupGain * GetLinkPackets(ProcessingTime)) {
             _startupWindow += _roundDelivered;
         }
+    } else if (_phase == Phase::Cruise && !_ackedStamp.idle && GetSpeed() > StillGrows * _cruiseSpeed) {
+        // A full link has no more to give: the start ended too early, e.g. there were
+        // only small requests to send then, or the link got faster.
+        StartAgain();
     } else if (manyLost) {
         constexpr double Less = 0.85;
         _inflightLimit = Less * static_cast<double>(GetWindow());
@@ -245,17 +297,36 @@ void SpeedController::EndRound()
     ++_round;
     _roundLost = 0;
     _roundDelivered = 0;
+    _roundInFlight = _inFlight;
+}
+
+void SpeedController::StartAgain()
+{
+    _startupWindow = std::max(InitialWindow, GetWindow());
+    _startupSpeed = 0;
+    _roundsWithoutGain = 0;
+    _inflightLimit = std::numeric_limits<double>::infinity();
+    _phase = Phase::Startup;
+}
+
+void SpeedController::Cruise(clock::time_point now)
+{
+    _phase = Phase::Cruise;
+    _cruiseStep = 2;
+    _cruiseSpeed = GetSpeed();
+    _stepStart = now;
 }
 
 void SpeedController::UpdatePhase(clock::time_point now)
 {
     if (_phase == Phase::Drain && static_cast<double>(_inFlight) <= GetLinkPackets(ProcessingTime)) {
-        _phase = Phase::Cruise;
-        _cruiseStep = 2;
-        _stepStart = now;
+        Cruise(now);
     }
     if (_phase == Phase::Cruise && now - _stepStart > std::max<clock::duration>(_minRtt, ProcessingTime)) {
         _cruiseStep = (_cruiseStep + 1) % CruiseGains.size();
+        if (_cruiseStep == 0) {
+            _cruiseSpeed = GetSpeed();
+        }
         _stepStart = now;
     }
     if (_phase == Phase::ProbeRtt && now >= _probeEnd) {
@@ -278,16 +349,10 @@ void SpeedController::EndProbeRtt(clock::time_point now)
     _minRttTime = now;
     if (_minRtt > std::max<clock::duration>(old, ProcessingTime) * 2) {
         // The window was much too small for this route, and so was the speed.
-        _startupWindow = std::max(InitialWindow, GetWindow());
-        _startupSpeed = 0;
-        _roundsWithoutGain = 0;
-        _inflightLimit = std::numeric_limits<double>::infinity();
-        _phase = Phase::Startup;
+        StartAgain();
         return;
     }
-    _phase = Phase::Cruise;
-    _cruiseStep = 2;
-    _stepStart = now;
+    Cruise(now);
 }
 
 bool SpeedController::CheckLost(clock::time_point sent, clock::time_point now)
@@ -303,6 +368,17 @@ bool SpeedController::CheckLost(clock::time_point sent, clock::time_point now)
     _timedOut = _timedOut || !overtaken;
     _inFlight -= std::min<std::size_t>(_inFlight, 1);
     ++_roundLost;
+    return true;
+}
+
+bool SpeedController::CheckCopy(clock::time_point sent, clock::time_point now)
+{
+    // All packets after it wait for it, for one more round trip each time it gets lost. Not
+    // with many lost: the link is full then, and copies make it worse.
+    if (_smoothRtt < CopyRtt || now - sent < CopyDelay || _lossRates.at((_round + LossRounds - 1) % LossRounds) > StartupLost) {
+        return false;
+    }
+    _inFlight -= std::min<std::size_t>(_inFlight, 1);
     return true;
 }
 

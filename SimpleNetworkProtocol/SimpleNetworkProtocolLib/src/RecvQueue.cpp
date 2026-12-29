@@ -3,6 +3,7 @@
 #include <Tracy.hpp>
 #include <algorithm>
 #include <cstddef>
+#include <iterator>
 #include <mutex>
 #include <span>
 #include <utility>
@@ -57,6 +58,7 @@ std::pair<RecvQueueStatus, IPacket::Ptr> RecvQueue::AddPacket(IPacket::Ptr&& pac
     }
 
     queuePacket = std::move(packet);
+    _held.store(_held.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     return { RecvQueueStatus::New, nullptr };
 }
 
@@ -75,6 +77,7 @@ void RecvQueue::ProccessUnorderedPackets()
     }
 
     if (!data.empty()) {
+        _held.store(_held.load(std::memory_order_relaxed) - data.size(), std::memory_order_relaxed);
         _data.LockedSplice(std::move(data));
         _data.NotifyAll();
     }
@@ -93,6 +96,7 @@ IPacket::List RecvQueue::Reset()
             packets.push_back(std::move(packet));
         }
     }
+    _held.store(0, std::memory_order_relaxed);
     {
         const std::scoped_lock lock(_selectiveAcksMutex);
         _selectiveAcks.clear();
@@ -130,12 +134,25 @@ LockedList<IPacket::Ptr>& RecvQueue::GetUserData()
 
 std::span<const PacketNumber> RecvQueue::TakeSelectiveAcks()
 {
+    // The packet with the last ones may get lost, and what they are for would be sent twice.
+    // With no gap before them the number of the last ack tells it.
+    _repeatedAcks.clear();
+    const PacketNumber lastAck = GetLastAck();
+    std::ranges::copy_if(std::span(_takenAcks).first(_newAcks), std::back_inserter(_repeatedAcks), [lastAck](PacketNumber number) { return number > lastAck; });
     _takenAcks.clear();
 
     {
         const std::scoped_lock lock(_selectiveAcksMutex);
         _takenAcks.swap(_selectiveAcks);
     }
+    _newAcks = _takenAcks.size();
+    if (_newAcks == 0) {
+        // They are no reason to send a packet.
+        _takenAcks.swap(_repeatedAcks);
+        _newAcks = _takenAcks.size();
+        return {};
+    }
+    _takenAcks.insert(_takenAcks.end(), _repeatedAcks.begin(), _repeatedAcks.end());
 
     return _takenAcks;
 }

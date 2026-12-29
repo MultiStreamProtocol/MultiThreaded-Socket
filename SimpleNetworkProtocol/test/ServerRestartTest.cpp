@@ -286,7 +286,7 @@ TEST(ServerRestartTest, SlowJournalHoldsUpNothing)
                                                             std::string text = Pattern(100000, 5);
                                                             bool result = Check(file >= 0 && WriteAll(file, text, 0) && mkdir((mount / "dir").c_str(), 0755) == 0 && fsync(file) == 0, "before");
                                                             std::ofstream(mount / "dir" / "old") << "x";
-                                                            result = Check(fsync(file) == 0 && SyncFile(mount), "all is on the server") && result;
+                                                            result = Check(fsync(file) == 0 && SyncFile(mount / "dir" / "old") && SyncFile(mount), "all is on the server") && result;
 
                                                             setup.journal.Pause(true);
                                                             setup.link.DropAnswers(true);

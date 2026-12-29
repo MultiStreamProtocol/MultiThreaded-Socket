@@ -81,7 +81,7 @@ bool CachedAttrsBody(const char* mountPoint) // NOLINT(readability-function-cogn
 
     before = after;
     result = result && Check(mkdir((mount / "d" / "sub").c_str(), DirMode) == 0, "mkdir d/sub");
-    result = result && Check(SyncFile(mount), "fsync the root");
+    result = result && Check(SyncFile(mount / "d"), "fsync d");
     result = result && Check(StatOf(mount / "d", after) && StatOf(server / "d", onServer) && after.st_nlink == onServer.st_nlink, "mkdir changes the directory links as on the server");
 
     before = after;

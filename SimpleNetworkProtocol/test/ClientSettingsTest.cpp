@@ -47,7 +47,9 @@ TEST(ClientSettingsTest, Defaults)
     EXPECT_EQ(settings.cacheMemory, 500ULL << 20U);
     EXPECT_EQ(settings.maxUnsynced, 32ULL << 20U);
     EXPECT_EQ(settings.payloadSize, 1300U);
+    EXPECT_EQ(settings.networkMemory, 256ULL << 20U);
     EXPECT_EQ(settings.serverTimeout, 30s);
+    EXPECT_EQ(settings.logInterval, 0s);
 }
 
 TEST(ClientSettingsTest, OptionsMayStandAnywhere)
@@ -75,6 +77,7 @@ TEST(ClientSettingsTest, Units)
     EXPECT_EQ(Parse({ "--max-unsynced=0K" }).maxUnsynced, 0U);
     EXPECT_EQ(Parse({ "--cache-size=2T" }).cacheSize, 2ULL << 40U);
     EXPECT_EQ(Parse({ "--server-timeout=1m" }).serverTimeout, 1min);
+    EXPECT_EQ(Parse({ "--log-connection=10s" }).logInterval, 10s);
 }
 
 // Every packet is created at start, so the limit decides how many.
@@ -86,11 +89,20 @@ TEST(ClientSettingsTest, PacketsForUnsyncedWrites)
     EXPECT_EQ(Parse({ "--max-unsynced=1T" }).GetSendPackets(), 200000U);
 }
 
-// What fills the cache cannot be received into: 30000 packets are left for that.
+// What fills the cache cannot be received into: the network memory is left for that.
 TEST(ClientSettingsTest, PacketsForTheCacheInMemory)
 {
-    EXPECT_EQ(Parse({}).GetRecvPackets(), 30000U + ((500U << 20U) / 1300U));
-    EXPECT_EQ(Parse({ "--cache-memory=13M" }).GetRecvPackets(), 30000U + ((13U << 20U) / 1300U));
+    EXPECT_EQ(Parse({}).GetRecvPackets(), ((256U << 20U) / 1300U) + ((500U << 20U) / 1300U));
+    EXPECT_EQ(Parse({ "--cache-memory=13M" }).GetRecvPackets(), ((256U << 20U) / 1300U) + ((13U << 20U) / 1300U));
+}
+
+TEST(ClientSettingsTest, NetworkMemory)
+{
+    using FastTransport::FileSystem::CacheIndex;
+    EXPECT_EQ(Parse({ "--network-memory=1G" }).networkMemory, 1ULL << 30U);
+    EXPECT_GT(Parse({}).GetMaxFetches(), 1500);
+    EXPECT_EQ(Parse({ "--network-memory=32M" }).GetMaxFetches(), 204) << "four fifths of it";
+    EXPECT_EQ(Parse({ "--cache-memory=13M" }).GetMaxFetches(), CacheIndex::MaxFetches) << "it would leave the memory unread";
 }
 
 TEST(ClientSettingsTest, PacketSize)
@@ -110,7 +122,7 @@ TEST(ClientSettingsTest, FullCacheLeavesPacketsToReceiveWith)
             const auto settings = Parse({ memory, size });
             const std::size_t cached = settings.cacheMemory / settings.payloadSize;
             const std::size_t block = FastTransport::Protocol::CountPackets(static_cast<std::size_t>(FastTransport::FileSystem::Leaf::BlockSize), settings.payloadSize);
-            EXPECT_GE(settings.GetRecvPackets(), cached + (CacheIndex::MaxFetches * (block + 1))) << memory << ' ' << size;
+            EXPECT_GE(settings.GetRecvPackets(), cached + (static_cast<std::size_t>(settings.GetMaxFetches()) * (block + 1))) << memory << ' ' << size;
         }
     }
 }
@@ -143,6 +155,11 @@ TEST(ClientSettingsTest, MistakesAreRefused)
              "--cache-memory=2T",
              "--max-unsynced=0",
              "--server-timeout=9s",
+             "--log-connection=0s",
+             "--network-memory=31M",
+             "--network-memory=65G",
+             "--network-memory=64",
+             "--log-connection=10",
              "--cache-sise=1G",
          }) {
         EXPECT_THROW(Parse({ option }), std::invalid_argument) << option;

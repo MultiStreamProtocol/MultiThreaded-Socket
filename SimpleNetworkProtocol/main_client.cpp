@@ -7,6 +7,7 @@
 #include <stop_token>
 
 #include "ConnectionAddr.hpp"
+#include "ConnectionContext.hpp"
 #include "FastTransportProtocol.hpp"
 #include "IPacket.hpp"
 #include "PacketPools.hpp"
@@ -29,6 +30,7 @@ using FastTransport::Protocol::FastTransportContext;
 using FastTransport::Protocol::IConnection;
 using FastTransport::Protocol::IPacket;
 using FastTransport::Protocol::PacketPools;
+using FastTransport::Protocol::Settings;
 using FastTransport::TaskQueue::ChangeJournal;
 using FastTransport::TaskQueue::ClientMessageTypeReadJob;
 using FastTransport::TaskQueue::ClientSettings;
@@ -47,6 +49,7 @@ void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
     }
 
     packets.GiveTo(*dstConnection);
+    dstConnection->GetContext().SetInt(Settings::LogInterval, static_cast<std::size_t>(settings.logInterval.count()));
 
     std::filesystem::path cacheRoot { settings.cacheDir };
     std::filesystem::path cacheFolder { settings.cacheDir };

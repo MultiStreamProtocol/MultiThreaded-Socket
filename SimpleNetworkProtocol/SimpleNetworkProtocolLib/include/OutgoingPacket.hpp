@@ -32,6 +32,9 @@ public:
     [[nodiscard]] std::uint32_t GetSender() const noexcept { return _sender; }
     void SetSender(std::uint32_t sender) noexcept { _sender = sender; }
     [[nodiscard]] const SpeedController::Stamp& GetStamp() const noexcept { return _stamp; }
+    // It was sent an odd number of times, more than once: the last time as a repetition
+    // of a lost one, and no copy followed.
+    [[nodiscard]] bool IsRepeatedOnce() const noexcept { return _repeatedOnce; }
     // Remembers that the packet was sent before.
     void SetStamp(const SpeedController::Stamp& stamp) noexcept;
 
@@ -41,6 +44,7 @@ private:
     clock::time_point _sendTime;
     std::uint32_t _sender {};
     bool _sent {};
+    bool _repeatedOnce {};
     bool _needAck {};
 };
 } // namespace FastTransport::Protocol

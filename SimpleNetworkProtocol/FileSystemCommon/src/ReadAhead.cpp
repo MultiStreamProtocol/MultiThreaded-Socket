@@ -1,6 +1,7 @@
 #include "ReadAhead.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <sys/types.h>
@@ -34,9 +35,39 @@ bool ReadAhead::NoteRead(off_t offset, std::size_t size)
 void ReadAhead::NoteReaderWaits(std::size_t blockIndex) noexcept
 {
     if (blockIndex >= _widenFrom) {
-        _blocks = std::min(2 * _blocks, Max);
+        _blocks = std::min(2 * _blocks, _limit);
         _widenFrom = blockIndex + _blocks;
     }
+}
+
+void ReadAhead::NoteFetch(std::size_t blockIndex, clock::time_point now) noexcept
+{
+    if (!_watched) {
+        _watched = blockIndex;
+        _watchedSince = now;
+        _arrived = 0;
+    }
+}
+
+void ReadAhead::NoteArrival(std::size_t blockIndex, clock::time_point now) noexcept
+{
+    ++_arrived;
+    if (_watched != blockIndex) {
+        return;
+    }
+    _watched.reset();
+    const auto time = std::max(now - _watchedSince, clock::duration(1));
+    _leastTime = std::min(_leastTime, time);
+    // Blocks per time, times the shortest time a block needs, is what the way holds. After a
+    // lost packet a block takes three or four times as long, and the window must be able to
+    // double then.
+    constexpr double Times = 8;
+    const double limit = Times * static_cast<double>(_arrived) * (static_cast<double>(_leastTime.count()) / static_cast<double>(time.count()));
+    // One block that was lost several times says little: the best of the last ones.
+    _limits.at(_nextLimit) = limit;
+    _nextLimit = (_nextLimit + 1) % _limits.size();
+    _limit = static_cast<std::size_t>(std::clamp(std::ranges::max(_limits), static_cast<double>(MaxUnmeasured), static_cast<double>(Max)));
+    _blocks = std::min(_blocks, _limit);
 }
 
 } // namespace FastTransport::FileSystem

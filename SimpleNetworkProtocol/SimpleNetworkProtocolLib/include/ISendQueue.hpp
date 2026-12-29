@@ -28,6 +28,8 @@ public:
     virtual void Hurry(std::span<const std::uint64_t> messages) = 0;
     virtual void ReSendPackets(OutgoingPacket::List&& packets) = 0;
     [[nodiscard]] virtual OutgoingPacket::List GetPacketsToSend(size_t size) = 0;
+    // Whether there are packets GetPacketsToSend did not give yet.
+    [[nodiscard]] virtual bool HasPacketsToSend() const = 0;
     [[nodiscard]] virtual OutgoingPacket::List GetServicePacketsToSend() = 0;
     // The other side refuses packets from this sequence number on. Any thread.
     virtual void SetWindowEnd(SeqNumberType end) = 0;

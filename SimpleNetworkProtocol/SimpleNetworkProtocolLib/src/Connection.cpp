@@ -5,17 +5,21 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <span>
 #include <stop_token>
+#include <string>
 #include <thread>
 #include <utility>
 
+#include "ConnectionContext.hpp"
 #include "ConnectionEvents.hpp"
 #include "ConnectionKey.hpp"
+#include "ConnectionLog.hpp"
 #include "ConnectionState.hpp"
 #include "HeaderTypes.hpp"
 #include "IConnectionState.hpp"
@@ -413,6 +417,7 @@ OutgoingPacket::List Connection::GetPacketsToSend()
 
     const std::size_t size = _inFlightQueue->GetNumberPacketToSend();
     if (size == 0) {
+        WriteLog(0, 0);
         OnSend(servicePackets);
         return servicePackets;
     }
@@ -422,9 +427,36 @@ OutgoingPacket::List Connection::GetPacketsToSend()
     // each of them wait for the next interval (up to 25 ms per request).
     _inFlightQueue->OnSend(dataPackets);
     _statistics.AddSendPackets(dataPackets.size());
+    WriteLog(size, dataPackets.size());
     servicePackets.splice(std::move(dataPackets));
     OnSend(servicePackets);
     return servicePackets;
+}
+
+void Connection::WriteLog(std::size_t allowed, std::size_t sent)
+{
+    const std::chrono::seconds interval(_context->GetInt(Settings::LogInterval));
+    if (interval == std::chrono::seconds::zero()) {
+        return;
+    }
+    using Wait = ConnectionLog::Wait;
+    Wait wait = Wait::Nothing;
+    if (allowed == 0) {
+        wait = _inFlightQueue->WaitsForTime() ? Wait::Pace : Wait::SendWindow;
+    } else if (sent < allowed) {
+        wait = Wait::ReceiveWindow;
+        if (!_sendQueue->HasPacketsToSend()) {
+            wait = _sendPool->CountFree() == 0 ? Wait::FreePackets : Wait::Data;
+        }
+    }
+    const auto now = clock::now();
+    _log.Note(wait, now);
+    if (_log.IsDue(interval, now)) {
+        const std::string line = _log.Take(_statistics, _inFlightQueue->GetSpeedController(), _recvQueue->CountOutOfOrder(), now);
+        if (!line.empty()) {
+            LOGGER() << "[" << _key << "]: " << line;
+        }
+    }
 }
 
 void Connection::OnSend(OutgoingPacket::List& packets)
@@ -523,21 +555,22 @@ IPacket::Ptr Connection::RecvPacket(IPacket::Ptr&& packet)
     return std::move(freePacket);
 }
 
-void Connection::ReSendPackets(OutgoingPacket::List&& packets)
-{
-    _statistics.AddLostPackets(packets.size());
-    _sendQueue->ReSendPackets(std::move(packets));
-    NotifySendPacketsEvent();
-}
-
 IPacket::List Connection::ProcessAcks()
 {
     return _inFlightQueue->ProcessAcks();
 }
 
-OutgoingPacket::List Connection::CheckTimeouts()
+IInFlightQueue::Repeated Connection::CheckTimeouts()
 {
     return _inFlightQueue->CheckTimeouts();
+}
+
+void Connection::ReSendPackets(IInFlightQueue::Repeated&& packets) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved): its parts are
+{
+    _statistics.AddLostPackets(packets.lost.size());
+    _sendQueue->ReSendPackets(std::move(packets.lost));
+    _sendQueue->ReSendPackets(std::move(packets.copies));
+    NotifySendPacketsEvent();
 }
 
 void Connection::AddAcks(std::span<SeqNumberType> acks)

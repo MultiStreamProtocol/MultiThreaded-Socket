@@ -15,6 +15,7 @@ ConnectionContext::ConnectionContext()
 {
     _intSettings[static_cast<size_t>(Settings::MaxSpeed)] = std::numeric_limits<size_t>::max();
     _intSettings[static_cast<size_t>(Settings::MinSpeed)] = std::numeric_limits<size_t>::min();
+    _intSettings[static_cast<size_t>(Settings::LogInterval)] = 0;
 }
 void ConnectionContext::SetInt(Settings key, size_t value)
 {

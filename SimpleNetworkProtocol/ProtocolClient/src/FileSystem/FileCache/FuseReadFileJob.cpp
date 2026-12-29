@@ -153,9 +153,10 @@ void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex,
     if (!_sequential) {
         return;
     }
-    const size_t ahead = blocks.GetReadAhead().GetBlocks();
+    const int maxFetches = tree.GetCache().GetMaxFetches();
+    const size_t ahead = std::min(blocks.GetReadAhead().GetBlocks(), static_cast<size_t>(maxFetches));
     bool begun = false;
-    for (size_t i = 1; i <= ahead && tree.GetCache().GetFetches() < FileSystem::CacheIndex::MaxFetches; i++) {
+    for (size_t i = 1; i <= ahead && tree.GetCache().GetFetches() < maxFetches; i++) {
         const size_t prefetchBlockIndex = blockIndex + i;
         const auto prefetchOffset = static_cast<off_t>(prefetchBlockIndex * static_cast<size_t>(Leaf::BlockSize));
         if (static_cast<size_t>(prefetchOffset) >= leaf.GetSize()) {

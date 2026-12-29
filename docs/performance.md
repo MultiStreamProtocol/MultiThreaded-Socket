@@ -249,6 +249,63 @@ Packets of 1300 bytes:
 - **NFS needs 3.4 to 4.6 times less CPU per byte for reads** and 1.8 to 2.0 times less for writes. With one
   connection it is as fast as `O_DIRECT` and 1.2 times as fast through the page cache.
 
+### 2026-12-29, loss and a long round trip
+
+One computer (the machine above), client and server in network namespaces, `netem` on the way between them, with
+the loss in each direction and a queue of two round trips or more. Files in memory, RelWithDebInfo, default
+settings; packets of 1300 bytes at 1 Gbit/s and of 8 KB at 10 Gbit/s. Before: master with PR 114. After: with PR 115.
+First a read with `O_DIRECT` for 12 s or 1 GB, then a write of another file for 8 s or 512 MB with
+`fsync`, both with the time to reach the speed. Medians of 3 runs in MB/s (lowest-highest):
+
+| Link, loss each way, round trip | Read before | Read after | Write before | Write after |
+|---|---|---|---|---|
+| 1 Gbit/s, 1 %, 100 ms | 31.7 (30.2-43.3) | 89.0 (87.9-89.7) | 6.3 (5.8-12.9) | 73.2 (68.4-74.8) |
+| 1 Gbit/s, 2 %, 100 ms | 17.5 (15.2-21.0) | 85.8 (77.7-86.6) | 4.1 (3.3-16.1) | 69.0 (68.0-69.0) |
+| 1 Gbit/s, 5 %, 100 ms | 2.8 (2.6-3.0) | 66.6 (64.3-69.0) | 1.3 (1.2-1.8) | 52.1 (34.3-52.9) |
+| 1 Gbit/s, 2 %, 20 ms | 98.6 (92.6-102.8) | 106.6 (105.1-107.4) | 81.2 (76.7-84.6) | 106.6 (105.2-107.2) |
+| 10 Gbit/s, 2 %, 100 ms | 44.3 (42.9-49.9) | 162 (157-188) | 24.8 (24.3-30.8) | 96.6 (88.8-98.3) |
+| 10 Gbit/s, 2 %, 20 ms | 260 (244-261) | 483 (398-644) | 257 (255-261) | 438 (418-458) |
+
+All files written were right. A link of 1 Gbit/s carries 113 MB/s of data. In the second half of the read, without the start, it was 96 to 111
+after the change at 1 Gbit/s, and 274 and 629 at 10 Gbit/s with 100 and 20 ms. `--max-unsynced` limits the writes over 100 ms: see below.
+
+Others on the link of 1 Gbit/s with 2 % and 100 ms, memory to memory: TCP with CUBIC, which NFS uses, 0.2 with one
+connection and 1.5 with 8; QUIC (`quinn-perf`, `72f03d4`, 32 streams, windows of 64 MB) with CUBIC 0.1, with BBR 107, later 118.
+With one stream `quinn` closed the connection ("too many gaps in stream buffer"). NFS itself was not measured, nor TCP with BBR.
+
+A link that loses packets only because it is full (round trip 40 ms, no queue, 49 MB/s at most): reads 41 on
+both, a write 40 on both, a write right after a read 27 to 32 on master and 39 on the branch.
+
+After merging PR 114, a link of 10 Gbit/s with packets of 8 KB, medians of 3 runs (lowest-highest). A read of 1 GB, a
+write of 512 MB with `fsync`. With a long round trip much of the time goes to the start:
+
+| Round trip, loss each way | Read | Its second half | Write | Write, `--max-unsynced=256M` |
+|---|---|---|---|---|
+| 1 ms, 0 % | 1178 (1178-1178) | 1186 | 1167 (1166-1169) | 1168 (1163-1168) |
+| 100 ms, 0 % | 385 (378-389) | 710 | 291 (290-293) | 362 (342-584) |
+| 100 ms, 2 % | 154 (128-166) | 265 | 98 (92-100) | 237 (226-245) |
+
+The tables above are from before these further changes. Files of 3 GB (read for at most 12 s, as the write), 10 Gbit/s, 8 KB, a round trip of 100 ms, 2 % each way,
+`--max-unsynced=256M`, and after the change `--network-memory=512M`. Medians of 3 runs in MB/s (lowest-highest):
+
+| | Read | Its second half | Write |
+|---|---|---|---|
+| Master with PR 114 | 45 (28-46) | 62 | 51 (42-53) |
+| The speed control and the larger pools | 289 (272-308) | 460 | 496 (486-514) |
+| and acks repeated | 141 (119-286) | 212 | 485 (477-494) |
+| and a second copy of repeated packets | 384 (364-394) | 630 | 595 (585-600) |
+| and one slow block does not narrow `ReadAhead` | 383 (365-411) | 627 | 629 (590-631) |
+
+- A block took 0.45 s on average: each time a packet gets lost all after it wait 125 ms, and among so many there is
+  nearly always one that is lost two or three times in a row.
+- Repeated acks bring the packets that arrive twice from 2 % to 0, the copies bring them back to 2 %.
+- Reads sometimes fell to 119 to 144 without the last two changes: `ReadAhead` asked for a quarter after one slow block. With the
+  copies alone that did not happen in 3 runs, so the last change is covered by its unit test, not by these numbers.
+- With `--max-unsynced=512M --network-memory=1G` a write reached 770 and 807 (2 runs).
+
+Without loss and delay nothing changed against master with PR 114 (before the further changes, not measured again), packets of 8 KB: 5 rounds at 10 Gbit/s and 6 at
+full speed, speed and CPU are within the noise.
+
 ## What limits it
 
 On one machine it is mostly the memory: client, server and the "network" share it. Reading 1 GB

@@ -1,8 +1,12 @@
 #include "ReadAhead.hpp"
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
+#include <deque>
 #include <sys/types.h>
+#include <utility>
 
 #include "BlockSize.hpp"
 
@@ -63,7 +67,7 @@ TEST(ReadAheadTest, FollowsTheReader)
     for (std::size_t block = ReadAhead::Min; block < 5000; ++block) {
         readAhead.NoteReaderWaits(block);
     }
-    EXPECT_EQ(readAhead.GetBlocks(), ReadAhead::Max);
+    EXPECT_EQ(readAhead.GetBlocks(), ReadAhead::MaxUnmeasured);
 
     // Out of order, but not a jump.
     (void)readAhead.NoteRead(5002 * CacheBlockSize, Block);
@@ -75,4 +79,79 @@ TEST(ReadAheadTest, FollowsTheReader)
     EXPECT_EQ(readAhead.GetBlocks(), ReadAhead::Min);
     readAhead.NoteReaderWaits(100);
     EXPECT_EQ(readAhead.GetBlocks(), ReadAhead::Min);
+}
+
+namespace {
+
+using namespace std::chrono_literals;
+
+// A reader faster than the network: blocks come one after another, `perBlock` apart, the
+// first after `roundTrip`. Returns how far ahead it fetches after a while.
+std::size_t ReadOver(ReadAhead::clock::duration roundTrip, ReadAhead::clock::duration perBlock, ReadAhead::clock::duration delay)
+{
+    ReadAhead readAhead;
+    ReadAhead::clock::time_point now { 1h };
+    auto free = now;
+    std::size_t asked = 0;
+    std::deque<std::pair<std::size_t, ReadAhead::clock::time_point>> onWay;
+    for (std::size_t reader = 0; reader < 20000; ++reader) {
+        for (; asked <= reader + readAhead.GetBlocks(); ++asked) {
+            readAhead.NoteFetch(asked, now);
+            free = std::max(free, now) + perBlock;
+            // The first ones are not delayed: there is no packet before them to be lost.
+            onWay.emplace_back(asked, free + roundTrip + (asked < 10 ? 0ms : delay));
+        }
+        readAhead.NoteReaderWaits(reader);
+        now = std::max(now, onWay.front().second);
+        readAhead.NoteArrival(onWay.front().first, now);
+        onWay.pop_front();
+    }
+    return readAhead.GetBlocks();
+}
+
+} // namespace
+
+// 24 MB are too few for a fast link with a long round trip, all the more after lost packets.
+TEST(ReadAheadTest, GrowsWithTheLink)
+{
+    // 128 KB in 1.1 ms are 1 Gbit/s: in 100 ms 91 blocks, in 350 ms 318.
+    EXPECT_GT(ReadOver(100ms, 1100us, 250ms), 400U);
+    EXPECT_EQ(ReadOver(100ms, 110us, 250ms), ReadAhead::Max);
+}
+
+// A block that was lost four times made the client ask for a quarter of what the link holds.
+TEST(ReadAheadTest, OneSlowBlockDoesNotNarrowIt)
+{
+    ReadAhead readAhead;
+    ReadAhead::clock::time_point now { 1h };
+    // A block is watched, `blocks` of them came with it.
+    const auto fetch = [&](std::size_t blocks, ReadAhead::clock::duration time) {
+        readAhead.NoteFetch(0, now);
+        for (std::size_t block = 1; block < blocks; ++block) {
+            readAhead.NoteArrival(block, now);
+        }
+        now += time;
+        readAhead.NoteArrival(0, now);
+    };
+    fetch(1000, 100ms);
+    for (std::size_t block = 0; readAhead.GetBlocks() < 1500; ++block) {
+        readAhead.NoteReaderWaits(block);
+    }
+    const auto before = readAhead.GetBlocks();
+    fetch(300, 600ms);
+    EXPECT_EQ(readAhead.GetBlocks(), before);
+    // Slow for longer: so is the link.
+    for (int i = 0; i < 10; ++i) {
+        fetch(300, 600ms);
+    }
+    EXPECT_LT(readAhead.GetBlocks(), 500U);
+}
+
+// Regression guard: 200 MB were still on their way after the reader had stopped, and a write
+// waited 5 s for them.
+TEST(ReadAheadTest, DoesNotFloodASlowLink)
+{
+    EXPECT_EQ(ReadOver(40ms, 2800us, 0ms), ReadAhead::MaxUnmeasured) << "46 MB/s";
+    EXPECT_EQ(ReadOver(100ms, 110ms, 0ms), ReadAhead::MaxUnmeasured) << "10 Mbit/s";
+    EXPECT_EQ(ReadOver(200us, 50us, 0ms), ReadAhead::MaxUnmeasured) << "a local link";
 }
