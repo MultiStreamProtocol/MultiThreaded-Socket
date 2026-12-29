@@ -12,6 +12,9 @@ public:
     // In blocks.
     static constexpr std::size_t Min = 32;
     static constexpr std::size_t Max = 192;
+    // So many are asked for together: one at a time, each request would wake every thread
+    // on its way, on both sides.
+    static constexpr std::size_t Step = 8;
     // Bytes read in order somewhere in the file before it counts as reading in order:
     // a few small reads side by side are no reason to fetch megabytes.
     static constexpr std::size_t MinRun = 32UL * 1024;

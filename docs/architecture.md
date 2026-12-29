@@ -427,7 +427,8 @@ flowchart TD
   (`RangePin`), so a write or a truncate meanwhile does not change the reply, and they go back to
   their pool before the kernel has it.
 - While a file is read in order (`ReadAhead::MinRun`), `TriggerPrefetch` asks for the next blocks too. `ReadAhead`
-  tells how many.
+  tells how many. It asks for at least `ReadAhead::Step` blocks at a time: with one for each read,
+  every request would wake all threads on its way, on both sides.
 - A small read (up to `BlockCache::MaxPartialRead`) out of order asks only for 32 KB from its
   start on (`BlockCache::GetNeeded`), not for a block of 128 KB. They go to the cache file, like the
   ranges the client wrote (`BlockCache::MergeBlock`). The second read that misses in the
