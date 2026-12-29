@@ -209,6 +209,9 @@ the code of that day. Compare only the numbers within one line.
 | The client's cache of one file in several files | At most 11 % faster, for a rework of journal, recovery and eviction |
 | Less read-ahead, so that the data stays in the CPU's cache | 4 MB instead of up to 24: 6 to 7 % less traffic to the memory, the same speed. 1 or 2 MB are slower |
 | Requests and blocks of 1 MB | 1534 against 1359 MB/s in order, but random reads took 2.4 times as long |
+| A futex of our own in `LockedList` and for `SendThread` instead of `std::condition_variable_any` | 222 instead of 240 system calls per MB, but the same CPU per byte: those calls wake nobody and cost little |
+| The shard replies to a read itself when nothing else waits for it | The client takes 3 % more CPU per byte at 10 Gbit/s with `O_DIRECT` and through the page cache, `O_DIRECT` at full speed 2582 against 2684 MB/s. It does not save sleeps |
+| Larger steps of glibc's heap (`top_pad`, `trim_threshold`) | The same CPU per byte, though the heap makes 6 `mprotect` calls per MB |
 | The kernel's writeback cache | `basic.list` of xfstests took 225 instead of 183 s |
 
 `MSG_ZEROCOPY` cannot be judged here: over loopback the kernel copies anyway.
