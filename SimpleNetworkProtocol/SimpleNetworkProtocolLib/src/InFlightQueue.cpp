@@ -138,6 +138,7 @@ IInFlightQueue::Repeated InFlightQueue::CheckTimeouts()
     Repeated result;
 
     const auto now = clock::now();
+    const bool few = _count <= FewPackets;
     std::size_t left = _count;
     for (PacketNumber number = _begin; left > 0; ++number) {
         auto& packet = _places.packets[GetPlace(number)];
@@ -146,7 +147,12 @@ IInFlightQueue::Repeated InFlightQueue::CheckTimeouts()
         }
         --left;
         if (_speedController.CheckLost(packet.GetSendTime(), now)) {
+            packet.SetLost();
             result.lost.push_back(std::move(packet));
+            --_count;
+        } else if (few && packet.IsOnlyOnceSent() && _speedController.CheckCopy(packet.GetSendTime(), now)) {
+            packet.SetCopied();
+            result.copies.push_back(std::move(packet));
             --_count;
         } else if (packet.IsRepeatedOnce() && _speedController.CheckCopy(packet.GetSendTime(), now)) {
             result.copies.push_back(std::move(packet));

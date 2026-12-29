@@ -510,6 +510,29 @@ TEST_F(MetadataCacheTest, OnlyReadsInOrderFetchWholeBlocks)
     leaf.CancelAllPendingJobs();
 }
 
+// Regression guard: the second block was asked for when the first was there, so the read
+// took two round trips.
+TEST_F(MetadataCacheTest, ReadAcrossBlocksAsksForAllAtOnce)
+{
+    constexpr off_t Block = Leaf::BlockSize;
+    auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100 * Block, 1));
+    using Ranges = std::vector<std::pair<off_t, off_t>>;
+    const auto requested = [&](off_t offset, off_t size) {
+        FuseReadFileJob(session.NewRequest(), InodeOf(leaf), static_cast<std::size_t>(size), offset, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+        Ranges ranges;
+        for (const auto& request : scheduler.TakeRequests()) {
+            EXPECT_TRUE(Send(std::move(*request)));
+            ranges.push_back(ReadRequestedRange(std::exchange(sent, {})));
+        }
+        return ranges;
+    };
+    EXPECT_EQ(requested((50 * Block) - 30000, 60000), (Ranges { { 49 * Block, 50 * Block }, { 50 * Block, 51 * Block } }));
+    EXPECT_EQ(requested((20 * Block) + 1, 3 * Block), (Ranges { { 20 * Block, 21 * Block }, { 21 * Block, 22 * Block }, { 22 * Block, 23 * Block }, { 23 * Block, 24 * Block } }));
+    EXPECT_EQ(requested((51 * Block) - 100, 60000), (Ranges { { 51 * Block, 52 * Block } })) << "the first is on its way";
+    EXPECT_EQ(requested((70 * Block) - 2000, 4096), (Ranges { { (70 * Block) - 2000, (70 * Block) - 2000 + static_cast<off_t>(BlockCache::PartialReadSize) } })) << "one request brings both ends";
+    leaf.CancelAllPendingJobs();
+}
+
 // One request for each read woke every thread on its way, on both sides.
 TEST_F(MetadataCacheTest, BlocksAheadAreAskedForSeveralAtATime)
 {

@@ -31,6 +31,9 @@ private:
     // Disk, DiskThenMemory or MemoryThenDisk.
     void ReadFromDisk(FileSystem::Leaf& leaf, ReadPlan& plan, FileTree& tree, TaskQueue::ITaskScheduler& scheduler);
     void Request(FileSystem::Leaf& leaf, size_t blockIndex, std::pair<off_t, off_t> range, TaskQueue::ITaskScheduler& scheduler) const;
+    // What the read needs of the blocks after `blockIndex`, which is asked for: they come in
+    // the same round trip.
+    void RequestRest(FileSystem::Leaf& leaf, size_t blockIndex, const FileTree& tree, TaskQueue::ITaskScheduler& scheduler) const;
     void TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex, const FileTree& tree, TaskQueue::ITaskScheduler& scheduler);
     static FileSystem::NativeFile::Ptr OpenCacheFile(FileSystem::Leaf& leaf, size_t blockIndex, FileTree& tree);
     fuse_req_t _request;

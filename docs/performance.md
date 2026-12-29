@@ -306,6 +306,23 @@ The tables above are from before these further changes. Files of 3 GB (read for 
 Without loss and delay nothing changed against master with PR 114 (before the further changes, not measured again), packets of 8 KB: 5 rounds at 10 Gbit/s and 6 at
 full speed, speed and CPU are within the noise.
 
+### Small operations with delay and loss
+
+`netem` on one machine, packets of 1300 bytes, a round trip of 100 ms, 2 % lost each way; 20 to 30 operations in a run, 2 runs with
+loss and 1 without. Mean in ms, and the worst with loss. Before: master `737c28d`. After: all blocks of a read asked for at once, and packets of small messages
+sent twice.
+
+| | No loss | 2 % loss | Worst |
+|---|---|---|---|
+| Read 60 KB over the end of a block | 203 → 103 | 264 → 124 | 583 → 233 |
+| Read 60 KB within a block | 103 → 103 | 128 → 126 | 482 → 249 |
+| Read 32 KB | 100 → 100 | 118 → 101 | 351 → 110 |
+| Read 4 KB | 100 → 100 | 113 → 101 | 351 → 110 |
+| Copy 20 KB (`copy_file_range`) | 100 → 100 | 111 → 101 | 261 → 109 |
+| Write 4 KB and `fsync` | 100 → 100 | 120 → 101 | 351 → 108 |
+
+A read of more than 32 KB brings its whole block of 128 KB, about 100 packets: too many for copies.
+
 ## What limits it
 
 On one machine it is mostly the memory: client, server and the "network" share it. Reading 1 GB
