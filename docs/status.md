@@ -1,13 +1,17 @@
 # What is not implemented yet
 
-Snapshot of 2026-12-24, branch `perf/writeback-cache`, made by reading the code;
+Snapshot of 2026-12-24, updated since where something changed, made by reading the code;
 the failures described were not reproduced. Remove an entry when it is done.
 
 ## Suggested order
 
 1. **Sessions for several clients.** The server listens, clients connect.
    Keepalive, a restart of either side and repeated requests work for one client.
-2. **Remaining file semantics and scaling.**
+2. **The two things that got slower**: creating small files, and reading a file again from the
+   client's cache, each about 15 % ([performance.md](performance.md)). The reason is not known.
+3. **A comparison with NFS** on the same machine and the same link. Replacing it is the goal, and
+   nobody has measured how far that is.
+4. **Remaining file semantics and scaling.**
 
 Encryption, authentication and server-side locks depend on the intended use,
 which the user has not decided: one machine on a trusted LAN can wait for them,

@@ -146,10 +146,20 @@ it an expectation.
   slower per request and moves the bottleneck.
 - Compare the same workload before and after, several runs each. Report both
   numbers, the build type and the network conditions.
-- Available now: `/test FastTransportProtocolTest.PingPongLatency` for request
-  latency, and `/xfstests` with chosen short tests for whole operations. xfstests
-  checks correctness first; its times are coarse. Avoid long tests such as
-  generic/069.
+- `/bench` measures large reads and writes, small files, random reads and the
+  traffic to the memory; `docs/performance.md` has the results so far and what
+  did not help, so read it before proposing a speed-up. Also
+  `/test FastTransportProtocolTest.PingPongLatency` for request latency.
+  xfstests checks correctness, its times are coarse.
+- Measure both versions in one run, in turn. The same commit differs by 10 %
+  and more from one day to another.
+- Say where the files are. tmpfs hides the disk, and a disk image with holes
+  or a loop device behaves unlike a disk.
+- To find the limit, leave stages out one after another (a server that does not
+  read the file, a client that answers at once). A busy thread in a profile shows
+  where time goes, not what a change would gain.
+- Check that the fast path is taken: btrfs accepts an `O_DIRECT` write and may
+  quietly use the page cache.
 - For delay and loss use `tc netem` inside a container or network namespace, not
   on the host's interfaces.
 - NFS on the same machines and the same link is the reference for the goal.

@@ -116,6 +116,46 @@ Other ways to write to btrfs with checksums, tried with 7 rounds: an `O_DIRECT` 
 copies, 1502; the page cache alone 1602; with `sync_file_range` after each write 1634; that and
 dropping the pages (what `4a152a2` does) 1726; `RWF_DONTCACHE` 1092.
 
+## What limits it
+
+On one machine it is mostly the memory: client, server and the "network" share it. Reading 1 GB
+with `O_DIRECT` and packets of 8 KB, files on tmpfs, with stages left out one after the other
+(trial builds of the code of `edbb236`), in bytes per byte of the file:
+
+| | MB/s | Read from RAM | Written to RAM |
+|---|---|---|---|
+| Everything | 2672 | 8.4 | 3.7 |
+| The server does not read the file | 3234 | 6.8 | 2.7 |
+| ... and the client writes no cache file | 3675 | 5.7 | 2.2 |
+| ... and the reply is not copied from the packets | 4060 | 4.7 | 2.1 |
+
+- The kernel of this CPU copies with `rep movsq`, which writes freshly written data to RAM even if
+  it fits the CPU's cache.
+- Through the page cache the kernel gives one reader of a FUSE file about 2300 MB/s at most: it adds
+  pages of 4 KB one by one.
+- Client and application on one half of the CPU and the server on the other: writes are about 18 %
+  faster than with everything shared, since each half has an L3 cache of its own.
+
+## What did not help
+
+Trials that are not in the code, measured on the machine above between 2026-12-24 and 2026-12-29 with
+the code of that day. Compare only the numbers within one line.
+
+| Trial | Result |
+|---|---|
+| FUSE over io_uring (libfuse built with liburing) | One file about 1410 against 1450 MB/s, read again from the client's cache 1463 against 2355 MB/s, small files 4489 against 4822 per second. Each CPU has a thread and buffer of its own, and the scheduler moves the application |
+| Reading from `/dev/fuse` straight into the packets (`readv`) | 1091 against 1340 MB/s with a buffer; with packets of 8 KB 1806 against 1964. It saves a copy, but the kernel pins the memory of each piece anew, and the buffer is warm |
+| Replies straight from packets of 8 KB, not gathered first | 2092 against 2359 MB/s with `O_DIRECT` |
+| `O_DIRECT` for the client's cache file | The first read of 2 GB 10 to 30 % faster on ext4, XFS and btrfs without checksums, the same with them. Reading again falls from 10,700 to between 2300 and 3800 MB/s |
+| `RWF_DONTCACHE` for the server's writes on btrfs | 1092 against 1602 MB/s |
+| Several threads writing one file through the page cache | The same: the kernel lets in one at a time |
+| The client's cache of one file in several files | At most 11 % faster, for a rework of journal, recovery and eviction |
+| Less read-ahead, so that the data stays in the CPU's cache | 4 MB instead of up to 24: 6 to 7 % less traffic to the memory, the same speed. 1 or 2 MB are slower |
+| Requests and blocks of 1 MB | 1534 against 1359 MB/s in order, but random reads took 2.4 times as long |
+| The kernel's writeback cache | `basic.list` of xfstests took 225 instead of 183 s |
+
+`MSG_ZEROCOPY` cannot be judged here: over loopback the kernel copies anyway.
+
 ## Not measured
 
 - Two machines. On one, client and server share the memory, which limits large reads.
