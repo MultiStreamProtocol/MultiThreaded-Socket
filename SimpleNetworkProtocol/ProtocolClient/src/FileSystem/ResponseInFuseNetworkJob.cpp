@@ -250,6 +250,37 @@ void ResponseInFuseNetworkJob::TakeListed(ITaskScheduler& scheduler, Leaf& leaf,
     }
 }
 
+void ResponseInFuseNetworkJob::ReadStatus(Status& status)
+{
+    int error = 0; // none
+    _reader >> error;
+    ReadAttributes(status.attr);
+    _reader >> status.noXattrs;
+    _reader >> status.linkTarget;
+}
+
+bool ResponseInFuseNetworkJob::IsStatusCurrent(FileTree& fileTree, const Leaf& leaf, const Status& status)
+{
+    const auto& client = leaf.Client();
+    if (leaf.IsDetached() || leaf.GetType() != ToFileType(ToFileKind(status.attr.st_mode)) || client.HasWritesInFlight()
+        || !fileTree.GetClientSession().GetRequestOrder().IsDone(client.GetLastRequest())) {
+        return false;
+    }
+    // Writes run on other threads of the server: the answer to a later one may come first.
+    const auto& known = client.GetServerMtime();
+    return !known || std::pair(known->tv_sec, known->tv_nsec) <= std::pair(status.attr.st_mtim.tv_sec, status.attr.st_mtim.tv_nsec);
+}
+
+void ResponseInFuseNetworkJob::KeepStatus(Leaf& leaf, const Status& status)
+{
+    struct stat attr = status.attr;
+    leaf.Client().UpdateAttributes(attr);
+    leaf.Client().SetNoXattrs(status.noXattrs);
+    if (!status.linkTarget.empty()) {
+        leaf.Client().SetLinkTarget(status.linkTarget);
+    }
+}
+
 void ResponseInFuseNetworkJob::UpdateData(ITaskScheduler& scheduler, Leaf& leaf, fuse_ino_t inode, std::uintmax_t size, DataChange change, fuse_req_t request, std::function<int(fuse_req_t)> reply)
 {
     if (change == DataChange::Foreign) {

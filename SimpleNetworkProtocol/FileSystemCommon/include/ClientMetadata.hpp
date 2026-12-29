@@ -61,6 +61,7 @@ public:
     [[nodiscard]] bool NoteServerMtime(const timespec& mtime) noexcept;
     // `mtime` is the result of the client's own setattr.
     void SetServerMtime(const timespec& mtime) noexcept { _serverMtime = mtime; }
+    [[nodiscard]] const std::optional<timespec>& GetServerMtime() const noexcept { return _serverMtime; }
     // The client is sending `mtime` without waiting for a reply.
     void NoteMtimeSent(const timespec& mtime) noexcept;
     // Client, main queue: someone else changed the file's data. The kernel is

@@ -156,7 +156,6 @@ done in the client's tree, answered at once and sent without waiting
 - The server drops a `Leaf` nothing refers to (`ServerFiles::ReleaseReferences`), but
   not while its directory is listed (`Leaf::IsListed`). Offsets no longer need that
   rule, so it can be removed.
-  Entries a notification created stay until the directory is closed or forgotten.
   A client that disappears never forgets.
 - The server watches only the directories the client uses, from the first reply
   the client keeps (`ServerFiles::WatchDirectory`) until the client forgets them. Past
@@ -388,6 +387,8 @@ Every exception is logged with the name of the job. What is missing:
 - Once the client knows a directory (`Leaf::ChildrenKnown`: after a listing or the first
   lookup in it), a file someone else makes there is missing until the notification
   arrives, about half a round trip later.
+- A notification brings the attributes, not the data: the next read of the file is a round trip. While
+  the client's own requests about the file are unanswered it does not keep them and asks (`IsStatusCurrent`).
 - A lost notification is caught by the file's mtime (`ClientMetadata::NoteServerMtime`) when
   the client next asks for attributes, at most `GetMetadataLifetime` plus the
   kernel's timeout later. After `IN_Q_OVERFLOW` the server sends `NotifyInvalAll` and

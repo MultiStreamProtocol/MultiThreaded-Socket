@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <sys/stat.h>
+#include <system_error>
 #include <unistd.h>
 
 #include "IServerTaskScheduler.hpp"
@@ -19,6 +20,7 @@
 #include "Logger.hpp"
 #include "NativeFile.hpp"
 #include "RemoteFileHandle.hpp"
+#include "ServerXattr.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseFuseNetworkJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -153,6 +155,18 @@ void ResponseFuseNetworkJob::WriteAttributes(Writer& writer, std::uint64_t inode
     writer << stbuf.st_atim;
     writer << stbuf.st_ctim;
     writer << stbuf.st_rdev;
+}
+
+void ResponseFuseNetworkJob::WriteStatus(Writer& writer, std::uint64_t inode, const struct stat& status, const std::filesystem::path& path)
+{
+    std::string linkTarget;
+    if (S_ISLNK(status.st_mode)) { // NOLINT(bugprone-signed-bitwise)
+        std::error_code ignored;
+        linkTarget = std::filesystem::read_symlink(path, ignored).native();
+    }
+    WriteAttributes(writer, inode, status);
+    writer << HasNoXattrs(path);
+    writer << linkTarget;
 }
 
 std::filesystem::path ResponseFuseNetworkJob::GetFilePath(const Leaf& leaf)

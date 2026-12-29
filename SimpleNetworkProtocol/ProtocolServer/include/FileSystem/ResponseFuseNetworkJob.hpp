@@ -72,6 +72,8 @@ protected:
     // The same tail for a file the client knows already: no reference is taken.
     static void WriteKnownEntry(Writer& writer, Leaf& leaf);
     static void WriteAttributes(Writer& writer, std::uint64_t inode, const struct stat& stbuf);
+    // The attributes, whether the client may see extended attributes, and where a link leads.
+    static void WriteStatus(Writer& writer, std::uint64_t inode, const struct stat& status, const std::filesystem::path& path);
     // The path to reach the file by. For an unlinked file that is one of its
     // open handles, a link in /proc: valid until the next job.
     static std::filesystem::path GetFilePath(const Leaf& leaf);

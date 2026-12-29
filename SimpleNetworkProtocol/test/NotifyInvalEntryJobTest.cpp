@@ -4,23 +4,25 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <stop_token>
+#include <string>
+#include <sys/types.h>
 
 #include "FileSystem/NotifyInvalEntryJob.hpp"
 #include "FileTree.hpp"
 #include "ITaskScheduler.hpp"
-#include "InotifyWatcher.hpp"
 #include "Leaf.hpp"
 #include "MessageWriter.hpp"
+#include "MetadataCacheFixture.hpp"
 #include "Packet.hpp"
 
 namespace {
 
 using FastTransport::FileSystem::FileTree;
 using FastTransport::FileSystem::Leaf;
-using FastTransport::FileSystem::WatchEventType;
 using FastTransport::Protocol::IPacket;
 using FastTransport::Protocol::MessageWriter;
 using FastTransport::Protocol::Packet;
@@ -55,16 +57,17 @@ IPacket::List MakeFreePackets(int count)
     return packets;
 }
 
-FastTransport::Protocol::MessageReader EncodeEntry(WatchEventType eventType, std::uint64_t parentServerInode, const std::string& name, std::uint64_t serverInode, std::uint64_t size, bool isDir)
+// `serverInode` 0: there is nothing at the name anymore.
+FastTransport::Protocol::MessageReader EncodeEntry(std::uint64_t parentServerInode, const std::string& name, std::uint64_t serverInode, off_t size, bool isDir)
 {
     constexpr int PacketCount = 4;
     MessageWriter writer(MakeFreePackets(PacketCount));
-    writer << static_cast<std::uint32_t>(eventType);
-    writer << parentServerInode;
-    writer << name;
-    writer << serverInode;
-    writer << size;
-    writer << static_cast<std::uint8_t>(isDir ? 1 : 0);
+    writer << parentServerInode << name << (serverInode != 0);
+    if (serverInode != 0) {
+        const auto attr = FastTransport::Test::Attributes(isDir ? FastTransport::Test::DirectoryMode : FastTransport::Test::FileMode, size, 1);
+        writer << 0 << serverInode << attr.st_mode << attr.st_nlink << attr.st_size << attr.st_uid << attr.st_gid << attr.st_mtim << attr.st_atim << attr.st_ctim << attr.st_rdev;
+        writer << true << std::string();
+    }
     return FastTransport::Protocol::MessageReader(writer.GetWritedPackets());
 }
 
@@ -77,7 +80,7 @@ TEST(NotifyInvalEntryJobTest, CreateAddsChildToFileTree)
     constexpr std::uint64_t NewServerInode = 12345;
 
     auto job = std::make_unique<NotifyInvalEntryJob>();
-    job->InitReader(EncodeEntry(WatchEventType::Created, parentServerInode, "newfile", NewServerInode, 100, false));
+    job->InitReader(EncodeEntry(parentServerInode, "newfile", NewServerInode, 100, false));
 
     StubScheduler scheduler;
     const std::stop_source stopSource;
@@ -100,7 +103,7 @@ TEST(NotifyInvalEntryJobTest, DeleteRemovesChildFromFileTree)
     const std::uint64_t parentServerInode = parentDir.GetServerInode();
 
     auto job = std::make_unique<NotifyInvalEntryJob>();
-    job->InitReader(EncodeEntry(WatchEventType::Deleted, parentServerInode, "existingfile", 0, 0, false));
+    job->InitReader(EncodeEntry(parentServerInode, "existingfile", 0, 0, false));
 
     StubScheduler scheduler;
     const std::stop_source stopSource;
@@ -118,7 +121,7 @@ TEST(NotifyInvalEntryJobTest, CreateDirectoryAddsDirectoryLeaf)
     constexpr std::uint64_t NewDirServerInode = 99999;
 
     auto job = std::make_unique<NotifyInvalEntryJob>();
-    job->InitReader(EncodeEntry(WatchEventType::Created, parentServerInode, "newdir", NewDirServerInode, 0, true));
+    job->InitReader(EncodeEntry(parentServerInode, "newdir", NewDirServerInode, 0, true));
 
     StubScheduler scheduler;
     const std::stop_source stopSource;
@@ -150,7 +153,7 @@ TEST(NotifyInvalEntryJobTest, CreateOverExistingNameWithNewServerInodeReplacesLe
     const auto stalePin = stale.shared_from_this();
 
     auto job = std::make_unique<NotifyInvalEntryJob>();
-    job->InitReader(EncodeEntry(WatchEventType::Created, parentServerInode, "file", NewServerInode, 2, false));
+    job->InitReader(EncodeEntry(parentServerInode, "file", NewServerInode, 2, false));
     StubScheduler scheduler;
     const std::stop_source stopSource;
     job->ExecuteResponse(scheduler, stopSource.get_token(), tree);

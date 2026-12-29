@@ -61,13 +61,9 @@ void ResizeLeafCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
     auto& cache = tree.GetCache();
     auto& leaf = GetLeaf(_clientInode, tree);
     if (_foreignChange) {
-        const auto change = *_foreignChange;
         auto dropped = cache.InvalidateData(leaf);
         if (!dropped.empty()) {
             scheduler.ReturnFreeRecvPackets(std::move(dropped));
-        }
-        if (change.notifier != nullptr) {
-            change.notifier->InvalidateInode(_clientInode);
         }
     }
     FileSystem::CacheIndex::Data freePackets;
@@ -82,6 +78,10 @@ void ResizeLeafCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
     }
     if (!freePackets.empty()) {
         scheduler.ReturnFreeRecvPackets(std::move(freePackets));
+    }
+    if (_foreignChange && _foreignChange->notifier != nullptr) {
+        // With the new size: the kernel may ask at once.
+        _foreignChange->notifier->InvalidateInode(_clientInode);
     }
     if (_written.failed && _written.notifier != nullptr) {
         _written.notifier->InvalidateInode(_clientInode);

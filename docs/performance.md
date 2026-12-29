@@ -341,6 +341,10 @@ The first lookup in a directory brings everything in it (at most 1000 entries). 
 | Append to a file there, change 100 bytes, rename it | 0.1 s each | below 1 ms each |
 | Write a new file, `fsync`, rename it over another | 0.2 s | 0.1 s |
 
+A notification brings the attributes the file has now. `stat` of 20 files, one after another, a second after they changed on the
+server: 2.0 s before, 1 ms after, both for changed files, for a `chmod` and for new files (2.1 s before). Reading them
+still takes a round trip each.
+
 A read of more than 32 KB brings its whole block of 128 KB, about 100 packets: too many for copies.
 
 ## What limits it

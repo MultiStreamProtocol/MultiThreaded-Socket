@@ -95,6 +95,18 @@ protected:
     // asked for. `linkTarget` is empty if it is no link, or was not sent.
     static void TakeListed(ITaskScheduler& scheduler, Leaf& leaf, fuse_ino_t inode, const struct stat& attr, bool noXattrs, const std::string& linkTarget, const FileSystem::ClientSession::SentRequest& sent);
 
+    // The state of a file in a notification (ResponseFuseNetworkJob::WriteStatus).
+    struct Status {
+        struct stat attr {};
+        bool noXattrs = false;
+        std::string linkTarget;
+    } __attribute__((aligned(128)));
+    void ReadStatus(Status& status);
+    // Whether that is newer than all the client did to the file: only then it is kept.
+    static bool IsStatusCurrent(FileTree& fileTree, const Leaf& leaf, const Status& status);
+    // Keeps it. The caller brings the cached data in line.
+    static void KeepStatus(Leaf& leaf, const Status& status);
+
     // The attributes part of an entry or of a ResponseGetAttr.
     void ReadAttributes(struct stat& attr);
     [[nodiscard]] const LocalChange& GetChange() const noexcept { return _change; }

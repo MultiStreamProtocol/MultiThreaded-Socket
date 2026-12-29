@@ -490,6 +490,21 @@ everything in it (`Leaf::TakeListingTurn`, `RequestDirectoryJob`). It does so on
 - The kernel hears nothing of the entries and holds none. The client counts a lookup for each (`NoteServerLookup`) and
   gives it back when the entry was not used for the lifetime.
 
+### Someone else's change
+
+The server tells of a change in a watched directory together with what the client would ask for next
+(`SendNotifyInvalInodeJob`, `SendNotifyInvalEntryJob`): the attributes, whether there are extended ones, and the target
+of a link. They are read when the message is written, not when the event came, so several events in a row
+all bring the last state.
+
+- The client drops what it had, data included, and keeps the new attributes (`NotifyInvalInodeJob`): the next `stat` is
+  answered locally. It keeps them only if they are newer than all it did to the file itself (`IsStatusCurrent`): no
+  write and no other request about the file is on its way, and the mtime is not older than that of its last write. Else
+  it asks, as before.
+- The server sends none while a write of the client to the file runs (`OwnChanges`), and none of a directory it does not
+  watch, as the client would not hear of the next change there.
+- A new name counts as a lookup, like an entry of a listing (`NoteServerLookup`).
+
 ### Local change: unlink
 
 ```mermaid
