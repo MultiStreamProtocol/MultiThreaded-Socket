@@ -4,6 +4,8 @@
 #include <optional>
 #include <string_view>
 
+#include "HeaderTypes.hpp"
+
 namespace FastTransport::Protocol {
 
 // How much data a packet carries. Both sides of a connection must use the same size,
@@ -13,10 +15,9 @@ namespace FastTransport::Protocol {
 static constexpr std::size_t DefaultPayloadSize = 1300;
 // Fits an MTU of 9000 bytes with the headers.
 static constexpr std::size_t LargestPayloadSize = 8872;
-// The room for the header: a datagram is that much longer than the payload.
-static constexpr std::size_t PacketOverhead = 100;
 
-[[nodiscard]] constexpr int GetPacketSize(std::size_t payloadSize) { return static_cast<int>(payloadSize + PacketOverhead); }
+// Of a packet with a full payload: the largest datagram.
+[[nodiscard]] constexpr int GetPacketSize(std::size_t payloadSize) { return static_cast<int>(payloadSize + HeaderSize); }
 
 // Of a payload of `payloadSize` bytes: as many packets as hold the data of `packets`
 // of the default size.

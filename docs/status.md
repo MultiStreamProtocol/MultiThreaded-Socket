@@ -315,16 +315,14 @@ Every exception is logged with the name of the job. What is missing:
   grows a lot it needs up to 10 s to notice.
 - `TimeRangedStats` and `SampleStats` are left from the control before that; only
   their tests use them.
-- An acknowledgement takes a whole packet (`Socket::GetPacketSize`, 1400 bytes by default):
-  7-20 % of the data goes the other way.
 - The size of a packet is a setting of both programs (`--packet-size`, 1300 bytes of data by
   default, 8K for jumbo frames), and nothing agrees on it: with different sizes both sides
-  drop the packets of the other, the connection does not come up, and each socket logs that once. Nothing
+  drop the first packet of the other, the connection does not come up, and each socket logs that once. Nothing
   finds out either whether the way lets large packets pass.
 - One ordered stream per connection: a lost data packet delays metadata too.
 - IPv4 only: `ConnectionAddr` refuses an IPv6 address and resolves a name to IPv4.
 - An error of the network when sending counts as packet loss. One that lasts, such as a path
-  MTU below the size of a packet (1428 bytes by default) or a bound address that is gone for good, is logged once
+  MTU below the size of a packet (1348 bytes by default) or a bound address that is gone for good, is logged once
   (`SendErrors`), and the requests wait.
 - Socket buffers that the kernel cut are logged once at start (`Socket::GetBufferWarning`).
   Packets dropped because the receive buffer is full are not counted: they look like loss

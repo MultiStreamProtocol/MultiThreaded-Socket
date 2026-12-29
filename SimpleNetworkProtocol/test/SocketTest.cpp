@@ -321,6 +321,7 @@ TEST(SocketTest, SendMsgSkipsARefusedAddress)
     for (std::size_t i = 0; i < PacketNumber; ++i) {
         for (const auto& address : { refused, good }) {
             auto packet = std::make_unique<Packet>(FastTransport::Test::WireSize());
+            packet->SetPayloadSize(packet->GetCapacity());
             packet->SetAddr(address);
             sendPackets.push_back({ std::move(packet), false });
         }
@@ -531,42 +532,114 @@ TEST(SocketTest, ReceivedSizeIsChecked)
     }
 }
 
-// The kernel joins datagrams of one size (UDP_GRO), so a buffer may hold several
-// short ones. They were taken for one packet.
-TEST(SocketTest, JoinedDatagramsOfAnotherSizeAreInvalid)
+namespace {
+    // Sends `count` datagrams of `size` bytes, the last one of `lastSize`, so that the kernel
+    // may give them as one message. Their numbers count from 0. False if it cannot.
+    bool SendJoined(const ConnectionAddr& destination, int size, int count, int lastSize)
+    {
+        std::vector<std::byte> data;
+        for (int i = 0; i < count; ++i) {
+            const int length = i + 1 == count ? lastSize : size;
+            Packet packet(FastTransport::Test::WireSize());
+            packet.SetMagic();
+            packet.SetPacketType(PacketType::Data);
+            packet.SetSeqNumber(static_cast<SeqNumberType>(i));
+            const std::vector<std::byte> payload(length - HeaderSize, static_cast<std::byte>(i + 1));
+            packet.SetPayload(payload);
+            const auto datagram = packet.GetBuffer();
+            data.insert(data.end(), datagram.begin(), datagram.end());
+        }
+        const int file = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0); // NOLINT(bugprone-signed-bitwise, hicpp-signed-bitwise)
+        const bool isSet = setsockopt(file, SOL_UDP, UDP_SEGMENT, &size, sizeof(size)) == 0;
+        const auto sent = sendto(file, data.data(), data.size(), 0, reinterpret_cast<const sockaddr*>(&destination.GetAddr()), sizeof(sockaddr_in)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        close(file);
+        return isSet && std::cmp_equal(sent, data.size());
+    }
+} // namespace
+
+// The kernel joins datagrams of one size (UDP_GRO), so a buffer may hold several short ones,
+// such as requests or acknowledgements. Also more of them than there are packets.
+TEST(SocketTest, JoinedShortDatagramsAreTakenApart)
 {
     static constexpr int DatagramSize = 100;
-    static constexpr int DatagramNumber = 5;
+    static constexpr int LastSize = 60;
+    static constexpr int DatagramNumber = 60;
 
     Socket dst(ConnectionAddr("0.0.0.0", 13205), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
     dst.Init();
+    ASSERT_TRUE(SendJoined(ConnectionAddr("127.0.0.1", 13205), DatagramSize, DatagramNumber, LastSize));
 
-    const auto datagram = MakeDatagram(DatagramSize, PacketType::Data, DatagramSize - HeaderSize);
-    std::vector<std::byte> data;
-    for (int i = 0; i < DatagramNumber; ++i) {
-        data.insert(data.end(), datagram.begin(), datagram.end());
+    IPacket::List received;
+    int calls = 0;
+    while (received.size() < DatagramNumber) {
+        auto buffers = FastTransport::Test::CreateBuffers(dst.GetMaxSegments());
+        const auto freePackets = ReceiveMessage(dst, buffers);
+        ASSERT_FALSE(buffers.empty()) << "only " << received.size() << " datagrams";
+        EXPECT_EQ(buffers.size() + freePackets.size(), dst.GetMaxSegments());
+        received.splice(std::move(buffers));
+        ++calls;
     }
-
-    const ConnectionAddr dstAddr("127.0.0.1", 13205);
-    const int file = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0); // NOLINT(bugprone-signed-bitwise, hicpp-signed-bitwise)
-    ASSERT_GE(file, 0);
-    const int optionResult = setsockopt(file, SOL_UDP, UDP_SEGMENT, &DatagramSize, sizeof(DatagramSize));
-    const auto sent = sendto(file, data.data(), data.size(), 0, reinterpret_cast<const sockaddr*>(&dstAddr.GetAddr()), sizeof(sockaddr_in)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    close(file);
-    ASSERT_EQ(optionResult, 0);
-    ASSERT_EQ(sent, DatagramSize * DatagramNumber);
-
-    IPacket::List buffers;
-    for (std::size_t i = 0; i < Socket::UDPMaxSegments; ++i) {
-        buffers.push_back(std::make_unique<Packet>(FastTransport::Test::WireSize()));
-    }
-    const auto freePackets = ReceiveMessage(dst, buffers);
-    ASSERT_EQ(buffers.size(), 1U);
-    // The buffer was all 0, and a datagram begins with the magic number.
-    if (buffers.front()->GetElement().at(DatagramSize) == std::byte { 0 }) {
+    if (calls == DatagramNumber) {
         GTEST_SKIP() << "the kernel did not join the datagrams";
     }
-    EXPECT_FALSE(buffers.front()->IsValid());
+
+    EXPECT_EQ(received.size(), DatagramNumber);
+    SeqNumberType number = 0;
+    for (const auto& packet : received) {
+        ASSERT_TRUE(packet->IsValid()) << number;
+        EXPECT_EQ(packet->GetSeqNumber(), number);
+        ++number;
+        const auto payload = packet->GetPayload();
+        EXPECT_EQ(payload.size(), (number == DatagramNumber ? LastSize : DatagramSize) - HeaderSize);
+        EXPECT_TRUE(std::ranges::all_of(payload, [number](std::byte byte) { return byte == static_cast<std::byte>(number); }));
+    }
+    EXPECT_FALSE(dst.WaitRead());
+}
+
+// A packet took its full size on the network, whatever was in it.
+TEST(SocketTest, OnlyWhatAPacketHoldsIsSent)
+{
+    const std::size_t full = FastTransport::Test::PayloadSize();
+    Socket src(ConnectionAddr("127.0.0.1", 13107), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
+    Socket dst(ConnectionAddr("127.0.0.1", 13209), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
+    src.Init();
+    dst.Init();
+
+    // Short ones first, last, in the middle and one after another.
+    const std::vector<std::size_t> sizes { 0, full, full, 10, 10, 700, full, full, full, 1, full, full - 1 };
+    OutgoingPacket::List packets;
+    std::size_t bytes = 0;
+    for (const auto size : sizes) {
+        auto packet = std::make_unique<Packet>(FastTransport::Test::WireSize());
+        packet->SetMagic();
+        packet->SetPacketType(PacketType::Data);
+        packet->SetSeqNumber(static_cast<SeqNumberType>(packets.size()));
+        const std::vector<std::byte> payload(size, static_cast<std::byte>(packets.size() + 1));
+        packet->SetPayload(payload);
+        packet->SetAddr(ConnectionAddr("127.0.0.1", 13209));
+        packets.push_back({ std::move(packet), false });
+        bytes += HeaderSize + size;
+    }
+    const auto result = src.SendMsg(packets, 0);
+    EXPECT_EQ(result.error, 0);
+    EXPECT_EQ(result.bytes, bytes);
+
+    IPacket::List received;
+    while (received.size() < sizes.size()) {
+        auto buffers = FastTransport::Test::CreateBuffers(4 * dst.GetMaxSegments());
+        (void)ReceiveMessage(dst, buffers);
+        ASSERT_FALSE(buffers.empty()) << "only " << received.size() << " packets";
+        received.splice(std::move(buffers));
+    }
+    ASSERT_EQ(received.size(), sizes.size());
+    std::size_t index = 0;
+    for (const auto& packet : received) {
+        ASSERT_TRUE(packet->IsValid()) << index;
+        EXPECT_EQ(packet->GetSeqNumber(), index);
+        EXPECT_EQ(packet->GetPayload().size(), sizes.at(index));
+        ++index;
+        EXPECT_TRUE(std::ranges::all_of(packet->GetPayload(), [index](std::byte byte) { return byte == static_cast<std::byte>(index); }));
+    }
 }
 
 // select may report data that is gone by the time of the call. That ended a Debug build.
@@ -628,34 +701,39 @@ TEST(SocketTest, TruncatedMessageIsInvalid)
 }
 
 // The two programs were started with different sizes. Neither may take a part of a
-// packet for a whole one, and the one with the larger packets must not take the small ones
-// either: it would connect, and none of its answers would arrive.
-TEST(SocketTest, PacketsOfAnotherSizeAreNotValid)
+// packet for a whole one, and the one with the larger packets must not take the first packet
+// of the other either: it would connect, and none of its large packets would arrive.
+TEST(SocketTest, ConnectionWithAnotherPacketSizeDoesNotBegin)
 {
     using FastTransport::Protocol::DefaultPayloadSize;
     using FastTransport::Protocol::LargestPayloadSize;
-    for (const auto& [sent, expected] : { std::pair { LargestPayloadSize, DefaultPayloadSize }, std::pair { DefaultPayloadSize, LargestPayloadSize } }) {
-        const auto sentSize = FastTransport::Protocol::GetPacketSize(sent);
-        Socket src(ConnectionAddr("127.0.0.1", 13106), sentSize, Socket::DefaultBufferSize);
-        Socket dst(ConnectionAddr("127.0.0.1", 13208), FastTransport::Protocol::GetPacketSize(expected), Socket::DefaultBufferSize);
-        src.Init();
-        dst.Init();
-        OutgoingPacket::List packets;
-        // One: several are joined by the kernel, and small ones are not valid then anyway.
-        auto packet = std::make_unique<Packet>(sentSize);
-        packet->SetMagic();
-        packet->SetPacketType(PacketType::Data);
-        packet->SetPayloadSize(packet->GetCapacity());
-        packet->SetAddr(ConnectionAddr("127.0.0.1", 13208));
-        packets.push_back({ std::move(packet), false });
-        ASSERT_EQ(src.SendMsg(packets, 0).error, 0);
+    for (const auto type : { PacketType::Syn, PacketType::SynAck }) {
+        for (const auto& [sent, expected] : { std::pair { LargestPayloadSize, DefaultPayloadSize }, std::pair { DefaultPayloadSize, LargestPayloadSize }, std::pair { DefaultPayloadSize, DefaultPayloadSize } }) {
+            const auto sentSize = FastTransport::Protocol::GetPacketSize(sent);
+            Socket src(ConnectionAddr("127.0.0.1", 13106), sentSize, Socket::DefaultBufferSize);
+            Socket dst(ConnectionAddr("127.0.0.1", 13208), FastTransport::Protocol::GetPacketSize(expected), Socket::DefaultBufferSize);
+            src.Init();
+            dst.Init();
+            OutgoingPacket::List packets;
+            auto packet = std::make_unique<Packet>(sentSize);
+            packet->SetMagic();
+            packet->SetPacketType(type);
+            packet->SetPayloadSize(0);
+            packet->SetAddr(ConnectionAddr("127.0.0.1", 13208));
+            packets.push_back({ std::move(packet), false });
+            const auto result = src.SendMsg(packets, 0);
+            ASSERT_EQ(result.error, 0);
+            EXPECT_EQ(result.bytes, sentSize);
 
-        auto received = FastTransport::Protocol::UDPQueue::CreateBuffers(Socket::UDPMaxSegments, expected);
-        ASSERT_TRUE(dst.WaitRead());
-        (void)dst.RecvMsg(received, 0);
-        ASSERT_FALSE(received.empty());
-        for (const auto& packet : received) {
-            EXPECT_FALSE(packet->IsValid());
+            auto received = FastTransport::Protocol::UDPQueue::CreateBuffers(Socket::UDPMaxSegments, expected);
+            testing::internal::CaptureStdout();
+            (void)ReceiveMessage(dst, received);
+            const std::string output = testing::internal::GetCapturedStdout();
+            ASSERT_FALSE(received.empty());
+            for (const auto& packet : received) {
+                EXPECT_EQ(packet->IsValid(), sent == expected);
+            }
+            EXPECT_EQ(output.contains("the same --packet-size"), sent != expected) << output;
         }
     }
 }

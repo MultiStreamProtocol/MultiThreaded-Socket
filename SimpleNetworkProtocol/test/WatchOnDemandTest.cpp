@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -130,7 +131,8 @@ protected:
     {
         MessageWriter request(FastTransport::Test::CreateBuffers(2));
         request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(parent) << name
-                << static_cast<mode_t>(S_IFDIR | 0755) << dev_t {} << uid_t {} << gid_t {}; // NOLINT(bugprone-signed-bitwise)
+                << static_cast<mode_t>(S_IFDIR | 0755) << dev_t {} << uid_t {} << gid_t {} // NOLINT(bugprone-signed-bitwise)
+                << std::uint64_t {} << timespec {} << std::string();
         return ReadEntry(Run(ResponseMknodJob {}, request));
     }
 

@@ -106,8 +106,8 @@ try {
         std::cerr << "Usage: " << progName
                   << " <bind_addr> <bind_port> <dst_addr> <dst_port> <share_dir> <cache_dir> [--packet-size=SIZE] [--direct-writes]\n"
                   << "  --packet-size=SIZE  data in a packet, 1300 to 8872 bytes (default 1300); the client must\n"
-                  << "                      use the same. More than 1372 bytes need jumbo frames on the whole\n"
-                  << "                      way: 8K an MTU of at least 8320\n"
+                  << "                      use the same. More than 1452 bytes need jumbo frames on the whole\n"
+                  << "                      way: 8K an MTU of at least 8240\n"
                   << "  --direct-writes     large writes go to the disk past the page cache (O_DIRECT). For\n"
                   << "                      --packet-size=8K and a fast disk; a file just written is read\n"
                   << "                      from the disk then\n";

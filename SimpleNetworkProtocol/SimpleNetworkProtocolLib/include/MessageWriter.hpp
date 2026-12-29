@@ -71,6 +71,7 @@ public:
     // the first payload: that has to be where the writer is.
     void Accept(std::size_t offset, std::size_t size);
     [[nodiscard]] IPacket::List GetPackets();
+    // The last packet ends where the writer is: what is not used is not sent.
     [[nodiscard]] IPacket::List GetWritedPackets();
     // How much each of the packets carries.
     [[nodiscard]] std::size_t GetPayloadSize();

@@ -30,20 +30,27 @@
 #include <string>
 
 #include "ConnectionAddr.hpp"
-#ifdef __linux__
 #include "IPacket.hpp"
+#ifdef __linux__
 #include "OutgoingPacket.hpp"
+#include <deque>
 #include <sys/uio.h> // NOLINT(llvm-include-order)
 #include <vector>
 #endif
 
 namespace FastTransport::Protocol {
+
+// What is sent of a packet: the header and the payload. A packet that begins a connection
+// is sent at its full size, so that the other side sees which size this one uses, and that
+// such datagrams arrive.
+[[nodiscard]] std::span<const std::byte> GetDatagram(IPacket& packet);
+
 class Socket {
 public:
     static constexpr size_t UDPMaxSegments = 64;
     static constexpr int DefaultBufferSize = 10 * 1024 * 1024;
 
-    // packetSize: bytes of every datagram that is sent, the header included.
+    // packetSize: bytes of a full datagram, the header included.
     // bufferSize: bytes to ask the kernel for, in each direction.
     Socket(const ConnectionAddr& address, int packetSize, int bufferSize)
         : _address(address)
@@ -95,6 +102,7 @@ public:
     // Leaves the filled packets in `packets`, each with its received size, and
     // returns the others. It drops nothing: IsValid tells which ones are bad.
     // After an error that may pass it returns all packets and leaves none in `packets`.
+    // Datagrams for which there are not enough packets are given by the next call.
     // It throws only for a bug in the process.
     [[nodiscard]] IPacket::List RecvMsg(IPacket::List& packets, size_t index) const;
 #endif
@@ -102,6 +110,11 @@ public:
     // Also false if a signal ended the wait: the caller asks again.
     [[nodiscard]] bool WaitRead() const
     {
+#ifdef __linux__
+        if (!_joined.empty()) {
+            return true;
+        }
+#endif
         fd_set ReadSet {};
         FD_ZERO(&ReadSet); // NOLINT
         FD_SET(_socket, &ReadSet); // NOLINT
@@ -163,6 +176,20 @@ private:
 #endif
     static constexpr std::size_t MaxDatagram = 65535;
 
+#ifdef __linux__
+    // Several short datagrams that the kernel put into one message (UDP_GRO).
+    struct Joined {
+        ConnectionAddr source;
+        std::size_t datagramSize; // the last one may be shorter
+        std::vector<std::byte> data;
+        std::size_t taken = 0;
+    } __attribute__((aligned(128)));
+
+    // Copies those of _joined into packets of `free`, and puts these into `filled`.
+    void TakeApart(IPacket::List& free, IPacket::List& filled) const;
+    void LogOtherSize(std::size_t size) const;
+#endif
+
     ConnectionAddr _address;
     int _packetSize;
     int _bufferSize;
@@ -177,6 +204,8 @@ private:
     mutable std::vector<char> _recvControl;
     mutable std::vector<sockaddr_storage> _recvAddresses;
     mutable std::vector<mmsghdr> _recvMessages;
+    // In the order they came. Never more than one call receives: the next one gives these first.
+    mutable std::deque<Joined> _joined;
     // How many messages the next RecvMsg makes room for.
     static constexpr std::size_t MinRecvMessages = 2;
     mutable std::size_t _nextRecvMessages { MinRecvMessages };

@@ -118,7 +118,7 @@ int RunWriteAt(FileTree& tree, RemoteFileId remoteFile, off_t offset, FastTransp
 int RunFsync(FileTree& tree, RemoteFileId remoteFile)
 {
     MessageWriter request(MakeFreePackets(4));
-    request << std::uint64_t { 0 } << std::uint64_t { 0 } << std::uint64_t { 0 } << remoteFile << false;
+    request << std::uint64_t { 0 } << std::uint64_t { 0 } << std::uint64_t { 0 } << remoteFile << false << std::span<const std::uint64_t>();
     FastTransport::TaskQueue::ResponseFsyncJob job;
     job.InitReader(MessageReader(request.GetWritedPackets()));
     job.ReadRequest();

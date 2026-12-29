@@ -71,10 +71,9 @@ void SendThreadQueue::WriteThread(std::stop_token stop, UDPQueue& udpQueue, Send
                 packet.SetSendTime(clock::now());
             }
             const auto result = socket.SendMsg(packets, index);
-            assert(result.error != 0 || result.bytes == packets.size() * socket.GetPacketSize());
             if (result.error != 0) {
                 if (udpQueue._sendErrors.OnError(clock::now())) {
-                    LOGGER() << "cannot send: " << std::generic_category().message(result.error) << " (packets of " << socket.GetPacketSize() << " bytes), the packets will be sent again";
+                    LOGGER() << "cannot send: " << std::generic_category().message(result.error) << " (packets of up to " << socket.GetPacketSize() << " bytes), the packets will be sent again";
                 }
             } else if (udpQueue._sendErrors.OnSent(clock::now())) {
                 LOGGER() << "sending works again";
@@ -89,7 +88,7 @@ void SendThreadQueue::WriteThread(std::stop_token stop, UDPQueue& udpQueue, Send
         for (auto& packet : sendQueue) {
             ZoneScopedN("SendQueueLoop");
             packet.SetSendTime(clock::now());
-            auto data = packet.GetPacket()->GetElement();
+            auto data = GetDatagram(*packet.GetPacket());
             ConnectionAddr sockaddr = packet.GetPacket()->GetDstAddr();
             sockaddr.SetPort(sockaddr.GetPort() + index);
 

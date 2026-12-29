@@ -219,13 +219,15 @@ TEST(MessageReader, PacketListKeepsToTheMessage)
 
 TEST(MessageReader, PartsLongerThanTheMessage)
 {
+    static constexpr std::array<std::byte, 10> Bytes {};
     const auto makeMessage = [] {
         MessageWriter writer(MakePackets(1));
         writer << FastTransport::Test::PayloadSize();
+        writer.write(Bytes.data(), Bytes.size());
         return writer.GetWritedPackets();
     };
     ForFreshAndMoved(makeMessage, [](MessageReader& reader) {
-        EXPECT_EQ(reader.ReadParts().Size(), FastTransport::Test::PayloadSize() - MessageWriter::HeaderSize - sizeof(std::size_t));
+        EXPECT_EQ(reader.ReadParts().Size(), Bytes.size());
         EXPECT_TRUE(reader.IsBad());
         EXPECT_EQ(reader.ReadParts().Size(), 0U);
     });

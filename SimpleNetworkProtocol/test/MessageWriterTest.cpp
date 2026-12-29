@@ -1,4 +1,5 @@
 #include "MessageWriter.hpp"
+#include "MessageReader.hpp"
 #include "TestPacketSize.hpp"
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -106,6 +107,49 @@ TEST(MessageWriter, WriteIPacketList)
     auto writedPackets = writer.GetWritedPackets();
     EXPECT_EQ(writedPackets.size(), 2);
     EXPECT_THAT(writedPackets.back()->GetPayload(), ::testing::ElementsAreArray(testData.begin(), testData.end()));
+}
+
+// Packets were sent with what an earlier message left after the end.
+TEST(MessageWriter, PacketsEndWhereTheirDataEnds)
+{
+    MessageWriter request(FastTransport::Test::CreateBuffers(3));
+    request << 957;
+    auto requestPackets = request.GetWritedPackets();
+    ASSERT_EQ(requestPackets.size(), 1U);
+    EXPECT_EQ(requestPackets.front()->GetPayload().size(), MessageWriter::HeaderSize + sizeof(int));
+
+    // Two packets, the first one full.
+    MessageWriter large(FastTransport::Test::CreateBuffers(3));
+    const std::vector<std::byte> bytes(FastTransport::Test::PayloadSize());
+    large.write(bytes.data(), bytes.size());
+    auto largePackets = large.GetWritedPackets();
+    ASSERT_EQ(largePackets.size(), 2U);
+    EXPECT_EQ(largePackets.front()->GetPayload().size(), FastTransport::Test::PayloadSize());
+    EXPECT_EQ(largePackets.back()->GetPayload().size(), std::size_t { MessageWriter::HeaderSize });
+
+    // Before data in packets of its own, and after it.
+    MessageWriter response(FastTransport::Test::CreateBuffers(4));
+    response << 957;
+    auto data = FastTransport::Test::CreateBuffers(2);
+    for (auto& packet : data) {
+        packet->SetPayloadSize(packet->GetCapacity());
+    }
+    response << std::move(data);
+    response << 958;
+    MessageReader reader(response.GetWritedPackets());
+    int value = 0;
+    reader >> value;
+    EXPECT_EQ(value, 957);
+    IPacket::List readData;
+    reader >> readData;
+    EXPECT_EQ(readData.size(), 2U);
+    reader >> value;
+    EXPECT_EQ(value, 958);
+    EXPECT_FALSE(reader.IsBad());
+    auto rest = reader.GetPackets();
+    ASSERT_EQ(rest.size(), 2U);
+    EXPECT_EQ(rest.front()->GetPayload().size(), MessageWriter::HeaderSize + sizeof(int) + sizeof(std::size_t));
+    EXPECT_EQ(rest.back()->GetPayload().size(), sizeof(int));
 }
 
 TEST(MessageWriter, WriteTrivialAndIPacketList)

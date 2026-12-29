@@ -48,6 +48,7 @@ MessageWriter& MessageWriter::operator<<(IPacket::List&& packets) // NOLINT(fuch
 {
     ZoneScopedN("MessageWriter::operator<<(List)");
     operator<<(packets.size());
+    EndPacket();
 
     IPacket::List freePackets;
     assert(_packet != _packets.end());
@@ -156,6 +157,8 @@ IPacket::List MessageWriter::GetWritedPackets()
 
     if (_offset == 0 && _packet != _packets.begin()) {
         _packet--;
+    } else {
+        EndPacket();
     }
 
     assert(_packet != _packets.end());

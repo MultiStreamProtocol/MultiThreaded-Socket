@@ -299,7 +299,9 @@ acknowledged one by one.
 `Socket` notes how many bytes of each buffer arrived. `RecvThread` drops a packet that is
 shorter than its header, or whose payload is larger than what arrived (`IPacket::IsValid`): it
 counts it for the connection with that address (`IStatistics::GetDroppedPackets`) and frees it.
-The packets of a truncated message get the size 0, so they are dropped the same way. A receive
+The packets of a truncated message get the size 0, so they are dropped the same way. The kernel
+may join several short datagrams into one buffer (`UDP_GRO`): `Socket` copies them into packets
+of their own (`TakeApart`), and gives those for which it has no packet with the next call. A receive
 error that may pass returns all buffers, and `ReadThread` goes on; one that means a bug in the
 process, e.g. `EBADF`, ends it.
 A packet the connection does not expect in its state is counted there too and freed. Nothing
@@ -319,7 +321,12 @@ to the next run of the server.
 **Size:** what a packet carries is chosen at start (`--packet-size`, `PayloadSize.hpp`), the
 same on both sides, since packets are created only then. Every packet knows it
 (`IPacket::GetCapacity`), and so do the `SendPool` and the `MessageWriter`; nothing else may
-assume a size. Limits are in bytes, and the pools hold the same amount of data whatever the
+assume a size. Only the header (20 bytes) and the payload are sent (`GetDatagram`), so an
+acknowledgement, a request or the head of an answer is short, and `MessageWriter` ends the
+packets where their data ends. `SYN` and `SYN-ACK` always have the full size: the other side
+drops and logs one of another size, and the connection does not begin. The kernel cuts a large
+message into packets of one size, only the last one may be shorter, so a short packet ends a
+message of `Socket::SendMsg`. Limits are in bytes, and the pools hold the same amount of data whatever the
 size. The cache counts a packet with all it can carry: were its limit a number of packets, it
 could take all there are, and the client could not receive any more. A cache block is 128 KB
 for every size; its last packet may be partly filled.
@@ -806,6 +813,7 @@ tests use them.
 | Only write-only files are written directly | Nobody reads through them. A file open for reading too gains from the page cache, and may be mapped | [DirectWrites](../SimpleNetworkProtocol/ProtocolClient/include/FileSystem/DirectWrites.hpp) |
 | Congestion control follows BBR | Lost packets alone must not slow it down: a radio link loses some at any speed | [SpeedController](../SimpleNetworkProtocol/SimpleNetworkProtocolLib/include/SpeedController.hpp) |
 | Packet numbers have 64 bits inside and 32 in the packet | A connection must not stop after 2^32 packets. The wire format stays, and 300 acknowledgements still fit into a packet | [PacketNumber](../SimpleNetworkProtocol/Packet/include/PacketNumber.hpp) |
+| Only `SYN` and `SYN-ACK` are filled up to the full size | The rest was up to 19 % of the traffic. But a wrong `--packet-size` must be found before the first request, not by a read that hangs | `GetDatagram` in [Socket](../SimpleNetworkProtocol/SimpleNetworkProtocolLib/include/Socket.hpp) |
 | Custom UDP instead of TCP or QUIC | Rationale not recorded | - |
 | The server connects, the client accepts | Rationale not recorded | - |
 | A FUSE daemon instead of a kernel module | Rationale not recorded | - |
