@@ -92,6 +92,7 @@ Google Test files, one per subject. Before writing helpers look at `FakeSession`
 | Option | Default | Purpose |
 |--------|---------|---------|
 | `ENABLE_PRECOMPILE_HEADERS` | ON | Speed up builds |
+| `ENABLE_CCACHE` | ON | Compile with ccache if it is installed: files compiled before are taken from its cache |
 | `ENABLE_TRACY` | OFF | Tracy profiler integration |
 | `ENABLE_TSAN` | ON | Thread sanitizer (Debug builds only; ~4x RSS per allocation) |
 | `ENABLE_ASAN` | OFF | Address sanitizer (Debug only; mutually exclusive with TSan) |

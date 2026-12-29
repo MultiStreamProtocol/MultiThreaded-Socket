@@ -337,3 +337,6 @@ ASALocalRun/
 /clang-tidy-docker/env_file
 
 SimpleNetworkProtocol/.cache
+
+# Of the CI (.github/scripts/run-tests.sh)
+/.ccache/

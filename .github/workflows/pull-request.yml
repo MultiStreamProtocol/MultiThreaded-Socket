@@ -114,6 +114,13 @@ jobs:
                 username: drlk
                 password: ${{ secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
 
+            - name: Compiled before
+              uses: actions/cache@v4
+              with:
+                path: .ccache
+                key: ccache-test-job-${{ github.sha }}
+                restore-keys: ccache-test-job-
+
             - name: Build and Run tests
               env:
                 CC: clang
@@ -150,6 +157,13 @@ jobs:
                 registry: ghcr.io
                 username: drlk
                 password: ${{ secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
+
+            - name: Compiled before
+              uses: actions/cache@v4
+              with:
+                path: .ccache
+                key: ccache-test-asan-job-${{ github.sha }}
+                restore-keys: ccache-test-asan-job-
 
             - name: Build and Run tests with AddressSanitizer
               env:
@@ -188,6 +202,13 @@ jobs:
                 username: drlk
                 password: ${{ secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
 
+            - name: Compiled before
+              uses: actions/cache@v4
+              with:
+                path: .ccache
+                key: ccache-test-gcc-job-${{ github.sha }}
+                restore-keys: ccache-test-gcc-job-
+
             - name: Build and Run tests with g++ (TSAN + UBSAN)
               env:
                 CC: gcc
@@ -224,6 +245,13 @@ jobs:
                 registry: ghcr.io
                 username: drlk
                 password: ${{ secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
+
+            - name: Compiled before
+              uses: actions/cache@v4
+              with:
+                path: .ccache
+                key: ccache-test-asan-gcc-job-${{ github.sha }}
+                restore-keys: ccache-test-asan-gcc-job-
 
             - name: Build and Run tests with g++ (ASAN + UBSAN)
               env:

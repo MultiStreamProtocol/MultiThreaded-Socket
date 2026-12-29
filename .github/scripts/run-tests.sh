@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds the tests in the image and runs them: run-tests.sh <image> [cmake options].
-# CC, CXX and the *SAN_OPTIONS of the environment go to the containers.
+# CC, CXX and the *SAN_OPTIONS of the environment go to the containers. What was
+# compiled stays in .ccache for the next run.
 #
 # Most tests wait more than they compute, so several containers run them at a
 # time. Each has its own network, since the tests share ports, and its own /tmp.
@@ -16,6 +17,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 build=/workspace/SimpleNetworkProtocol/build
 settings=(-v "$root:/workspace" -w "$build" --entrypoint "" -e CC -e CXX
     -e TSAN_OPTIONS -e ASAN_OPTIONS -e UBSAN_OPTIONS
+    -e CCACHE_DIR=/workspace/.ccache -e CCACHE_MAXSIZE=1G
     # Some runners are much slower than others.
     -e SNP_TEST_TIME_SCALE=2)
 
@@ -53,7 +55,10 @@ start_container() {
 }
 
 docker run --rm "${settings[@]}" "$image" bash -c \
-    'cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug "$@" .. && cmake --build . -- -j"$(nproc)"' build "$@"
+    '# Images before v18 do not have it; without it the build is only slower.
+    command -v ccache >/dev/null || dnf install -y -q ccache || true
+    cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug "$@" .. && cmake --build . -- -j"$(nproc)" || exit 1
+    if command -v ccache >/dev/null; then ccache -s; chmod -R a+rwX "$CCACHE_DIR"; fi' build "$@"
 echo "=== built in $SECONDS s"
 
 failed=0
