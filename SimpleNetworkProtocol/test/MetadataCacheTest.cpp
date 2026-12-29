@@ -156,6 +156,38 @@ TEST_F(MetadataCacheTest, TargetOfALinkIsKept)
     EXPECT_TRUE(asks());
 }
 
+// Regression: `ls -l` waited for a round trip per link.
+TEST_F(MetadataCacheTest, ListingBringsTheTargetsOfLinks)
+{
+    using FastTransport::TaskQueue::RequestReadDirPlusJob;
+    using FastTransport::TaskQueue::RequestReadlinkJob;
+    const auto attributes = Attributes(S_IFLNK | 0777, 6, 1); // NOLINT(bugprone-signed-bitwise)
+    const auto list = [&] { ASSERT_TRUE(Send(RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, RemoteFileId::Invalid))); };
+    list();
+    ReceiveListed("link", attributes, 0, "target");
+    auto& link = *tree.GetRoot().FindChild("link");
+    EXPECT_FALSE(Send(RequestReadlinkJob(session.NewRequest(), InodeOf(link))));
+    ASSERT_NE(link.Client().GetLinkTarget(), nullptr);
+    EXPECT_EQ(*link.Client().GetLinkTarget(), "target");
+
+    // Another link got the name while the answer was on its way.
+    list();
+    link.Client().InvalidateAttributes();
+    ReceiveListed("link", attributes, 0, "target");
+    EXPECT_TRUE(Send(RequestReadlinkJob(session.NewRequest(), InodeOf(link))));
+}
+
+// Without a reply the application hangs, and an empty one ends the listing.
+TEST_F(MetadataCacheTest, BadListingIsAnError)
+{
+    ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, RemoteFileId::Invalid)));
+    const auto replies = session.Replies();
+    MessageWriter message(FastTransport::Test::CreateBuffers(2));
+    message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::uint32_t { 1000000 };
+    Receive(FastTransport::TaskQueue::ResponseReadDirPlusInJob {}, message);
+    EXPECT_EQ(session.Replies(), replies + 1);
+}
+
 // Regression: the root's were always asked from the server. With default_permissions
 // the kernel needs them for any path, so without the server nothing worked.
 TEST_F(MetadataCacheTest, AttributesOfTheRootAreKept)
@@ -268,7 +300,7 @@ TEST_F(MetadataCacheTest, OldListingDoesNotReplaceTheAttributes)
     ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, RemoteFileId::Invalid)));
     auto own = Attributes(S_IFREG | 0600, 100, 6); // NOLINT(bugprone-signed-bitwise)
     file.Client().SetAttributesLocally(own);
-    ReceiveListed("file", Attributes(FileMode, 100, 5), 0);
+    ReceiveListed("file", Attributes(FileMode, 100, 5), 0, "");
     const auto known = file.Client().GetCachedStat(InodeOf(file));
     ASSERT_TRUE(known);
     EXPECT_EQ(known->st_mode, own.st_mode); // NOLINT(bugprone-unchecked-optional-access)

@@ -261,10 +261,10 @@ protected:
     void ReceiveReadDirPlus(const std::string& name, const struct stat& attr, std::uint32_t flags)
     {
         ASSERT_TRUE(Send(TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, FileSystem::RemoteFileId::Invalid)));
-        ReceiveListed(name, attr, flags);
+        ReceiveListed(name, attr, flags, "");
     }
-    // The answer to the listing sent last.
-    void ReceiveListed(const std::string& name, const struct stat& attr, std::uint32_t flags)
+    // The answer to the listing sent last. `target` is that of a link, if it is there.
+    void ReceiveListed(const std::string& name, const struct stat& attr, std::uint32_t flags, const std::string& target)
     {
         fuse_direntplus entry {};
         entry.entry_out.nodeid = ServerInode;
@@ -282,7 +282,11 @@ protected:
         Protocol::IPacket::List data = FastTransport::Test::CreateBuffers(1);
         data.front()->SetPayload(payload);
         Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
-        message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::move(data);
+        message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::uint32_t { target.empty() ? 0U : 1U };
+        if (!target.empty()) {
+            message << std::uint64_t { ServerInode } << target;
+        }
+        message << std::move(data);
         Receive(TaskQueue::ResponseReadDirPlusInJob {}, message);
     }
 

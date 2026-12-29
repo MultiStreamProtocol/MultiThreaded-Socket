@@ -356,8 +356,8 @@ Every exception is logged with the name of the job. What is missing:
   the kernel is told on another thread (`RequestWriteJob`).
 - Symbolic links: the server never follows one (`ResponseFuseNetworkJob::FollowsLinks`),
   the kernel of the client does. The target is kept as long as the attributes
-  (`ClientMetadata::GetLinkTarget`), but a listing does not bring it: `ls -l` waits for a round trip
-  per link it has not seen yet.
+  (`ClientMetadata::GetLinkTarget`), and a listing brings it. A lookup does not: the first
+  `readlink` of a link found by its name waits for a round trip.
 - Hard links: a file is one `Leaf` with several names (`Leaf::GetNames`) on both sides.
   The server finds it by device and inode (`ServerFiles::BindEntry`), the client by the
   server's ID. Not covered: a file whose only known name was removed while it is open,

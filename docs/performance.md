@@ -330,6 +330,8 @@ The client keeps the attributes a listing brings, so the kernel's `getattr` afte
 | `ls -l` of 50 symbolic links | 9.5 s | 5.5 s |
 | `cp -r` of 20 small files, both on the mount | 3.9 s | 2.6 s |
 
+A listing also brings the targets of symbolic links: `ls -l` of 50 links goes from 5.5 s to 0.5 s, same conditions.
+
 A read of more than 32 KB brings its whole block of 128 KB, about 100 packets: too many for copies.
 
 ## What limits it

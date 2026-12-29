@@ -469,6 +469,8 @@ The kernel asks for a directory page by page (`RequestReadDirPlusJob`), and
 - The client keeps the attributes of the listed files (`ClientMetadata::UpdateAttributes`), as after a lookup, and answers
   the kernel's `getattr` itself: the server watches the directory and tells of changes. Not those of
   subdirectories, which are not watched yet, and not of a file the client has changed since it asked.
+- The targets of symbolic links go in front of the entries, not in them, because the kernel gets the entries as they
+  are. At most 64 KB per page; the client asks for the others (`RequestReadlinkJob`).
 
 ### Local change: unlink
 

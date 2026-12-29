@@ -2,6 +2,7 @@
 #include <Tracy.hpp>
 
 #include <bit>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -12,6 +13,8 @@
 #include <stop_token>
 #include <string>
 #include <sys/stat.h>
+#include <unordered_map>
+#include <utility>
 
 #include "FileCache/PinnedFuseBufVec.hpp"
 #include "FileKind.hpp"
@@ -140,7 +143,22 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
     }
     const auto sent = fileTree.GetClientSession().TakeSentRequest(requestId);
 
+    std::uint32_t linkCount = 0;
+    reader >> linkCount;
+    // By the server's inode.
+    std::unordered_map<std::uint64_t, std::string> linkTargets;
+    for (std::uint32_t index = 0; index < linkCount && !reader.IsBad(); ++index) {
+        std::uint64_t link = 0;
+        std::string target;
+        reader >> link >> target;
+        linkTargets.insert_or_assign(link, std::move(target));
+    }
     reader >> data;
+    if (reader.IsBad()) {
+        // Empty would mean the end of the directory.
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EIO));
+        return data;
+    }
 
     auto buffVector = FileSystem::FileCache::AllocateFuseBufVec(data.size());
     buffVector->off = 0;
@@ -152,7 +170,7 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
     // A file whose data is not what the client knew. Every read the kernel
     // sends after this reply runs after the update, on the same shard; the
     // attributes the client keeps are as old as the data.
-    const auto checkData = [&scheduler, &sent](Leaf& leaf, fuse_ino_t inode, const struct stat& attr, bool noXattrs) {
+    const auto checkData = [&scheduler, &sent, &linkTargets](Leaf& leaf, fuse_ino_t inode, const struct stat& attr, bool noXattrs) {
         if (leaf.Client().ChangedSince(sent.changes)) {
             return;
         }
@@ -165,6 +183,9 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
         if (leaf.GetType() != std::filesystem::file_type::directory) {
             struct stat known = attr;
             leaf.Client().UpdateAttributes(known);
+        }
+        if (const auto target = linkTargets.find(leaf.GetServerInode()); target != linkTargets.end()) {
+            leaf.Client().SetLinkTarget(target->second);
         }
         leaf.Client().SetNoXattrs(noXattrs);
         if (change == DataChange::None) {
