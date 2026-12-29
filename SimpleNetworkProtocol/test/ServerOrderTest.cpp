@@ -7,9 +7,11 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <semaphore>
+#include <set>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -21,6 +23,7 @@
 #include "FastTransportProtocol.hpp"
 #include "FileSystem/ResponseDiskJob.hpp"
 #include "FileTree.hpp"
+#include "IPacket.hpp"
 #include "MessageReader.hpp"
 #include "MessageWriter.hpp"
 #include "ResponseFuseNetworkJob.hpp"
@@ -89,6 +92,40 @@ public:
 private:
     Body _body;
     bool _write;
+};
+
+// Notes the packets for its answer and gives them back. `used` is told when they are
+// free again: the job is destroyed after that.
+class PacketsRequest : public DiskRequest {
+public:
+    using Packets = std::set<const FastTransport::Protocol::IPacket*>;
+
+    explicit PacketsRequest(std::promise<Packets>&& used)
+        : DiskRequest({}, false)
+        , _used(std::move(used))
+    {
+    }
+    PacketsRequest(const PacketsRequest&) = delete;
+    PacketsRequest(PacketsRequest&&) = delete;
+    PacketsRequest& operator=(const PacketsRequest&) = delete;
+    PacketsRequest& operator=(PacketsRequest&&) = delete;
+    ~PacketsRequest() override { _used.set_value(std::move(_packets)); }
+
+    [[nodiscard]] std::size_t GetWriterPacketsNeeded(std::size_t /*payloadSize*/) const override { return Count + 1; }
+    Message ExecuteResponse(std::stop_token /*stop*/, Writer& writer, FileTree& /*fileTree*/) override
+    {
+        auto packets = writer.GetDataPackets(Count);
+        for (const auto& packet : packets) {
+            _packets.insert(packet.get());
+        }
+        return packets;
+    }
+
+    static constexpr std::size_t Count = 16;
+
+private:
+    std::promise<Packets> _used;
+    Packets _packets;
 };
 
 class ServerOrderTest : public testing::Test {
@@ -190,6 +227,23 @@ TEST_F(ServerOrderTest, OnlyWhatOvertakesDoesNotWaitForTheDisk)
     EXPECT_EQ(WaitFor(0).size(), 2U) << "the others wait";
     disk.release();
     EXPECT_EQ(WaitFor(4).substr(2), "waxb");
+}
+
+// They went to the end of those the main queue keeps, and so round the whole pool: none was
+// in the cache of the CPU any more when its turn came.
+TEST_F(ServerOrderTest, PacketsUsedLastAreTakenFirst)
+{
+    const auto use = [this] {
+        std::promise<PacketsRequest::Packets> used;
+        auto packets = used.get_future();
+        Send(std::make_unique<PacketsRequest>(std::move(used)), MessageWriter::OvertakesBit);
+        EXPECT_EQ(packets.wait_for(Patience), std::future_status::ready);
+        return packets.get();
+    };
+    const auto first = use();
+    EXPECT_EQ(first.size(), PacketsRequest::Count);
+    EXPECT_EQ(use(), first);
+    EXPECT_EQ(use(), first);
 }
 
 // What the fsync needs, a write and a main request that wait and one that came

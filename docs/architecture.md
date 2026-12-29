@@ -279,8 +279,8 @@ and wait in `InFlightQueue` until they are acknowledged or sent again. Then they
 and return to the `SendPool`.
 
 Free packets are used again in the reverse order (`LockedList::LockedSpliceFront`), in the
-`SendPool` and among the free receive packets of the `UDPQueue`: those used last are likely
-still in the CPU's cache. In turn, each one would come from memory.
+`SendPool`, among those the main queue keeps (`TaskSchedulerBase::AddFreeSendPackets`) and among
+the free receive packets of the `UDPQueue`: those used last are likely still in the CPU's cache. In turn, each one would come from memory.
 
 The four send threads of the `UDPQueue` take at most `SendPacketsPerThread` packets at a
 time, so that all of them have work.

@@ -119,7 +119,7 @@ void ServerTaskScheduler::RunRequest(const std::stop_token& stop, ResponseFuseNe
     while (FreeSendPackets().size() < writerPackets && !stop.stop_requested() && !Connection().IsClosed()) {
         ZoneScopedN("RunRequest::Send2Wait");
         auto freePackets = Connection().Send2(stop, Protocol::IPacket::List());
-        FreeSendPackets().splice(std::move(freePackets));
+        AddFreeSendPackets(std::move(freePackets));
     }
     if (Connection().IsClosed()) {
         ReturnFreeRecvPackets(job.GetFreeReadPackets());
@@ -139,7 +139,7 @@ void ServerTaskScheduler::RunRequest(const std::stop_token& stop, ResponseFuseNe
     if (!freePackets.empty()) {
         ReturnFreeRecvPackets(std::move(freePackets));
     }
-    FreeSendPackets().splice(writer.GetPackets());
+    AddFreeSendPackets(writer.GetPackets());
     TRACER() << "1freePackets.size(): " << FreeSendPackets().size();
 }
 
@@ -281,7 +281,7 @@ ServerTaskScheduler::Message ServerTaskScheduler::TakeReplyPackets(const std::st
         return {};
     }
     // _freeSendPackets is mainQueue-only.
-    FreeSendPackets().splice(Connection().TryGetFreeSendPackets());
+    AddFreeSendPackets(Connection().TryGetFreeSendPackets());
     // Only the packets the reply needs: a read takes a share of the pool,
     // not 1100 packets of it.
     static constexpr size_t MaxWriterPackets = 1100;
@@ -289,7 +289,7 @@ ServerTaskScheduler::Message ServerTaskScheduler::TakeReplyPackets(const std::st
     while (FreeSendPackets().size() < neededPackets && !stop.stop_requested() && !Connection().IsClosed()) {
         ZoneScopedN("TakeReplyPackets::Send2Wait");
         auto freePackets = Connection().Send2(stop, Protocol::IPacket::List());
-        FreeSendPackets().splice(std::move(freePackets));
+        AddFreeSendPackets(std::move(freePackets));
     }
     assert(!FreeSendPackets().empty() || Connection().IsClosed());
     return FreeSendPackets().TryGenerate(neededPackets);

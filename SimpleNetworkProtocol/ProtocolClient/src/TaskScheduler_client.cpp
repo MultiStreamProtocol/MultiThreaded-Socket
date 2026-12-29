@@ -165,7 +165,7 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         if (!freePackets.empty()) {
             ReturnFreeRecvPackets(std::move(freePackets));
         }
-        FreeSendPackets().splice(writer.GetPackets());
+        AddFreeSendPackets(writer.GetPackets());
         TRACER() << "2freePackets.size(): " << FreeSendPackets().size();
     });
 }
@@ -179,7 +179,7 @@ bool ClientTaskScheduler::FillFreeSendPackets(const std::stop_token& stop, std::
             return false;
         }
         const std::size_t missing = packets - FreeSendPackets().size();
-        FreeSendPackets().splice(_sendPool->Take(stop, 1, missing + Spare, 0, Patience));
+        AddFreeSendPackets(_sendPool->Take(stop, 1, missing + Spare, 0, Patience));
     }
     return true;
 }
@@ -193,7 +193,7 @@ void ClientTaskScheduler::SendMessage(const std::stop_token& stop, std::uint64_t
     writer.SetId(messageId);
     write(writer);
     ScheduleWriteNetworkJob(std::make_unique<SendMessageJob>(writer.GetWritedPackets(), GetSession()));
-    FreeSendPackets().splice(writer.GetPackets());
+    AddFreeSendPackets(writer.GetPackets());
 }
 
 void ClientTaskScheduler::SendPackets(Message&& packets)
