@@ -32,6 +32,7 @@ public:
 
     // make list of list to get fast 1k packets
     [[nodiscard]] OutgoingPacket::List GetPacketsToSend(size_t size) override;
+    [[nodiscard]] bool HasPacketsToSend() const override { return !_messages.empty() || !_urgentMessages.empty() || !_resendPackets.empty(); }
     [[nodiscard]] OutgoingPacket::List GetServicePacketsToSend() override;
     void SetWindowEnd(SeqNumberType end) override;
     [[nodiscard]] IPacket::List Reset(IPacket::List& service) override;

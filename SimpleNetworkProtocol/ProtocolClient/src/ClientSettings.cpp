@@ -14,10 +14,13 @@
 #include <system_error>
 #include <vector>
 
+#include "ConnectionLog.hpp"
 #include "FileTree.hpp"
 #include "IConnection.hpp"
+#include "Leaf.hpp"
 #include "PacketPools.hpp"
 #include "PayloadSize.hpp"
+#include "ReadAhead.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -92,10 +95,22 @@ ClientSettings ClientSettings::Parse(std::span<const char* const> args)
                 throw std::invalid_argument("bad value of " + std::string(option) + ": '" + std::string(value) + "'");
             }
             settings.payloadSize = *size;
+        } else if (option == "--network-memory") {
+            const auto memory = Protocol::PacketPools::ParseMemory(value);
+            if (!memory) {
+                throw std::invalid_argument("bad value of " + std::string(option) + ": '" + std::string(value) + "'");
+            }
+            settings.networkMemory = *memory;
         } else if (option == "--max-unsynced") {
             settings.maxUnsynced = ParseWithUnit(option, value, SizeUnits, 0, std::numeric_limits<std::uint64_t>::max());
         } else if (option == "--server-timeout") {
             settings.serverTimeout = std::chrono::seconds(ParseWithUnit(option, value, TimeUnits, ShortestServerTimeout, LongestLifetime));
+        } else if (option == "--log-connection") {
+            const auto interval = Protocol::ConnectionLog::ParseInterval(value);
+            if (!interval) {
+                throw std::invalid_argument("bad value of " + std::string(option) + ": '" + std::string(value) + "'");
+            }
+            settings.logInterval = *interval;
         } else {
             throw std::invalid_argument("unknown option: " + std::string(arg));
         }
@@ -123,6 +138,7 @@ void ClientSettings::Apply(FileSystem::FileTree& tree) const
     tree.GetCache().SetDataLifetime(cacheLifetime);
     tree.GetCache().SetDiskLimit(cacheSize);
     tree.GetCache().SetMemoryLimit(cacheMemory);
+    tree.GetCache().SetMaxFetches(GetMaxFetches());
     tree.GetClientSession().GetUnsyncedChanges().SetLimit(maxUnsynced);
     tree.GetClientSession().SetServerTimeout(serverTimeout);
 }
@@ -140,8 +156,16 @@ std::size_t ClientSettings::GetSendPackets() const
 
 std::size_t ClientSettings::GetRecvPackets() const
 {
-    constexpr std::size_t OnTheirWay = Protocol::PacketPools::DefaultRecv - (FileSystem::CacheIndex::DefaultMemory / Protocol::DefaultPayloadSize);
-    return Protocol::ScalePackets(OnTheirWay, payloadSize) + static_cast<std::size_t>(cacheMemory / payloadSize);
+    return static_cast<std::size_t>((networkMemory / payloadSize) + (cacheMemory / payloadSize));
+}
+
+int ClientSettings::GetMaxFetches() const
+{
+    // The rest is for the answers to other requests. What is read ahead must also stay in
+    // the memory until it is used, unless even the least does not.
+    constexpr auto Block = static_cast<std::uint64_t>(FileSystem::Leaf::BlockSize);
+    const std::uint64_t blocks = std::min(networkMemory * 4 / 5, cacheMemory / 2) / Block;
+    return static_cast<int>(std::clamp<std::uint64_t>(blocks, FileSystem::CacheIndex::MaxFetches, FileSystem::ReadAhead::Max));
 }
 
 } // namespace FastTransport::TaskQueue

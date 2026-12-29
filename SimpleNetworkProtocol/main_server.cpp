@@ -1,3 +1,4 @@
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -12,6 +13,8 @@
 #include <vector>
 
 #include "ConnectionAddr.hpp"
+#include "ConnectionContext.hpp"
+#include "ConnectionLog.hpp"
 #include "FastTransportProtocol.hpp"
 #include "IPacket.hpp"
 #include "PacketPools.hpp"
@@ -31,22 +34,25 @@ using FastTransport::Protocol::FastTransportContext;
 using FastTransport::Protocol::IConnection;
 using FastTransport::Protocol::IPacket;
 using FastTransport::Protocol::PacketPools;
+using FastTransport::Protocol::Settings;
 using FastTransport::TaskQueue::ServerMessageTypeReadJob;
 using FastTransport::TaskQueue::ServerTaskScheduler;
 
-void RunFileServer(std::stop_token stop, std::string_view srcAddress, uint16_t srcPort, std::string_view dstAddress, uint16_t dstPort, std::string_view shareDir, std::string_view cacheDir, std::size_t payloadSize, bool directWrites)
+void RunFileServer(std::stop_token stop, std::string_view srcAddress, uint16_t srcPort, std::string_view dstAddress, uint16_t dstPort, std::string_view shareDir, std::string_view cacheDir, std::size_t payloadSize, bool directWrites, std::chrono::seconds logInterval, std::uint64_t networkMemory)
 {
     // First: a bad path fails before the server connects.
     std::filesystem::path shareP = std::filesystem::absolute(shareDir);
     std::filesystem::path cacheP = std::filesystem::absolute(cacheDir);
 
-    PacketPools packets(payloadSize);
+    // What is read goes out of `networkMemory`; the clients write less at once.
+    PacketPools packets(networkMemory / payloadSize / 2, networkMemory / payloadSize, payloadSize);
     FastTransportContext src(ConnectionAddr(srcAddress, srcPort), payloadSize);
     const ConnectionAddr dstAddr(dstAddress, dstPort);
 
     const IConnection::Ptr srcConnection = src.Connect(dstAddr);
 
     packets.GiveTo(*srcConnection);
+    srcConnection->GetContext().SetInt(Settings::LogInterval, static_cast<std::size_t>(logInterval.count()));
 
     if (!std::filesystem::exists(cacheP)) {
         std::filesystem::create_directories(cacheP);
@@ -99,18 +105,40 @@ try {
         payloadSize = FastTransport::Protocol::ParsePayloadSize(arg.substr(PacketSizeOption.size()));
         return true;
     });
+    std::optional<std::chrono::seconds> logInterval = std::chrono::seconds(0);
+    constexpr std::string_view LogOption = "--log-connection=";
+    std::erase_if(args, [&](std::string_view arg) {
+        if (!arg.starts_with(LogOption)) {
+            return false;
+        }
+        logInterval = FastTransport::Protocol::ConnectionLog::ParseInterval(arg.substr(LogOption.size()));
+        return true;
+    });
+    std::optional<std::uint64_t> networkMemory = PacketPools::DefaultMemory;
+    constexpr std::string_view MemoryOption = "--network-memory=";
+    std::erase_if(args, [&](std::string_view arg) {
+        if (!arg.starts_with(MemoryOption)) {
+            return false;
+        }
+        networkMemory = PacketPools::ParseMemory(arg.substr(MemoryOption.size()));
+        return true;
+    });
     const bool directWrites = std::erase(args, "--direct-writes") != 0;
     // args: <bind_addr> <bind_port> <dst_addr> <dst_port> <share_dir> <cache_dir>
-    if (args.size() < 7 || !payloadSize) {
+    if (args.size() < 7 || !payloadSize || !logInterval || !networkMemory) {
         const std::string_view progName = args.empty() ? "SimpleNetworkProtocolServer" : args.front();
         std::cerr << "Usage: " << progName
-                  << " <bind_addr> <bind_port> <dst_addr> <dst_port> <share_dir> <cache_dir> [--packet-size=SIZE] [--direct-writes]\n"
+                  << " <bind_addr> <bind_port> <dst_addr> <dst_port> <share_dir> <cache_dir> [--packet-size=SIZE] [--network-memory=SIZE] [--direct-writes] [--log-connection=TIME]\n"
                   << "  --packet-size=SIZE  data in a packet, 1300 to 8872 bytes (default 1300); the client must\n"
                   << "                      use the same. More than 1452 bytes need jumbo frames on the whole\n"
                   << "                      way: 8K an MTU of at least 8240\n"
+                  << "  --network-memory=SIZE  for data on its way to the client, at least 32M (default 256M);\n"
+                  << "                      the server takes 1.5 times that at start\n"
                   << "  --direct-writes     large writes go to the disk at once, past the page cache where the\n"
                   << "                      file system gains from it (O_DIRECT). For --packet-size=8K and a\n"
-                  << "                      fast disk; a file just written is read from the disk then\n";
+                  << "                      fast disk; a file just written is read from the disk then\n"
+                  << "  --log-connection=TIME  each TIME, e.g. 10s, a line about the connection goes to the log:\n"
+                  << "                      speed, loss, round trip and what the sender waited for\n";
         return 1;
     }
     const std::string_view srcAddress = args[1];
@@ -119,7 +147,7 @@ try {
     const uint16_t dstPort = ParsePort(args[4]);
     const std::string_view shareDir = args[5];
     const std::string_view cacheDir = args[6];
-    RunFileServer(std::stop_token {}, srcAddress, srcPort, dstAddress, dstPort, shareDir, cacheDir, *payloadSize, directWrites);
+    RunFileServer(std::stop_token {}, srcAddress, srcPort, dstAddress, dstPort, shareDir, cacheDir, *payloadSize, directWrites, *logInterval, *networkMemory);
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

@@ -9,6 +9,8 @@
 #include "OutgoingPacket.hpp"
 
 namespace FastTransport::Protocol {
+class SpeedController;
+
 class IInFlightQueue {
 public:
     IInFlightQueue() = default;
@@ -29,5 +31,6 @@ public:
     // More may be sent soon, though no ack comes.
     [[nodiscard]] virtual bool WaitsForTime() const = 0;
     [[nodiscard]] virtual IPacket::List GetAllPackets() = 0;
+    [[nodiscard]] virtual const SpeedController& GetSpeedController() const = 0;
 };
 } // namespace FastTransport::Protocol

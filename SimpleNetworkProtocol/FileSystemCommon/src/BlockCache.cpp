@@ -208,6 +208,7 @@ bool BlockCache::SetInFlight(size_t blockIndex)
     if (GetStatus(blockIndex) == PieceStatus::NotFound && !_evicting.contains(blockIndex)) {
         _piecesStatus.SetStatus(blockIndex, PieceStatus::InFlight);
         _fetches.Begin(_leaf.shared_from_this());
+        _readAhead.NoteFetch(blockIndex, ReadAhead::clock::now());
         if (_leaf.GetTree() != nullptr) {
             _leaf.GetTree()->GetCache().NoteFetches(1);
         }
@@ -224,6 +225,7 @@ BlockFetches::Finished BlockCache::FinishFetch(std::size_t blockIndex)
     if (GetStatus(blockIndex) == PieceStatus::InFlight) {
         _piecesStatus.SetStatus(blockIndex, PieceStatus::NotFound);
     }
+    _readAhead.NoteArrival(blockIndex, ReadAhead::clock::now());
     auto fetch = _fetches.Finish(blockIndex);
     if (fetch.leaf == nullptr) {
         fetch.leaf = _leaf.weak_from_this().lock();

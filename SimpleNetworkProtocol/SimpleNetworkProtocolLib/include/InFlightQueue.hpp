@@ -36,6 +36,7 @@ public:
     void OnSend(OutgoingPacket::List& packets) override;
     [[nodiscard]] bool WaitsForTime() const override { return _speedController.WaitsForTime(); }
     [[nodiscard]] IPacket::List GetAllPackets() override;
+    [[nodiscard]] const SpeedController& GetSpeedController() const override { return _speedController; }
 
 private:
     using clock = std::chrono::steady_clock;

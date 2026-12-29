@@ -12,7 +12,9 @@ namespace FastTransport::Protocol {
 enum class Settings {
     MaxSpeed = 0,
     MinSpeed = 1,
-    Max = 2,
+    // Seconds between the lines of ConnectionLog; 0: none.
+    LogInterval = 2,
+    Max = 3,
 };
 
 class ConnectionContext {

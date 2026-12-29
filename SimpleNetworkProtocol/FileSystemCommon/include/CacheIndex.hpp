@@ -133,6 +133,8 @@ public:
     // their packets come out of the pools both sides created at start, and
     // other replies need some too.
     static constexpr int MaxFetches = 200;
+    void SetMaxFetches(int fetches) noexcept { _maxFetches = fetches; }
+    [[nodiscard]] int GetMaxFetches() const noexcept { return _maxFetches; }
     void NoteFetches(int change) noexcept { _fetches.fetch_add(change, std::memory_order_relaxed); }
     [[nodiscard]] int GetFetches() const noexcept { return _fetches.load(std::memory_order_relaxed); }
 
@@ -182,6 +184,7 @@ private:
     // All packets carry the same: known since the first came.
     std::atomic<std::uint64_t> _packetCapacity { 0 };
     std::atomic<std::uint64_t> _memoryLimit { DefaultMemory };
+    std::atomic<int> _maxFetches { MaxFetches };
     std::atomic<int> _fetches { 0 };
     std::atomic<std::uint64_t> _diskLimit { 10ULL * 1024 * 1024 * 1024 };
     std::atomic<std::uint64_t> _diskUsage { 0 };

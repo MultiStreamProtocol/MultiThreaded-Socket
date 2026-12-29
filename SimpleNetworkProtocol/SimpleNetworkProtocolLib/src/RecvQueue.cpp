@@ -57,6 +57,7 @@ std::pair<RecvQueueStatus, IPacket::Ptr> RecvQueue::AddPacket(IPacket::Ptr&& pac
     }
 
     queuePacket = std::move(packet);
+    _held.store(_held.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     return { RecvQueueStatus::New, nullptr };
 }
 
@@ -75,6 +76,7 @@ void RecvQueue::ProccessUnorderedPackets()
     }
 
     if (!data.empty()) {
+        _held.store(_held.load(std::memory_order_relaxed) - data.size(), std::memory_order_relaxed);
         _data.LockedSplice(std::move(data));
         _data.NotifyAll();
     }
@@ -93,6 +95,7 @@ IPacket::List RecvQueue::Reset()
             packets.push_back(std::move(packet));
         }
     }
+    _held.store(0, std::memory_order_relaxed);
     {
         const std::scoped_lock lock(_selectiveAcksMutex);
         _selectiveAcks.clear();

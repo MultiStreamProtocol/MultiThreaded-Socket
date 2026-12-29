@@ -793,7 +793,8 @@ tests use them.
 |---|---|---|---|
 | `IPacket` | The unit of the network: header (type, connection IDs, sequence and acknowledgement numbers) and payload | One holder at a time | `Packet/include/IPacket.hpp` |
 | `DirectWrites` | Large writes of one open file on the server that go to the disk at once, not kept in its page cache | Any; it locks | `FileSystemCommon/include/DirectWrites.hpp` |
-| `PacketPools` | The packets an application gives its connection, created at start | At start | `SimpleNetworkProtocolLib/include/PacketPools.hpp` |
+| `ConnectionLog` | With `--log-connection=10s` a line in the log each 10 s: speed, loss, round trip, and the share of time the sender waited for data, for the window of the receiver or for the speed of the link | `SendThread` | `SimpleNetworkProtocolLib/include/ConnectionLog.hpp` |
+| `PacketPools` | The packets an application gives its connection, created at start; the programs take `--network-memory` for them | At start | `SimpleNetworkProtocolLib/include/PacketPools.hpp` |
 | `SendPool` | The free packets for what the application sends | Any | `Packet/include/SendPool.hpp` |
 | `SharedPackets` | Packets of a message whose data is needed for more than sending it | Any | `Packet/include/SharedPackets.hpp` |
 | `MultiList` | List of chunks of 32 elements, for handing over packets: whole chunks change lists, and only at the ends of what is moved up to a chunk is moved one by one. Its chunks come from `NodeAllocator`: each thread keeps those it freed | One holder at a time | `LockedList/include/MultiList.hpp` |
@@ -821,7 +822,7 @@ tests use them.
 | Kernel notifications have their own thread | The kernel may block them until a job queue has sent a reply | [FuseNotifier](../SimpleNetworkProtocol/FileSystemClient/include/FuseNotifier.hpp) |
 | The kernel's writeback cache is off | With it the kernel ignores the size the server reports. It was also slower: 225 s against 183 s | `FuseInit` in [FileSystem](../SimpleNetworkProtocol/FileSystemClient/src/FileSystem.cpp); [SKILL.md, Measuring](../.claude/skills/architecture/SKILL.md#measuring) |
 | Only write-only files are written directly | Nobody reads through them. A file open for reading too gains from the page cache, and may be mapped | [DirectWrites](../SimpleNetworkProtocol/ProtocolClient/include/FileSystem/DirectWrites.hpp) |
-| Congestion control follows BBR | Lost packets alone must not slow it down: a radio link loses some at any speed | [SpeedController](../SimpleNetworkProtocol/SimpleNetworkProtocolLib/include/SpeedController.hpp) |
+| Congestion control follows BBR | Lost packets alone must not slow it down: a radio link loses some at any speed. Only what a round loses beyond the least of the last rounds counts, the start goes on while the speed grows, and begins again if it grows later | [SpeedController](../SimpleNetworkProtocol/SimpleNetworkProtocolLib/include/SpeedController.hpp) |
 | Packet numbers have 64 bits inside and 32 in the packet | A connection must not stop after 2^32 packets. The wire format stays, and 300 acknowledgements still fit into a packet | [PacketNumber](../SimpleNetworkProtocol/Packet/include/PacketNumber.hpp) |
 | Only `SYN` and `SYN-ACK` are filled up to the full size | The rest was up to 19 % of the traffic. But a wrong `--packet-size` must be found before the first request, not by a read that hangs | `GetDatagram` in [Socket](../SimpleNetworkProtocol/SimpleNetworkProtocolLib/include/Socket.hpp) |
 | Custom UDP instead of TCP or QUIC | Rationale not recorded | - |

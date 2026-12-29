@@ -173,6 +173,33 @@ These machines have no guaranteed network speed and only 2 CPUs, so this does no
 can do at 40 Gbit/s. The scripts are in the private repository `ec2-performance-tests`; `measure.py`
 there is a later rewrite of those that gave these numbers.
 
+### 2026-12-29, loss and a long round trip
+
+One computer (the machine above), client and server in network namespaces, `netem` on the way between
+them: a loss of 2 or 5 % in each direction, a round trip of 100 ms, a queue of two round trips. Files in memory. Master
+(`b770f7f`) and the branch `fix/speed-with-random-loss`, RelWithDebInfo. Read with `O_DIRECT` for 12 s or 1 GB;
+"later" is the second half of the time, without the start. Write for 8 s or 512 MB, with `fsync`. One to four runs
+each, so the numbers are rough. MB/s:
+
+| Link | Test | Master | Branch | Branch, `--max-unsynced` raised |
+|---|---|---|---|---|
+| 1 Gbit/s, 2 %, packets of 1300 | Read | 17 to 25 | 83, later 106 | |
+| | Write | 3 to 5 | 69 | 82 (128M) |
+| 1 Gbit/s, 5 %, packets of 1300 | Read | 2.6 | 70, later 95 | |
+| | Write | 2.4 | | 77 (128M) |
+| 10 Gbit/s, 2 %, packets of 8 KB | Read | | 157, later 268 | |
+| | Write | | 95 | 236 (240M) |
+
+Others on the link of 1 Gbit/s with 2 %, memory to memory: TCP with CUBIC, which NFS uses, 0.2 with one
+connection and 1.5 with 8; QUIC (`quinn-perf`, `72f03d4`, 32 streams, windows of 64 MB) with CUBIC 0.1, with BBR 107, later 118.
+With one stream `quinn` closed the connection ("too many gaps in stream buffer"). NFS itself was not measured, nor TCP with BBR.
+
+A link that loses packets only because it is full (round trip 40 ms, no queue, 49 MB/s at most): reads 41 on
+both, a write 40 on both, a write right after a read 27 to 32 on master and 39 on the branch.
+
+Without loss and delay nothing changed: 3 rounds at full speed, both packet sizes, speed and CPU are within the
+noise or up to 3 % better.
+
 ## What limits it
 
 On one machine it is mostly the memory: client, server and the "network" share it. Reading 1 GB

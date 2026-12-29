@@ -45,6 +45,7 @@ TEST(ConnectionContextTest, ConnectionContextSubscribeUnsubscribe)
     MockSubscriber subscriber(context);
     EXPECT_CALL(subscriber, OnSettingsChanged(Settings::MaxSpeed, std::numeric_limits<size_t>::max()));
     EXPECT_CALL(subscriber, OnSettingsChanged(Settings::MinSpeed, std::numeric_limits<size_t>::min()));
+    EXPECT_CALL(subscriber, OnSettingsChanged(Settings::LogInterval, 0));
     context->Subscribe(subscriber);
 
     EXPECT_CALL(subscriber, OnSettingsChanged(Settings::MinSpeed, 10));

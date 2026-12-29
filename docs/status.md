@@ -52,10 +52,10 @@ done in the client's tree, answered at once and sent without waiting
 - An open keeps the kernel's pages (`keep_cache`) unless someone else changed the
   file (`ClientMetadata::NoteForeignChange`). After an own write the kernel still drops them,
   because the new mtime reaches it with the next getattr (`AUTO_INVAL_DATA`).
-- Reading ahead starts at 4 MB and grows to 24 MB while the reader has to wait
-  (`ReadAhead::NoteReaderWaits`). `CacheIndex::MaxFetches` limits it for all files together,
-  so that the packets in the pools suffice; one stream is thus limited to about
-  26 MB per round trip.
+- Reading ahead starts at 4 MB and grows to 24 MB while the reader has to wait, and to 256 MB if the way to the server holds that much
+  (`ReadAhead::NoteReaderWaits`). `ClientSettings::GetMaxFetches` limits it for all files together,
+  so that the packets in the pools suffice: 1638 blocks (205 MB) by default, less with a small
+  `--network-memory` or `--cache-memory`. The client does not know the server's `--network-memory`.
 - A small read out of order fetches only 32 KB (`BlockCache::GetNeeded`), but the
   limit of the cache on disk counts a whole block for them (`CacheIndex::NoteBlockOnDisk`):
   with random reads all over a huge file it holds about 4 times less than it may.
@@ -316,6 +316,12 @@ Every exception is logged with the name of the job. What is missing:
   (`SpeedControllerTest`) and with `netem`. Not done: how it shares a link with TCP or
   with a second connection was not measured, and after the round trip of the route
   grows a lot it needs up to 10 s to notice.
+- With loss and a long round trip the unsynced data limits a write: 32 MB (`--max-unsynced`) gave 70 MB/s
+  of 1 Gbit/s at a loss of 2 % and 100 ms, and 95 MB/s of 10 Gbit/s; with 240M the latter was 236 MB/s
+  ([performance.md](performance.md)). A lost packet holds back all after it for a round trip or two, so
+  two or three times what the link holds must be on its way. `--log-connection` shows who waits for what.
+- The receive queue holds 65536 packets (`RecvQueue::QueueSize`): with 1300 bytes 85 MB, less than `--network-memory`.
+- A lost `Sack` is not made up for: the packets only it told of are sent again, about 2 % at a loss of 2 %.
 - `TimeRangedStats` and `SampleStats` are left from the control before that; only
   their tests use them.
 - The size of a packet is a setting of both programs (`--packet-size`, 1300 bytes of data by
@@ -403,4 +409,4 @@ Every exception is logged with the name of the job. What is missing:
   sender keeps to it (`SendQueue::GetAllowedPackets`). A slow application on one side
   so stops the sender instead of using up the packets for acknowledgements.
 - `--max-unsynced` above 25 MB adds to the client's packets, up to 260 MB.
-- Compared with NFS only on two small machines, with files in memory and without delay or loss.
+- Compared with NFS only on two small machines, with files in memory and without delay or loss (TCP alone was measured with them).

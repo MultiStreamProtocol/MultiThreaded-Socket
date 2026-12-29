@@ -12,6 +12,7 @@
 
 #include "ConnectionContext.hpp"
 #include "ConnectionKey.hpp"
+#include "ConnectionLog.hpp"
 #include "ConnectionState.hpp"
 #include "HeaderTypes.hpp"
 #include "IConnectionInternal.hpp"
@@ -180,6 +181,7 @@ private:
     std::atomic<ConnectionState> _connectionState;
     std::unordered_map<ConnectionState, std::unique_ptr<IConnectionState>> _states;
     Statistics _statistics;
+    ConnectionLog _log; // send thread
 
     UserData _sendUserData; // under _sessionMutex
 
@@ -189,6 +191,8 @@ private:
 
     // Send thread: they go to the UDPQueue.
     void OnSend(OutgoingPacket::List& packets);
+    // Send thread, for ConnectionLog: `sent` packets go of `allowed`.
+    void WriteLog(std::size_t allowed, std::size_t sent);
     void OnLost();
     void DrainSend();
 

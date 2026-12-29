@@ -32,6 +32,7 @@ public:
 
     [[nodiscard]] std::span<const PacketNumber> TakeSelectiveAcks() override;
     [[nodiscard]] PacketNumber GetLastAck() const override;
+    [[nodiscard]] std::size_t CountOutOfOrder() const override { return _held.load(std::memory_order_relaxed); }
 
 private:
     static constexpr std::size_t QueueSize = 65536;
@@ -41,6 +42,8 @@ private:
     [[nodiscard]] PacketNumber GetWindowEnd() const;
 
     std::vector<IPacket::Ptr> _queue;
+    // How many are in it. Only the receive thread writes it.
+    std::atomic<std::size_t> _held { 0 };
     LockedList<IPacket::Ptr> _data;
     Thread::SpinLock _selectiveAcksMutex;
     std::vector<PacketNumber> _selectiveAcks;

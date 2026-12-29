@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 
+#include "PacketPools.hpp"
 #include "PayloadSize.hpp"
 
 namespace FastTransport::FileSystem {
@@ -33,10 +34,14 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     std::uint64_t cacheMemory = 500ULL * 1024 * 1024;
     // Bytes of data in a packet: the same as the server's.
     std::size_t payloadSize = Protocol::DefaultPayloadSize;
+    // Bytes of packets for data on its way from the server, taken at start.
+    std::uint64_t networkMemory = Protocol::PacketPools::DefaultMemory;
     // Bytes of confirmed writes the server may not have yet; 0: writes wait for it.
     std::uint64_t maxUnsynced = 32ULL * 1024 * 1024;
     // fsync fails when nothing came from the server for this long.
     std::chrono::seconds serverTimeout { 30 };
+    // Between two lines about the connection in the log; 0: none.
+    std::chrono::seconds logInterval { 0 };
     // NOLINTEND(misc-non-private-member-variables-in-classes)
 
     static constexpr std::string_view Usage = "<bind_addr> <bind_port> <mount_point> <cache_dir> [fuse_options] [options]\n"
@@ -49,10 +54,14 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
                                               "  --packet-size=SIZE     data in a packet, 1300 to 8872 bytes (default 1300); the server\n"
                                               "                         must use the same. More than 1452 bytes need jumbo frames\n"
                                               "                         on the whole way: 8K an MTU of at least 8240\n"
+                                              "  --network-memory=SIZE  for data on its way from the server, at least 32M (default 256M), taken\n"
+                                              "                         at start: a fast link with a long round trip or loss needs much\n"
                                               "  --max-unsynced=SIZE    writes confirmed before the server has them, 0K for none (default 32M);\n"
                                               "                         above 32M the client takes that much more memory at start\n"
                                               "  --server-timeout=TIME  fsync fails with EIO when the server was silent for TIME,\n"
-                                              "                         at least 10s (default 30s); the data is still sent later\n";
+                                              "                         at least 10s (default 30s); the data is still sent later\n"
+                                              "  --log-connection=TIME  each TIME, e.g. 10s, a line about the connection goes to the log:\n"
+                                              "                         speed, loss, round trip and what the sender waited for\n";
 
     // `args` without the program's name. Throws std::invalid_argument with a
     // message for the user.
@@ -65,6 +74,8 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     [[nodiscard]] std::size_t GetSendPackets() const;
     // The same for what it receives: the cache in memory, and what is on its way.
     [[nodiscard]] std::size_t GetRecvPackets() const;
+    // How many blocks may be asked for at once.
+    [[nodiscard]] int GetMaxFetches() const;
 };
 
 } // namespace FastTransport::TaskQueue
