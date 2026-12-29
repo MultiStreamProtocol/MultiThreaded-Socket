@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <memory>
 #include <set>
 #include <stop_token>
 #include <thread>
@@ -12,6 +13,7 @@
 #include "ConnectionAddr.hpp"
 #include "IPacket.hpp"
 #include "OutgoingPacket.hpp"
+#include "Socket.hpp"
 #include "UDPQueue.hpp"
 
 namespace FastTransport::Protocol {
@@ -100,6 +102,37 @@ TEST(SendErrorsTest, RefusedPacketsComeBack)
 
     EXPECT_EQ(SendAll(sender, MakePackets(PacketNumber / 2, good, good)).size(), PacketNumber);
     EXPECT_EQ(Receive(receiver, PacketNumber), PacketNumber);
+}
+
+// Not by another thread: to wake it costs more. Through each socket in turn, as a network may
+// limit what goes between two ports.
+TEST(UDPQueueTest, OnePacketIsSentAtOnce)
+{
+    constexpr int Threads = 2;
+    constexpr int QueueSize = 100;
+    const int packetSize = GetPacketSize(FastTransport::Test::PayloadSize());
+    Socket first(ConnectionAddr("127.0.0.1", 25910), packetSize, Socket::DefaultBufferSize);
+    Socket second(ConnectionAddr("127.0.0.1", 25911), packetSize, Socket::DefaultBufferSize);
+    first.Init();
+    second.Init();
+    UDPQueue sender(ConnectionAddr("127.0.0.1", 25810), FastTransport::Test::PayloadSize(), Threads, QueueSize, QueueSize);
+    sender.Init();
+
+    const std::stop_source stop;
+    for (const Socket* receiver : { &first, &second, &first }) {
+        OutgoingPacket::List one;
+        IPacket::List packets = FastTransport::Test::CreateBuffers(1);
+        packets.front()->SetAddr(ConnectionAddr("127.0.0.1", 25910));
+        one.push_back({ std::move(packets.front()), false });
+        const auto before = GetPackets(one);
+
+        EXPECT_EQ(GetPackets(sender.Send(stop.get_token(), std::move(one))), before) << "it comes back from the same call";
+
+        ASSERT_TRUE(receiver->WaitRead());
+        IPacket::List received = FastTransport::Test::CreateBuffers(Socket::UDPMaxSegments * 2);
+        (void)receiver->RecvMsg(received, 0);
+        EXPECT_EQ(received.size(), 1);
+    }
 }
 
 TEST(SendErrorsTest, LogsOnlyTheBeginAndTheEnd)

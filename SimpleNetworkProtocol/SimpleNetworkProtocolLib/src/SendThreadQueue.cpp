@@ -49,6 +49,9 @@ void SendThreadQueue::WriteThread(std::stop_token stop, UDPQueue& udpQueue, Send
     ZoneScopedN("UDPQueue::WriteThread");
 
     OutgoingPacket::List sendQueue;
+#ifdef __linux__
+    Socket::SendBuffers buffers;
+#endif
 
     while (!stop.stop_requested()) {
         if (sendQueue.empty()) {
@@ -66,18 +69,7 @@ void SendThreadQueue::WriteThread(std::stop_token stop, UDPQueue& udpQueue, Send
             }
 
             auto packets = list.TryGenerate(Socket::UDPMaxSegments);
-            for (auto& packet : packets) {
-                ZoneScopedN("SendQueueLoop");
-                packet.SetSendTime(clock::now());
-            }
-            const auto result = socket.SendMsg(packets, index);
-            if (result.error != 0) {
-                if (udpQueue._sendErrors.OnError(clock::now())) {
-                    LOGGER() << "cannot send: " << std::generic_category().message(result.error) << " (packets of up to " << socket.GetPacketSize() << " bytes), the packets will be sent again";
-                }
-            } else if (udpQueue._sendErrors.OnSent(clock::now())) {
-                LOGGER() << "sending works again";
-            }
+            udpQueue.SendOn(socket, index, packets, buffers);
             // Those that were not sent too: they count as lost on the way, and
             // the timeout sends them again.
             sendQueue.splice(std::move(packets));

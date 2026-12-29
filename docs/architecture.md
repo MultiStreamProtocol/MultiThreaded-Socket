@@ -252,7 +252,7 @@ flowchart LR
 | Server inotify queue | Server | The watcher's event loop | As events arrived | The tree: it only schedules jobs for the main queue |
 | `SendThread` | Both | `SendQueue`, `SpeedController`, `InFlightQueue` except the acknowledgements that come in | Per connection | The application, the disk |
 | `RecvThread` | Both | The transport's free receive packets; fills `RecvQueue` | Restores the order of the packets | The application, the disk |
-| `WriteThread` x4, `ReadThread` x4 | Both | Each uses one socket | None between threads | Anything but the socket and `UDPQueue` |
+| `WriteThread` x4, `ReadThread` x4 | Both | Each uses one socket (`SendThread` sends through all of them) | None between threads | Anything but the socket and `UDPQueue` |
 
 Known exceptions and oddities:
 
@@ -284,6 +284,8 @@ the free receive packets of the `UDPQueue`: those used last are likely still in 
 
 The four send threads of the `UDPQueue` take at most `SendPacketsPerThread` packets at a
 time, so that all of them have work. `SendThread` wakes only as many as its packets need.
+Up to 16 KB, such as acknowledgements and requests, it sends itself, through the sockets in turn: to
+wake another thread costs more. If the socket has no room it leaves them to the others, so it never waits.
 
 A packet the socket refuses, e.g. because the network is down, comes back the same way. It
 counts as lost, so the timeout sends it again.
@@ -781,7 +783,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `RecvQueue` | Puts received packets in order; its window follows the packets given back | `RecvThread` | `SimpleNetworkProtocolLib/include/RecvQueue.hpp` |
 | `SpeedController` | Congestion control after BBR: how many packets may go now, and which are lost | `SendThread` | `SimpleNetworkProtocolLib/include/SpeedController.hpp` |
 | `UDPQueue` | The sockets and their threads | `SendThread`, `RecvThread` | `SimpleNetworkProtocolLib/include/UDPQueue.hpp` |
-| `SendErrors` | Part of `UDPQueue`: when to log that sending fails, and that it works again | `WriteThread` x4 | `SimpleNetworkProtocolLib/include/SendErrors.hpp` |
+| `SendErrors` | Part of `UDPQueue`: when to log that sending fails, and that it works again | `WriteThread` x4, `SendThread` | `SimpleNetworkProtocolLib/include/SendErrors.hpp` |
 | `MessageWriter`, `MessageReader` | `<<` and `>>` over the packets of a message. Reading past the end gives zeros and sets `IsBad` | The job that has it | `SimpleNetworkProtocolLib/include/MessageWriter.hpp`, `MessageReader.hpp` |
 
 `ConnectionWriter` and `ConnectionReader` are blocking streams over a connection. Only

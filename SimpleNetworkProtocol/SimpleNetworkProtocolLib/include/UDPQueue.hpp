@@ -11,6 +11,7 @@
 #include "LockedList.hpp"
 #include "OutgoingPacket.hpp"
 #include "SendErrors.hpp"
+#include "Socket.hpp"
 
 namespace FastTransport::Protocol {
 class RecvThreadQueue;
@@ -21,7 +22,6 @@ namespace FastTransport::Protocol {
 
 using FastTransport::Containers::LockedList;
 
-class Socket;
 class UDPQueueEvents;
 
 class UDPQueue {
@@ -37,6 +37,8 @@ public:
     void Init();
 
     IPacket::List Recv(std::stop_token stop, IPacket::List&& freeBuffers);
+    // One thread. Few bytes are sent at once, the rest by the write threads. Returns
+    // packets that were sent, those of now or of before.
     OutgoingPacket::List Send(std::stop_token stop, OutgoingPacket::List&& data);
 
     [[nodiscard]] size_t GetRecvQueueSizePerThread() const;
@@ -47,6 +49,10 @@ public:
     void Subscribe(UDPQueueEvents& events);
 
 private:
+#ifdef __linux__
+    // Of Send.
+    Socket::SendBuffers _sendBuffers;
+#endif
     ConnectionAddr _address;
     std::size_t _payloadSize;
 
@@ -74,6 +80,14 @@ private:
     std::vector<std::jthread> _writeThreads;
     std::vector<std::jthread> _readThreads;
 
+#ifdef __linux__
+    std::size_t _nextSocket {};
+
+    // Any thread. Notes the time in the packets, and logs when errors begin and end.
+    void SendOn(const Socket& socket, std::size_t index, OutgoingPacket::List& packets, Socket::SendBuffers& buffers);
+    // False if they are too many bytes, or the socket has no room.
+    [[nodiscard]] bool TrySendNow(OutgoingPacket::List& packets);
+#endif
     void NotifyOutgoingPacketsSubscribers();
 };
 } // namespace FastTransport::Protocol
