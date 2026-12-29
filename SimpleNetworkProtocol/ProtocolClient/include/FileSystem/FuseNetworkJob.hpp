@@ -39,6 +39,7 @@ public:
     virtual Message ExecuteMain(std::stop_token stop, Writer& writer) = 0;
     // Free send packets the writer must hold for ExecuteMain: MessageWriter
     // cannot grow past the packets it was given.
+    // At most, with the smallest packets (DefaultPayloadSize).
     [[nodiscard]] virtual std::size_t GetWriterPacketsNeeded() const { return 1; }
 
     // The packets for the message, if the job brings its own. Then it needs no others.
@@ -67,16 +68,16 @@ public:
     using Log = std::function<void(Writer& writer)>;
     void SetLog(Log log) { _log = std::move(log); }
     // The message is complete. A job that tells the application of a change
-    // before the server has it calls this first, and replies with WhenSafe. The
-    // scheduler calls it for the others. Takes the change.
+    // before the server has it calls this first. The scheduler calls it for the
+    // others. Takes the change.
     void LogRequest(Writer& writer);
     [[nodiscard]] const JournalContext& GetLoggedContext() const noexcept { return _context; }
     [[nodiscard]] const ChangeJournal::Data& GetLoggedData() const noexcept { return _data; }
+    [[nodiscard]] ChangeJournal::DataPlace GetDataPlace() const noexcept { return _placer ? _dataPlace : ChangeJournal::DataPlace::Journal; }
 
-    // Runs a reply once the logged change outlives the process.
-    using Reply = ChangeJournal::Reply;
-    using Gate = std::function<void(Reply reply)>;
-    void SetGate(Gate gate) { _gate = std::move(gate); }
+    // Tells the journal which cache file has the logged data (ChangeJournal::Place).
+    using Placer = std::function<void(ChangeJournal::CacheFile file, off_t offset)>;
+    void SetPlacer(Placer placer) { _placer = std::move(placer); }
 
     // After ExecuteMain: the message may be sent ahead of those that wait.
     [[nodiscard]] bool Overtakes() const noexcept { return _overtakes; }
@@ -127,16 +128,14 @@ protected:
     // Set for what goes into the journal.
     [[nodiscard]] JournalContext& GetContext() noexcept { return _context; }
     // The message ends with the data in its packets: the log need not copy it.
-    void SetLoggedData(ChangeJournal::Data data) noexcept { _data = std::move(data); }
-
-    // After LogRequest. `reply` runs now or later, on any thread, perhaps after
-    // the job is gone.
-    void WhenSafe(Reply reply) const { GetGate()(std::move(reply)); }
-    // The same for a reply that others make; may be called on any thread.
-    [[nodiscard]] Gate GetGate() const
+    // It goes to the cache file too, and GetPlacer must be called after that; null
+    // if nobody needs it.
+    void SetLoggedData(ChangeJournal::Data data) noexcept
     {
-        return _gate ? _gate : [](const Reply& reply) { reply(); };
+        _data = std::move(data);
+        _dataPlace = ChangeJournal::DataPlace::ToldLater;
     }
+    [[nodiscard]] const Placer& GetPlacer() const noexcept { return _placer; }
 
 private:
     FileSystem::FileTree* _tree = nullptr;
@@ -148,8 +147,9 @@ private:
     LocalChange _change;
     JournalContext _context;
     ChangeJournal::Data _data;
+    ChangeJournal::DataPlace _dataPlace = ChangeJournal::DataPlace::Journal;
     Log _log;
-    Gate _gate;
+    Placer _placer;
     Reader _reader;
 };
 

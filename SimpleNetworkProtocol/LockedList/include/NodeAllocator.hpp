@@ -8,12 +8,13 @@
 namespace FastTransport::Containers {
 
 // Freed list nodes of one size, kept by the thread that freed them for its next ones.
-// The threads that handle packets make and free a node for each packet all the time.
+// The threads that handle packets make and free nodes all the time.
 template <std::size_t Size, std::size_t Alignment>
 class SpareNodes {
 public:
     // How many a thread keeps; it frees the rest.
-    static constexpr std::size_t MaxCount = 16384;
+    static constexpr std::size_t MaxBytes = std::size_t { 2 } << 20U;
+    static constexpr std::size_t MaxCount = MaxBytes / Size;
 
     // nullptr if there is none.
     static void* Take() noexcept

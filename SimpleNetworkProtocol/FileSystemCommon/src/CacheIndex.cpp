@@ -45,6 +45,11 @@ CacheIndex::Shard& CacheIndex::ShardOf(const Leaf& leaf)
 CacheIndex::Data CacheIndex::AddData(Leaf& leaf, off_t offset, size_t size, Data&& data)
 {
     const int packetsNumber = static_cast<int>(data.size());
+    if (packetsNumber != 0) {
+        if (const std::uint64_t capacity = data.front()->GetCapacity(); capacity != _packetCapacity.load(std::memory_order_relaxed)) {
+            _packetCapacity.store(capacity, std::memory_order_relaxed);
+        }
+    }
     auto freePackets = leaf.Blocks().AddData(offset, size, std::move(data));
     const int added = packetsNumber - static_cast<int>(freePackets.size());
     auto& shard = ShardOf(leaf);
@@ -113,12 +118,12 @@ CacheIndex::Data CacheIndex::TruncateData(Leaf& leaf, std::uintmax_t size)
     return freePackets;
 }
 
-CacheIndex::Data CacheIndex::ApplyWriteToCache(Leaf& leaf, off_t offset, const Protocol::PayloadParts& data)
+BlockCache::AppliedWrite CacheIndex::ApplyWriteToCache(Leaf& leaf, off_t offset, const Protocol::PayloadParts& data)
 {
     NoteDataUsed(leaf, std::chrono::steady_clock::now());
-    auto freePackets = leaf.Blocks().ApplyWriteToCache(offset, data);
-    UncountPackets(leaf, freePackets.size());
-    return freePackets;
+    auto applied = leaf.Blocks().ApplyWriteToCache(offset, data);
+    UncountPackets(leaf, applied.freePackets.size());
+    return applied;
 }
 
 CacheIndex::Data CacheIndex::FinishWrite(Leaf& leaf, off_t offset, std::size_t length, bool failed, std::uintmax_t size)
@@ -203,7 +208,8 @@ FreeData CacheIndex::GetFreeData(size_t shardIdx)
 
 bool CacheIndex::NeedsEviction() const
 {
-    return _cachedPackets.load(std::memory_order_relaxed) > MaxCachePackets;
+    const auto packets = static_cast<std::uint64_t>(std::max(_cachedPackets.load(std::memory_order_relaxed), 0));
+    return packets * _packetCapacity.load(std::memory_order_relaxed) > _memoryLimit.load(std::memory_order_relaxed);
 }
 
 std::shared_ptr<NativeFile> CacheIndex::OpenCacheFile(const BlockCache& blocks)
@@ -346,9 +352,9 @@ bool CacheIndex::FreeDiskBlock(std::size_t shardIdx)
             continue;
         }
         auto& blocks = leaf->Blocks();
-        const auto block = blocks.GetDiskBlocks().GetFirstFreeable();
+        const auto block = blocks.GetFirstFreeable();
         if (!block) {
-            continue; // every block is being read
+            continue; // every block is being read or written
         }
         const auto file = OpenCacheFile(blocks);
         if (blocks.GetDiskBlocks().Count() > 1 && file != nullptr) {

@@ -2,6 +2,7 @@
 
 #include <Tracy.hpp>
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -25,7 +26,9 @@
 #include <sys/socket.h>
 #include <system_error>
 
+#include "HeaderTypes.hpp"
 #include "IPacket.hpp"
+#include "Logger.hpp"
 #include "OutgoingPacket.hpp"
 
 static constexpr size_t ControlMessageSpace { CMSG_SPACE(sizeof(int)) + CMSG_SPACE(sizeof(struct in_pktinfo)) + CMSG_SPACE(sizeof(struct in6_pktinfo)) + CMSG_SPACE(sizeof(uint16_t)) };
@@ -37,6 +40,22 @@ static constexpr size_t ControlMessageSpace { CMSG_SPACE(sizeof(int)) + CMSG_SPA
 #endif
 
 namespace FastTransport::Protocol {
+
+namespace {
+    // A packet takes at most so many parts of a message.
+    constexpr std::size_t PacketParts = 2;
+
+    bool BeginsConnection(const IPacket& packet)
+    {
+        return packet.GetPacketType() == PacketType::Syn || packet.GetPacketType() == PacketType::SynAck;
+    }
+} // namespace
+
+Datagram GetDatagram(IPacket& packet)
+{
+    return { .header = packet.GetHeader(), .payload = BeginsConnection(packet) ? packet.GetPayloadBuffer() : packet.GetPayload() };
+}
+
 void Socket::Init()
 {
     // create a UDP socket
@@ -66,7 +85,7 @@ void Socket::Init()
     }
 
 #ifdef __linux__
-    result = setsockopt(_socket, SOL_UDP, UDP_SEGMENT, &GsoSize, sizeof(GsoSize));
+    result = setsockopt(_socket, SOL_UDP, UDP_SEGMENT, &_packetSize, sizeof(_packetSize));
     if (result != 0) {
         throw std::runtime_error("Socket: failed to set UDP_SEGMENT");
     }
@@ -91,8 +110,8 @@ void Socket::Init()
         throw std::runtime_error("Socket: failed to bind");
     }
 
-    constexpr size_t MaxRecvMessages = UDPMaxSegments;
-    _recvIov.resize(MaxRecvMessages * UDPMaxSegments);
+    constexpr size_t MaxRecvMessages = 64;
+    _recvIov.resize(MaxRecvMessages * GetMaxSegments() * PacketParts);
     _recvControl.resize(ControlMessageSpace * MaxRecvMessages);
     _recvAddresses.resize(MaxRecvMessages);
     _recvMessages.resize(MaxRecvMessages);
@@ -122,6 +141,20 @@ namespace {
         }
         // Linux doubles the size it was asked for, for its own bookkeeping, and reports that.
         return size / 2;
+    }
+
+    // Returns how many it took: one if the payload follows the header, as it does unless it
+    // begins at a page.
+    std::size_t SetParts(std::span<iovec> parts, std::span<const std::byte> header, std::span<const std::byte> payload)
+    {
+        auto* const begin = const_cast<std::byte*>(header.data()); // NOLINT(cppcoreguidelines-pro-type-const-cast): to send, it only reads them
+        if (payload.empty() || std::to_address(header.end()) == payload.data()) {
+            parts[0] = { .iov_base = begin, .iov_len = header.size() + payload.size() };
+            return 1;
+        }
+        parts[0] = { .iov_base = begin, .iov_len = header.size() };
+        parts[1] = { .iov_base = const_cast<std::byte*>(payload.data()), .iov_len = payload.size() }; // NOLINT(cppcoreguidelines-pro-type-const-cast)
+        return PacketParts;
     }
 
     // The kernel may join datagrams of one size (UDP_GRO), and tells that size then.
@@ -163,38 +196,46 @@ std::optional<std::string> Socket::GetBufferWarning() const
 Socket::SendResult Socket::SendMsg(const OutgoingPacket::List& packets, size_t index) const
 {
     ZoneScopedN("Socket::SendMsg");
-    // The kernel cuts a message into packets of GsoSize. It takes less than 64 KB.
-    constexpr std::size_t MaxMessagePackets = std::min<std::size_t>(UDPMaxSegments, 65000 / GsoSize);
+    // The kernel cuts a message into packets of _packetSize, and only the last one may be
+    // shorter. It takes less than 64 KB.
+    const std::size_t maxMessagePackets = std::min<std::size_t>(UDPMaxSegments, 65000 / GetPacketSize());
 
-    _sendIov.clear();
     _sendAddresses.clear();
     _sendMessages.clear();
     // The messages point into the first two: they must not move.
-    _sendIov.reserve(packets.size());
+    _sendIov.resize(packets.size() * PacketParts);
     _sendAddresses.reserve(packets.size());
 
-    // Packets to one address follow each other: a message is as many as it takes.
+    // Packets to one address follow each other: a message is as many as it takes, or ends
+    // with a short one.
+    [[maybe_unused]] std::size_t size = 0;
+    auto freeParts = std::span(_sendIov);
+    std::size_t messagePackets = 0;
+    std::size_t lastSize = 0;
     for (const OutgoingPacket& outgoing : packets) {
         const auto& packet = outgoing.GetPacket();
         auto destination = packet->GetDstAddr();
         destination.SetPort(destination.GetPort() + index);
 
-        if (_sendMessages.empty() || _sendMessages.back().msg_hdr.msg_iovlen == MaxMessagePackets || !(_sendAddresses.back() == destination)) {
+        if (_sendMessages.empty() || messagePackets == maxMessagePackets || lastSize < GetPacketSize() || !(_sendAddresses.back() == destination)) {
             _sendAddresses.push_back(destination);
             _sendMessages.push_back(mmsghdr {
                 .msg_hdr = {
                     .msg_name = const_cast<void*>(static_cast<const void*>(&_sendAddresses.back().GetAddr())), // NOLINT(cppcoreguidelines-pro-type-const-cast)
                     .msg_namelen = sizeof(sockaddr),
-                    .msg_iov = _sendIov.data() + _sendIov.size(), // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+                    .msg_iov = freeParts.data(),
                 },
             });
+            messagePackets = 0;
         }
 
-        _sendIov.push_back({
-            .iov_base = packet->GetElement().data(),
-            .iov_len = packet->GetElement().size(),
-        });
-        ++_sendMessages.back().msg_hdr.msg_iovlen;
+        const auto datagram = GetDatagram(*packet);
+        lastSize = datagram.header.size() + datagram.payload.size();
+        size += lastSize;
+        const std::size_t parts = SetParts(freeParts, datagram.header, datagram.payload);
+        freeParts = freeParts.subspan(parts);
+        _sendMessages.back().msg_hdr.msg_iovlen += parts;
+        ++messagePackets;
     }
 
     SendResult sendResult;
@@ -224,6 +265,7 @@ Socket::SendResult Socket::SendMsg(const OutgoingPacket::List& packets, size_t i
     for (const auto& header : _sendMessages) {
         sendResult.bytes += header.msg_len;
     }
+    assert(sendResult.error != 0 || sendResult.bytes == size);
 
     return sendResult;
 }
@@ -241,13 +283,48 @@ int Socket::RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr
 
 #ifdef __linux__
 
+void Socket::TakeApart(IPacket::List& free, IPacket::List& filled) const
+{
+    while (!_joined.empty()) {
+        auto& joined = _joined.front();
+        while (joined.taken < joined.data.size()) {
+            if (free.empty()) {
+                return;
+            }
+            auto packets = free.TryGenerate(1);
+            auto& packet = *packets.front();
+            const auto left = std::span(joined.data).subspan(joined.taken);
+            const auto datagram = left.first(std::min(left.size(), joined.datagramSize));
+            packet.SetDatagram(datagram);
+            packet.SetAddr(joined.source);
+            joined.taken += datagram.size();
+            filled.splice(std::move(packets));
+        }
+        _joined.pop_front();
+    }
+}
+
+void Socket::LogOtherSize(std::size_t size) const
+{
+    // Once: anyone can send such a datagram.
+    if (!std::exchange(_otherSizeLogged, true)) {
+        LOGGER() << "received a packet of " << size << " bytes, but this side uses " << GetPacketSize() << ": start both programs with the same --packet-size";
+    }
+}
+
 [[nodiscard]] IPacket::List Socket::RecvMsg(IPacket::List& packets, size_t index) const
 {
     ZoneScopedN("Socket::RecvMsg");
     IPacket::List freePackets;
-    // Each message needs UDPMaxSegments packets, and to look at a packet that is not in the
+    if (!_joined.empty()) {
+        freePackets.splice(std::move(packets));
+        TakeApart(freePackets, packets);
+        return freePackets;
+    }
+    // Each message needs that many packets, and to look at a packet that is not in the
     // CPU cache costs hundreds of cycles. So not for all messages, as only a few come at once.
-    const size_t messagesSize = std::min(packets.size() / UDPMaxSegments, _nextRecvMessages);
+    const size_t segments = GetMaxSegments();
+    const size_t messagesSize = std::min(packets.size() / segments, _nextRecvMessages);
 
     if (messagesSize == 0) {
         freePackets.splice(std::move(packets));
@@ -256,17 +333,17 @@ int Socket::RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr
 
     auto packetIt = packets.begin();
     for (size_t i = 0; i < messagesSize; i++) {
-        const auto iovSpan = std::span(_recvIov).subspan(i * UDPMaxSegments, UDPMaxSegments);
+        const auto iovSpan = std::span(_recvIov).subspan(i * segments * PacketParts, segments * PacketParts);
+        std::size_t parts = 0;
         const auto ctrlSpan = std::span(_recvControl).subspan(i * ControlMessageSpace, ControlMessageSpace);
-        for (size_t j = 0; j < UDPMaxSegments; j++, ++packetIt) {
-            iovSpan[j].iov_base = (*packetIt)->GetElement().data();
-            iovSpan[j].iov_len = (*packetIt)->GetElement().size();
+        for (size_t j = 0; j < segments; j++, ++packetIt) {
+            parts += SetParts(iovSpan.subspan(parts), (*packetIt)->GetHeader(), (*packetIt)->GetPayloadBuffer());
         }
         _recvMessages[i].msg_hdr = msghdr {
             .msg_name = &_recvAddresses[i],
             .msg_namelen = sizeof(sockaddr),
             .msg_iov = iovSpan.data(),
-            .msg_iovlen = UDPMaxSegments,
+            .msg_iovlen = parts,
             .msg_control = ctrlSpan.data(),
             .msg_controllen = ControlMessageSpace,
             .msg_flags = 0,
@@ -294,6 +371,7 @@ int Socket::RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr
 
     _nextRecvMessages = std::clamp(static_cast<std::size_t>(result) * 2, MinRecvMessages, _recvMessages.size());
 
+    const std::size_t bufferSize = GetPacketSize();
     auto packetIterator = packets.begin();
     for (const mmsghdr& message : _recvMessages | std::views::take(result)) {
         const auto flags = static_cast<std::size_t>(message.msg_hdr.msg_flags);
@@ -301,35 +379,61 @@ int Socket::RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr
         const bool buffersFull = (flags & static_cast<std::size_t>(MSG_TRUNC)) != 0;
         const bool truncated = buffersFull || (flags & static_cast<std::size_t>(MSG_CTRUNC)) != 0;
 
-        const size_t packetNumber = buffersFull ? message.msg_hdr.msg_iovlen : (message.msg_len + GsoSize - 1) / GsoSize;
-
-        // Otherwise a buffer holds several datagrams, or a part of one. This protocol
-        // sends neither: the packets get the size 0, so they are not valid.
-        // A truncated message is dropped the same way: a part of the data is missing, or
-        // (MSG_CTRUNC) maybe the size of the joined datagrams.
-        constexpr auto BufferSize = static_cast<std::size_t>(GsoSize);
         const std::size_t messageSize = message.msg_len;
         const std::size_t datagramSize = GetDatagramSize(message);
-        const bool oneDatagramEach = !truncated && (datagramSize == BufferSize || messageSize <= std::min(datagramSize, BufferSize));
+        ConnectionAddr srcAddress(*static_cast<sockaddr_storage*>(message.msg_hdr.msg_name));
+        srcAddress.SetPort(srcAddress.GetPort() - index);
+
+        // Several short ones: they lie one after another in the buffers.
+        const bool joined = !truncated && datagramSize >= HeaderSize && datagramSize < bufferSize && messageSize > datagramSize;
+        if (joined) {
+            Joined& together = _joined.emplace_back(srcAddress, datagramSize);
+            together.data.reserve(messageSize);
+            for (const iovec& buffer : std::span(message.msg_hdr.msg_iov, message.msg_hdr.msg_iovlen)) {
+                const auto part = std::span(static_cast<const std::byte*>(buffer.iov_base), std::min(buffer.iov_len, messageSize - together.data.size()));
+                together.data.insert(together.data.end(), part.begin(), part.end());
+            }
+        }
+        size_t packetNumber = 0;
+        if (buffersFull) {
+            packetNumber = segments;
+        } else if (!joined) {
+            packetNumber = (messageSize + bufferSize - 1) / bufferSize;
+        }
+
+        // The other program uses a larger --packet-size.
+        if (!truncated && datagramSize > bufferSize) {
+            LogOtherSize(datagramSize);
+        }
+
+        // Otherwise a buffer holds a part of a datagram, or several without a header: the
+        // packets get the size 0, so they are not valid.
+        // A truncated message is dropped the same way: a part of the data is missing, or
+        // (MSG_CTRUNC) maybe the size of the joined datagrams.
+        const bool oneDatagramEach = !truncated && (datagramSize == bufferSize || messageSize <= std::min(datagramSize, bufferSize));
 
         for (size_t i = 0; i < packetNumber; i++) {
-            (*packetIterator)->SetReceivedSize(oneDatagramEach ? std::min(BufferSize, messageSize - (i * BufferSize)) : 0);
-            ConnectionAddr srcAddress(*static_cast<sockaddr_storage*>(message.msg_hdr.msg_name));
-            srcAddress.SetPort(srcAddress.GetPort() - index);
+            const std::size_t size = oneDatagramEach ? std::min(bufferSize, messageSize - (i * bufferSize)) : 0;
+            (*packetIterator)->SetReceivedSize(size);
+            // The other program uses a smaller --packet-size (GetDatagram). It would connect,
+            // and nothing large would reach it: a client would mount and then hang.
+            if (size < bufferSize && (*packetIterator)->IsValid() && BeginsConnection(**packetIterator)) {
+                LogOtherSize(size);
+                (*packetIterator)->SetReceivedSize(0);
+            }
             (*packetIterator)->SetAddr(srcAddress);
             packetIterator++;
         }
 
         // Move the unused buffers of this message out with one splice instead of
         // a push_back + erase (list node malloc/free) per packet.
-        const size_t unusedNumber = message.msg_hdr.msg_iovlen - packetNumber;
+        const size_t unusedNumber = segments - packetNumber;
         if (unusedNumber > 0) {
             auto unusedEnd = packetIterator;
             for (size_t i = 0; i < unusedNumber; i++) {
                 ++unusedEnd;
             }
-            freePackets.splice(packets, packetIterator, unusedEnd);
-            packetIterator = unusedEnd;
+            packetIterator = freePackets.splice(packets, packetIterator, unusedEnd);
         }
     }
 
@@ -338,6 +442,7 @@ int Socket::RecvFrom(std::span<std::byte> buffer, ConnectionAddr& connectionAddr
     if (packetIterator != packets.end()) {
         freePackets.splice(packets, packetIterator, packets.end());
     }
+    TakeApart(freePackets, packets);
 
     return freePackets;
 }

@@ -5,6 +5,7 @@
 
 #include "IConnection.hpp"
 #include "IPacket.hpp"
+#include "PayloadSize.hpp"
 #include "UDPQueue.hpp"
 
 namespace FastTransport::Protocol {
@@ -17,17 +18,19 @@ namespace FastTransport::Protocol {
 // arrived out of order, so it should exceed the `send` of the other side.
 class PacketPools {
 public:
+    // With packets of DefaultPayloadSize.
     static constexpr std::size_t DefaultRecv = 40000;
     static constexpr std::size_t DefaultSend = 30000;
 
-    PacketPools()
-        : PacketPools(DefaultRecv, DefaultSend)
+    // For the same amount of data, whatever a packet carries.
+    explicit PacketPools(std::size_t payloadSize)
+        : PacketPools(ScalePackets(DefaultRecv, payloadSize), ScalePackets(DefaultSend, payloadSize), payloadSize)
     {
     }
 
-    PacketPools(std::size_t recv, std::size_t send)
-        : _recv(UDPQueue::CreateBuffers(recv))
-        , _send(UDPQueue::CreateBuffers(send))
+    PacketPools(std::size_t recv, std::size_t send, std::size_t payloadSize)
+        : _recv(UDPQueue::CreateBuffers(recv, payloadSize))
+        , _send(UDPQueue::CreateBuffers(send, payloadSize))
     {
     }
 

@@ -38,8 +38,8 @@ using FastTransport::TaskQueue::RemoteFileSystem;
 // Returns when the filesystem is unmounted and the server has every change.
 void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
 {
-    PacketPools packets(PacketPools::DefaultRecv, settings.GetSendPackets());
-    FastTransportContext dst(ConnectionAddr(settings.bindAddress, settings.bindPort));
+    PacketPools packets(settings.GetRecvPackets(), settings.GetSendPackets(), settings.payloadSize);
+    FastTransportContext dst(ConnectionAddr(settings.bindAddress, settings.bindPort), settings.payloadSize);
 
     const IConnection::Ptr dstConnection = dst.Accept(stop);
     if (dstConnection == nullptr) {
@@ -54,8 +54,8 @@ void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
         std::filesystem::create_directories(cacheFolder);
     }
     // Before anything is touched there: it fails if another client uses the folder.
-    ChangeJournal journal(cacheFolder / "journal");
-    FileCache::RemoveLeftovers(cacheFolder);
+    ChangeJournal journal(cacheFolder / "journal", cacheFolder);
+    FileCache::RemoveLeftovers(cacheFolder, journal.GetCacheFiles());
 
     FileTree fileTree(std::move(cacheRoot), std::move(cacheFolder));
     settings.Apply(fileTree);

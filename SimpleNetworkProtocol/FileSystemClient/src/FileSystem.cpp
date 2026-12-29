@@ -85,6 +85,8 @@ FileSystem::FileSystem(std::string_view mountpoint, std::string_view mountOption
 {
 }
 
+std::atomic<bool> FileSystem::directWritesSafe { false }; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+
 std::string FileSystem::GetMountOptions(std::string_view options, bool isRoot)
 {
     std::string result(options);
@@ -333,10 +335,6 @@ void FileSystem::FuseInit(void* userdata, struct fuse_conn_info* conn)
     // O_TRUNC. Without it the kernel sends a setattr, which updates the cache.
     fuse_unset_feature_flag(conn, FUSE_CAP_ATOMIC_O_TRUNC);
 
-    if ((conn->capable & FUSE_CAP_SPLICE_READ) != 0U) {
-        conn->want |= FUSE_CAP_SPLICE_READ;
-    }
-
     if ((conn->capable & FUSE_CAP_SPLICE_WRITE) != 0U) {
         conn->want |= FUSE_CAP_SPLICE_WRITE;
     }
@@ -359,6 +357,20 @@ void FileSystem::FuseInit(void* userdata, struct fuse_conn_info* conn)
     conn->max_readahead = 4 * 1024 * 1024;
     // Must match the max_read mount option (FileSystem::Start).
     conn->max_read = BlockCache::MaxKernelRead;
+
+    // Since Linux 6.7 a direct write also drops the pages that a read put into the
+    // page cache while the write was going on. 7.40 is the protocol of Linux 6.9.
+    constexpr unsigned Major = 7;
+    constexpr unsigned Minor = 40;
+    directWritesSafe = conn->proto_major > Major || (conn->proto_major == Major && conn->proto_minor >= Minor);
+
+    // libfuse turns FUSE_CAP_SPLICE_READ on. But the kernel copies the data of a direct
+    // write into new pages for the pipe, and it is copied once more from there. Without it,
+    // the first copy goes to a buffer that is used again and again. A write through the page
+    // cache would be a little faster with it, and it cannot be chosen for each file.
+    if (directWritesSafe) {
+        fuse_unset_feature_flag(conn, FUSE_CAP_SPLICE_READ);
+    }
 }
 
 void FileSystem::BufferAddFile(fuse_req_t req, struct dirbuf* buffer, const char* name,

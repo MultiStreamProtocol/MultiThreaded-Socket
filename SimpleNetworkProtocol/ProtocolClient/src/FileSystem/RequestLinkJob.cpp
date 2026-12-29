@@ -69,9 +69,8 @@ FuseNetworkJob::Message RequestLinkJob::ExecuteMain(std::stop_token /*stop*/, Wr
 
     if (entry) {
         TRACER() << "linked on the client" << " request: " << _request;
-        WhenSafe([waiting = std::exchange(_request, nullptr), reply = *entry] {
-            FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(waiting), &reply));
-        });
+        auto* const waiting = std::exchange(_request, nullptr);
+        FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(waiting), &*entry));
     }
     return {};
 }

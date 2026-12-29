@@ -22,8 +22,7 @@ class Leaf;
 // keep the order of their file. Main queue only, unless said otherwise.
 class UnsyncedChanges {
 public:
-    // Ends the application's write: 0 or an errno. A write that succeeded may
-    // still have to wait for the journal (FuseNetworkJob::GetGate).
+    // Ends the application's write: 0 or an errno.
     using Reply = std::function<void(int error)>;
 
     struct Write {
@@ -43,7 +42,7 @@ public:
     // server has caught up; with 0 every write waits for its answer. Set before use.
     void SetLimit(std::uint64_t bytes) noexcept { _limit = bytes; }
 
-    // False while a change would not outlive the client (ChangeJournal): changes
+    // False while the journal cannot take changes (ChangeJournal::IsReady): they
     // wait for the server then.
     void SetDurable(bool durable) noexcept { _durable = durable; }
 

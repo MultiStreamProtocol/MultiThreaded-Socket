@@ -40,8 +40,8 @@
 #include "IPacket.hpp"
 #include "MountHelpers.hpp"
 #include "TestPacketBuffers.hpp"
+#include "TestPacketSize.hpp"
 #include "TestTime.hpp"
-#include "UDPQueue.hpp"
 #include "jprocess.hpp"
 
 using namespace std::chrono_literals;
@@ -50,7 +50,6 @@ using FastTransport::Protocol::ConnectionAddr;
 using FastTransport::Protocol::FastTransportContext;
 using FastTransport::Protocol::IConnection;
 using FastTransport::Protocol::IPacket;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::ClientMessageTypeReadJob;
 using FastTransport::TaskQueue::ClientTaskScheduler;
 using FastTransport::TaskQueue::RemoteFileSystem;
@@ -106,7 +105,7 @@ constexpr const char* CacheDir3 = "/tmp/rfs_test_cache3";
 //   └── file_root.bin    (300 MB)
 // A sanitizer makes the reads many times slower: the files are a quarter of that
 // then. Each is still several times what the cache keeps in memory
-// (CacheIndex::MaxCachePackets) and ends in a partial block.
+// (CacheIndex::DefaultMemory) and ends in a partial block.
 constexpr const char* TestTreeRoot = "/tmp/rfs_test_tree";
 constexpr size_t TreeSizeDivisor = UnderSanitizer ? 4 : 1;
 constexpr size_t FileASize = 600ULL * 1024 * 1024 / TreeSizeDivisor;
@@ -434,10 +433,10 @@ TEST(RemoteFileSystemTest, ReadFileOverNetwork) // NOLINT(readability-function-c
     std::this_thread::sleep_for(10ms);
 
     std::jthread clientThread([&testResult, &stopSource](std::stop_token stop) {
-        FastTransportContext dst(ConnectionAddr("127.0.0.1", ClientPort));
+        FastTransportContext dst(ConnectionAddr("127.0.0.1", ClientPort), FastTransport::Test::PayloadSize());
         const IConnection::Ptr dstConnection = dst.Connect(ConnectionAddr("127.0.0.1", ServerPort));
-        dstConnection->AddFreeRecvPackets(UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount));
-        dstConnection->AddFreeSendPackets(UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount));
+        dstConnection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount()));
+        dstConnection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount()));
 
         FileTree fileTree("/tmp/rfs_client_tree", CacheDir);
         // filesystem must outlive scheduler (scheduler's workers call fuse_reply_*).
@@ -511,10 +510,10 @@ TEST(RemoteFileSystemTest, ReadFileRandomAccess) // NOLINT(readability-function-
     std::this_thread::sleep_for(500ms);
 
     std::jthread clientThread([&testResult, &stopSource](std::stop_token stop) {
-        FastTransportContext dst(ConnectionAddr("127.0.0.1", ClientPort2));
+        FastTransportContext dst(ConnectionAddr("127.0.0.1", ClientPort2), FastTransport::Test::PayloadSize());
         const IConnection::Ptr dstConnection = dst.Connect(ConnectionAddr("127.0.0.1", ServerPort2));
-        dstConnection->AddFreeRecvPackets(UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount));
-        dstConnection->AddFreeSendPackets(UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount));
+        dstConnection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount()));
+        dstConnection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount()));
 
         FileTree fileTree("/tmp/rfs_client_tree2", CacheDir2);
         auto filesystem = std::make_unique<RemoteFileSystem>(MountPoint2);
@@ -575,10 +574,10 @@ TEST(RemoteFileSystemTest, ParallelListAndReadFiles) // NOLINT(readability-funct
     std::this_thread::sleep_for(10ms);
 
     std::jthread clientThread([&testResult, &stopSource, &progress, &waitReport](std::stop_token stop) {
-        FastTransportContext dst(ConnectionAddr("127.0.0.1", ClientPort3));
+        FastTransportContext dst(ConnectionAddr("127.0.0.1", ClientPort3), FastTransport::Test::PayloadSize());
         const IConnection::Ptr dstConnection = dst.Connect(ConnectionAddr("127.0.0.1", ServerPort3));
-        dstConnection->AddFreeRecvPackets(UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount));
-        dstConnection->AddFreeSendPackets(UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount));
+        dstConnection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount()));
+        dstConnection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount()));
 
         FileTree fileTree("/tmp/rfs_client_tree3", CacheDir3);
         auto filesystem = std::make_unique<RemoteFileSystem>(MountPoint3);

@@ -1,4 +1,5 @@
 #include "ServerJobHelpers.hpp"
+#include "TestPacketSize.hpp"
 
 #ifdef __linux__
 
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "FileHandle.hpp"
+#include "FileSystem/ResponseDiskJob.hpp"
 #include "FileSystem/ResponseFsyncJob.hpp"
 #include "FileSystem/ResponseOpenJob.hpp"
 #include "FileSystem/ResponseWriteJob.hpp"
@@ -41,7 +43,7 @@ IPacket::List MakeFreePackets(int count)
 {
     IPacket::List packets;
     for (int i = 0; i < count; i++) {
-        packets.push_back(std::make_unique<Packet>(1500));
+        packets.push_back(std::make_unique<Packet>(FastTransport::Test::WireSize()));
     }
     return packets;
 }
@@ -73,27 +75,50 @@ IPacket::List RunOpen(FileTree& tree, const Leaf& leaf, int flags, RemoteFileId 
     return writer.GetWritedPackets();
 }
 
+namespace {
+
+    int RunWriteBy(FileTree& tree, RemoteFileId remoteFile, std::uint8_t byUser, off_t offset, FastTransport::TaskQueue::ResponseDiskJob::FollowUp* followUp)
+    {
+        const std::vector<std::byte> data(10);
+        MessageWriter request(MakeFreePackets(4));
+        request << std::uint64_t { 1 } << remoteFile << offset << timespec {} << byUser << std::span<const std::byte>(data);
+        FastTransport::TaskQueue::ResponseWriteJob job;
+        job.InitReader(MessageReader(request.GetWritedPackets()));
+        job.ReadRequest();
+        MessageWriter writer(MakeFreePackets(4));
+        job.ExecuteResponse({}, writer, tree);
+        if (followUp != nullptr) {
+            *followUp = job.TakeFollowUp();
+        }
+        MessageReader reader(writer.GetWritedPackets());
+        MessageType type {};
+        std::uint64_t writeId = 0;
+        int error = -1;
+        reader >> type >> writeId >> error;
+        return error;
+    }
+
+} // namespace
+
 int RunWrite(FileTree& tree, RemoteFileId remoteFile)
 {
-    const std::vector<std::byte> data(10);
-    MessageWriter request(MakeFreePackets(4));
-    request << std::uint64_t { 1 } << remoteFile << off_t { 0 } << timespec {} << std::span<const std::byte>(data);
-    FastTransport::TaskQueue::ResponseWriteJob job;
-    job.InitReader(MessageReader(request.GetWritedPackets()));
-    MessageWriter writer(MakeFreePackets(4));
-    job.ExecuteResponse({}, writer, tree);
-    MessageReader reader(writer.GetWritedPackets());
-    MessageType type {};
-    std::uint64_t writeId = 0;
-    int error = -1;
-    reader >> type >> writeId >> error;
-    return error;
+    return RunWriteBy(tree, remoteFile, 0, 0, nullptr);
+}
+
+int RunWriteByUser(FileTree& tree, RemoteFileId remoteFile)
+{
+    return RunWriteBy(tree, remoteFile, 1, 0, nullptr);
+}
+
+int RunWriteAt(FileTree& tree, RemoteFileId remoteFile, off_t offset, FastTransport::TaskQueue::ResponseDiskJob::FollowUp& followUp)
+{
+    return RunWriteBy(tree, remoteFile, 0, offset, &followUp);
 }
 
 int RunFsync(FileTree& tree, RemoteFileId remoteFile)
 {
     MessageWriter request(MakeFreePackets(4));
-    request << std::uint64_t { 0 } << std::uint64_t { 0 } << std::uint64_t { 0 } << remoteFile << false;
+    request << std::uint64_t { 0 } << std::uint64_t { 0 } << std::uint64_t { 0 } << remoteFile << false << std::span<const std::uint64_t>();
     FastTransport::TaskQueue::ResponseFsyncJob job;
     job.InitReader(MessageReader(request.GetWritedPackets()));
     job.ReadRequest();

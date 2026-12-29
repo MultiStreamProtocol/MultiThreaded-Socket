@@ -76,7 +76,9 @@ ssize_t ReadFuseBuffer(fuse_bufvec& source, const Protocol::IPacket::List& packe
     std::vector<iovec> places;
     for (const auto& packet : packets) {
         const auto payload = packet->GetPayload().subspan(offset);
-        places.push_back({ .iov_base = payload.data(), .iov_len = payload.size() });
+        if (!payload.empty()) {
+            places.push_back({ .iov_base = payload.data(), .iov_len = payload.size() });
+        }
         offset = 0;
     }
     std::span<iovec> left(places);

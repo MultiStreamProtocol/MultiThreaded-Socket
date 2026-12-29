@@ -6,6 +6,7 @@
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 
+#include "DirectWrites.hpp"
 #include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
 #include "Leaf.hpp"
@@ -61,6 +62,7 @@ ResponseInFuseNetworkJob::Message ResponseOpenInJob::ExecuteResponse(ITaskSchedu
     fileTree.GetClientSession().NoteFileOpened(GetFileHandle(&fileInfo).remoteFile, { .serverInode = sent.serverInode, .flags = fileInfo.flags, .directory = false });
     // Close has nothing to report: the kernel need not ask.
     fileInfo.noflush = (fileInfo.flags & O_ACCMODE) == O_RDONLY ? 1 : 0; // NOLINT(bugprone-signed-bitwise)
+    SetDirectWrites(fileInfo);
 
     FUSE_ASSERT_REPLY(fuse_reply_open(FUSE_UNTRACK(request), &fileInfo));
     return {};

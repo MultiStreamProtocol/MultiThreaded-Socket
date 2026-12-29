@@ -33,13 +33,13 @@
 #include "MountHelpers.hpp"
 #include "Packet.hpp"
 #include "RemoteServers.hpp"
+#include "TestPacketSize.hpp"
 #include "UnsyncedChanges.hpp"
 
 // Writes the client confirms before the server has them. The server is behind
 // a UdpProxy, which can hold back everything between the two.
 
 using namespace std::chrono_literals;
-using FastTransport::Protocol::MaxPayloadSize;
 using FastTransport::Protocol::Packet;
 using FastTransport::TaskQueue::RemoteFileSystem;
 using FastTransport::Test::Check;
@@ -472,10 +472,10 @@ TEST(DelayedWriteTest, PacketsOfWritesComeBack)
         bool result = Check(file >= 0 && fsync(file) == 0, "create");
         const std::size_t created = Packet::GetCreatedCount();
         // More than the packets that are left hold.
-        auto others = pool->Take({}, 1, 22000, 0, 0ms);
+        auto others = pool->Take({}, 1, FastTransport::Protocol::ScalePackets(22000, FastTransport::Test::PayloadSize()), 0, 0ms);
         const std::size_t free = pool->CountFree();
         std::string text = Pattern(12UL * 1024 * 1024, 12);
-        result = Check(free * MaxPayloadSize < text.size(), "the packets are used again") && result;
+        result = Check(free * FastTransport::Test::PayloadSize() < text.size(), "the packets are used again") && result;
         constexpr std::array<std::size_t, 6> Sizes { 1, 1200, 4096, 65536, 100001, 1024UL * 1024 };
         for (std::size_t offset = 0, index = 0; offset < text.size() && result; offset += Sizes.at(index++ % Sizes.size())) {
             result = Check(WriteAll(file, text.substr(offset, Sizes.at(index % Sizes.size())), static_cast<off_t>(offset)), "write");

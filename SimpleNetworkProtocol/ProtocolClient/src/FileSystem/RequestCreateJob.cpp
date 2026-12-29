@@ -5,6 +5,7 @@
 #include <fuse3/fuse_lowlevel.h>
 
 #include "ClientLeaf.hpp"
+#include "DirectWrites.hpp"
 #include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
 #include "Leaf.hpp"
@@ -84,10 +85,10 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
 
     if (entry) {
         _fileInfo.fh = reinterpret_cast<std::uint64_t>(GetTree()->GetClientSession().NewFileHandle(remoteFile, 0)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        SetDirectWrites(_fileInfo);
         TRACER() << "created on the client" << " request: " << _request;
-        WhenSafe([waiting = std::exchange(_request, nullptr), reply = *entry, fileInfo = _fileInfo] {
-            FUSE_ASSERT_REPLY(fuse_reply_create(FUSE_UNTRACK(waiting), &reply, &fileInfo));
-        });
+        auto* const waiting = std::exchange(_request, nullptr);
+        FUSE_ASSERT_REPLY(fuse_reply_create(FUSE_UNTRACK(waiting), &*entry, &_fileInfo));
     }
 
     return {};

@@ -12,12 +12,14 @@
 #include <unistd.h>
 #include <utility>
 
+#include "ClientSettings.hpp"
 #include "FuseReadFileJob.hpp"
 #include "FuseRequestTracker.hpp"
 #include "IClientTaskScheduler.hpp"
 #include "IPacket.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
+#include "PayloadSize.hpp"
 #include "ReadFuseBuffer.hpp"
 #include "ReleaseLeafRefJob.hpp"
 #include "RequestCopyRangeJob.hpp"
@@ -398,16 +400,17 @@ void RemoteFileSystem::FuseWriteBuf(fuse_req_t request, fuse_ino_t inode, fuse_b
     while (packets.empty()) {
         // The other requests must find some: those of the writes come back only
         // after the main queue has sent them.
-        constexpr std::size_t ForOtherRequests = 4000;
+        const std::size_t forOtherRequests = Protocol::ScalePackets(ClientSettings::PacketsForOtherRequests, pool->GetPayloadSize());
         constexpr auto Patience = std::chrono::milliseconds(50);
-        const std::size_t count = RequestWriteJob::PacketsFor(size);
-        packets = pool->Take({}, count, count, ForOtherRequests, Patience);
+        const std::size_t count = RequestWriteJob::PacketsFor(size, pool->GetPayloadSize());
+        packets = pool->Take({}, count, count, forOtherRequests, Patience);
         const auto* const kernel = notifier.load();
         if (packets.empty() && (fuse_req_interrupted(request) != 0 || (kernel != nullptr && kernel->IsSessionOver()))) {
             FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EINTR));
             return;
         }
     }
+    RequestWriteJob::LayOut(packets, size);
     const ssize_t count = ReadFuseBuffer(*bufv, packets, RequestWriteJob::DataOffset);
     if (count < 0) {
         pool->GiveBack(std::move(packets));

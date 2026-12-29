@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "ChangeJournal.hpp"
+#include "FileSystem/RequestWriteJob.hpp"
 #include "Logger.hpp"
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
@@ -49,12 +50,17 @@ bool JournalReplay::Continue(std::uint64_t done, std::uint64_t begun, const Send
             break;
         }
         ++count;
-        bytes += record.content.size();
+        const std::size_t size = record.content.size() + record.data.size;
+        bytes += size;
         // Just before it: the places are those at this moment, after the
         // changes that were sent before.
         SendContext(record.context, send);
-        send(request | Protocol::MessageWriter::RepeatedBit, record.content.size(), [&content = record.content](Protocol::MessageWriter& writer) {
-            writer.write(content.data(), content.size());
+        send(request | Protocol::MessageWriter::RepeatedBit, size, [&record](Protocol::MessageWriter& writer) {
+            if (record.data.size != 0) {
+                RequestWriteJob::Repeat(writer, record.content, record.data);
+            } else {
+                writer.write(record.content.data(), record.content.size());
+            }
         });
         if (record.context.createdInode != 0) {
             _created.insert(record.context.createdInode);

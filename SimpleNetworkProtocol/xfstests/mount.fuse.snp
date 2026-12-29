@@ -15,6 +15,8 @@
 #   SNP_BIN_DIR    directory with SimpleNetworkProtocolServer/Client
 #   SNP_STATE_DIR  per-source state: share dir, caches, pid files
 #   SNP_LOG_DIR    daemon logs
+#   SNP_PACKET_SIZE  --packet-size of both programs
+#   SNP_SERVER_OPTIONS  more options of the server, maybe none
 set -euo pipefail
 
 CONF=/etc/snp-xfstests.conf
@@ -98,10 +100,10 @@ FUSE_OPTS="fsname=$SOURCE,dev"
 
 # The daemons must not inherit mount's stdout/stderr: xfstests captures them
 # through pipes and would wait for the daemons to exit.
-setsid "$SNP_BIN_DIR/SimpleNetworkProtocolClient" 127.0.0.1 "$CLIENT_PORT" "$MNT" "$STATE/client-cache" "$FUSE_OPTS" \
+setsid "$SNP_BIN_DIR/SimpleNetworkProtocolClient" 127.0.0.1 "$CLIENT_PORT" "$MNT" "$STATE/client-cache" "$FUSE_OPTS" "--packet-size=$SNP_PACKET_SIZE" \
     </dev/null >>"$SNP_LOG_DIR/$SOURCE-client.out" 2>&1 &
 echo $! >"$STATE/client.pid"
-setsid "$SNP_BIN_DIR/SimpleNetworkProtocolServer" 127.0.0.1 "$SERVER_PORT" 127.0.0.1 "$CLIENT_PORT" "$STATE/share" "$STATE/server-cache" \
+setsid "$SNP_BIN_DIR/SimpleNetworkProtocolServer" 127.0.0.1 "$SERVER_PORT" 127.0.0.1 "$CLIENT_PORT" "$STATE/share" "$STATE/server-cache" "--packet-size=$SNP_PACKET_SIZE" $SNP_SERVER_OPTIONS \
     </dev/null >>"$SNP_LOG_DIR/$SOURCE-server.out" 2>&1 &
 echo $! >"$STATE/server.pid"
 

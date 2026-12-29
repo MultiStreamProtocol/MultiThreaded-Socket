@@ -1,13 +1,15 @@
 # What is not implemented yet
 
-Snapshot of 2026-12-24, branch `perf/writeback-cache`, made by reading the code;
+Snapshot of 2026-12-24, updated since where something changed, made by reading the code;
 the failures described were not reproduced. Remove an entry when it is done.
 
 ## Suggested order
 
 1. **Sessions for several clients.** The server listens, clients connect.
    Keepalive, a restart of either side and repeated requests work for one client.
-2. **Remaining file semantics and scaling.**
+2. **CPU per byte.** The first comparison with NFS ([performance.md](performance.md)) shows it as the
+   largest gap: the client takes 2.4 to 3.6 times as much, which limits it on small machines.
+3. **Remaining file semantics and scaling.**
 
 Encryption, authentication and server-side locks depend on the intended use,
 which the user has not decided: one machine on a trusted LAN can wait for them,
@@ -24,8 +26,8 @@ done in the client's tree, answered at once and sent without waiting
 - A write is confirmed once it is in the connection's ordered stream
   (`RequestWriteJob`, `UnsyncedChanges`), so whatever the client asks later reaches
   the server after it. The server runs these requests in order (`RequestLane`): writes
-  on a thread of their own, the others on the main queue once the writes before them
-  are done.
+  on threads of their own, those to different files at the same time, the others on the
+  main queue once the writes before them are done.
 - A request that changes nothing goes ahead of what waits to be sent, if the server
   has done every earlier request about the same file (`RequestOrder`,
   `FuseNetworkJob::OvertakeOthers`, `IConnection::SendUrgent`), nor does it wait for
@@ -54,6 +56,9 @@ done in the client's tree, answered at once and sent without waiting
   (`ReadAhead::NoteReaderWaits`). `CacheIndex::MaxFetches` limits it for all files together,
   so that the packets in the pools suffice; one stream is thus limited to about
   26 MB per round trip.
+- A small read out of order fetches only 32 KB (`BlockCache::GetNeeded`), but the
+  limit of the cache on disk counts a whole block for them (`CacheIndex::NoteBlockOnDisk`):
+  with random reads all over a huge file it holds about 4 times less than it may.
 - A change of names or attributes waits for the server only if the client cannot tell
   the result (`LocalChanges`): the name is not known to be free
   (`Leaf::IsKnownMissing`), the directory to remove is not known to be empty, the
@@ -93,11 +98,14 @@ done in the client's tree, answered at once and sent without waiting
   operating system (nothing is synced to the disk per change; `fsync` is for that).
   The next client sends them under the old client's ID before its own requests
   (`JournalReplay`). A thread of the journal writes it, so a slow disk does not hold up
-  the main queue; the application is told of a change when it is written or when the
-  server has answered, whichever is first (`ChangeJournal::WhenSafe`). A job must call
-  `LogRequest` before it answers the application, answer with `WhenSafe`, and set
+  the main queue; nor does the application wait for it, so a crash of the client may undo
+  the last changes, but never an earlier one and not a later one. A job must call `LogRequest`
+  before it answers the application, and set
   `GetContext()` to what a server that knows nothing of the client must be told first.
   If the journal cannot be written (disk full), changes wait for the server.
+  The data of a write is not in the journal but in the cache file, once
+  (`ChangeJournal::Place`; the rules are in `docs/architecture.md`, "Unconfirmed data in
+  the cache file").
 - A journal file with another `Magic` (`ChangeJournal.cpp`), e.g. of an earlier version,
   is deleted and logged, not converted: its changes are lost. Raise `Magic` whenever the
   content of a journaled message changes.
@@ -115,20 +123,22 @@ done in the client's tree, answered at once and sent without waiting
 - One client per cache directory: a second one does not start.
 - The client process ends after the unmount only when all changes arrived, or after 30 s
   without an answer, with exit code 1. The journal is synced to the disk then.
-- The cache does not survive a client restart: cache files are named by a number
-  valid in one process and deleted with their `Leaf`.
+- The cache does not survive a client restart: cache files are deleted with their `Leaf`.
+  Only those with data of unanswered writes are kept, until the next client has sent it.
 - File data has a lifetime and a size limit on disk, both client options
-  (`ClientSettings`: `--cache-lifetime`, `--cache-size`). `DropUnusedCacheJob` drops
+  (`ClientSettings`: `--cache-lifetime`, `--cache-size`, `--cache-memory`). `DropUnusedCacheJob` drops
   files not used for the lifetime, `EvictCacheJob` frees the blocks of the least
   recently used file past the limit, on the thread of the shard that has it. "Least
   recently used" is per file, not per block. Reads the kernel answers from its page cache do not count
   as a use: such a file leaves the client's cache, and the kernel keeps its pages.
   Blocks with unsynced writes are dropped freely: the bytes are in the stream, and a
   block fetched again is read after them.
-- The limit of the data in memory, `CacheIndex::MaxCachePackets` (about 13 MB), is
-  still a constant.
+- The limit of the data in memory is `--cache-memory` (500 MB by default). Reading a file again
+  with `O_DIRECT` is about 20 % slower from there than from the kernel's page cache of the cache file. The packets for
+  it are created at start, so the client takes about 1.3 times that also when it is idle.
+  A file that does not fit still goes through the memory to the disk while it is read.
 - A block that leaves the memory is written to the cache file by a disk thread
-  (`StoreBlockJob`). Until then reads of it wait, and nothing else writes that block to
+  (`StoreBlockJob`), always the same one for a file. Until then reads of it wait, and nothing else writes that block to
   the file (`BlockCache::BeginStore`): a write of the client meanwhile drops the block, so it
   is fetched again. Client writes go to the cache file on the shard's thread.
 - Attributes and the full list of names (`ClientMetadata::_attributes`, `Leaf::_childrenKnown`) are
@@ -180,6 +190,11 @@ Defaults to start with: N = 30 minutes, 10 GB. Both are settings of the client; 
 server has none of its own and follows the client's forgets. Implemented.
 Writes are confirmed before the server has them; `fsync` waits for the server.
 
+Decided by the user (2026-12-28): a write does not wait for the cache file and the
+journal either. Only `fsync` waits, for all writes to be on the server. A read after
+the reply must return the written data. Implemented, for the other changes too; an
+`ftruncate` still waits for its turn on the cache shard.
+
 Decided by the user (2026-12-24): if a file changed on the client and on the server,
 the client's data stays in the ranges the client wrote, the rest comes from the
 server, and the conflict is logged. Implemented for creates and writes.
@@ -194,9 +209,9 @@ and no packets are created while running.
 
 - A write is read from the FUSE pipe into free send packets (`ReadFuseBuffer`), behind
   a gap for the fields of the message (`RequestWriteJob::DataOffset`). The packets are
-  the message; the cache file and the journal are written from them with `pwritev`
-  (`SharedPackets`). They are free again (`SendPool::GiveBack`) when the server has
-  acknowledged them and nobody reads them; without a journal the `RequestLog` holds
+  the message; the cache file is written from them with `pwritev`, the journal only if
+  the cache file cannot take them (`SharedPackets`). They are free again
+  (`SendPool::GiveBack`) when the server has acknowledged them and nobody reads them; without a journal the `RequestLog` holds
   them until the answer, and sends the same packets again after a restart of the server.
 - The server writes a file from the received packets (`MessageReader::ReadParts`). Reads
   go from the file into packets and from packets to FUSE on both sides.
@@ -206,8 +221,9 @@ and no packets are created while running.
 - Still copied:
   - A write of less than a page: libfuse has read it into its own memory before the
     client sees it.
-  - What the journal has already is copied from its mapped file into packets when it is
-    sent again (`RequestLog::Write`, `JournalReplay`).
+  - What is in the journal itself, because the cache file could not take it, is copied
+    from the mapped journal when it is sent again (`RequestLog::Write`, `JournalReplay`).
+    The rest is read from the cache file straight into packets (`RequestWriteJob::Repeat`).
   - Names, attributes and listings are not file data: they are copied into messages.
 
 ## Protocol and security
@@ -302,12 +318,14 @@ Every exception is logged with the name of the job. What is missing:
   grows a lot it needs up to 10 s to notice.
 - `TimeRangedStats` and `SampleStats` are left from the control before that; only
   their tests use them.
-- An acknowledgement takes a whole packet of 1400 bytes (`Socket::GsoSize`): 7-20 % of
-  the data goes the other way.
+- The size of a packet is a setting of both programs (`--packet-size`, 1300 bytes of data by
+  default, 8K for jumbo frames), and nothing agrees on it: with different sizes both sides
+  drop the first packet of the other, the connection does not come up, and each socket logs that once. Nothing
+  finds out either whether the way lets large packets pass.
 - One ordered stream per connection: a lost data packet delays metadata too.
 - IPv4 only: `ConnectionAddr` refuses an IPv6 address and resolves a name to IPv4.
 - An error of the network when sending counts as packet loss. One that lasts, such as a path
-  MTU below 1428 bytes or a bound address that is gone for good, is logged once
+  MTU below the size of a packet (1348 bytes by default) or a bound address that is gone for good, is logged once
   (`SendErrors`), and the requests wait.
 - Socket buffers that the kernel cut are logged once at start (`Socket::GetBufferWarning`).
   Packets dropped because the receive buffer is full are not counted: they look like loss
@@ -323,6 +341,11 @@ Every exception is logged with the name of the job. What is missing:
   (`NoXattrsFlag`). The kernel asks for `security.capability` before each write, about
   10 us per call; `FUSE_CAP_HANDLE_KILLPRIV_V2` would end that, but then the server has to
   drop the set-user-ID bits.
+- What was written through a write-only file is not in the kernel's page cache (see "What a
+  write adds" in [architecture.md](architecture.md)): the first read afterwards asks the
+  client. Files open for reading and writing are still written through the page cache.
+- After a write by a user drops the set-user-ID bits, `stat` may show them for a moment:
+  the kernel is told on another thread (`RequestWriteJob`).
 - Symbolic links: the server never follows one (`ResponseFuseNetworkJob::FollowsLinks`),
   the kernel of the client does. The target is kept as long as the attributes
   (`ClientMetadata::GetLinkTarget`), but a listing does not bring it: `ls -l` waits for a round trip
@@ -360,16 +383,24 @@ Every exception is logged with the name of the job. What is missing:
 
 ## Scaling
 
-- Metadata of all files shares the server's one main queue, and all writes one thread;
-  reads and `fsync` go to the disk queues. A change of a name waits for the writes
+- Metadata of all files shares the server's one main queue, and the writes of
+  one file one thread (up to four with `--direct-writes`); reads and `fsync` go to the disk queues. A change of a name waits for the writes
   before it, whatever files they are for.
-- 80,000 packets for one connection on the server and 86,000 on the client, about 130 MB
-  of RSS (it was 520,000 and 870 MB). 70,000 of them are the application's
-  (`PacketPools`; 76,000 on the client): each
+- 80,000 packets for one connection on the server, about 130 MB of RSS, and 480,000 on the
+  client, 750 MB: 400,000 of them for `--cache-memory`. 70,000 of the server's are the
+  application's (`PacketPools`). With `--packet-size=8K` there are fewer, for the same
+  amount of data (`ScalePackets`). Each
   further connection needs its own, created at start, so the number of clients must
   be known then, or they have to share. Nothing decides that yet.
+- `--direct-writes` of the server is off by default. It needs `--packet-size=8K` and takes
+  only whole pages: if the memory an application writes from does not begin at a page, the
+  kernel cuts its writes at odd places, and they go through the page cache as before. A file
+  written this way is not in the server's memory, so its first read comes from the disk. After
+  a crash of the server a later part of a file may be there without an earlier one, until the
+  client has sent both again. btrfs mounted with `nodatasum` is taken for one with
+  checksums. ZFS was not measured.
 - The receiver announces its window in the sequence number of a `Sack`, and the
   sender keeps to it (`SendQueue::GetAllowedPackets`). A slow application on one side
   so stops the sender instead of using up the packets for acknowledgements.
-- `--max-unsynced` above 25 MB adds to the client's packets, up to 200,000.
-- No benchmark against NFS.
+- `--max-unsynced` above 25 MB adds to the client's packets, up to 260 MB.
+- Compared with NFS only on two small machines, with files in memory and without delay or loss.

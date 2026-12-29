@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -70,6 +71,10 @@ public:
     // The files the client has open.
     RemoteFileHandleRegistry& GetRemoteFileHandleRegistry() noexcept { return _remoteFileHandleRegistry; }
 
+    // Large writes bypass the page cache where they can (DirectWrites). Any thread.
+    void SetDirectWrites(bool enabled) noexcept { _directWrites = enabled; }
+    [[nodiscard]] bool HasDirectWrites() const noexcept { return _directWrites; }
+
     // See OwnChanges.
     OwnChanges& GetOwnChanges() noexcept { return _ownChanges; }
 
@@ -102,6 +107,7 @@ private:
     OwnChanges _ownChanges;
     std::shared_ptr<IDirectoryWatcher> _directoryWatcher;
     RemoteFileHandleRegistry _remoteFileHandleRegistry;
+    std::atomic<bool> _directWrites { false };
 };
 
 } // namespace FastTransport::FileSystem

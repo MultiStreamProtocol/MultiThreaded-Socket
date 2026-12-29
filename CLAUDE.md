@@ -10,7 +10,7 @@ High-performance custom transport protocol over UDP with a FUSE3-based remote fi
 ├── SimpleNetworkProtocol/     # Main project (C++23, CMake)
 ├── MS Network API test/       # Legacy Windows prototype using WinSock select API
 ├── clang-tidy-docker/         # Docker image definition, see its Dockerfile
-└── docs/                      # Documentation: architecture.md
+└── docs/                      # Documentation: architecture.md, status.md, performance.md
 ```
 
 The build output is in `SimpleNetworkProtocol/build/`.
@@ -31,6 +31,8 @@ All commands run inside the `clang-tidy-image` Docker container (repo root mount
 | Run tests | `/test` |
 | Lint & format | `/tidy` |
 | xfstests (FUSE fs) | `/xfstests [check args]` |
+| Measure the speed | `/bench [options]` |
+| Kill the server while files are written | `SimpleNetworkProtocol/killtest/run.sh` |
 
 Run `/tidy` before committing — it auto-fixes clang-tidy warnings and applies clang-format.
 
@@ -46,8 +48,9 @@ Read `.claude/skills/architecture/SKILL.md` before you plan, implement or review
   - main queue: the `Leaf` tree, `ClientMetadata`, `ServerFiles`, `ClientSession`, `SessionRecovery`;
   - the inode's `cacheTreeQueue` shard: `BlockCache` with its parts, the entries of `CacheIndex`.
 - **Packets are created only at start** and destroyed at the end, on client and server. Each one returns to the pool it came from, on every path.
-- **A change the client has confirmed must not get lost.** If the server's file changed too, the ranges the client wrote win, the rest comes from the server, and it is logged.
-- **A claim about speed needs a measurement** (RelWithDebInfo, before and after).
+- **A change covered by `fsync` must not get lost.** Without it, a crash of the client may undo the last changes, but never an earlier one and not a later one. If the server's file changed too, the ranges the client wrote win, the rest comes from the server, and it is logged.
+- **A claim about speed needs a measurement** (RelWithDebInfo, before and after): `/bench`. Results, and what did not help, go to `docs/performance.md`, not to `docs/architecture.md`.
+- **A change to writes, the journal or sessions** also has to pass the kill test.
 - Keep a refactoring and a change in behaviour in separate pull requests.
 
 ## Project Structure
@@ -68,6 +71,8 @@ SimpleNetworkProtocol/
 ├── Thread/                    # SpinLock
 ├── ui/                        # Electron UI, only a stub
 ├── test/                      # Google Test files (auto-discovered by CMake)
+├── bench/                     # Performance tests: run.sh, results in docs/performance.md
+├── killtest/                  # Kills the server while files are written, then compares them
 ├── xfstests/                  # xfstests runner: Docker image, mount.fuse.snp helper, test list, known-failure baseline
 └── external/                  # googletest, tracy (git submodules)
 ```

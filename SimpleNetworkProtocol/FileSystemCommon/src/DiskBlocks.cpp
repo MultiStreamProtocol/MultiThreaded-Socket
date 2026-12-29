@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -30,7 +31,7 @@ std::shared_ptr<const void> DiskBlocks::Pin(off_t offset, std::size_t size)
     return read;
 }
 
-std::optional<std::size_t> DiskBlocks::GetFirstFreeable() const
+std::optional<std::size_t> DiskBlocks::GetFirstFreeable(const std::function<bool(std::size_t)>& isNeeded) const
 {
     std::set<std::size_t> beingRead;
     for (const auto& pin : _reads) {
@@ -40,7 +41,7 @@ std::optional<std::size_t> DiskBlocks::GetFirstFreeable() const
             }
         }
     }
-    const auto block = std::ranges::find_if(_blocks, [&](std::size_t index) { return !beingRead.contains(index) && !_storing.contains(index); });
+    const auto block = std::ranges::find_if(_blocks, [&](std::size_t index) { return !beingRead.contains(index) && !_storing.contains(index) && !isNeeded(index); });
     return block == _blocks.end() ? std::nullopt : std::optional(*block);
 }
 

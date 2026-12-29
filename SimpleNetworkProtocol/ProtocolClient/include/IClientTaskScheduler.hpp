@@ -14,6 +14,10 @@ namespace FastTransport::FileSystem {
 class Leaf;
 } // namespace FastTransport::FileSystem
 
+namespace FastTransport::FileCache {
+class ReadReplyJob;
+} // namespace FastTransport::FileCache
+
 namespace FastTransport::TaskQueue {
 
 class FuseNetworkJob;
@@ -33,6 +37,8 @@ public:
     // Sends the file times set on the client only to the server, after the
     // requests scheduled before (see FlushTimesJob).
     virtual void ScheduleFlushTimes() = 0;
+    // Any thread. In no order.
+    virtual void ScheduleReadReply(std::unique_ptr<FileCache::ReadReplyJob>&& job) = 0;
     // Any thread: the answer to this request cannot be used. The application that
     // waits for it, if any, gets EIO.
     virtual void FailRequest(std::uint64_t /*requestId*/) { }

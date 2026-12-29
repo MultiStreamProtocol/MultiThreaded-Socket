@@ -1,4 +1,5 @@
 #include "FastTransportProtocol.hpp"
+#include "TestPacketSize.hpp"
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -31,7 +32,7 @@ namespace FastTransport::Protocol {
 TEST(FastTransportProtocolTest, ConnectDestinationFirst) // NOLINT(readability-function-cognitive-complexity)
 {
     std::packaged_task<void(std::stop_token stop)> recvTask([](std::stop_token stop) {
-        FastTransportContext dst(ConnectionAddr("127.0.0.1", 11300));
+        FastTransportContext dst(ConnectionAddr("127.0.0.1", 11300), FastTransport::Test::PayloadSize());
 
         int connectionCount = 0;
         static constexpr int ExpectedConnecionCount = 2;
@@ -41,9 +42,9 @@ TEST(FastTransportProtocolTest, ConnectDestinationFirst) // NOLINT(readability-f
                 throw std::runtime_error("Accept return nullptr");
             }
 
-            auto ping = UDPQueue::CreateBuffers(1000);
+            auto ping = FastTransport::Test::CreateBuffers(1000);
             ping = dstConnection->Recv(stop, std::move(ping));
-            auto pong = UDPQueue::CreateBuffers(1);
+            auto pong = FastTransport::Test::CreateBuffers(1);
             pong = dstConnection->Send2(stop, std::move(pong));
 
             connectionCount++;
@@ -54,7 +55,7 @@ TEST(FastTransportProtocolTest, ConnectDestinationFirst) // NOLINT(readability-f
     std::jthread recvThread(std::move(recvTask));
 
     std::packaged_task<void(std::stop_token stop)> sendTask1([recvReady](std::stop_token stop) {
-        FastTransportContext src(ConnectionAddr("127.0.0.1", 11100));
+        FastTransportContext src(ConnectionAddr("127.0.0.1", 11100), FastTransport::Test::PayloadSize());
         const ConnectionAddr dstAddr("127.0.0.1", 11300);
 
         const IConnection::Ptr srcConnection = src.Connect(dstAddr);
@@ -63,10 +64,10 @@ TEST(FastTransportProtocolTest, ConnectDestinationFirst) // NOLINT(readability-f
             std::this_thread::sleep_for(100ms);
         }
 
-        auto ping = UDPQueue::CreateBuffers(1);
+        auto ping = FastTransport::Test::CreateBuffers(1);
         ping = srcConnection->Send2(stop, std::move(ping));
 
-        auto pong = UDPQueue::CreateBuffers(1000);
+        auto pong = FastTransport::Test::CreateBuffers(1000);
         while (!stop.stop_requested()) {
             pong = srcConnection->Recv(stop, std::move(pong));
             if (!pong.empty()) {
@@ -82,7 +83,7 @@ TEST(FastTransportProtocolTest, ConnectDestinationFirst) // NOLINT(readability-f
     std::jthread sendThread1(std::move(sendTask1));
 
     std::packaged_task<void(std::stop_token stop)> sendTask2([recvReady](std::stop_token stop) {
-        FastTransportContext src(ConnectionAddr("127.0.0.1", 11200));
+        FastTransportContext src(ConnectionAddr("127.0.0.1", 11200), FastTransport::Test::PayloadSize());
         const ConnectionAddr dstAddr("127.0.0.1", 11300);
 
         const IConnection::Ptr srcConnection = src.Connect(dstAddr);
@@ -90,10 +91,10 @@ TEST(FastTransportProtocolTest, ConnectDestinationFirst) // NOLINT(readability-f
         while (!srcConnection->IsConnected() && !stop.stop_requested()) {
             std::this_thread::sleep_for(100ms);
         }
-        auto ping = UDPQueue::CreateBuffers(1);
+        auto ping = FastTransport::Test::CreateBuffers(1);
         ping = srcConnection->Send2(stop, std::move(ping));
 
-        auto pong = UDPQueue::CreateBuffers(1000);
+        auto pong = FastTransport::Test::CreateBuffers(1000);
         while (!stop.stop_requested()) {
             pong = srcConnection->Recv(stop, std::move(pong));
             if (!pong.empty()) {
@@ -137,7 +138,7 @@ TEST(FastTransportProtocolTest, ConnectSourceFirst)
     static constexpr auto TestTimeout = 10s;
 
     std::jthread sendThread([](std::stop_token stop) {
-        FastTransportContext src(ConnectionAddr("127.0.0.1", 21100));
+        FastTransportContext src(ConnectionAddr("127.0.0.1", 21100), FastTransport::Test::PayloadSize());
         const ConnectionAddr dstAddr("127.0.0.1", 21200);
 
         const IConnection::Ptr srcConnection = src.Connect(dstAddr);
@@ -154,7 +155,7 @@ TEST(FastTransportProtocolTest, ConnectSourceFirst)
     });
 
     std::jthread recvThread([&sendThread](std::stop_token stop) {
-        FastTransportContext dst(ConnectionAddr("127.0.0.1", 21200));
+        FastTransportContext dst(ConnectionAddr("127.0.0.1", 21200), FastTransport::Test::PayloadSize());
 
         const IConnection::Ptr dstConnection = dst.Accept(stop);
         if (dstConnection == nullptr) {
@@ -187,7 +188,7 @@ TEST(FastTransportProtocolTest, PayloadTest)
     }
 
     std::packaged_task<void(std::stop_token stop)> pingTask([&data](std::stop_token stop) {
-        FastTransportContext src(ConnectionAddr("127.0.0.1", 21100));
+        FastTransportContext src(ConnectionAddr("127.0.0.1", 21100), FastTransport::Test::PayloadSize());
         const ConnectionAddr dstAddr("127.0.0.1", 21200);
 
         const IConnection::Ptr srcConnection = src.Connect(dstAddr);
@@ -202,11 +203,11 @@ TEST(FastTransportProtocolTest, PayloadTest)
             std::this_thread::sleep_for(100ms);
         }
 
-        auto ping = UDPQueue::CreateBuffers(1);
+        auto ping = FastTransport::Test::CreateBuffers(1);
         ping.front()->SetPayload(data);
         ping = srcConnection->Send2(stop, std::move(ping));
 
-        auto pong = UDPQueue::CreateBuffers(1000);
+        auto pong = FastTransport::Test::CreateBuffers(1000);
         start = std::chrono::steady_clock::now();
         while (!stop.stop_requested()) {
             if (std::chrono::steady_clock::now() - start > TestTimeout) {
@@ -229,14 +230,14 @@ TEST(FastTransportProtocolTest, PayloadTest)
     const std::jthread pingThread(std::move(pingTask));
 
     std::jthread pongThread([&ready, &data](std::stop_token stop) {
-        FastTransportContext dst(ConnectionAddr("127.0.0.1", 21200));
+        FastTransportContext dst(ConnectionAddr("127.0.0.1", 21200), FastTransport::Test::PayloadSize());
 
         const IConnection::Ptr dstConnection = dst.Accept(stop);
         if (dstConnection == nullptr) {
             throw std::runtime_error("Accept return nullptr");
         }
 
-        auto ping = UDPQueue::CreateBuffers(1);
+        auto ping = FastTransport::Test::CreateBuffers(1);
         const auto start = std::chrono::steady_clock::now();
         while (!stop.stop_requested()) {
             if (std::chrono::steady_clock::now() - start > TestTimeout) {
@@ -249,7 +250,7 @@ TEST(FastTransportProtocolTest, PayloadTest)
                 const auto& payload = ping.front()->GetPayload();
                 EXPECT_TRUE(std::ranges::equal(data, payload));
 
-                const auto pong = UDPQueue::CreateBuffers(1);
+                const auto pong = FastTransport::Test::CreateBuffers(1);
                 ping.front()->SetPayload(payload);
                 ping = dstConnection->Send2(stop, std::move(ping));
 
@@ -282,18 +283,18 @@ TEST(FastTransportProtocolTest, PingPongLatency) // NOLINT(readability-function-
     std::stop_source stopSource;
 
     std::jthread pongThread([&stopSource](std::stop_token stop) {
-        FastTransportContext dst(ConnectionAddr("127.0.0.1", 23200));
+        FastTransportContext dst(ConnectionAddr("127.0.0.1", 23200), FastTransport::Test::PayloadSize());
         const IConnection::Ptr dstConnection = dst.Accept(stop);
         if (dstConnection == nullptr) {
             return;
         }
-        IPacket::List freePackets = UDPQueue::CreateBuffers(10);
+        IPacket::List freePackets = FastTransport::Test::CreateBuffers(10);
         for (int i = 0; i < RoundTrips && !stop.stop_requested() && !stopSource.stop_requested(); ++i) {
             IPacket::List ping;
             while (ping.empty() && !stop.stop_requested() && !stopSource.stop_requested()) {
                 ping = dstConnection->Recv(stop, std::exchange(freePackets, IPacket::List()));
             }
-            freePackets = UDPQueue::CreateBuffers(ping.size());
+            freePackets = FastTransport::Test::CreateBuffers(ping.size());
             dstConnection->Send(std::move(ping)); // echo
         }
         // Destroying the context now could lose the last echo, or the ping it
@@ -306,7 +307,7 @@ TEST(FastTransportProtocolTest, PingPongLatency) // NOLINT(readability-function-
     std::chrono::steady_clock::duration elapsed {};
     int completed = 0;
     {
-        FastTransportContext src(ConnectionAddr("127.0.0.1", 23100));
+        FastTransportContext src(ConnectionAddr("127.0.0.1", 23100), FastTransport::Test::PayloadSize());
         const IConnection::Ptr srcConnection = src.Connect(ConnectionAddr("127.0.0.1", 23200));
         const auto deadline = std::chrono::steady_clock::now() + TestTimeout;
         while (!srcConnection->IsConnected() && std::chrono::steady_clock::now() < deadline) {
@@ -322,10 +323,10 @@ TEST(FastTransportProtocolTest, PingPongLatency) // NOLINT(readability-function-
             stopSource.request_stop();
         });
 
-        IPacket::List freePackets = UDPQueue::CreateBuffers(10);
+        IPacket::List freePackets = FastTransport::Test::CreateBuffers(10);
         const auto start = std::chrono::steady_clock::now();
         for (; completed < RoundTrips && std::chrono::steady_clock::now() < deadline; ++completed) {
-            IPacket::List ping = UDPQueue::CreateBuffers(1);
+            IPacket::List ping = FastTransport::Test::CreateBuffers(1);
             ping.front()->SetPayload(Payload);
             srcConnection->Send(std::move(ping));
 
@@ -372,20 +373,20 @@ TEST(FastTransportProtocolTest, BidirectionalBulkTransfer) // NOLINT(readability
     // other side's PacketsPerSide arrived.
     auto run = [&deadline, &bothDone](std::stop_token stop, const IConnection::Ptr& connection, std::atomic<std::size_t>& received) {
         std::jthread receiver([&](std::stop_token receiverStop) {
-            IPacket::List freePackets = UDPQueue::CreateBuffers(Batch);
+            IPacket::List freePackets = FastTransport::Test::CreateBuffers(Batch);
             while (received < PacketsPerSide && !receiverStop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
                 IPacket::List packets = connection->Recv(receiverStop, std::move(freePackets));
                 received += packets.size();
                 freePackets = std::move(packets);
                 if (freePackets.empty()) {
-                    freePackets = UDPQueue::CreateBuffers(Batch);
+                    freePackets = FastTransport::Test::CreateBuffers(Batch);
                 }
             }
         });
         for (std::size_t sent = 0; sent < PacketsPerSide && !stop.stop_requested() && std::chrono::steady_clock::now() < deadline; sent += Batch) {
-            IPacket::List packets = UDPQueue::CreateBuffers(Batch);
+            IPacket::List packets = FastTransport::Test::CreateBuffers(Batch);
             for (auto& packet : packets) {
-                packet->SetPayloadSize(MaxPayloadSize);
+                packet->SetPayloadSize(FastTransport::Test::PayloadSize());
             }
             connection->Send(std::move(packets));
         }
@@ -396,7 +397,7 @@ TEST(FastTransportProtocolTest, BidirectionalBulkTransfer) // NOLINT(readability
     };
 
     std::jthread destinationThread([&](std::stop_token stop) {
-        FastTransportContext destination(ConnectionAddr("127.0.0.1", 23400));
+        FastTransportContext destination(ConnectionAddr("127.0.0.1", 23400), FastTransport::Test::PayloadSize());
         const IConnection::Ptr connection = destination.Accept(stop);
         if (connection != nullptr) {
             run(stop, connection, receivedByDestination);
@@ -404,7 +405,7 @@ TEST(FastTransportProtocolTest, BidirectionalBulkTransfer) // NOLINT(readability
     });
 
     {
-        FastTransportContext source(ConnectionAddr("127.0.0.1", 23300));
+        FastTransportContext source(ConnectionAddr("127.0.0.1", 23300), FastTransport::Test::PayloadSize());
         const IConnection::Ptr connection = source.Connect(ConnectionAddr("127.0.0.1", 23400));
         while (!connection->IsConnected() && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(10ms);
@@ -430,7 +431,7 @@ namespace {
 
     IPacket::List MakeReceived(PacketType type, const ConnectionAddr& from, ConnectionID source, ConnectionID destination)
     {
-        IPacket::List packets = UDPQueue::CreateBuffers(1);
+        IPacket::List packets = FastTransport::Test::CreateBuffers(1);
         const auto& packet = packets.front();
         packet->SetMagic();
         packet->SetPacketType(type);
@@ -449,7 +450,7 @@ TEST(FastTransportProtocolTest, BadPacketsAreDroppedAndComeBack)
     static constexpr auto TestTimeout = 10s;
     static constexpr ConnectionID PeerID = 7;
 
-    FastTransportContext context(ConnectionAddr("127.0.0.1", 26100));
+    FastTransportContext context(ConnectionAddr("127.0.0.1", 26100), FastTransport::Test::PayloadSize());
     const ConnectionAddr peer("127.0.0.1", 26110);
     EXPECT_EQ(context.OnReceive(MakeReceived(PacketType::Syn, peer, PeerID, 0)).size(), 1U);
     const std::stop_source stopSource;
@@ -478,7 +479,7 @@ TEST(FastTransportProtocolTest, BadPacketsAreDroppedAndComeBack)
     }
 
     // The same through the socket.
-    Socket socket(peer);
+    Socket socket(peer, FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
     socket.Init();
     const std::array<std::byte, 4> datagram {};
     ++dropped;

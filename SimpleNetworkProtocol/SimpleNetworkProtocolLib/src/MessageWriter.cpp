@@ -11,6 +11,7 @@
 #include <span>
 #include <sys/stat.h>
 #include <utility>
+#include <vector>
 
 #include "IPacket.hpp"
 
@@ -21,7 +22,7 @@ MessageWriter::MessageWriter(IPacket::List&& packets)
     , _packet(_packets.begin())
 {
     // The writer treats every packet under its iterator (`_packet`) as if it
-    // has the full MaxPayloadSize byte buffer to write into. Callers can hand
+    // has its full buffer to write into. Callers can hand
     // us packets that arrived with a shorter `payload_size` stored in the
     // header (e.g. the trailing short-read packet from a previous response was
     // returned to the free pool without a reset). Normalise here so the
@@ -33,7 +34,7 @@ MessageWriter::MessageWriter(IPacket::List&& packets)
 void MessageWriter::NormalizeCurrentPacket()
 {
     if (_packet != _packets.end()) {
-        (*_packet)->SetPayloadSize(MaxPayloadSize);
+        (*_packet)->SetPayloadSize((*_packet)->GetCapacity());
     }
 }
 
@@ -47,6 +48,7 @@ MessageWriter& MessageWriter::operator<<(IPacket::List&& packets) // NOLINT(fuch
 {
     ZoneScopedN("MessageWriter::operator<<(List)");
     operator<<(packets.size());
+    EndPacket();
 
     IPacket::List freePackets;
     assert(_packet != _packets.end());
@@ -101,6 +103,27 @@ MessageWriter& MessageWriter::write(const void* data, std::size_t size)
     return *this;
 }
 
+std::vector<std::span<std::byte>> MessageWriter::Reserve(std::size_t size)
+{
+    std::vector<std::span<std::byte>> parts;
+    while (size != 0) {
+        IPacket* packet = &GetPacket();
+        if (_offset == packet->GetPayload().size()) {
+            packet = &GetNextPacket();
+        }
+        const auto free = packet->GetPayload().subspan(_offset);
+        parts.push_back(free.first(std::min(size, free.size())));
+        _offset += parts.back().size();
+        size -= parts.back().size();
+    }
+    return parts;
+}
+
+void MessageWriter::EndPacket()
+{
+    GetPacket().SetPayloadSize(_offset);
+}
+
 void MessageWriter::Accept(std::size_t offset, std::size_t size)
 {
     assert(_packet == _packets.begin() && _offset == offset);
@@ -134,6 +157,8 @@ IPacket::List MessageWriter::GetWritedPackets()
 
     if (_offset == 0 && _packet != _packets.begin()) {
         _packet--;
+    } else {
+        EndPacket();
     }
 
     assert(_packet != _packets.end());
@@ -188,6 +213,11 @@ void MessageWriter::CopyWritten(std::span<std::byte> content)
     }
 }
 
+std::size_t MessageWriter::GetPayloadSize()
+{
+    return GetPacket().GetCapacity();
+}
+
 IPacket::List MessageWriter::GetDataPackets(std::size_t size)
 {
     ZoneScopedN("MessageWriter::GetDataPackets");
@@ -214,11 +244,11 @@ IPacket::List MessageWriter::GetDataPackets(std::size_t size)
     // Callers (ResponseReadFileJob) compute available capacity as
     // `result.size() * result.front()->GetPayload().size()` and assert against
     // it. The header-stored payload size on a "free" packet should always be
-    // MaxPayloadSize, but stale values can leak in from any path that returns
+    // its capacity, but stale values can leak in from any path that returns
     // a packet to the send pool without resetting. Normalise here so the
-    // contract — "data packets have MaxPayloadSize buffers" — holds.
+    // contract — "data packets are empty and full-sized" — holds.
     for (auto& packet : result) {
-        packet->SetPayloadSize(MaxPayloadSize);
+        packet->SetPayloadSize(packet->GetCapacity());
     }
 
     return result;

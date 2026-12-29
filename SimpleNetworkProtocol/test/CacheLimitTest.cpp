@@ -23,6 +23,7 @@
 #include "DiskJob.hpp"
 #include "FileCache/EvictCacheJob.hpp"
 #include "FileCache/FileCache.hpp"
+#include "FileCache/ReadReplyJob.hpp"
 #include "FileCache/WriteFileCacheJob.hpp"
 #include "FileTree.hpp"
 #include "IClientTaskScheduler.hpp"
@@ -50,7 +51,7 @@ using FastTransport::TaskQueue::EvictCacheJob;
 
 constexpr std::size_t PacketSize = 1300;
 constexpr auto BlockSize = static_cast<std::size_t>(Leaf::BlockSize);
-constexpr std::size_t PacketsPerBlock = BlockSize / PacketSize;
+constexpr std::size_t PacketsPerBlock = (BlockSize + PacketSize - 1) / PacketSize;
 
 // NOLINTBEGIN(cppcoreguidelines-rvalue-reference-param-not-moved)
 class CacheScheduler : public FastTransport::TaskQueue::IClientTaskScheduler { // NOLINT(fuchsia-multiple-inheritance,misc-multiple-inheritance)
@@ -68,6 +69,7 @@ public:
     void ScheduleFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::FuseNetworkJob>&& /*job*/) override { }
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
     void ScheduleFlushTimes() override { }
+    void ScheduleReadReply(std::unique_ptr<FastTransport::FileCache::ReadReplyJob>&& job) override { job->Reply(); }
 
     void RunAll(FileTree& tree)
     {
@@ -208,7 +210,7 @@ TEST_F(CacheLimitTest, FilesAreSpreadOverTheThreads)
 // block that has just come.
 TEST_F(CacheLimitTest, OldFileOfAnotherThreadLeavesMemoryFirst)
 {
-    constexpr std::size_t Blocks = (CacheIndex::MaxCachePackets / PacketsPerBlock) + 1;
+    constexpr std::size_t Blocks = (CacheIndex::DefaultMemory / BlockSize) + 1;
     auto& old = AddFile(Blocks);
     for (std::size_t block = 0; block < Blocks; ++block) {
         PutInMemory(old, block);
@@ -230,7 +232,7 @@ TEST_F(CacheLimitTest, OldFileOfAnotherThreadLeavesMemoryFirst)
 // All of the older file is being read: the other one has to go, and the job ends.
 TEST_F(CacheLimitTest, FileInUseOfAnotherThreadIsSkipped)
 {
-    constexpr std::size_t Blocks = (CacheIndex::MaxCachePackets / PacketsPerBlock) + 1;
+    constexpr std::size_t Blocks = (CacheIndex::DefaultMemory / BlockSize) + 1;
     auto& old = AddFile(1);
     PutInMemory(old, 0);
     tree.GetCache().NoteDataUsed(old, start);
@@ -339,6 +341,8 @@ TEST_F(CacheLimitTest, UnusedDataIsDropped)
     auto& unused = AddFile(2);
     auto& used = AddFile(2);
     PutOnDisk(unused, 0);
+    const auto unusedFile = folder / unused.Blocks().GetCachePath();
+    EXPECT_TRUE(std::filesystem::exists(unusedFile));
     PutOnDisk(used, 0);
     PutInMemory(unused, 1);
     PutInMemory(used, 1);
@@ -349,7 +353,7 @@ TEST_F(CacheLimitTest, UnusedDataIsDropped)
     EXPECT_EQ(tree.GetCache().DropUnused(shard, start + 31min).size(), PacketsPerBlock);
     EXPECT_EQ(Status(unused, 0), PieceStatus::NotFound);
     EXPECT_EQ(Status(unused, 1), PieceStatus::NotFound);
-    EXPECT_FALSE(std::filesystem::exists(folder / unused.Blocks().GetCachePath()));
+    EXPECT_FALSE(std::filesystem::exists(unusedFile));
     EXPECT_EQ(Status(used, 0), PieceStatus::OnDisk);
     EXPECT_EQ(Status(used, 1), PieceStatus::InCache);
     EXPECT_EQ(tree.GetCache().GetDiskUsage(), BlockSize);
@@ -416,17 +420,17 @@ TEST_F(CacheLimitTest, DeletedAndChangedFilesFreeTheDisk)
 
 TEST_F(CacheLimitTest, LeftoversAreRemoved)
 {
-    for (const auto* name : { "leaf-1", "leaf-123", "leaf-x", "leaf-", "other", "leaf-1.txt" }) {
+    for (const auto* name : { "leaf-1", "leaf-123", "leaf-22", "leaf-x", "leaf-", "other", "leaf-1.txt" }) {
         std::ofstream(folder / name) << "data";
     }
     std::filesystem::create_directories(folder / "leaf-7");
-    FileCache::RemoveLeftovers(folder);
+    FileCache::RemoveLeftovers(folder, { "leaf-22" });
     std::vector<std::string> left;
     for (const auto& entry : std::filesystem::directory_iterator(folder)) {
         left.push_back(entry.path().filename());
     }
     std::ranges::sort(left);
-    EXPECT_EQ(left, (std::vector<std::string> { "leaf-", "leaf-1.txt", "leaf-7", "leaf-x", "other" }));
+    EXPECT_EQ(left, (std::vector<std::string> { "leaf-", "leaf-1.txt", "leaf-22", "leaf-7", "leaf-x", "other" }));
 }
 
 // A Leaf may die on any thread, and closes its cache file.

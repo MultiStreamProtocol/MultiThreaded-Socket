@@ -60,6 +60,9 @@ protected:
     [[nodiscard]] IConnection& Connection() noexcept { return _connection.get(); }
     [[nodiscard]] FileTree& Tree() noexcept { return _fileTree.get(); }
     [[nodiscard]] Message& FreeSendPackets() noexcept { return _freeSendPackets; }
+    // To the front: they are the next ones to be taken. Those used last are still in the
+    // cache of the CPU; at the end they would go round the whole pool first.
+    void AddFreeSendPackets(Message&& packets);
 
     template <class Fn>
     void PostToMainQueue(Fn&& task)

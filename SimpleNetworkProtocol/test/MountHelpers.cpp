@@ -1,4 +1,5 @@
 #include "MountHelpers.hpp"
+#include "TestPacketSize.hpp"
 
 #ifdef __linux__
 
@@ -34,7 +35,6 @@
 #include "ServerMessageTypeReadJob.hpp"
 #include "ServerTaskScheduler.hpp"
 #include "TestPacketBuffers.hpp"
-#include "UDPQueue.hpp"
 
 namespace FastTransport::Test {
 
@@ -43,7 +43,6 @@ using FastTransport::Protocol::ConnectionAddr;
 using FastTransport::Protocol::FastTransportContext;
 using FastTransport::Protocol::IConnection;
 using FastTransport::Protocol::IPacket;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::ClientMessageTypeReadJob;
 using FastTransport::TaskQueue::ClientTaskScheduler;
 using FastTransport::TaskQueue::RemoteFileSystem;
@@ -166,13 +165,13 @@ void PrepareTestDirectories(const char* mountPoint, const char* cacheDir)
 
 void RunServer(std::stop_token stop, uint16_t port, const char* root, const char* cacheDir)
 {
-    FastTransportContext src(ConnectionAddr("127.0.0.1", port));
+    FastTransportContext src(ConnectionAddr("127.0.0.1", port), FastTransport::Test::PayloadSize());
     const IConnection::Ptr srcConnection = src.Accept(stop);
     if (srcConnection == nullptr) {
         return;
     }
-    srcConnection->AddFreeRecvPackets(UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount));
-    srcConnection->AddFreeSendPackets(UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount));
+    srcConnection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount()));
+    srcConnection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount()));
     FileTree fileTree(root, cacheDir);
     ServerTaskScheduler scheduler(*srcConnection, fileTree);
     scheduler.Schedule(ServerMessageTypeReadJob::Create(fileTree, IPacket::List()));
@@ -181,13 +180,13 @@ void RunServer(std::stop_token stop, uint16_t port, const char* root, const char
 
 void RunServerWithInotify(std::stop_token stop, uint16_t port, const char* root, const char* cacheDir)
 {
-    FastTransportContext src(ConnectionAddr("127.0.0.1", port));
+    FastTransportContext src(ConnectionAddr("127.0.0.1", port), FastTransport::Test::PayloadSize());
     const IConnection::Ptr srcConnection = src.Accept(stop);
     if (srcConnection == nullptr) {
         return;
     }
-    srcConnection->AddFreeRecvPackets(UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount));
-    srcConnection->AddFreeSendPackets(UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount));
+    srcConnection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount()));
+    srcConnection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount()));
     FileTree fileTree(root, cacheDir);
     ServerTaskScheduler scheduler(*srcConnection, fileTree);
     // First: it gives the tree the watcher the requests need.
@@ -199,10 +198,10 @@ void RunServerWithInotify(std::stop_token stop, uint16_t port, const char* root,
 void RunClientWithNotify(std::stop_token stop, uint16_t port, const char* mountPoint, const char* cacheDir,
     const char* serverRoot, const std::stop_source& stopSource, std::atomic<bool>& result, const std::function<bool(std::stop_token, FileTree&, const char*)>& body)
 {
-    FastTransportContext dst(ConnectionAddr("127.0.0.1", port));
+    FastTransportContext dst(ConnectionAddr("127.0.0.1", port), FastTransport::Test::PayloadSize());
     const IConnection::Ptr dstConnection = dst.Connect(ConnectionAddr("127.0.0.1", static_cast<uint16_t>(port - 100)));
-    dstConnection->AddFreeRecvPackets(UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount));
-    dstConnection->AddFreeSendPackets(UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount));
+    dstConnection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount()));
+    dstConnection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount()));
 
     FileTree fileTree(serverRoot, cacheDir);
     auto filesystem = std::make_unique<RemoteFileSystem>(mountPoint);

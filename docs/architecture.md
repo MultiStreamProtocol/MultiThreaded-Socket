@@ -150,6 +150,7 @@ flowchart LR
     main["Main queue"]
     shards["cacheTreeQueue x4"]
     disk["Disk queues x4"]
+    reply["Reply queues x4"]
     journal["Journal"]
     house["Housekeeper"]
     notifier["FuseNotifier"]
@@ -163,6 +164,8 @@ flowchart LR
     fuse -->|"reads of files"| shards
     main <--> shards
     shards <--> disk
+    shards -->|"large reads"| reply
+    reply --> kernel
     main --> journal
     main --> write
     write --> transport
@@ -182,8 +185,9 @@ flowchart LR
     transport["Transport threads"]
     read["Network read queue"]
     main["Main queue"]
-    writes["Server write queue"]
+    writes["Server write queues x4"]
     disk["Disk queues x4"]
+    writeback["Server writeback queue"]
     inotify["Server inotify queue"]
     write["Network write queue"]
 
@@ -192,6 +196,7 @@ flowchart LR
     main -->|"writes, copies"| writes
     main -->|"reads, fsync"| disk
     writes -->|"done"| main
+    writes -->|"parts of big files"| writeback
     disk -->|"done ahead of order"| main
     inotify --> main
     main --> write
@@ -236,12 +241,14 @@ flowchart LR
 | Main queue | Client | `Leaf` tree, `ClientMetadata`, `ClientSession`, `SessionRecovery`, `RequestLog`, `PendingRequests` | As scheduled. This is the order in which changes get their request IDs | Kernel notifications, file data on the disk, packets that only a later job of this queue gives back |
 | Main queue | Server | `Leaf` tree, `ServerFiles`, `RequestLane` | As scheduled; the lane keeps the client's order | File data on the disk, packets that only a later job of this queue gives back |
 | `cacheTreeQueue`, 4 shards | Client | `BlockCache` with its parts and the entries of `CacheIndex`, for the inodes of the shard | As scheduled for one inode; none between shards | The server. It does write the client's own bytes to the cache file |
-| Disk queues, 4 | Both | Each its own free disk packets | None: jobs are dealt out in turn | May block on the disk, but must not wait for the main queue |
+| Disk queues, 4 | Both | Each its own free disk packets | None: jobs are dealt out in turn. Only those that store blocks in one cache file run in order on one thread (`DiskJob::GetWrittenInode`) | May block on the disk, but must not wait for the main queue |
+| Reply queues, 4 (`ClientTaskScheduler`) | Client | A buffer each | None: replies to large reads are dealt out in turn | The disk and the other queues. The kernel takes a reply without waiting for anybody |
 | Network write queue | Both | Nothing | As messages were scheduled. Urgent ones overtake later, in `SendQueue` | The disk |
 | Network read queue | Both | The message received in part | As messages arrived | Waits for messages (`IConnection::Recv`) and for the other side to come back (`Restart`), but not for the disk |
-| Journal (`ChangeJournal`) | Client | The journal's segments | As added (`Add`) | May block on the disk. It also runs the replies that wait for it (`WhenSafe`) |
+| Journal (`ChangeJournal`) | Client | The journal's segments | As added (`Add`) | May block on the disk. Nothing waits for it |
 | Housekeeper (`ClientTaskScheduler`) | Client | Nothing; wakes up each second | None | The main queue: it fails `fsync` calls when the server is gone, and the main queue may be blocked then |
-| Server write queue | Server | The write it is running | As the client sent the writes, save for those an `fsync` takes ahead | May block on the disk, but must not wait for the main queue |
+| Server write queues, 4 | Server | The write it is running | One file's writes as the client sent them, on one queue as long as some wait; none between files, nor between those that go to the disk at once (`--direct-writes`). An `fsync` takes some ahead | May block on the disk, but must not wait for the main queue |
+| Server writeback queue | Server | Nothing | As the writes ended | May block on the disk. Nothing waits for it |
 | Server inotify queue | Server | The watcher's event loop | As events arrived | The tree: it only schedules jobs for the main queue |
 | `SendThread` | Both | `SendQueue`, `SpeedController`, `InFlightQueue` except the acknowledgements that come in | Per connection | The application, the disk |
 | `RecvThread` | Both | The transport's free receive packets; fills `RecvQueue` | Restores the order of the packets | The application, the disk |
@@ -263,10 +270,20 @@ Known exceptions and oddities:
 **Sending:** `MessageWriter` → `SendMessageJob` (network write queue) → `IConnection` →
 `SendQueue` → `UDPQueue` → `Socket`.
 
-A job writes its message straight into free packets. `SendQueue` numbers the packets when
-they are sent. After the socket has taken them they come back from the `UDPQueue`
+A job writes its message straight into free packets. The thread that gives a message to the
+`Connection` fills in the headers, since `SendThread` has the most to do; `SendThread` only
+corrects the connection ID of the other side if that was not known yet. `SendQueue` numbers
+the packets when they are sent. After the socket has taken them they come back from the
+`UDPQueue`, are given to their connection by its number (`OutgoingPacket::GetSender`),
 and wait in `InFlightQueue` until they are acknowledged or sent again. Then they are free,
 and return to the `SendPool`.
+
+Free packets are used again in the reverse order (`LockedList::LockedSpliceFront`), in the
+`SendPool`, among those the main queue keeps (`TaskSchedulerBase::AddFreeSendPackets`) and among
+the free receive packets of the `UDPQueue`: those used last are likely still in the CPU's cache. In turn, each one would come from memory.
+
+The four send threads of the `UDPQueue` take at most `SendPacketsPerThread` packets at a
+time, so that all of them have work.
 
 A packet the socket refuses, e.g. because the network is down, comes back the same way. It
 counts as lost, so the timeout sends it again.
@@ -274,10 +291,17 @@ counts as lost, so the timeout sends it again.
 **Receiving:** `Socket` → `UDPQueue` → `RecvQueue` → `IConnection::Recv` →
 `MessageTypeReadJob` (network read queue) → `MessageReader` → the job for the message.
 
+`RecvThread` passes on packets in a row for the same connection together. The connection
+restores their order first and wakes `SendThread` once after that, so that one cumulative
+acknowledgement tells of all of them. Only what is still missing something before it is
+acknowledged one by one.
+
 `Socket` notes how many bytes of each buffer arrived. `RecvThread` drops a packet that is
 shorter than its header, or whose payload is larger than what arrived (`IPacket::IsValid`): it
 counts it for the connection with that address (`IStatistics::GetDroppedPackets`) and frees it.
-The packets of a truncated message get the size 0, so they are dropped the same way. A receive
+The packets of a truncated message get the size 0, so they are dropped the same way. The kernel
+may join several short datagrams into one buffer (`UDP_GRO`): `Socket` copies them into packets
+of their own (`TakeApart`), and gives those for which it has no packet with the next call. A receive
 error that may pass returns all buffers, and `ReadThread` goes on; one that means a bug in the
 process, e.g. `EBADF`, ends it.
 A packet the connection does not expect in its state is counted there too and freed. Nothing
@@ -293,6 +317,26 @@ that (`IsBad`); the server answers such a request with `EIO` and changes nothing
 an unknown type is only skipped. The server drops the requests that wait
 when the connection is closed. They are not counted as done, so the client sends them again
 to the next run of the server.
+
+**Memory:** the header and the payload of a packet lie in a row, unless the payload holds whole
+pages (8K). Then the payloads of all packets that are created together lie one after another in
+one block, each from the start of a page, and the headers in the `Packet` objects
+(`UDPQueue::CreateBuffers`). So a disk can take the data from a packet itself, and no memory is
+lost between them. `Socket` gives the kernel such a packet in two parts; what is sent is the
+same. Only `GetHeader` and `GetPayload` tell where they are.
+
+**Size:** what a packet carries is chosen at start (`--packet-size`, `PayloadSize.hpp`), the
+same on both sides, since packets are created only then. Every packet knows it
+(`IPacket::GetCapacity`), and so do the `SendPool` and the `MessageWriter`; nothing else may
+assume a size. Only the header (20 bytes) and the payload are sent (`GetDatagram`), so an
+acknowledgement, a request or the head of an answer is short, and `MessageWriter` ends the
+packets where their data ends. `SYN` and `SYN-ACK` always have the full size: the other side
+drops and logs one of another size, and the connection does not begin. The kernel cuts a large
+message into packets of one size, only the last one may be shorter, so a short packet ends a
+message of `Socket::SendMsg`. Limits are in bytes, and the pools hold the same amount of data whatever the
+size. The cache counts a packet with all it can carry: were its limit a number of packets, it
+could take all there are, and the client could not receive any more. A cache block is 128 KB
+for every size; its last packet may be partly filled.
 
 **Numbers:** the queues count packets in 64 bits (`PacketNumber`), and a number is never used
 twice in a session. A packet carries the low 32 bits, also for acknowledgements and for the
@@ -351,7 +395,7 @@ flowchart TD
     job --> size{"Offset at or past the file size?"}
     size -->|"yes"| empty(["Reply with 0 bytes"])
     size -->|"no"| plan{"PlanRead: where is the data?"}
-    plan -->|"in memory, or zeros after a truncate"| memory(["Reply on the shard"])
+    plan -->|"in memory, or zeros after a truncate"| memory(["Reply on the shard, from 64 KB on ReadReplyJob on a reply queue"])
     plan -->|"in the cache file, alone or with memory"| opened{"Does the cache file open?"}
     opened -->|"yes"| disk(["ReadFileCacheJob or PrefixDiskReadFileCacheJob replies on a disk queue"])
     opened -->|"no"| waits
@@ -378,8 +422,20 @@ flowchart TD
 - The request overtakes others if no change of the same file waits
   (`FuseNetworkJob::OvertakeOthers`). Otherwise it follows that change, so the server
   reads the new bytes.
-- While a file is read in order, `TriggerPrefetch` asks for the next blocks too. `ReadAhead`
+- The packets of a block are copied into one buffer of the thread for the reply
+  (`ReplyBufVec`): the kernel pins the memory of each piece separately, which took longer.
+- The shard only finds the packets for a read of 64 KB or more. A reply queue copies them and
+  replies (`ReadReplyJob`): the kernel sends the reads of one file several at a time, and one
+  thread copying for all of them was the limit. The packets stay pinned until they are copied
+  (`RangePin`), so a write or a truncate meanwhile does not change the reply, and they go back to
+  their pool before the kernel has it.
+- While a file is read in order (`ReadAhead::MinRun`), `TriggerPrefetch` asks for the next blocks too. `ReadAhead`
   tells how many.
+- A small read (up to `BlockCache::MaxPartialRead`) out of order asks only for 32 KB from its
+  start on (`BlockCache::GetNeeded`), not for a block of 128 KB. They go to the cache file, like the
+  ranges the client wrote (`BlockCache::MergeBlock`). The second read that misses in the
+  same block gets the rest of it, so many small reads in one place cost at most two round
+  trips per block.
 
 ### Directory listing
 
@@ -406,10 +462,10 @@ sequenceDiagram
     alt The client can tell the result
         C->>C: Remove the name from the tree
         C->>J: LogRequest adds the change
-        par The application is told
+        C-->>A: Success
+        par The journal
             J->>J: Write the change to the mapped file
-            J-->>A: Success (WhenSafe)
-        and The server is told
+        and The server
             C->>S: RequestUnlink
             S->>S: RequestLane runs it after the writes before it
             S-->>C: ResponseUnlink
@@ -427,9 +483,10 @@ sequenceDiagram
 - The client can tell the result if it knows the file and the directory
   (`LocalChanges::CanChange`, `FindChangeable`). The other cases in which a change waits
   for the server are in [status.md](status.md).
-- `WhenSafe` replies when the journal has written the change or the server has answered,
-  whichever is first. So a slow disk of the client does not hold the application up longer
-  than the server does.
+- The application waits neither for the journal nor for the server. A crash of the client may
+  undo the last changes it was told of; only `fsync` protects from that. The journal keeps
+  the order of the changes: none is written before those made earlier, so what is left after
+  a crash is never a later change without an earlier one.
 - `FlushTimesJob` goes first because the times of a file must reach it before its name goes.
 - If the server refuses a change the application was told is done, `LocalChanges::Refuse`
   puts the client's tree right. `fsync` or `close` of the file and `fsync` of the directory
@@ -437,14 +494,56 @@ sequenceDiagram
 
 **What a write adds:**
 
-- `FuseWriteBuf` waits on its FUSE thread for free packets and reads the data into them.
-  They are the message, and the journal and the cache file are written from them too
-  (`SharedPackets`).
-- The reply needs both: `ApplyWriteToCacheJob` has put the bytes into the cache, and the
-  journal has written them or the server has answered.
+- A file opened for writing only is written directly (`SetDirectWrites`): the kernel hands
+  the data over without a copy in its page cache, and drops the pages other open files of
+  the inode have read. Only with Linux 6.9 or later (`FuseInit`): an old kernel may keep a
+  page that was read while the write went on.
+- Such a write by anybody but root drops the set-user-ID and set-group-ID bits on the
+  server (`ResponseWriteJob`): the kernel does so itself only for writes through its page
+  cache.
+- `FuseWriteBuf` waits on its FUSE thread for free packets and copies the data into them from
+  libfuse's buffer. With direct writes not from a pipe (`FUSE_CAP_SPLICE_READ` is off): the
+  kernel would copy their data into new pages for it, so nothing is saved. For a write
+  through the page cache the pipe does save a copy (7 % faster with 1 MB writes), but one
+  setting is for all files.
+  They are the message, and the cache file is written from them too (`SharedPackets`).
+- The client's disk gets the data once. `ApplyWriteToCacheJob` puts it into the cache file
+  on the shard and then tells the journal where it is (`ChangeJournal::Place`). The journal
+  only writes a short record with that place. If the cache file could not take all of it,
+  the data goes into the journal.
+- `RequestWriteJob` replies as soon as `ApplyWriteToCacheJob` is scheduled. A read runs on
+  the same shard, after it, so it returns the new bytes. The packets are kept until the cache
+  file has them: with a slow disk, writes wait for free packets.
+- A record waits in the journal for the place of its data, and all later ones wait behind it.
+- The data is read from the cache file again only when the write is sent once more, by this
+  client or the next one (`ChangeJournal::GetWritten`, `JournalReplay`). See
+  [Unconfirmed data in the cache file](#unconfirmed-data-in-the-cache-file).
 - Past `--max-unsynced` the reply is held back (`UnsyncedChanges::AddWrite`) until the
   server has caught up (`TakeConfirmed`).
-- The server runs writes one after another on its write queue, not on the main queue.
+- The server runs writes on its four write queues, not on the main queue. Those to one file
+  run one after another: the kernel lets only one at a time write a file through its page
+  cache. Those to different files run at the same time (`RequestLane`). A write for which no single file is known, such
+  as a copy, runs alone, and any other request waits for all writes before it.
+- With `--direct-writes` the server writes large writes to the disk at once and keeps nothing
+  of them in its page cache (`DirectWrites`). It chooses the way for each open file: from the
+  packets (`O_DIRECT`), or, where the file system would copy the data for its checksums (btrfs
+  unless the file has none, ZFS), through the page cache, then it waits for the disk and drops
+  the pages. If the file system refuses `O_DIRECT`, it is not asked again for that file. They wait for the disk, so up to four of one
+  file run at the same time. Each must begin where the ones before it end
+  (`WrittenPlace`, `MayRunBeside`): then they do not overlap, and the answer to the last one has
+  the right size of the file. All other writes to the file wait for them, and they for those.
+  It takes writes of whole pages of 4 KB, from 64 KB on, in packets of 8 KB: the client ends the
+  first packet after the fields then, so that the data begins in the next one
+  (`RequestWriteJob::LayOut`).
+- They may end in another order than they were made. The file gets the time of the latest that
+  has ended (`DirectWrites::Finish`), so in the end that of the last one.
+- When a write passes the end of a part of 8 MB, the server has the kernel begin to write that
+  part to the disk (`NativeFile::StartWriteback`, on the writeback queue). Otherwise the `fsync` of a big file waits
+  for all of it. A part that is overwritten later may be written twice.
+- The answers still go out in the order of the requests, since the client takes one as a
+  sign that all before it are done. An `fsync` gets those it needs at once.
+- A write that ended before an earlier one is not noted as done (`RequestProgress`) until
+  that one has ended too. After a crash of the server the client repeats both, in order.
 - `ResponseWriteInJob` ends the write. If it failed after the application was told it
   succeeded, `ClientMetadata::NoteWriteFailed` keeps the error for `fsync` and `close`.
 
@@ -537,6 +636,7 @@ What becomes of a write the application was told succeeded, if one of these cras
 
 | State of the write | Client process | Client OS | Server process | Server OS |
 |---|---|---|---|---|
+| Not in the journal yet, not answered | May be lost, with all changes made after it | Lost, unless the server had it already | Kept: sent again | As in the next row |
 | Journaled, not answered | Kept: the next client sends it, if the share is the same and the server remembers the earlier client | Lost, unless the server had it already | Kept: sent again | Sent again, unless the server had noted it as done. Then it may be lost: `EIO` once |
 | Answered | Kept | Kept | Kept: in the page cache of the server's system | May be lost: `EIO` once |
 | `fsync` succeeded | Kept | Kept | Kept | Kept |
@@ -547,7 +647,8 @@ learns of the crash. The client learns it from the boot ID in `NotifySession`.
 - **Writes that are not journaled:** those to an open file whose name is gone. They are
   confirmed all the same, so they are lost with the client process if the server did not get
   them. If the server process is started anew, such a file is lost, and its `fsync` fails.
-- **If the journal cannot be written** (the disk is full), changes wait for the server.
+- **If the journal cannot be written** (the disk is full), changes wait for the server until
+  it has all that could not be written: nothing later goes into the journal before.
 - **Past `--max-unsynced`** the application waits, so the write is not confirmed yet and the
   table does not hold for it. With `--max-unsynced=0K` every write waits for its answer.
 - **Metadata:** answered changes of names and attributes that are lost in a crash of the
@@ -557,6 +658,27 @@ learns of the crash. The client learns it from the boot ID in `NotifySession`.
 - **If the client process ends too,** by a crash or an unmount, nobody is left to report what
   a crash of the server's OS lost. A replay also skips what the server had noted as done,
   without looking whether it is on the disk.
+
+### Unconfirmed data in the cache file
+
+Until the server has answered a write, its cache file may have the only copy. So:
+
+- **The file stays** as long as a record needs it, also if the cache drops its data or the
+  file is deleted: `BlockCache` and each record hold the `CacheFile`, and the last of them
+  deletes it. The cache goes on with a new one. At its start the client keeps the files that
+  journals of earlier clients need (`FileCache::RemoveLeftovers`).
+- **Its space is not freed:** `BlockCache::GetFirstFreeable` leaves out blocks with a write
+  that is not answered. They are at most as much as `--max-unsynced`, or what one write takes.
+- **Only writes of the client change the bytes.** What the server sent fills the gaps between
+  them. If the cache does not know the gaps any more, it does not go to that block at all
+  (`BlockCache::MayStoreFetched`).
+- **A later write may go over an earlier one.** Then the earlier one is sent again with the
+  newer bytes. That is right, since the later one follows it. If the client crashed before
+  the journal had the later one, the server may get its bytes, or a part of them, without the
+  changes made between the two, as after a crash with local files that were not synced.
+- **If the file is gone** when the next client starts, or too short, the write is not sent, and
+  the log tells. If it cannot be read when a write is sent again, the server is made to refuse
+  that write with `EIO` (`RequestWriteJob::Repeat`): `fsync` or `close` report it.
 
 The states are kept by
 [ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp) and
@@ -596,11 +718,12 @@ An application that calls `fsync` before it closes the file is not affected.
 | `TaskQueue` | One thread and its jobs | - | `ProtocolCommon/include/Queue.hpp` |
 | `TaskSchedulerBase` | The queues both sides have | Any | `ProtocolCommon/include/TaskScheduler.hpp` |
 | `ClientTaskScheduler` | Adds the client's jobs and the housekeeper; owns `RequestLog` and `SessionRecovery` | Any | `ProtocolClient/include/ClientTaskScheduler.hpp` |
-| `ServerTaskScheduler` | Adds the server's jobs, the write queue and the inotify queue; owns `RequestLane` and `RequestProgress` | Any | `ProtocolServer/include/ServerTaskScheduler.hpp` |
+| `ServerTaskScheduler` | Adds the server's jobs, the write queues, the writeback queue and the inotify queue; owns `RequestLane` and `RequestProgress` | Any | `ProtocolServer/include/ServerTaskScheduler.hpp` |
 | `FuseNetworkJob` | Client: a FUSE request. Answers it, sends a message to the server, or both | Main | `ProtocolClient/include/FileSystem/FuseNetworkJob.hpp` |
 | `ResponseFuseNetworkJob` | Server: does a request and writes the answer | Main | `ProtocolServer/include/FileSystem/ResponseFuseNetworkJob.hpp` |
-| `ResponseDiskJob` | Server: the same for a request that may block on the disk | Disk, or the write queue if it changes files | `ProtocolServer/include/FileSystem/ResponseDiskJob.hpp` |
+| `ResponseDiskJob` | Server: the same for a request that may block on the disk | Disk, or a write queue if it changes files | `ProtocolServer/include/FileSystem/ResponseDiskJob.hpp` |
 | `ResponseInFuseNetworkJob` | Client: applies a message of the server | Main | `ProtocolClient/include/FileSystem/ResponseInFuseNetworkJob.hpp` |
+| `ReadReplyJob` | Client: replies to a large read with data in memory | Reply | `ProtocolClient/include/FileSystem/FileCache/ReadReplyJob.hpp` |
 | `CacheTreeJob` | Works on the cached data of one file | The inode's `cacheTreeQueue` shard | `ProtocolCommon/include/FileSystem/FileCache/CacheTreeJob.hpp` |
 | `DiskJob` | Reads or writes a file | Disk | `ProtocolCommon/include/DiskJob.hpp` |
 | `MessageTypeReadJob` | Takes a message from the connection and makes the job for it; one subclass per side | Network read | `ProtocolCommon/include/MessageTypeReadJob.hpp` |
@@ -621,6 +744,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `DiskBlocks` | Part of `BlockCache`: the space in the cache file and who uses it | Shard | `FileSystemCommon/include/DiskBlocks.hpp` |
 | `PiecesStatus` | Part of `BlockCache`: the status of each block, kept as ranges, so that a sparse file of any size costs little | Shard | `FileSystemCommon/include/PiecesStatus.hpp` |
 | `CacheIndex` | Client: which files have cached data, the limits, and what to evict | Shard; the limits any | `FileSystemCommon/include/CacheIndex.hpp` |
+| `CacheFile` | Client: the name of a cache file, deleted with the last that needs it | Any | `FileSystemCommon/include/FileCache/CacheFile.hpp` |
 | `FileCache` | Client: keeps the cache files open, at most about 100 | Any | `FileSystemCommon/include/FileCache/FileCache.hpp` |
 
 ### Client
@@ -640,7 +764,7 @@ An application that calls `fsync` before it closes the file is not affected.
 
 | Class | Role | Queue | Header |
 |---|---|---|---|
-| `RequestLane` | Keeps the order of the client's requests while writes run on their own thread | Main; the write queue takes its writes | `ProtocolServer/include/RequestLane.hpp` |
+| `RequestLane` | Keeps the order of the client's requests and of the answers, while writes to different files, and those of one file that bypass the page cache, run at the same time | Main; the write queues take its writes | `ProtocolServer/include/RequestLane.hpp` |
 | `RequestProgress` | Which requests were done, in a file that outlives the process | Any | `ProtocolServer/include/RequestProgress.hpp` |
 | `InotifyWatcher` | Watches the directories the client uses | Inotify | `FileSystemServer/include/InotifyWatcher.hpp` |
 
@@ -668,10 +792,11 @@ tests use them.
 | Class | Role | Thread | Header |
 |---|---|---|---|
 | `IPacket` | The unit of the network: header (type, connection IDs, sequence and acknowledgement numbers) and payload | One holder at a time | `Packet/include/IPacket.hpp` |
+| `DirectWrites` | Large writes of one open file on the server that go to the disk at once, not kept in its page cache | Any; it locks | `FileSystemCommon/include/DirectWrites.hpp` |
 | `PacketPools` | The packets an application gives its connection, created at start | At start | `SimpleNetworkProtocolLib/include/PacketPools.hpp` |
 | `SendPool` | The free packets for what the application sends | Any | `Packet/include/SendPool.hpp` |
 | `SharedPackets` | Packets of a message whose data is needed for more than sending it | Any | `Packet/include/SharedPackets.hpp` |
-| `MultiList` | List with constant-time splice, for handing over packets. Its nodes come from `NodeAllocator`: each thread keeps those it freed | One holder at a time | `LockedList/include/MultiList.hpp` |
+| `MultiList` | List of chunks of 32 elements, for handing over packets: whole chunks change lists, and only at the ends of what is moved up to a chunk is moved one by one. Its chunks come from `NodeAllocator`: each thread keeps those it freed | One holder at a time | `LockedList/include/MultiList.hpp` |
 | `LockedList` | `MultiList` with a mutex and a condition variable | Any | `LockedList/include/LockedList.hpp` |
 | `LOGGER`, `TRACE_LOGGER` | Lines with a timestamp on stdout, written whole (`std::osyncstream`). `TRACE_LOGGER` is on in Debug builds; `SNP_TRACE=0` or `1` overrides that | Any | `Logger/include/Logger.hpp` |
 | `PoolAllocator` | `std::pmr::memory_resource` with a pool per thread over a common one. Only its test uses it | Any | `Memory/include/PoolAllocator.hpp` |
@@ -687,14 +812,18 @@ tests use them.
 | If a file changed on both sides, the ranges the client wrote win | A change the client has confirmed must not get lost | [SKILL.md, Goal](../.claude/skills/architecture/SKILL.md#goal); "Decided by the user (2026-12-24)" in [status.md](status.md) |
 | State belongs to one queue | It needs no lock | [Threads and queues](#threads-and-queues); [SKILL.md, Threads](../.claude/skills/architecture/SKILL.md#extensibility-questions) |
 | The journal is a mapped file, not synced per change | A record survives a crash of the client once it is copied. To survive one of the system is what `fsync` is for | [ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp); [status.md](status.md) |
+| The journal refers to the data of a write in the cache file | It is there anyway, and as safe as in the journal: a second copy costs disk and memory bandwidth | [Unconfirmed data in the cache file](#unconfirmed-data-in-the-cache-file) |
+| Only `fsync` waits (the user's decision, 2026-12-28) | A write need not wait for a disk to be read back right. A crash of the client may take the last changes, as one of the system does with local files | [What a write adds](#local-change-unlink) |
 | The journal has its own thread | On a slow disk the copy may take seconds | [ChangeJournal](../SimpleNetworkProtocol/ProtocolClient/include/ChangeJournal.hpp) |
 | Changes keep one common order | The recovery relies on it | [RequestOrder](../SimpleNetworkProtocol/FileSystemCommon/include/RequestOrder.hpp) |
-| The server writes files on a thread of its own | The disk may be slow, and the main queue must not wait for it | [RequestLane](../SimpleNetworkProtocol/ProtocolServer/include/RequestLane.hpp) |
+| The server writes files on threads of their own, one file on one of them unless its writes go to the disk at once | The disk may be slow, and the main queue must not wait for it. Writing one file from several threads gains nothing through the page cache: the kernel locks it. If each write waits for the disk (`--direct-writes`) it does | [RequestLane](../SimpleNetworkProtocol/ProtocolServer/include/RequestLane.hpp) |
 | A journal for another share, or of a client the server has forgotten, is kept but not sent | Changes made twice, or in another directory, could destroy files | [ResponseHelloJob](../SimpleNetworkProtocol/ProtocolServer/src/FileSystem/ResponseHelloJob.cpp) |
 | Kernel notifications have their own thread | The kernel may block them until a job queue has sent a reply | [FuseNotifier](../SimpleNetworkProtocol/FileSystemClient/include/FuseNotifier.hpp) |
 | The kernel's writeback cache is off | With it the kernel ignores the size the server reports. It was also slower: 225 s against 183 s | `FuseInit` in [FileSystem](../SimpleNetworkProtocol/FileSystemClient/src/FileSystem.cpp); [SKILL.md, Measuring](../.claude/skills/architecture/SKILL.md#measuring) |
+| Only write-only files are written directly | Nobody reads through them. A file open for reading too gains from the page cache, and may be mapped | [DirectWrites](../SimpleNetworkProtocol/ProtocolClient/include/FileSystem/DirectWrites.hpp) |
 | Congestion control follows BBR | Lost packets alone must not slow it down: a radio link loses some at any speed | [SpeedController](../SimpleNetworkProtocol/SimpleNetworkProtocolLib/include/SpeedController.hpp) |
 | Packet numbers have 64 bits inside and 32 in the packet | A connection must not stop after 2^32 packets. The wire format stays, and 300 acknowledgements still fit into a packet | [PacketNumber](../SimpleNetworkProtocol/Packet/include/PacketNumber.hpp) |
+| Only `SYN` and `SYN-ACK` are filled up to the full size | The rest was up to 19 % of the traffic. But a wrong `--packet-size` must be found before the first request, not by a read that hangs | `GetDatagram` in [Socket](../SimpleNetworkProtocol/SimpleNetworkProtocolLib/include/Socket.hpp) |
 | Custom UDP instead of TCP or QUIC | Rationale not recorded | - |
 | The server connects, the client accepts | Rationale not recorded | - |
 | A FUSE daemon instead of a kernel module | Rationale not recorded | - |

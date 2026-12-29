@@ -83,7 +83,7 @@ ResponseFuseNetworkJob::Message ResponseCopyRangeJob::ExecuteResponse(std::stop_
         const std::array<timespec, 2> times { timespec { .tv_sec = 0, .tv_nsec = UTIME_OMIT }, _mtime };
         (void)futimens(target->GetHandle(), times.data());
     }
-    fileTree.GetServerFiles().GetOwnChanges().Add(target->GetPath());
+    fileTree.GetServerFiles().GetOwnChanges().End(target->GetPath());
 
     struct stat stbuf {};
     if (error == 0 && fstat(target->GetHandle(), &stbuf) != 0) {

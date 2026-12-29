@@ -77,6 +77,57 @@ TEST(ClientCrashTest, UnsentChangesAreNotLost)
                                                     });
 }
 
+// The journal has only the places in the cache files of what was written. The cache
+// drops such a file, or a part of it, and later writes go over it.
+TEST(ClientCrashTest, WritesAreSentFromTheCacheFiles)
+{
+    const std::string text = Pattern(4000000, 3);
+    const std::string over = Pattern(1500000, 5);
+    const std::filesystem::path journal = "/tmp/client_crash_cache_journal/one";
+    const std::filesystem::path cache = "/tmp/client_crash_cache_cache";
+    const auto cacheFiles = [&] {
+        return std::ranges::count_if(std::filesystem::directory_iterator(cache), [](const auto& entry) { return entry.path().filename().string().starts_with("leaf-"); });
+    };
+    RunWithRestartableServer("client_crash_cache", 42500, {
+                                                              [&](RestartSetup& setup) {
+                                                                  // The client knows all names in a directory it made.
+                                                                  const auto sub = setup.mount / "sub";
+                                                                  bool result = Check(mkdir(sub.c_str(), 0755) == 0, "mkdir");
+                                                                  const int old = OpenNew(sub / "old");
+                                                                  result = Check(old >= 0 && WriteAll(old, text, 0) && fsync(old) == 0, "before") && result;
+                                                                  setup.remote.Stop();
+                                                                  result = Check(WriteAll(old, over, 1000000), "over what the server has") && result;
+                                                                  result = Check(ftruncate(old, 2000000) == 0 && WriteAll(old, "end", 3000000), "a hole") && result;
+                                                                  const int gone = OpenNew(sub / "gone");
+                                                                  result = Check(gone >= 0 && WriteAll(gone, text, 0) && rename((sub / "gone").c_str(), (sub / "moved").c_str()) == 0, "moved") && result;
+                                                                  const int twice = OpenNew(sub / "twice");
+                                                                  result = Check(twice >= 0 && WriteAll(twice, text, 0) && WriteAll(twice, over, 500000), "written twice") && result;
+                                                                  for (const auto& entry : std::filesystem::directory_iterator(journal)) {
+                                                                      result = Check(!ReadWhole(entry.path()).contains(text.substr(100000, 1000)), "no copy in the journal") && result;
+                                                                  }
+                                                                  setup.crash();
+                                                                  close(old);
+                                                                  close(gone);
+                                                                  close(twice);
+                                                                  return result;
+                                                              },
+                                                              [&](RestartSetup& setup) {
+                                                                  const auto left = cacheFiles();
+                                                                  bool result = Check(SyncFile(setup.mount), "fsync");
+                                                                  std::string old = text;
+                                                                  old.replace(1000000, over.size(), over);
+                                                                  old.resize(2000000);
+                                                                  old.resize(3000000);
+                                                                  result = SameContent(ReadWhole(setup.server / "sub" / "old"), old + "end", "old") && result;
+                                                                  result = SameContent(ReadWhole(setup.server / "sub" / "moved"), text, "moved") && result;
+                                                                  std::string twice = text;
+                                                                  twice.replace(500000, over.size(), over);
+                                                                  result = SameContent(ReadWhole(setup.server / "sub" / "twice"), twice, "twice") && result;
+                                                                  return Check(left >= 3, "the files of the first client were kept") && Check(cacheFiles() < left, "and are not needed any more") && result;
+                                                              },
+                                                          });
+}
+
 // The server had made the changes, but the client died before it heard of it.
 TEST(ClientCrashTest, DoneChangesAreNotRepeated)
 {

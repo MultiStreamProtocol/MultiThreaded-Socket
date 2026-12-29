@@ -1,6 +1,7 @@
 #include "Connection.hpp"
 #include <Tracy.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -71,23 +72,46 @@ Connection::~Connection() = default;
 
 IPacket::List Connection::OnRecvPackets(IPacket::Ptr&& packet)
 {
+    IPacket::List packets;
+    packets.push_back(std::move(packet));
+    return OnRecvPackets(std::move(packets));
+}
+
+IPacket::List Connection::OnRecvPackets(IPacket::List&& packets) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
+{
     ZoneScopedN("Connection::OnRecvPackets");
     if (_lost) {
-        IPacket::List refused;
-        refused.push_back(std::move(packet));
-        return refused;
+        return std::move(packets);
     }
     _lastPacketReceive = clock::now();
-    auto [connectionState, freePackets] = _states[_connectionState]->OnRecvPackets(std::move(packet), *this);
 
-    _connectionState = connectionState;
+    IPacket::List freePackets;
+    ConnectionState known = _connectionState;
+    IConnectionState* state = _states.at(known).get();
+    for (auto& packet : packets) {
+        // The send thread may have changed it.
+        if (const ConnectionState current = _connectionState; current != known) {
+            known = current;
+            state = _states.at(known).get();
+        }
+        auto [next, unused] = state->OnRecvPackets(std::move(packet), *this);
+        if (next != known) {
+            _connectionState = next;
+        }
+        if (!unused.empty()) {
+            freePackets.splice(std::move(unused));
+        }
+    }
 
     IPacket::List temp;
     _freeRecvPackets.LockedSwap(temp);
     freePackets.splice(std::move(temp));
 
+    // In this order, and once for all: one acknowledgement tells of all packets that
+    // are in order. With one for each packet, the send thread did nothing else.
+    ProcessRecvPackets();
     NotifySendPacketsEvent();
-    return std::move(freePackets);
+    return freePackets;
 }
 
 bool Connection::IsConnected() const
@@ -151,16 +175,25 @@ void Connection::AddUserData(std::uint32_t session, IPacket::List&& data, bool u
     if (data.empty()) {
         return;
     }
+    // Here and not in the send thread, which has the most to do. The other side may
+    // not be known yet: see GetSendUserData.
+    UserData::Message message { .packets = std::move(data), .destination = _destinationId };
+    for (auto& packet : message.packets) {
+        packet->SetPacketType(PacketType::Data);
+        packet->SetSrcConnectionID(_key.GetID());
+        packet->SetDstConnectionID(message.destination);
+        packet->SetAddr(_key.GetDestinaionAddr());
+    }
     {
         const std::scoped_lock lock(_sessionMutex);
         if (_lost || IsClosed() || session != _session) {
-            AddFreeSendPackets(std::move(data));
+            AddFreeSendPackets(std::move(message.packets));
             return;
         }
         if (urgent) {
-            _sendUserData.urgent.push_back({ .message = std::move(data), .needed = std::move(needed) });
+            _sendUserData.urgent.push_back({ .message = std::move(message), .needed = std::move(needed) });
         } else {
-            _sendUserData.messages.push_back(std::move(data));
+            _sendUserData.messages.push_back(std::move(message));
         }
     }
     NotifySendPacketsEvent();
@@ -258,10 +291,10 @@ void Connection::DrainSend()
     IPacket::List packets;
     auto [messages, urgent] = GetSendUserData();
     for (auto& message : messages) {
-        packets.splice(std::move(message));
+        packets.splice(std::move(message.packets));
     }
     for (auto& given : urgent) {
-        packets.splice(std::move(given.message));
+        packets.splice(std::move(given.message.packets));
     }
     IPacket::List service;
     packets.splice(_sendQueue->Reset(service));
@@ -322,7 +355,7 @@ void Connection::AddFreeRecvPackets(IPacket::List&& freePackets)
 {
     if (!freePackets.empty()) {
         for (auto& packet : freePackets) {
-            packet->SetPayloadSize(MaxPayloadSize);
+            packet->SetPayloadSize(packet->GetCapacity());
         }
         const std::size_t count = freePackets.size();
         _freeRecvPackets.LockedSplice(std::move(freePackets));
@@ -380,10 +413,7 @@ OutgoingPacket::List Connection::GetPacketsToSend()
 
     const std::size_t size = _inFlightQueue->GetNumberPacketToSend();
     if (size == 0) {
-        if (!servicePackets.empty()) {
-            _lastPacketSend = clock::now();
-            _packetsInUdp += servicePackets.size();
-        }
+        OnSend(servicePackets);
         return servicePackets;
     }
     OutgoingPacket::List dataPackets = _sendQueue->GetPacketsToSend(size);
@@ -393,11 +423,20 @@ OutgoingPacket::List Connection::GetPacketsToSend()
     _inFlightQueue->OnSend(dataPackets);
     _statistics.AddSendPackets(dataPackets.size());
     servicePackets.splice(std::move(dataPackets));
-    if (!servicePackets.empty()) {
-        _lastPacketSend = clock::now();
-        _packetsInUdp += servicePackets.size();
-    }
+    OnSend(servicePackets);
     return servicePackets;
+}
+
+void Connection::OnSend(OutgoingPacket::List& packets)
+{
+    if (packets.empty()) {
+        return;
+    }
+    for (auto& packet : packets) {
+        packet.SetSender(_number);
+    }
+    _lastPacketSend = clock::now();
+    _packetsInUdp += packets.size();
 }
 
 bool Connection::WaitsForTime() const
@@ -524,8 +563,24 @@ IRecvQueue& Connection::GetRecvQueue()
 
 Connection::UserData Connection::GetSendUserData()
 {
-    const std::scoped_lock lock(_sessionMutex);
-    return std::exchange(_sendUserData, {});
+    UserData data;
+    {
+        const std::scoped_lock lock(_sessionMutex);
+        data = std::exchange(_sendUserData, {});
+    }
+    const ConnectionID destination = _destinationId;
+    const auto correct = [destination](UserData::Message& message) {
+        if (message.destination == destination) {
+            return;
+        }
+        for (auto& packet : message.packets) {
+            packet->SetDstConnectionID(destination);
+        }
+        message.destination = destination;
+    };
+    std::ranges::for_each(data.messages, correct);
+    std::ranges::for_each(data.urgent, correct, &UserData::Urgent::message);
+    return data;
 }
 
 void Connection::SetDestinationID(ConnectionID destinationId)

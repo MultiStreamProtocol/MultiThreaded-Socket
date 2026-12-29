@@ -2,12 +2,14 @@
 
 #ifdef __linux__
 
+#include <cerrno>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
 #include <string>
+#include <sys/types.h>
 #include <unistd.h>
 #include <vector>
 
@@ -117,6 +119,48 @@ TEST_F(NativeFileTest, OpenMissingFileReportsNotOpened)
     NativeFile file(Path()); // does not exist
     file.Open();
     EXPECT_FALSE(file.IsOpened());
+}
+
+// All of a big file used to wait for the fsync. Writes in order begin each part once,
+// with the write that completes it.
+TEST(NativeFileWritebackTest, EachPartBeginsWhenItIsComplete)
+{
+    constexpr off_t Step = NativeFile::WritebackStep;
+    constexpr std::size_t Write = 1'000'000;
+    off_t begun = 0;
+    for (off_t offset = 0; offset < Step * 5; offset += Write) {
+        const auto parts = NativeFile::GetFinishedParts(offset, Write);
+        if (parts.size != 0) {
+            EXPECT_EQ(parts.offset, begun);
+            begun += parts.size;
+        }
+        EXPECT_EQ(begun, (offset + static_cast<off_t>(Write)) / Step * Step);
+    }
+    const auto last = NativeFile::GetFinishedParts(Step - 1, 1);
+    EXPECT_EQ(last.offset, 0);
+    EXPECT_EQ(last.size, Step);
+    EXPECT_EQ(NativeFile::GetFinishedParts(Step, 4096).size, 0);
+    const auto two = NativeFile::GetFinishedParts(Step + 1, static_cast<std::size_t>(Step) * 2);
+    EXPECT_EQ(two.offset, Step);
+    EXPECT_EQ(two.size, Step * 2);
+}
+
+// Neither the data nor the errno of the write may suffer.
+TEST_F(NativeFileTest, StartWritebackChangesNothing)
+{
+    NativeFile file(Path());
+    file.Create();
+    ASSERT_TRUE(file.IsOpened());
+    auto packets = MakePackets({ { 1400, 'a' } });
+    ASSERT_TRUE(file.Write(packets, 1400, NativeFile::WritebackStep - 700));
+    errno = ENOSPC;
+    file.StartWriteback(NativeFile::WritebackStep - 700, 1400);
+    EXPECT_EQ(errno, ENOSPC);
+    EXPECT_EQ(ReadAll(Path()).substr(NativeFile::WritebackStep - 700), std::string(1400, 'a'));
+    NativeFile missing(Path().string() + ".missing");
+    missing.Open();
+    missing.StartWriteback(0, NativeFile::WritebackStep);
+    EXPECT_EQ(errno, ENOENT);
 }
 
 #endif

@@ -16,6 +16,7 @@
 #include "ByteRanges.hpp"
 #include "DiskBlocks.hpp"
 #include "FileCache/BufferView.hpp"
+#include "FileCache/CacheFile.hpp"
 #include "FileCache/Range.hpp"
 #include "IPendingJob.hpp"
 #include "MultiList.hpp"
@@ -67,7 +68,13 @@ public:
     // memory, and the block's ranges that are good there are noted (IsOnDisk):
     // the client reads what it wrote without the server. Until FinishWrite, the
     // touched blocks count as being written.
-    [[nodiscard]] Data ApplyWriteToCache(off_t offset, const Protocol::PayloadParts& data);
+    struct AppliedWrite {
+        Data freePackets;
+        // Has all the bytes, at `offset`; null if it has not. Until FinishWrite only
+        // later writes change them there, so the journal needs no copy.
+        std::shared_ptr<const FileCache::CacheFile> file;
+    } __attribute__((aligned(64)));
+    [[nodiscard]] AppliedWrite ApplyWriteToCache(off_t offset, const Protocol::PayloadParts& data);
     // The server answered that write: it failed (the touched blocks are
     // dropped, they may hold bytes the server does not have), or the file is
     // now `size` long (Resize).
@@ -79,32 +86,41 @@ public:
     [[nodiscard]] ReadAhead& GetReadAhead() noexcept { return _readAhead; }
     // Whether these bytes, of a block that is not in memory, are in the cache file.
     [[nodiscard]] bool IsOnDisk(off_t offset, std::size_t size) const;
-    // The block is in the cache file in part: what the client wrote.
+    // The block is in the cache file in part: what the client wrote, or what reads
+    // out of order needed (GetNeeded).
     [[nodiscard]] bool HasWrittenRanges(std::size_t blockIndex) const { return _written.contains(blockIndex); }
     // What to ask the server for, as [begin, end) in the file: the whole block, or
     // of one with written ranges what is from the first gap to the last. Empty if
     // nothing is missing.
     [[nodiscard]] std::pair<off_t, off_t> GetMissing(std::size_t blockIndex) const;
-    // The server's `size` bytes at `offset` for such a block. It may have read
-    // them before a write reached it, so they only fill the gaps between the
-    // written ranges. `data` stays the caller's. What goes on into the next block
-    // is for KeepTail.
+    // The same if nothing but a small read of [offset, offset + size), out of order,
+    // needs the block: at least PartialReadSize from `offset` on, for the reads that
+    // follow, but not a block for 4 KB. What of it is in the next block comes along
+    // (KeepTail). All that is missing if a part of the block is here: more than one
+    // place in it is read, and one more request gets the rest.
+    [[nodiscard]] std::pair<off_t, off_t> GetNeeded(std::size_t blockIndex, off_t offset, std::size_t size) const;
+    // The server's `size` bytes at `offset` for a part of a block; it was asked for
+    // those up to `wanted`. It may have read them before a write reached it, so they
+    // only fill the gaps between the written ranges. `data` stays the caller's. What
+    // goes on into the next block is for KeepTail.
     enum class Merge : std::uint8_t {
+        // All that was asked for is here.
         Done,
         // The server's file ends before the client's: returned with that end.
         EndsEarly,
-        // The block was dropped, or a gap is left that a new fetch fills.
+        // The block was dropped, or the server had not got a write yet that comes after
+        // the end it saw.
         FetchAgain,
     };
-    [[nodiscard]] std::pair<Merge, off_t> MergeBlock(std::size_t blockIndex, off_t offset, std::size_t size, Data& data);
+    [[nodiscard]] std::pair<Merge, off_t> MergeBlock(std::size_t blockIndex, off_t offset, std::size_t size, off_t wanted, Data& data);
     // The server sends whole packets, so that answer may end in the next block.
     // Keeps those bytes where nothing is known of the block. Not to be called
     // if it changed since (BlockFetches::Finished::nextChanged).
     void KeepTail(std::size_t blockIndex, off_t offset, std::size_t size, Data& data);
     // The file in the cache folder that holds this Leaf's cached blocks: one
-    // per Leaf, named by a number no other Leaf of this process gets, so files
-    // with the same name in different directories (or a file deleted and
-    // created again) never share cached data. ~Leaf deletes it.
+    // per Leaf, with a name no other gets, so files with the same name in
+    // different directories (or a file deleted and created again) never share
+    // cached data. Another one after RemoveCacheFile.
     std::filesystem::path GetCachePath() const;
 
     // The server's `size` bytes for a block, from its start: less than a block at
@@ -140,9 +156,13 @@ public:
     [[nodiscard]] const DiskBlocks& GetDiskBlocks() const noexcept { return _disk; }
     // Returns whether the block is new there.
     bool AddDiskBlock(std::size_t index) { return _disk.Add(index); }
+    // The first block whose space may be freed: not one with a write the server has
+    // not answered, whose bytes may be nowhere else.
+    [[nodiscard]] std::optional<std::size_t> GetFirstFreeable() const;
     // Its space was freed: it is NotFound now.
     void RemoveDiskBlock(std::size_t index);
-    // Deletes the cache file. Its blocks are NotFound.
+    // Gives up the cache file: it is deleted, unless the journal still needs it.
+    // Its blocks are NotFound.
     void RemoveCacheFile();
     size_t GetFirstBlockIndex() const;
     // Packets of retired ranges (see _retiredRanges) whose pins are released,
@@ -155,6 +175,11 @@ public:
 
     static constexpr std::size_t MaxKernelRead = MaxKernelReadSize;
     static constexpr ssize_t BlockSize = CacheBlockSize;
+    // A larger read takes whole blocks (GetNeeded).
+    static constexpr std::size_t MaxPartialRead = 32UL * 1024;
+    static constexpr std::size_t PartialReadSize = 32UL * 1024;
+    // More than what an answer has of the next block (KeepTail): less than a packet.
+    static constexpr off_t MaxTail = 9000;
 
     // NotFound past the end. It changes only in here.
     [[nodiscard]] PieceStatus GetStatus(std::size_t index) const { return index < _piecesStatus.Size() ? _piecesStatus.GetStatus(index) : PieceStatus::NotFound; }
@@ -184,17 +209,26 @@ public:
     void DropFetchPin() noexcept { _fetches.DropPin(); }
 
 private:
+    // Something was read or written there, besides the end of an answer for the block before.
+    [[nodiscard]] bool HasMoreThanATail(std::size_t blockIndex) const;
     [[nodiscard]] std::shared_ptr<NativeFile> OpenCacheFile();
     // The file grows to `size` with a write at `offset`.
     [[nodiscard]] Data Extend(off_t offset, std::uintmax_t size);
     // The block is good only up to `end`, a place in the file. Moves it to the
     // cache file.
     [[nodiscard]] Data KeepOnDisk(std::size_t index, std::uintmax_t end);
+    // Whether bytes that are not the client's own may go to the block in the cache
+    // file. Not while it has some the server has not confirmed and the cache does
+    // not know where any more: they would be overwritten with older ones.
+    [[nodiscard]] bool MayStoreFetched(std::size_t index) const;
+    // The cache does not know any more which bytes of these blocks are good.
+    void ForgetPendingRanges(std::size_t first, std::size_t last);
     // Moves a block from memory to the cache file, whole or not.
     [[nodiscard]] Data MoveToDisk(std::size_t index);
-    // The client's own bytes. False if they are not in the cache file: the
-    // block has to be dropped.
+    // The client's own bytes. False if they are not in the cache file.
     [[nodiscard]] bool WriteToDisk(std::size_t index, off_t offset, const Protocol::PayloadParts& data);
+    // They are now. False if the block has to be dropped.
+    [[nodiscard]] bool NoteWritten(std::size_t index, off_t offset, std::size_t size);
     // These bytes of the block are good in the cache file. False if there are too many
     // pieces to remember.
     [[nodiscard]] bool AddWritten(std::size_t index, off_t begin, off_t end);
@@ -208,9 +242,8 @@ private:
     Leaf& _leaf; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
     // The size of the file. The Leaf has it, for the main queue too.
     std::atomic<std::uintmax_t>& _size; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
-    const std::uint64_t _cacheId;
     // Set once GetCachePath was asked, i.e. a cache file may exist.
-    mutable std::atomic<bool> _hasCacheFile { false };
+    mutable std::shared_ptr<const FileCache::CacheFile> _cacheFile;
 
     // The maps by block index are ordered: what drops a range of blocks goes over
     // the known ones in it, as the file may have trillions.
@@ -224,7 +257,12 @@ private:
     std::uint64_t _lastEviction = 0;
     DiskBlocks _disk;
     // Block index -> writes sent to the server and not answered yet.
-    std::map<size_t, int> _pendingWrites;
+    struct PendingWrites {
+        int count = 0;
+        // The block was dropped since (MayStoreFetched).
+        bool rangesForgotten = false;
+    } __attribute__((aligned(8)));
+    std::map<size_t, PendingWrites> _pendingWrites;
     struct Written {
         ByteRanges ranges;
         // The reads that waited for the block before the first of these writes

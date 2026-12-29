@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 
 #include "Job.hpp"
 
@@ -23,6 +25,10 @@ public:
 
     void Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>&& job) override;
 
+    // Jobs for the same inode run one after another, on one thread; those for none on
+    // any. For writes to one file: the kernel does them one at a time anyway, and the
+    // other threads would only spin.
+    [[nodiscard]] virtual std::optional<std::uint64_t> GetWrittenInode() const { return std::nullopt; }
     virtual Data ExecuteDisk(ITaskScheduler& scheduler, Data&& free) = 0;
 };
 

@@ -22,6 +22,7 @@
 #include "ServerMessageTypeReadJob.hpp"
 #include "ServerTaskScheduler.hpp"
 #include "TestPacketBuffers.hpp"
+#include "TestPacketSize.hpp"
 #include "UDPQueue.hpp"
 #include "UdpProxy.hpp"
 
@@ -58,10 +59,10 @@ public:
     void Start()
     {
         _thread = std::jthread([this](std::stop_token stop) {
-            Protocol::FastTransportContext context(Protocol::ConnectionAddr("127.0.0.1", _port));
+            Protocol::FastTransportContext context(Protocol::ConnectionAddr("127.0.0.1", _port), FastTransport::Test::PayloadSize());
             const Protocol::IConnection::Ptr connection = context.Connect(Protocol::ConnectionAddr("127.0.0.1", _clientPort));
-            connection->AddFreeRecvPackets(Protocol::UDPQueue::CreateBuffers(FastTransport::Test::RecvBufferCount));
-            connection->AddFreeSendPackets(Protocol::UDPQueue::CreateBuffers(FastTransport::Test::SendBufferCount));
+            connection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount()));
+            connection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount()));
             FileSystem::FileTree fileTree(std::filesystem::path { _root }, std::filesystem::path { _cacheDir });
             TaskQueue::ServerTaskScheduler scheduler(*connection, fileTree);
             scheduler.Schedule(std::make_unique<FastTransport::TaskQueue::InotifyWatcherJob>(_root, fileTree, scheduler));

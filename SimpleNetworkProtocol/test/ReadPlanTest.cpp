@@ -1,4 +1,5 @@
 #include "FileCache/ReadPlan.hpp"
+#include "TestPacketSize.hpp"
 #include <gtest/gtest.h>
 
 #ifdef __linux__
@@ -18,7 +19,6 @@
 #include "Leaf.hpp"
 #include "PayloadParts.hpp"
 #include "PieceStatus.hpp"
-#include "UDPQueue.hpp"
 
 namespace {
 
@@ -27,8 +27,6 @@ using FastTransport::FileCache::ReadPlan;
 using FastTransport::FileSystem::FileTree;
 using FastTransport::FileSystem::Leaf;
 using FastTransport::FileSystem::PieceStatus;
-using FastTransport::Protocol::MaxPayloadSize;
-using FastTransport::Protocol::UDPQueue;
 using Kind = ReadPlan::Kind;
 
 constexpr auto BlockSize = static_cast<std::size_t>(Leaf::BlockSize);
@@ -50,12 +48,12 @@ protected:
     void SetBlock(std::size_t index, Block state)
     {
         auto& blocks = file.Blocks();
-        const auto add = [&](std::size_t packets) {
-            auto data = UDPQueue::CreateBuffers(packets);
+        const auto add = [&](std::size_t packets, std::size_t payload) {
+            auto data = FastTransport::Test::CreateBuffers(packets);
             for (auto& packet : data) {
-                packet->SetPayloadSize(MaxPayloadSize);
+                packet->SetPayloadSize(payload);
             }
-            (void)blocks.AddData(static_cast<off_t>(index * BlockSize), packets * MaxPayloadSize, std::move(data));
+            (void)blocks.AddData(static_cast<off_t>(index * BlockSize), std::min(packets * payload, BlockSize), std::move(data));
         };
         // Zero to begin with.
         if (state != Block::Zero) {
@@ -69,13 +67,13 @@ protected:
             ASSERT_TRUE(blocks.SetInFlight(index));
             break;
         case Block::Short:
-            add(1);
+            add(1, 1300);
             break;
         case Block::Memory:
-            add(BlockSize / MaxPayloadSize);
+            add(FastTransport::Protocol::CountPackets(BlockSize, FastTransport::Test::PayloadSize()), FastTransport::Test::PayloadSize());
             break;
         case Block::Disk: {
-            add(BlockSize / MaxPayloadSize);
+            add(FastTransport::Protocol::CountPackets(BlockSize, FastTransport::Test::PayloadSize()), FastTransport::Test::PayloadSize());
             const auto extracted = blocks.ExtractBlock(index);
             ASSERT_TRUE(blocks.BeginStore(index, extracted.eviction));
             blocks.FinishStore(index, extracted.eviction, true);
@@ -230,7 +228,7 @@ TEST_F(ReadPlanTest, HugeFile)
     constexpr std::array Written { std::byte { 'x' } };
     FastTransport::Protocol::PayloadParts data;
     data.Add(Written);
-    EXPECT_TRUE(cache.ApplyWriteToCache(file, Size - 2, data).empty());
+    EXPECT_TRUE(cache.ApplyWriteToCache(file, Size - 2, data).freePackets.empty());
     EXPECT_EQ(blocks.GetStatus(Last), PieceStatus::NotFound);
     EXPECT_EQ(blocks.GetStatus(Last - 1), PieceStatus::Zero);
     EXPECT_EQ(PlanRead(blocks, 0, ReadSize).kind, Kind::Zeros);

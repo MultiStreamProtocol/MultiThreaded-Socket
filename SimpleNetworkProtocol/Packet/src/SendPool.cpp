@@ -1,6 +1,7 @@
 #include "SendPool.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <functional>
@@ -8,7 +9,6 @@
 #include <stop_token>
 #include <utility>
 
-#include "HeaderTypes.hpp"
 #include "IPacket.hpp"
 #include "SharedPackets.hpp"
 
@@ -48,9 +48,12 @@ void SendPool::GiveBack(IPacket::List&& packets) // NOLINT(cppcoreguidelines-rva
         return;
     }
     for (auto& packet : packets) {
-        packet->SetPayloadSize(MaxPayloadSize);
+        packet->SetPayloadSize(packet->GetCapacity());
     }
-    _packets.LockedSplice(std::move(packets));
+    if (const auto payloadSize = packets.front()->GetCapacity(); payloadSize != GetPayloadSize()) {
+        _payloadSize.store(payloadSize, std::memory_order_relaxed);
+    }
+    _packets.LockedSpliceFront(std::move(packets));
     _packets.NotifyAll();
 }
 

@@ -2,8 +2,11 @@
 
 #include <Tracy.hpp>
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <functional>
+#include <memory>
+#include <span>
 #include <stop_token>
 #include <utility>
 #include <vector>
@@ -13,6 +16,7 @@
 #include "Logger.hpp"
 #include "OutgoingPacket.hpp"
 #include "Packet.hpp"
+#include "PayloadSize.hpp"
 #include "RecvThreadQueue.hpp"
 #include "SendThreadQueue.hpp"
 #include "Socket.hpp"
@@ -22,8 +26,21 @@
 using namespace std::chrono_literals;
 
 namespace FastTransport::Protocol {
-UDPQueue::UDPQueue(const ConnectionAddr& address, int threadCount, int sendQueueSizePerThread, int recvQueueSizePerThread)
+
+namespace {
+
+    // How many messages a ReadThread takes free packets for at once. More would lie unused
+    // for long, while others that were just used are still in the CPU's cache.
+    constexpr std::size_t RecvRefill = 4;
+
+    struct Page {
+        std::array<std::byte, PageSize> bytes;
+    } __attribute__((aligned(PageSize)));
+
+} // namespace
+UDPQueue::UDPQueue(const ConnectionAddr& address, std::size_t payloadSize, int threadCount, int sendQueueSizePerThread, int recvQueueSizePerThread)
     : _address(address)
+    , _payloadSize(payloadSize)
     , _threadCount(threadCount)
     , _sendQueueSizePerThread(sendQueueSizePerThread)
     , _recvQueueSizePerThread(recvQueueSizePerThread)
@@ -37,7 +54,7 @@ void UDPQueue::Init()
     ConnectionAddr threadAddress = _address;
     for (size_t i = 0; i < _threadCount; i++) {
         threadAddress.SetPort(_address.GetPort() + i);
-        _sockets.emplace_back(std::make_shared<Socket>(threadAddress));
+        _sockets.emplace_back(std::make_shared<Socket>(threadAddress, GetPacketSize(_payloadSize), Socket::DefaultBufferSize));
     }
 
     std::ranges::for_each(_sockets, [](std::shared_ptr<Socket>& socket) {
@@ -68,7 +85,7 @@ void UDPQueue::Init()
 IPacket::List UDPQueue::Recv(std::stop_token stop, IPacket::List&& freeBuffers)
 {
     if (!freeBuffers.empty()) {
-        _recvFreeQueue.LockedSplice(std::move(freeBuffers));
+        _recvFreeQueue.LockedSpliceFront(std::move(freeBuffers));
         _recvFreeQueue.NotifyAll();
     }
 
@@ -110,11 +127,20 @@ size_t UDPQueue::GetThreadCount() const
     return _threadCount;
 }
 
-IPacket::List UDPQueue::CreateBuffers(size_t size)
+IPacket::List UDPQueue::CreateBuffers(std::size_t count, std::size_t payloadSize)
 {
     IPacket::List buffers;
-    for (size_t i = 0; i < size; i++) {
-        buffers.push_back(std::make_unique<Packet>(Socket::GsoSize));
+    if (HoldsWholePages(payloadSize)) {
+        // One after another in memory of all these packets: apart, each would need a page more.
+        const std::size_t pages = payloadSize / PageSize;
+        const auto memory = std::make_shared<std::vector<Page>>(count * pages);
+        for (std::size_t i = 0; i < count; i++) {
+            buffers.push_back(std::make_unique<Packet>(memory, std::as_writable_bytes(std::span(*memory).subspan(i * pages, pages))));
+        }
+        return buffers;
+    }
+    for (size_t i = 0; i < count; i++) {
+        buffers.push_back(std::make_unique<Packet>(GetPacketSize(payloadSize)));
     }
 
     return buffers;
@@ -134,14 +160,14 @@ void UDPQueue::ReadThread(std::stop_token stop, UDPQueue& udpQueue, RecvThreadQu
 
     while (!stop.stop_requested()) {
 
-        if (recvQueue.size() < Socket::UDPMaxSegments) {
+        if (recvQueue.size() < socket.GetMaxSegments()) {
             ZoneScopedN("RecvQueueEmpty");
 
             if (!udpQueue._recvFreeQueue.Wait(stop)) {
                 continue;
             }
 
-            recvQueue.splice(udpQueue._recvFreeQueue.LockedTryGenerate(udpQueue._recvQueueSizePerThread));
+            recvQueue.splice(udpQueue._recvFreeQueue.LockedTryGenerate(std::min(udpQueue._recvQueueSizePerThread, RecvRefill * socket.GetMaxSegments())));
             continue;
         }
 
@@ -163,7 +189,8 @@ void UDPQueue::ReadThread(std::stop_token stop, UDPQueue& udpQueue, RecvThreadQu
             ZoneScopedN("RecvQueueLoop");
             IPacket::Ptr& packet = *it;
             ConnectionAddr connectionAddr;
-            const int result = socket.RecvFrom(packet->GetElement(), connectionAddr);
+            std::vector<std::byte> datagram(socket.GetPacketSize());
+            const int result = socket.RecvFrom(datagram, connectionAddr);
             // WSAEWOULDBLOCK
             if (result <= 0) {
                 break;
@@ -171,7 +198,7 @@ void UDPQueue::ReadThread(std::stop_token stop, UDPQueue& udpQueue, RecvThreadQu
 
             connectionAddr.SetPort(connectionAddr.GetPort() - index);
             packet->SetAddr(connectionAddr);
-            packet->SetReceivedSize(static_cast<std::size_t>(result));
+            packet->SetDatagram(std::span(datagram).first(static_cast<std::size_t>(result)));
 
             IPacket::List::Iterator temp = it;
             recvThreadQueue._recvThreadQueue.push_back(std::move(*temp));

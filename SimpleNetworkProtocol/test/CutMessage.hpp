@@ -4,6 +4,7 @@
 
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
+#include "TestPacketSize.hpp"
 
 namespace FastTransport::Test {
 
@@ -11,9 +12,9 @@ namespace FastTransport::Test {
 // the last one are full.
 inline Protocol::IPacket::List CutMessage(Protocol::IPacket::List&& packets, std::size_t size) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
 {
-    const std::size_t count = (size + Protocol::MaxPayloadSize - 1) / Protocol::MaxPayloadSize;
+    const std::size_t count = (size + FastTransport::Test::PayloadSize() - 1) / FastTransport::Test::PayloadSize();
     auto message = packets.TryGenerate(count);
-    message.back()->SetPayloadSize(size - ((count - 1) * Protocol::MaxPayloadSize));
+    message.back()->SetPayloadSize(size - ((count - 1) * FastTransport::Test::PayloadSize()));
     return message;
 }
 

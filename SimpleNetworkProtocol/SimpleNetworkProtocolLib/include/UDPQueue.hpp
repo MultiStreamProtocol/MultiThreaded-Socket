@@ -28,7 +28,7 @@ class UDPQueue {
     friend SendThreadQueue;
 
 public:
-    UDPQueue(const ConnectionAddr& address, int threadCount, int sendQueueSizePerThreadCount, int recvQueueSizePerThreadCount);
+    UDPQueue(const ConnectionAddr& address, std::size_t payloadSize, int threadCount, int sendQueueSizePerThreadCount, int recvQueueSizePerThreadCount);
     UDPQueue(const UDPQueue&) = delete;
     UDPQueue(UDPQueue&&) = delete;
     UDPQueue& operator=(const UDPQueue&) = delete;
@@ -42,12 +42,13 @@ public:
     [[nodiscard]] size_t GetRecvQueueSizePerThread() const;
     [[nodiscard]] size_t GetThreadCount() const;
 
-    static IPacket::List CreateBuffers(size_t size);
+    static IPacket::List CreateBuffers(std::size_t count, std::size_t payloadSize);
 
     void Subscribe(UDPQueueEvents& events);
 
 private:
     ConnectionAddr _address;
+    std::size_t _payloadSize;
 
     LockedList<OutgoingPacket> _sendQueue;
     LockedList<IPacket::Ptr> _recvQueue;

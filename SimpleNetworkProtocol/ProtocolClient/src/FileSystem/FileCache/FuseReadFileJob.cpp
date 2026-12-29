@@ -23,6 +23,7 @@
 #include "PrefixDiskReadFileCacheJob.hpp"
 #include "ReadFileCacheJob.hpp"
 #include "ReadPlan.hpp"
+#include "ReadReplyJob.hpp"
 #include "RequestReadFileJob.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[FuseReadFileJob] " // NOLINT(cppcoreguidelines-macro-usage)
@@ -92,11 +93,11 @@ FuseReadFileJob::~FuseReadFileJob() // NOLINT(bugprone-exception-escape)
     }
 }
 
-// Asks the server for what the client does not have of a block that is InFlight now.
-void FuseReadFileJob::RequestMissing(FileSystem::Leaf& leaf, size_t blockIndex, TaskQueue::ITaskScheduler& scheduler) const
+// Asks the server for [begin, end) of a block that is InFlight now.
+void FuseReadFileJob::Request(FileSystem::Leaf& leaf, size_t blockIndex, std::pair<off_t, off_t> range, TaskQueue::ITaskScheduler& scheduler) const
 {
     const auto blockOffset = static_cast<off_t>(blockIndex * static_cast<size_t>(Leaf::BlockSize));
-    const auto [begin, end] = leaf.Blocks().GetMissing(blockIndex);
+    const auto [begin, end] = range;
     scheduler.Schedule(std::make_unique<TaskQueue::RequestReadFileJob>(
         nullptr, leaf.shared_from_this(), _inode, static_cast<size_t>(end - blockOffset), blockOffset, begin - blockOffset, _remoteFile));
 }
@@ -126,7 +127,10 @@ void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, File
 
     if (blocks.SetInFlight(blockIndex)) {
         blocks.AddPendingJob(blockIndex, makePendingJob());
-        RequestMissing(leaf, blockIndex, scheduler);
+        // A read that runs again did not get enough with a part, or waited for
+        // that of another read.
+        const bool whole = _sequential || _runsAgain;
+        Request(leaf, blockIndex, whole ? blocks.GetMissing(blockIndex) : blocks.GetNeeded(blockIndex, _offset, _size), scheduler);
 
         TriggerPrefetch(leaf, blockIndex, tree, scheduler);
     } else {
@@ -156,9 +160,9 @@ void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex,
         if (static_cast<size_t>(prefetchOffset) >= leaf.GetSize()) {
             break;
         }
-        const auto [begin, end] = blocks.GetMissing(prefetchBlockIndex);
-        if (begin != end && blocks.SetInFlight(prefetchBlockIndex)) {
-            RequestMissing(leaf, prefetchBlockIndex, scheduler);
+        const auto missing = blocks.GetMissing(prefetchBlockIndex);
+        if (missing.first != missing.second && blocks.SetInFlight(prefetchBlockIndex)) {
+            Request(leaf, prefetchBlockIndex, missing, scheduler);
         }
     }
 }
@@ -220,7 +224,11 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
     switch (plan.kind) {
     case ReadPlan::Kind::Memory: {
         TriggerPrefetch(leaf, blockIndex, tree, scheduler);
-        const auto pinned = buildPinnedBufVec(std::move(plan.memory));
+        auto pinned = buildPinnedBufVec(std::move(plan.memory));
+        if (_size >= ReadReplyJob::MinSize) {
+            scheduler.Schedule(std::make_unique<ReadReplyJob>(std::exchange(_request, nullptr), std::move(pinned)));
+            break;
+        }
         FUSE_REPLY_SHUTDOWN(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), pinned.get()));
         break;
     }

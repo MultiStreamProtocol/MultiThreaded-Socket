@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -35,7 +36,7 @@
 #include "MessageType.hpp"
 #include "MessageWriter.hpp"
 #include "RemoteFileHandle.hpp"
-#include "UDPQueue.hpp"
+#include "TestPacketSize.hpp"
 
 // Which directories the server watches for the client, driven through the
 // real request handlers.
@@ -49,7 +50,6 @@ using FastTransport::FileSystem::RootInode;
 using FastTransport::Protocol::IPacket;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::ResponseForgetMultiJob;
 using FastTransport::TaskQueue::ResponseFuseNetworkJob;
 using FastTransport::TaskQueue::ResponseGetAttrJob;
@@ -114,7 +114,7 @@ protected:
     MessageReader Run(ResponseFuseNetworkJob&& job, MessageWriter& request) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
     {
         job.InitReader(MessageReader(request.GetWritedPackets()));
-        MessageWriter reply(UDPQueue::CreateBuffers(110));
+        MessageWriter reply(FastTransport::Test::CreateBuffers(110));
         job.ExecuteResponse({}, reply, tree);
         auto packets = reply.GetWritedPackets();
         return packets.empty() ? MessageReader() : MessageReader(std::move(packets)); // forget has no reply
@@ -122,29 +122,30 @@ protected:
 
     Entry Lookup(std::uint64_t parent, const std::string& name)
     {
-        MessageWriter request(UDPQueue::CreateBuffers(2));
+        MessageWriter request(FastTransport::Test::CreateBuffers(2));
         request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(parent) << name;
         return ReadEntry(Run(ResponseLookupJob {}, request));
     }
 
     Entry MakeDirectory(std::uint64_t parent, const std::string& name)
     {
-        MessageWriter request(UDPQueue::CreateBuffers(2));
+        MessageWriter request(FastTransport::Test::CreateBuffers(2));
         request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(parent) << name
-                << static_cast<mode_t>(S_IFDIR | 0755) << dev_t {} << uid_t {} << gid_t {}; // NOLINT(bugprone-signed-bitwise)
+                << static_cast<mode_t>(S_IFDIR | 0755) << dev_t {} << uid_t {} << gid_t {} // NOLINT(bugprone-signed-bitwise)
+                << std::uint64_t {} << timespec {} << std::string();
         return ReadEntry(Run(ResponseMknodJob {}, request));
     }
 
     void GetAttr(std::uint64_t inode)
     {
-        MessageWriter request(UDPQueue::CreateBuffers(2));
+        MessageWriter request(FastTransport::Test::CreateBuffers(2));
         request << static_cast<fuse_req_t>(nullptr) << fuse_ino_t {} << static_cast<fuse_ino_t>(inode) << RemoteFileId::Invalid;
         Run(ResponseGetAttrJob {}, request);
     }
 
     void SetMode(std::uint64_t inode, mode_t mode)
     {
-        MessageWriter request(UDPQueue::CreateBuffers(2));
+        MessageWriter request(FastTransport::Test::CreateBuffers(2));
         request << static_cast<fuse_req_t>(nullptr) << fuse_ino_t {} << static_cast<fuse_ino_t>(inode) << RemoteFileId::Invalid
                 << FUSE_SET_ATTR_MODE << mode << uid_t {} << gid_t {} << off_t {} << timespec {} << timespec {};
         Run(ResponseSetAttrJob {}, request);
@@ -153,7 +154,7 @@ protected:
     // Returns the names listed.
     std::string List(std::uint64_t inode)
     {
-        MessageWriter request(UDPQueue::CreateBuffers(2));
+        MessageWriter request(FastTransport::Test::CreateBuffers(2));
         request << static_cast<fuse_req_t>(nullptr) << fuse_ino_t {} << static_cast<fuse_ino_t>(inode)
                 << std::size_t { 4096 } << off_t {} << RemoteFileId::Invalid;
         auto reply = Run(ResponseReadDirPlusJob {}, request);
@@ -173,7 +174,7 @@ protected:
 
     RemoteFileId OpenDirectory(std::uint64_t inode)
     {
-        MessageWriter request(UDPQueue::CreateBuffers(2));
+        MessageWriter request(FastTransport::Test::CreateBuffers(2));
         request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(inode);
         auto reply = Run(ResponseOpenDirJob {}, request);
         MessageType type {};
@@ -188,7 +189,7 @@ protected:
 
     void CloseDirectory(std::uint64_t inode, RemoteFileId file)
     {
-        MessageWriter request(UDPQueue::CreateBuffers(2));
+        MessageWriter request(FastTransport::Test::CreateBuffers(2));
         const FastTransport::FileSystem::FileHandle* const handle = nullptr;
         request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(inode) << file << handle;
         Run(ResponseReleaseDirJob {}, request);
@@ -196,7 +197,7 @@ protected:
 
     void Forget(std::uint64_t inode, std::uint64_t nlookup)
     {
-        MessageWriter request(UDPQueue::CreateBuffers(2));
+        MessageWriter request(FastTransport::Test::CreateBuffers(2));
         const std::vector<FileTree::ServerForget> forgets { { .serverInode = inode, .nlookup = nlookup } };
         request << static_cast<fuse_req_t>(nullptr) << std::span(forgets);
         Run(ResponseForgetMultiJob {}, request);

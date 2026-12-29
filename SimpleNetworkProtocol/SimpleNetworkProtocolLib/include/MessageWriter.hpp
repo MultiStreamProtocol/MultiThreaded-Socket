@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -59,12 +60,21 @@ public:
     [[nodiscard]] std::size_t GetWrittenSize();
 
     MessageWriter& write(const void* data, std::size_t size);
+    // The next `size` bytes of the message are the caller's to fill, before the
+    // message is taken (GetWritedPackets). In the order of the message.
+    [[nodiscard]] std::vector<std::span<std::byte>> Reserve(std::size_t size);
     MessageWriter& flush();
+    // What follows begins in the next packet. The one the writer is in ends here: it must
+    // have something in it.
+    void EndPacket();
     // The next `size` bytes are in the packets already, starting at `offset` of
     // the first payload: that has to be where the writer is.
     void Accept(std::size_t offset, std::size_t size);
     [[nodiscard]] IPacket::List GetPackets();
+    // The last packet ends where the writer is: what is not used is not sent.
     [[nodiscard]] IPacket::List GetWritedPackets();
+    // How much each of the packets carries.
+    [[nodiscard]] std::size_t GetPayloadSize();
     [[nodiscard]] IPacket::List GetDataPackets(std::size_t size);
     void AddFreePackets(IPacket::List&& freePackets);
 
@@ -72,7 +82,7 @@ private:
     IPacket& GetPacket();
     IPacket& GetNextPacket();
     // Force the packet currently under `_packet` to advertise its full
-    // MaxPayloadSize buffer. The writer's `_offset` advances against
+    // buffer. The writer's `_offset` advances against
     // `GetPayload().size()`; if a packet enters the writer with a stale
     // shorter size in its header, that arithmetic underflows and the next
     // `subspan(_offset)` call asserts in libstdc++ debug mode.

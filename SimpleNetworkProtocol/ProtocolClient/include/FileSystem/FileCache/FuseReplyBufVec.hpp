@@ -2,7 +2,9 @@
 
 #include <climits>
 #include <cstddef>
+#include <cstring>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <sys/uio.h>
@@ -45,19 +47,43 @@ inline constexpr std::size_t MaxReplyIovCount = IOV_MAX - 1;
     return iov;
 }
 
+// Copies `pieces` one after another into a buffer of this thread, which the next call uses
+// again: it stays in the CPU's cache.
+[[nodiscard]] inline std::span<const std::byte> GatherPieces(std::span<const iovec> pieces)
+{
+    static thread_local std::vector<std::byte> buffer;
+    std::size_t size = 0;
+    for (const auto& piece : pieces) {
+        size += piece.iov_len;
+    }
+    if (buffer.size() < size) {
+        buffer.resize(size);
+    }
+    auto free = std::span(buffer);
+    for (const auto& piece : pieces) {
+        std::memcpy(free.data(), piece.iov_base, piece.iov_len);
+        free = free.subspan(piece.iov_len);
+    }
+    return std::span<const std::byte>(buffer).first(size);
+}
+
 // Reply to a read with the contents of `bufvec`.
 //
-// fuse_reply_data(FUSE_BUF_NO_SPLICE) with more than one buffer makes libfuse
-// posix_memalign a bounce buffer of the whole reply, memcpy every piece into it,
-// writev and free it. With packet-sized pieces that is a fresh, page-faulting
-// allocation plus a full copy per read. fuse_reply_iov writes the pieces
-// directly, so use it whenever the bufvec is all memory.
+// Pieces are gathered first. The kernel looks up and pins the memory of each iovec
+// separately, and with a hundred packets in a reply that takes longer than one more copy.
+//
+// Not with fuse_reply_data(FUSE_BUF_NO_SPLICE): it gathers them too, but in a buffer that it
+// allocates and frees each time, so every page of it faults.
 inline int ReplyBufVec(fuse_req_t request, fuse_bufvec* bufvec)
 {
     if (auto iov = BuildReplyIov(bufvec)) {
         if (iov->empty()) {
             // fuse_reply_iov would memcpy from a null pointer (UB even for 0 bytes).
             return fuse_reply_buf(request, nullptr, 0);
+        }
+        if (iov->size() > 1) {
+            const auto data = GatherPieces(*iov);
+            return fuse_reply_buf(request, reinterpret_cast<const char*>(data.data()), data.size()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
         }
         return fuse_reply_iov(request, iov->data(), static_cast<int>(iov->size()));
     }

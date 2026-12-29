@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "FileHandle.hpp"
+#include "FileSystem/RemoteFileSystem.hpp"
 #include "FileSystem/RequestOpenDirJob.hpp"
 #include "FileSystem/ResponseCreateInJob.hpp"
 #include "FileSystem/ResponseOpenDirInJob.hpp"
@@ -23,13 +24,13 @@
 #include "MessageWriter.hpp"
 #include "MetadataCacheFixture.hpp"
 #include "RemoteFileHandle.hpp"
-#include "UDPQueue.hpp"
+#include "TestPacketSize.hpp"
 
 using FastTransport::FileSystem::FileHandle;
 using FastTransport::FileSystem::RemoteFileId;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
+using FastTransport::TaskQueue::RemoteFileSystem;
 using FastTransport::Test::Attributes;
 using FastTransport::Test::FileMode;
 using FastTransport::Test::MetadataCacheTest;
@@ -70,7 +71,7 @@ TEST_F(OpenAnswerTest, OpenKeepsItsFlags)
 
     const auto writer = Open(file, O_WRONLY);
     ASSERT_FALSE(writer.answered);
-    MessageWriter written(UDPQueue::CreateBuffers(2));
+    MessageWriter written(FastTransport::Test::CreateBuffers(2));
     written << writer.request << 0 << ServerFile;
     Receive(FastTransport::TaskQueue::ResponseOpenInJob {}, written);
     ASSERT_EQ(session.Replies(), 1);
@@ -81,13 +82,37 @@ TEST_F(OpenAnswerTest, OpenKeepsItsFlags)
 
     const auto reader = Open(file, O_RDONLY);
     ASSERT_FALSE(reader.answered);
-    MessageWriter read(UDPQueue::CreateBuffers(2));
+    MessageWriter read(FastTransport::Test::CreateBuffers(2));
     read << reader.request << 0 << OtherServerFile;
     Receive(FastTransport::TaskQueue::ResponseOpenInJob {}, read);
     ASSERT_EQ(session.Replies(), 2);
     EXPECT_EQ(FileOf(session.LastOpen().fh), OtherServerFile);
     EXPECT_NE(session.LastOpen().open_flags & FOPEN_NOFLUSH, 0U);
     ExpectOpen(OtherServerFile, ServerInode + 1, O_RDONLY, false);
+}
+
+// The kernel copies nothing into its page cache for a file nobody reads through.
+TEST_F(OpenAnswerTest, OnlyWriteOnlyFilesAreWrittenDirectly)
+{
+    const auto& file = tree.GetRoot().AddOrReplaceChild("unknown", std::filesystem::file_type::regular, 1, ServerInode + 1);
+    const auto isDirect = [&](int flags) {
+        const auto opened = Open(file, flags);
+        EXPECT_FALSE(opened.answered);
+        MessageWriter answer(FastTransport::Test::CreateBuffers(2));
+        answer << opened.request << 0 << ServerFile;
+        Receive(FastTransport::TaskQueue::ResponseOpenInJob {}, answer);
+        session.Replies();
+        EXPECT_EQ(session.LastError(), 0);
+        return (session.LastOpen().open_flags & FOPEN_DIRECT_IO) != 0;
+    };
+    const bool before = RemoteFileSystem::directWritesSafe.exchange(false);
+    EXPECT_FALSE(isDirect(O_WRONLY)) << "an old kernel may keep stale pages";
+    RemoteFileSystem::directWritesSafe = true;
+    EXPECT_TRUE(isDirect(O_WRONLY));
+    EXPECT_TRUE(isDirect(O_WRONLY | O_APPEND)); // NOLINT(bugprone-signed-bitwise)
+    EXPECT_FALSE(isDirect(O_RDWR)) << "it may be mapped";
+    EXPECT_FALSE(isDirect(O_RDONLY));
+    RemoteFileSystem::directWritesSafe = before;
 }
 
 TEST_F(OpenAnswerTest, CreateKeepsItsFlags)
@@ -111,7 +136,7 @@ TEST_F(OpenAnswerTest, CreateKeepsItsFlags)
     EXPECT_EQ(flags, Flags);
     EXPECT_EQ(mode, FileMode);
 
-    MessageWriter answer(UDPQueue::CreateBuffers(2));
+    MessageWriter answer(FastTransport::Test::CreateBuffers(2));
     answer << requestId << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << name << 0 << static_cast<fuse_ino_t>(ServerInode);
     WriteAttributes(answer, Attributes(FileMode, 0, 1));
     answer << ServerFile;
@@ -128,7 +153,7 @@ TEST_F(OpenAnswerTest, OpenDirKeepsItsFlags)
     fileInfo.flags = O_DIRECTORY;
     ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestOpenDirJob(session.NewRequest(), FUSE_ROOT_ID, &fileInfo)));
 
-    MessageWriter answer(UDPQueue::CreateBuffers(2));
+    MessageWriter answer(FastTransport::Test::CreateBuffers(2));
     answer << lastRequest << 0 << ServerFile;
     Receive(FastTransport::TaskQueue::ResponseOpenDirInJob {}, answer);
     ASSERT_EQ(session.Replies(), 1);

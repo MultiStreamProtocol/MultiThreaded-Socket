@@ -4,12 +4,26 @@ name: Long Checks
 # on the PR branch (workflow_dispatch) after all automatic checks of the PR passed.
 # The file must exist on the default branch with this trigger.
 on:
-    workflow_dispatch
+    workflow_dispatch:
+    # At night, on the default branch: only the kill test.
+    schedule:
+        - cron: "17 2 * * *"
 
 jobs:
     # xfstests on the FUSE filesystem (SimpleNetworkProtocol/xfstests). Fails only on
     # failures missing from expected-failures.list, so known gaps do not break it.
+    # The unit tests of a PR use small packets only, so this runs with both sizes.
     xfstests-job:
+        if: github.event_name != 'schedule'
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - packet-size: 1300
+                      server-options: ""
+                    # The server writes past its page cache only with these.
+                    - packet-size: 8K
+                      server-options: --direct-writes
         runs-on: ubuntu-26.04
         timeout-minutes: 30
         steps:
@@ -38,13 +52,44 @@ jobs:
 
             # run.sh builds the server and client itself (RelWithDebInfo, no sanitizers).
             - name: Run xfstests (basic.list)
-              run: BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v17 SimpleNetworkProtocol/xfstests/run.sh
+              run: PACKET_SIZE=${{ matrix.packet-size }} SERVER_OPTIONS=${{ matrix.server-options }} BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v17 SimpleNetworkProtocol/xfstests/run.sh
 
             - name: Upload xfstests results
               if: always()
               uses: actions/upload-artifact@v4
               with:
-                name: xfstests-results
+                name: xfstests-results-${{ matrix.packet-size }}
                 path: |
                   SimpleNetworkProtocol/build-xfstests/xfstests-results
                   SimpleNetworkProtocol/build-xfstests/build.log
+
+    # Kills the server again and again while files are written (SimpleNetworkProtocol/killtest).
+    kill-test-job:
+        runs-on: ubuntu-26.04
+        timeout-minutes: 20
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v3
+              with:
+                submodules: true
+
+            - name: Install and load FUSE
+              run: |
+                sudo apt-get update
+                sudo apt-get install -y fuse3
+                sudo modprobe fuse
+
+            - name: Configure kernel network parameters
+              run: |
+                sudo sysctl -p ${{ github.workspace }}/SimpleNetworkProtocol/sysctl.conf
+                sudo tc qdisc replace dev lo root fq
+
+            - name: Login to container registry
+              uses: docker/login-action@v3
+              with:
+                registry: ghcr.io
+                username: drlk
+                password: ${{ secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
+
+            - name: Run the kill test
+              run: BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v17 SimpleNetworkProtocol/killtest/run.sh

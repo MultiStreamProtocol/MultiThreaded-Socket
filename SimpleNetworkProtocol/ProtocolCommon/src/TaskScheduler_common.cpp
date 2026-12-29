@@ -1,6 +1,7 @@
 #include "TaskScheduler.hpp"
 #include <Tracy.hpp>
 
+#include <cassert>
 #include <condition_variable>
 #include <exception>
 #include <functional>
@@ -104,12 +105,18 @@ void TaskSchedulerBase::OnConnectionRestarted()
     });
 }
 
+void TaskSchedulerBase::AddFreeSendPackets(Message&& packets)
+{
+    packets.splice(std::move(_freeSendPackets));
+    _freeSendPackets = std::move(packets);
+}
+
 void TaskSchedulerBase::ScheduleMainJob(std::unique_ptr<MainJob>&& job)
 {
     _mainQueue.Async([job = std::move(job), this](std::stop_token stop) mutable {
         ZoneScopedN("TaskScheduler::ScheduleMainJob");
         auto freePackets = _connection.get().Send2(stop, IPacket::List());
-        _freeSendPackets.splice(std::move(freePackets));
+        AddFreeSendPackets(std::move(freePackets));
 
         TRACER() << "3freePackets.size(): " << _freeSendPackets.size();
         _freeSendPackets = RunJob(*job, [&] { return job->ExecuteMain(stop, *this, std::move(_freeSendPackets)); });
@@ -152,7 +159,8 @@ void TaskSchedulerBase::ScheduleReadNetworkJob(std::unique_ptr<ReadNetworkJob>&&
 
 void TaskSchedulerBase::ScheduleDiskJob(std::unique_ptr<DiskJob>&& job)
 {
-    const size_t idx = _nextDiskQueue.fetch_add(1, std::memory_order_relaxed) % DiskThreadCount;
+    const auto inode = job->GetWrittenInode();
+    const size_t idx = (inode ? FileSystem::CacheIndex::ShardForInode(*inode) : _nextDiskQueue.fetch_add(1, std::memory_order_relaxed)) % DiskThreadCount;
     _diskQueues.at(idx).Async([job = std::move(job), this, idx](std::stop_token /*stop*/) mutable {
         ZoneScopedN("TaskScheduler::ScheduleDiskJob");
         auto freeDiskPackets = RunJob(*job, [&] { return job->ExecuteDisk(*this, std::move(_freeDiskPackets.at(idx))); });

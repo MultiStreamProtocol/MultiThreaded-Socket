@@ -20,7 +20,7 @@ class ResponseCopyRangeJob : public ResponseDiskJob {
 
 public:
     void ReadRequest() override;
-    [[nodiscard]] std::size_t GetWriterPacketsNeeded() const override { return 1; }
+    [[nodiscard]] std::size_t GetWriterPacketsNeeded(std::size_t /*payloadSize*/) const override { return 1; }
     Message ExecuteResponse(std::stop_token stop, Writer& writer, FileTree& fileTree) override;
     [[nodiscard]] bool ChangesFiles() const override { return true; }
 

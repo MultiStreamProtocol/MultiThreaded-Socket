@@ -94,10 +94,17 @@ public:
         Process(FUSE_GETATTR, fuse_getattr_in {});
         return std::exchange(_request, nullptr);
     }
+    // From now on a reply waits while more than about `bytes` were not read by Replies().
+    void LimitUnreadReplies(int bytes)
+    {
+        if (setsockopt(fuse_session_fd(_session), SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes)) != 0) {
+            throw std::runtime_error("setsockopt failed");
+        }
+    }
     // Replies sent so far.
     int Replies()
     {
-        std::array<std::byte, 4096> reply {};
+        std::array<std::byte, 65536> reply {};
         ssize_t size = 0;
         // MSG_TRUNC: the whole length, also of a reply longer than the buffer.
         while ((size = recv(_kernel, reply.data(), reply.size(), MSG_DONTWAIT | MSG_TRUNC)) > 0) { // NOLINT(bugprone-signed-bitwise)
@@ -191,7 +198,7 @@ private:
     int _kernel = -1;
     int _replies = 0;
     std::size_t _lastReplySize = 0;
-    std::array<std::byte, 4096> _lastReply {};
+    std::array<std::byte, 65536> _lastReply {};
 };
 
 } // namespace FastTransport::Test

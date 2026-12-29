@@ -10,6 +10,7 @@
 #include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
+#include "PayloadSize.hpp"
 #include "ServerInode.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[RequestMknodJob] " // NOLINT(cppcoreguidelines-macro-usage)
@@ -29,7 +30,7 @@ RequestMknodJob::RequestMknodJob(fuse_req_t request, fuse_ino_t parent, std::str
 std::size_t RequestMknodJob::GetWriterPacketsNeeded() const
 {
     constexpr std::size_t Fixed = 256;
-    return ((Fixed + _name.size() + _linkTarget.size()) / Protocol::MaxPayloadSize) + 1;
+    return ((Fixed + _name.size() + _linkTarget.size()) / Protocol::DefaultPayloadSize) + 1;
 }
 
 FuseNetworkJob::Message RequestMknodJob::ExecuteMain(std::stop_token /*stop*/, Writer& writer)
@@ -71,9 +72,8 @@ FuseNetworkJob::Message RequestMknodJob::ExecuteMain(std::stop_token /*stop*/, W
 
     if (entry) {
         TRACER() << "created on the client" << " request: " << _request;
-        WhenSafe([waiting = std::exchange(_request, nullptr), reply = *entry] {
-            FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(waiting), &reply));
-        });
+        auto* const waiting = std::exchange(_request, nullptr);
+        FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(waiting), &*entry));
     }
 
     return {};

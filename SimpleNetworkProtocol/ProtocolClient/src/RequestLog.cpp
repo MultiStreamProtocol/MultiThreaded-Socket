@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "ChangeJournal.hpp"
+#include "FileSystem/RequestWriteJob.hpp"
 #include "LocalChange.hpp"
 #include "MessageType.hpp"
 #include "MessageWriter.hpp"
@@ -49,13 +50,13 @@ MessageType RequestLog::TypeOf(std::span<const std::byte> content)
     return type;
 }
 
-void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, ChangeJournal::Data data, bool overtakes)
+void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, const JournalContext& context, ChangeJournal::Data data, bool overtakes, ChangeJournal::DataPlace place)
 {
     const std::size_t size = message.GetWrittenSize();
     std::vector<std::byte> begin(size - (data != nullptr ? data->GetData().Size() : 0));
     message.CopyWritten(begin);
     const auto head = std::make_shared<const std::vector<std::byte>>(std::move(begin));
-    const bool journaled = _journal != nullptr && !context.Empty() && _journal->Add(_lastId, context, head, data);
+    const bool journaled = _journal != nullptr && !context.Empty() && _journal->Add(_lastId, context, head, data, place);
     Request request { .change = std::move(change), .size = size, .head = head, .data = journaled ? nullptr : std::move(data), .overtakes = overtakes };
 
     switch (TypeOf(*head)) {
@@ -77,11 +78,13 @@ void RequestLog::Add(Protocol::MessageWriter& message, LocalChange&& change, con
 void RequestLog::Write(std::uint64_t requestId, const Request& request, Protocol::MessageWriter& writer) const
 {
     assert(GetPackets(requestId, request) == nullptr);
-    writer.write(request.head->data(), request.head->size());
-    if (request.size > request.head->size()) {
-        const auto data = _journal->GetWritten(requestId);
-        writer.write(data.data(), data.size());
+    const auto data = request.size > request.head->size() ? _journal->GetWritten(requestId) : ChangeJournal::Written {};
+    if (data.file.size != 0) {
+        RequestWriteJob::Repeat(writer, *request.head, data.file);
+        return;
     }
+    writer.write(request.head->data(), request.head->size());
+    writer.write(data.bytes.data(), data.bytes.size());
 }
 
 ChangeJournal::Data RequestLog::GetPackets(std::uint64_t requestId, const Request& request) const

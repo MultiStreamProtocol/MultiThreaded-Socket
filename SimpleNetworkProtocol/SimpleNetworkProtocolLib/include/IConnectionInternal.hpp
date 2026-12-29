@@ -31,15 +31,21 @@ public:
     virtual void SetSendWindowEnd(SeqNumberType end) = 0;
 
     virtual IRecvQueue& GetRecvQueue() = 0;
-    // The messages given by the user since the last call.
+    // The messages given by the user since the last call. Their packets are ready to
+    // be sent, but for the numbers.
     struct UserData {
         // NOLINTBEGIN(misc-non-private-member-variables-in-classes): plain data
-        std::vector<IPacket::List> messages;
+        struct Message {
+            IPacket::List packets;
+            // What their headers say.
+            ConnectionID destination = 0;
+        } __attribute__((aligned(64)));
+        std::vector<Message> messages;
         struct Urgent {
-            IPacket::List message;
+            Message message;
             // IConnection::SendHurrying
             std::vector<std::uint64_t> needed;
-        } __attribute__((aligned(64)));
+        } __attribute__((aligned(128)));
         std::vector<Urgent> urgent;
         // NOLINTEND(misc-non-private-member-variables-in-classes)
 

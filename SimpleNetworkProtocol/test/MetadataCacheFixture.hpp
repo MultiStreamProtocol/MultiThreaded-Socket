@@ -27,6 +27,7 @@
 #include "CacheTreeJob.hpp"
 #include "DiskJob.hpp"
 #include "FakeSession.hpp"
+#include "FileCache/ReadReplyJob.hpp"
 #include "FileHandle.hpp"
 #include "FileSystem/NotifySessionJob.hpp"
 #include "FileSystem/RequestCreateJob.hpp"
@@ -56,6 +57,7 @@
 #include "MessageWriter.hpp"
 #include "RemoteFileHandle.hpp"
 #include "RequestLog.hpp"
+#include "TestPacketSize.hpp"
 #include "UDPQueue.hpp"
 
 namespace FastTransport::Test {
@@ -84,6 +86,17 @@ public:
     void ScheduleFuseNetworkJob(std::unique_ptr<TaskQueue::FuseNetworkJob>&& job) override { _requests.push_back(std::move(job)); }
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
     void ScheduleFlushTimes() override { }
+    void ScheduleReadReply(std::unique_ptr<FastTransport::FileCache::ReadReplyJob>&& job) override
+    {
+        if (_holdsReadReplies) {
+            _readReplies.push_back(std::move(job));
+        } else {
+            job->Reply();
+        }
+    }
+    // Replies to reads do not run from now on: the test takes them.
+    void HoldReadReplies() { _holdsReadReplies = true; }
+    std::vector<std::unique_ptr<FastTransport::FileCache::ReadReplyJob>> TakeReadReplies() { return std::exchange(_readReplies, {}); }
     [[nodiscard]] std::set<std::shared_ptr<FileSystem::Leaf>> GetUnansweredWrites(std::uint64_t done) const override
     {
         return _requestLog != nullptr ? _requestLog->GetWritten(done) : std::set<std::shared_ptr<FileSystem::Leaf>> {};
@@ -125,6 +138,8 @@ private:
     std::vector<std::unique_ptr<TaskQueue::FuseNetworkJob>> _requests;
     std::vector<std::unique_ptr<TaskQueue::CacheTreeJob>> _cacheTreeJobs;
     std::vector<std::unique_ptr<TaskQueue::DiskJob>> _diskJobs;
+    std::vector<std::unique_ptr<FastTransport::FileCache::ReadReplyJob>> _readReplies;
+    bool _holdsReadReplies = false;
     const TaskQueue::RequestLog* _requestLog = nullptr;
 };
 // NOLINTEND(cppcoreguidelines-rvalue-reference-param-not-moved)
@@ -142,7 +157,7 @@ inline struct stat Attributes(mode_t mode, off_t size, time_t mtime)
 inline Protocol::IPacket::List PacketsOf(TaskQueue::FuseNetworkJob& job)
 {
     auto packets = job.TakePackets();
-    return packets.empty() ? Protocol::UDPQueue::CreateBuffers(job.GetWriterPacketsNeeded() + 1) : std::move(packets);
+    return packets.empty() ? FastTransport::Test::CreateBuffers(job.GetWriterPacketsNeeded() + 1) : std::move(packets);
 }
 
 class MetadataCacheTest : public testing::Test {
@@ -209,7 +224,7 @@ protected:
 
     void ReceiveGetAttr(std::uint64_t requestId, const FileSystem::Leaf& leaf, const struct stat& attr)
     {
-        Protocol::MessageWriter message(Protocol::UDPQueue::CreateBuffers(2));
+        Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << requestId << 0 << InodeOf(leaf);
         WriteAttributes(message, attr);
         Receive(TaskQueue::ResponseGetAttrInJob {}, message);
@@ -217,7 +232,7 @@ protected:
 
     void ReceiveWritten(std::uint64_t writeId, int error, off_t size, time_t mtime)
     {
-        Protocol::MessageWriter message(Protocol::UDPQueue::CreateBuffers(2));
+        Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << writeId << error;
         if (error == 0) {
             message << size << timespec { .tv_sec = mtime, .tv_nsec = 0 };
@@ -226,14 +241,14 @@ protected:
     }
     void ReceiveGetAttrError(std::uint64_t requestId, int error)
     {
-        Protocol::MessageWriter message(Protocol::UDPQueue::CreateBuffers(2));
+        Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << requestId << error;
         Receive(TaskQueue::ResponseGetAttrInJob {}, message);
     }
 
     void ReceiveLookup(std::uint64_t requestId, const std::string& name, std::uint64_t serverInode, const struct stat& attr)
     {
-        Protocol::MessageWriter message(Protocol::UDPQueue::CreateBuffers(2));
+        Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << requestId << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << name << 0 << static_cast<fuse_ino_t>(serverInode);
         WriteAttributes(message, attr);
         Receive(TaskQueue::ResponseLookupInJob(TaskQueue::ResponseLookupInJob::NotFound::CacheNegative), message);
@@ -258,9 +273,9 @@ protected:
         std::memcpy(payload.data() + FUSE_NAME_OFFSET_DIRENTPLUS, name.data(), name.size()); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
 
         ASSERT_TRUE(Send(TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, FileSystem::RemoteFileId::Invalid)));
-        Protocol::IPacket::List data = Protocol::UDPQueue::CreateBuffers(1);
+        Protocol::IPacket::List data = FastTransport::Test::CreateBuffers(1);
         data.front()->SetPayload(payload);
-        Protocol::MessageWriter message(Protocol::UDPQueue::CreateBuffers(2));
+        Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::move(data);
         Receive(TaskQueue::ResponseReadDirPlusInJob {}, message);
     }
@@ -273,24 +288,27 @@ protected:
         ReceiveGetAttr(lastRequest, leaf, attr);
     }
 
+    // Of a whole block. The server fills the last one too, with bytes of the next block.
+    static std::size_t BlockPackets() { return Protocol::CountPackets(static_cast<std::size_t>(FileSystem::Leaf::BlockSize), FastTransport::Test::PayloadSize()); }
+
     // The block fetched from the server; empty: the server is at EOF there.
     void ReceiveBlock(const FileSystem::Leaf& leaf, std::size_t index, bool empty)
     {
-        ReceivePackets(leaf, index, empty ? 0 : static_cast<std::size_t>(FileSystem::Leaf::BlockSize) / FastTransport::Protocol::MaxPayloadSize);
+        ReceivePackets(leaf, index, empty ? 0 : BlockPackets());
     }
 
     static constexpr std::byte FetchedByte { 'f' };
     // The block fetched from the server, whose file ends `packets` packets in.
     void ReceivePackets(const FileSystem::Leaf& leaf, std::size_t index, std::size_t packets)
     {
-        Protocol::MessageWriter message(Protocol::UDPQueue::CreateBuffers(2));
+        Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << static_cast<fuse_req_t>(nullptr) << InodeOf(leaf) << static_cast<std::size_t>(FileSystem::Leaf::BlockSize)
                 << static_cast<off_t>(index * static_cast<std::size_t>(FileSystem::Leaf::BlockSize)) << static_cast<off_t>(0) << FileSystem::RemoteFileId::Invalid << 0;
         Protocol::IPacket::List data;
         if (packets > 0) {
-            data = Protocol::UDPQueue::CreateBuffers(packets);
+            data = FastTransport::Test::CreateBuffers(packets);
             for (auto& packet : data) {
-                packet->SetPayloadSize(FastTransport::Protocol::MaxPayloadSize);
+                packet->SetPayloadSize(FastTransport::Test::PayloadSize());
                 std::ranges::fill(packet->GetPayload(), FetchedByte);
             }
         }
@@ -307,7 +325,7 @@ protected:
     // without waiting for it.
     void ReceiveSession(uid_t uid, mode_t rootMode)
     {
-        Protocol::MessageWriter message(Protocol::UDPQueue::CreateBuffers(2));
+        Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << std::string("boot") << std::uint64_t { 0 } << std::uint64_t { 0 } << uid << gid_t { 0 } << rootMode << std::uint64_t { 2 } << std::uint64_t { 1 };
         Receive(FastTransport::TaskQueue::NotifySessionJob {}, message);
     }
@@ -351,7 +369,7 @@ protected:
     // The answer to a mkdir or a create the client did not wait for.
     void ReceiveMade(TaskQueue::LocalChange&& change, int error, std::uint64_t serverInode, const struct stat& attr)
     {
-        Protocol::MessageWriter message(Protocol::UDPQueue::CreateBuffers(2));
+        Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << change.name << error;
         if (error == 0) {
             message << static_cast<fuse_ino_t>(serverInode);
@@ -361,7 +379,7 @@ protected:
     }
     void ReceiveRenamed(TaskQueue::LocalChange&& change, int error)
     {
-        Protocol::MessageWriter message(Protocol::UDPQueue::CreateBuffers(2));
+        Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << change.name << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << change.newName << std::uint32_t { 0 } << error;
         ReceiveAnswer(TaskQueue::ResponseRenameInJob {}, std::move(change), message);
     }

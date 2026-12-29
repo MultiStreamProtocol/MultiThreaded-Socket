@@ -27,6 +27,7 @@
 #include "RemoteFileHandle.hpp"
 #include "RemoteFileHandleRegistry.hpp"
 #include "ServerJobHelpers.hpp"
+#include "TestPacketSize.hpp"
 
 using FastTransport::FileSystem::FileHandle;
 using FastTransport::FileSystem::FileTree;
@@ -228,13 +229,14 @@ struct ReadReply {
     int error { 0 };
     std::size_t packetCount { 0 };
     std::size_t dataPackets { 0 }; // packets of data in a successful reply
+    std::size_t packetsNeeded { 0 }; // those the job waits for before it runs
     RemoteFileId remoteFile { RemoteFileId::Invalid }; // handle the reply names
     RemoteFileId requestedFile { RemoteFileId::Invalid }; // handle the request used
 } __attribute__((aligned(64)));
 
 // Runs a block read of `path` the way the server does and returns the reply
 // error plus how many of the writer's packets came back (sent + returned).
-ReadReply RunBlockRead(const std::filesystem::path& root, const std::filesystem::path& path, std::size_t writerPackets)
+ReadReply RunBlockRead(const std::filesystem::path& root, const std::filesystem::path& path, std::size_t writerPackets, off_t skippedBytes)
 {
     FileTree tree(std::filesystem::path(root), root / "cache");
     auto& registry = tree.GetServerFiles().GetRemoteFileHandleRegistry();
@@ -245,7 +247,7 @@ ReadReply RunBlockRead(const std::filesystem::path& root, const std::filesystem:
     request << static_cast<fuse_ino_t>(2);
     request << static_cast<std::size_t>(Leaf::BlockSize);
     request << static_cast<off_t>(0);
-    request << static_cast<off_t>(0);
+    request << skippedBytes;
     request << handleId;
 
     FastTransport::TaskQueue::ResponseReadFileJob job;
@@ -258,6 +260,7 @@ ReadReply RunBlockRead(const std::filesystem::path& root, const std::filesystem:
     const IPacket::List unused = job.ExecuteResponse(stopSource.get_token(), writer, tree);
 
     ReadReply reply;
+    reply.packetsNeeded = job.GetWriterPacketsNeeded(FastTransport::Test::PayloadSize());
     reply.packetCount = unused.size();
     MessageReader reader(writer.GetWritedPackets());
     MessageType type = MessageType::None;
@@ -282,6 +285,19 @@ ReadReply RunBlockRead(const std::filesystem::path& root, const std::filesystem:
 
 } // namespace
 
+// The end of a block: it waits for no more packets than it sends.
+TEST(RemoteFileHandleRegistryTest, ReadOfAPartTakesPacketsForThePart)
+{
+    const TempDir dir;
+    const auto path = dir.Path() / "file";
+    std::ofstream(path) << std::string(static_cast<std::size_t>(Leaf::BlockSize), 'x');
+    const std::size_t DataPackets = FastTransport::Protocol::CountPackets(4096, FastTransport::Test::PayloadSize());
+    const auto reply = RunBlockRead(dir.Path(), path, DataPackets + 2, Leaf::BlockSize - 4096);
+    EXPECT_EQ(reply.error, 0);
+    EXPECT_EQ(reply.dataPackets, DataPackets);
+    EXPECT_EQ(reply.packetsNeeded, 1 + DataPackets);
+}
+
 // A failed preadv used to `return {}`, destroying the ~1000 data packets taken
 // from the send pool. A few such reads shrink the pool below the 1100 packets
 // ScheduleResponseDiskJob waits for, and every later read blocks forever.
@@ -292,7 +308,7 @@ TEST(RemoteFileHandleRegistryTest, FailedReadReturnsAllPackets)
     std::filesystem::create_directories(subdir);
 
     constexpr std::size_t WriterPackets = 1100;
-    const auto reply = RunBlockRead(dir.Path(), subdir, WriterPackets); // preadv on a directory: EISDIR
+    const auto reply = RunBlockRead(dir.Path(), subdir, WriterPackets, 0); // preadv on a directory: EISDIR
     EXPECT_EQ(reply.error, EISDIR);
     EXPECT_EQ(reply.packetCount, WriterPackets);
 }
@@ -308,7 +324,7 @@ TEST(RemoteFileHandleRegistryTest, ReadAtEofRepliesZeroBytes)
     const auto path = dir.WriteFile("empty.bin", "");
 
     constexpr std::size_t WriterPackets = 1100;
-    const auto reply = RunBlockRead(dir.Path(), path, WriterPackets);
+    const auto reply = RunBlockRead(dir.Path(), path, WriterPackets, 0);
     EXPECT_EQ(reply.error, 0);
     EXPECT_EQ(reply.dataPackets, 0U);
     EXPECT_EQ(reply.packetCount, WriterPackets);
@@ -323,7 +339,7 @@ TEST(RemoteFileHandleRegistryTest, ReadReplyNamesTheHandle)
     const TempDir dir;
     const auto path = dir.WriteFile("data.bin", std::string(4096, 'x'));
 
-    const auto reply = RunBlockRead(dir.Path(), path, 1100);
+    const auto reply = RunBlockRead(dir.Path(), path, 1100, 0);
     EXPECT_EQ(reply.error, 0);
     EXPECT_NE(reply.remoteFile, RemoteFileId::Invalid);
     EXPECT_EQ(reply.remoteFile, reply.requestedFile);
@@ -337,7 +353,7 @@ TEST(RemoteFileHandleRegistryTest, ReadWithoutDataPacketsRepliesError)
     const auto path = dir.WriteFile("data.bin", std::string(4096, 'x'));
 
     constexpr std::size_t WriterPackets = 1; // header only, nothing left for data
-    const auto reply = RunBlockRead(dir.Path(), path, WriterPackets);
+    const auto reply = RunBlockRead(dir.Path(), path, WriterPackets, 0);
     EXPECT_NE(reply.error, 0);
     EXPECT_EQ(reply.packetCount, WriterPackets);
 }
@@ -351,8 +367,8 @@ TEST(RemoteFileHandleRegistryTest, ReadNeedsOnlyThePacketsOfItsBlock)
     const TempDir dir;
     const auto path = dir.WriteFile("data.bin", std::string(static_cast<std::size_t>(Leaf::BlockSize), 'x'));
 
-    constexpr std::size_t DataPackets = (static_cast<std::size_t>(Leaf::BlockSize) + FastTransport::Protocol::MaxPayloadSize - 1) / FastTransport::Protocol::MaxPayloadSize;
-    const auto reply = RunBlockRead(dir.Path(), path, 1 + DataPackets);
+    const std::size_t DataPackets = FastTransport::Protocol::CountPackets(static_cast<std::size_t>(Leaf::BlockSize), FastTransport::Test::PayloadSize());
+    const auto reply = RunBlockRead(dir.Path(), path, 1 + DataPackets, 0);
     EXPECT_EQ(reply.error, 0);
     EXPECT_EQ(reply.dataPackets, DataPackets);
 }
@@ -363,7 +379,7 @@ TEST(RemoteFileHandleRegistryTest, ReadWithTooFewDataPacketsRepliesError)
     const auto path = dir.WriteFile("data.bin", std::string(static_cast<std::size_t>(Leaf::BlockSize), 'x'));
 
     constexpr std::size_t WriterPackets = 3; // header and two packets of data
-    const auto reply = RunBlockRead(dir.Path(), path, WriterPackets);
+    const auto reply = RunBlockRead(dir.Path(), path, WriterPackets, 0);
     EXPECT_NE(reply.error, 0);
     EXPECT_EQ(reply.packetCount, WriterPackets);
 }

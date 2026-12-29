@@ -1,4 +1,5 @@
 #include "SessionRecovery.hpp"
+#include "TestPacketSize.hpp"
 #include <gtest/gtest.h>
 
 #ifdef __linux__
@@ -25,7 +26,6 @@
 #include "MessageWriter.hpp"
 #include "ReclaimedLeaves.hpp"
 #include "RequestLog.hpp"
-#include "UDPQueue.hpp"
 
 namespace {
 
@@ -34,7 +34,6 @@ using FastTransport::FileSystem::Leaf;
 using FastTransport::Protocol::IPacket;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::CollectReclaimedLeaves;
 using FastTransport::TaskQueue::IMessageSender;
 using FastTransport::TaskQueue::LocalChange;
@@ -175,7 +174,7 @@ public:
 
     void SendMessage(const std::stop_token& /*stop*/, std::uint64_t messageId, std::size_t packets, const std::function<void(MessageWriter&)>& write) override
     {
-        MessageWriter writer(UDPQueue::CreateBuffers(packets));
+        MessageWriter writer(FastTransport::Test::CreateBuffers(packets));
         writer.SetId(messageId);
         write(writer);
         SendPackets(writer.GetWritedPackets());
@@ -201,7 +200,7 @@ public:
 
 void AddRequest(RequestLog& log, MessageType type)
 {
-    MessageWriter writer(UDPQueue::CreateBuffers(2));
+    MessageWriter writer(FastTransport::Test::CreateBuffers(2));
     writer.SetId(log.NextId());
     writer << type << std::uint64_t { 0 };
     log.Add(writer, {}, {}, nullptr, false);

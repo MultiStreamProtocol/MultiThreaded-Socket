@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <functional>
@@ -8,6 +9,7 @@
 
 #include "IPacket.hpp"
 #include "LockedList.hpp"
+#include "PayloadSize.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -23,9 +25,12 @@ public:
     // Waits until there are `least` packets besides `leave` others, and takes up
     // to `most`. Nothing after `patience`.
     [[nodiscard]] IPacket::List Take(const std::stop_token& stop, std::size_t least, std::size_t most, std::size_t leave, std::chrono::milliseconds patience);
-    // Those that are shared go to their SharedPackets first.
+    // Those that are shared go to their SharedPackets first. The others are the next to be
+    // taken (LockedList::LockedSpliceFront).
     void GiveBack(IPacket::List&& packets);
     [[nodiscard]] std::size_t CountFree() const { return _packets.LockedSize(); }
+    // How much each packet carries: known since the pool got its packets, at start.
+    [[nodiscard]] std::size_t GetPayloadSize() const noexcept { return _payloadSize.load(std::memory_order_relaxed); }
     // Those that wait look at their `giveUp`.
     void WakeAll() noexcept { _packets.NotifyAll(); }
 
@@ -36,6 +41,7 @@ public:
 
 private:
     Containers::LockedList<IPacket::Ptr> _packets;
+    std::atomic<std::size_t> _payloadSize { DefaultPayloadSize };
 };
 
 } // namespace FastTransport::Protocol

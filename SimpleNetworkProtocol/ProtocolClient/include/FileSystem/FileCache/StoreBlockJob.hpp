@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <sys/types.h>
 
 #include "DiskJob.hpp"
@@ -21,6 +22,7 @@ public:
     using Message = Protocol::IPacket::List;
 
     StoreBlockJob(std::shared_ptr<FileSystem::Leaf> leaf, std::uint64_t inode, FileSystem::NativeFile::Ptr file, std::size_t size, off_t offset, Message&& data, std::uint64_t eviction);
+    [[nodiscard]] std::optional<std::uint64_t> GetWrittenInode() const override { return _inode; }
     Data ExecuteDisk(TaskQueue::ITaskScheduler& scheduler, Data&& free) override;
 
 private:

@@ -24,6 +24,7 @@
 
 #include "CacheTreeJob.hpp"
 #include "FileCache/FuseReadFileJob.hpp"
+#include "FileCache/ReadReplyJob.hpp"
 #include "FileSystem/ResponseReadFileInJob.hpp"
 #include "FileTree.hpp"
 #include "IClientTaskScheduler.hpp"
@@ -86,6 +87,7 @@ public:
     void ScheduleFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::FuseNetworkJob>&& /*job*/) override { }
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
     void ScheduleFlushTimes() override { }
+    void ScheduleReadReply(std::unique_ptr<FastTransport::FileCache::ReadReplyJob>&& job) override { job->Reply(); }
 
     void RunCacheTreeJobs(FileTree& tree)
     {
@@ -229,7 +231,7 @@ TEST(FuseReadShrunkFileTest, ReadAcrossServerEofReturnsBytesBeforeIt)
     Context context;
     context.leaf = &context.tree.GetRoot().AddChild(FileName, std::filesystem::file_type::regular, ClientFileSize);
     // Block 0 is cached in full.
-    context.leaf->Blocks().AddData(0, static_cast<size_t>(Leaf::BlockSize), MakePackets(static_cast<size_t>(Leaf::BlockSize) / PacketPayload));
+    context.leaf->Blocks().AddData(0, static_cast<size_t>(Leaf::BlockSize), MakePackets((static_cast<size_t>(Leaf::BlockSize) + PacketPayload - 1) / PacketPayload));
     ASSERT_EQ(context.leaf->Blocks().GetStatus(0), PieceStatus::InCache);
 
     fuse_lowlevel_ops operations {};

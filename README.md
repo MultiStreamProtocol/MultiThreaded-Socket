@@ -67,6 +67,8 @@ SimpleNetworkProtocolClient <bind_addr> <bind_port> <mount_point> <cache_dir> [f
 
 The server connects to the client, so `<dst_addr>` and `<dst_port>` are the address and port the client binds to. Addresses are IPv4, or names that have an IPv4 address; IPv6 is not supported. Each side uses four consecutive UDP ports, beginning with `<bind_port>`. Run the client without arguments to see its options.
 
+On a network with jumbo frames (an MTU of 9000 on both cards and every switch between them) start both programs with `--packet-size=8K`. The default, 1300 bytes, passes everywhere. The two sides must use the same size. With `--direct-writes` the server then writes large files to the disk at once, past its page cache where that is faster, which pays off with a fast disk.
+
 The directories may be relative to the directory the program is started in.
 
 ### Kernel limits for the socket buffers
@@ -95,6 +97,8 @@ The tests use Google Test and are built by default (`ENABLE_TESTS=ON`). Run the 
 SimpleNetworkProtocol/build/SimpleNetworkProtocolTest
 ```
 
+`SNP_TEST_PACKET_SIZE=8K` runs them with large packets instead of 1300 bytes. CI does not: it runs xfstests with both sizes (Long Checks).
+
 To run only some tests:
 
 ```bash
@@ -111,11 +115,28 @@ Some tests use FUSE, so they need access to `/dev/fuse` and `fusermount3`.
 SimpleNetworkProtocol/xfstests/run.sh                 # basic, fast tests from basic.list (~8 min)
 SimpleNetworkProtocol/xfstests/run.sh -g quick        # the whole "quick" group (slow)
 SimpleNetworkProtocol/xfstests/run.sh generic/001     # specific tests
+PACKET_SIZE=8K SERVER_OPTIONS=--direct-writes SimpleNetworkProtocol/xfstests/run.sh  # with large packets, past the page cache
 ```
 
 The script builds the `snp-xfstests-image` image (`clang-tidy-image` plus a pinned xfstests build) on first use. The container runs `--privileged` because it mounts FUSE as root. It first builds the server and client in `SimpleNetworkProtocol/build-xfstests` as RelWithDebInfo without sanitizers: ThreadSanitizer makes every request about 20 times slower. Results go to `SimpleNetworkProtocol/build-xfstests/xfstests-results/`. Set `BUILD_DIR` (e.g. `SimpleNetworkProtocol/build`) to run on the binaries of an existing build instead, without building.
 
 Some tests still fail. `SimpleNetworkProtocol/xfstests/expected-failures.list` lists the known failures. `run.sh` exits with an error only when a test fails that is not on that list, and it prints the tests from the list that now pass. After a change fixes tests, run `run.sh --update-baseline` to rewrite the list.
+
+### Kill the server while files are written
+
+```bash
+SimpleNetworkProtocol/killtest/run.sh
+```
+
+It kills the server about 30 times in 35 s while six files are written through the mount, then compares each file on both sides with what was written. The Long Checks run it every night.
+
+### Measure the speed
+
+```bash
+SimpleNetworkProtocol/bench/run.sh
+```
+
+It runs a server and a client on this machine and prints a table. How to compare two commits, and the results so far with the machine they come from: [docs/performance.md](docs/performance.md).
 
 ### CMake options
 

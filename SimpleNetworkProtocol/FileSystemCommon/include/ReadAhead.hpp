@@ -12,11 +12,15 @@ public:
     // In blocks.
     static constexpr std::size_t Min = 32;
     static constexpr std::size_t Max = 192;
+    // Bytes read in order somewhere in the file before it counts as reading in order:
+    // a few small reads side by side are no reason to fetch megabytes.
+    static constexpr std::size_t MinRun = 32UL * 1024;
 
-    // A read of [offset, offset + size) reached the cache. Returns whether it
-    // continues the previous one (at most a block further on, or at the start
-    // of the file): the reader goes through the file in order, so reading
-    // ahead pays off. A read run again after its block arrived does not count.
+    // A read of [offset, offset + size) reached the cache. Returns whether the
+    // reader goes through the file in order, so that reading ahead pays off: it began
+    // at the start of the file or has read MinRun, and this read continues the previous
+    // one, at most a block further on. A read run again after its block arrived does
+    // not count.
     bool NoteRead(off_t offset, std::size_t size);
     // The reader waits for `blockIndex`, which is being fetched. Doubles at most
     // once in as many blocks as were read ahead: the kernel sends many reads at
@@ -30,6 +34,8 @@ public:
 private:
     // Where the last read ended.
     off_t _readEnd = 0;
+    // Read in order since the last jump, up to MinRun.
+    std::size_t _run = 0;
     std::size_t _blocks = Min;
     // The first block whose wait widens it.
     std::size_t _widenFrom = Min;

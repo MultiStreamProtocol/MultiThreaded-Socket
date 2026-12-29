@@ -13,15 +13,22 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <stop_token>
 #include <thread>
 #include <utility>
+#include <vector>
 
+#include "CacheIndex.hpp"
+#include "CacheTreeJob.hpp"
 #include "ClientMessageTypeReadJob.hpp"
 #include "ClientTaskScheduler.hpp"
 #include "ConnectionContext.hpp"
+#include "DiskJob.hpp"
 #include "FakeSession.hpp"
+#include "FileCache/FuseReadFileJob.hpp"
+#include "FileCache/StoreBlockJob.hpp"
 #include "FileCache/WriteFileCacheJob.hpp"
 #include "FileSystem/ResponseInFuseNetworkJob.hpp"
 #include "FileTree.hpp"
@@ -29,13 +36,17 @@
 #include "IPacket.hpp"
 #include "IStatistics.hpp"
 #include "ITaskScheduler.hpp"
+#include "InodeOf.hpp"
+#include "Leaf.hpp"
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
 #include "MessageWriter.hpp"
+#include "PayloadSize.hpp"
+#include "RemoteFileHandle.hpp"
 #include "SendPool.hpp"
 #include "Statistics.hpp"
+#include "TestPacketSize.hpp"
 #include "TestTime.hpp"
-#include "UDPQueue.hpp"
 
 namespace {
 
@@ -45,7 +56,6 @@ using FastTransport::Protocol::IStatistics;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
 using FastTransport::Protocol::SendPool;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::ITaskScheduler;
 using FastTransport::TaskQueue::ResponseInFuseNetworkJob;
 using FastTransport::Test::FakeSession;
@@ -53,7 +63,7 @@ using FastTransport::Test::FakeSession;
 // The application has all the receive packets: nothing arrives until it gives some back.
 class FullConnection : public FastTransport::Protocol::IConnection {
 public:
-    FullConnection() { _sendPool->GiveBack(UDPQueue::CreateBuffers(100)); }
+    FullConnection() { _sendPool->GiveBack(FastTransport::Test::CreateBuffers(100)); }
 
     [[nodiscard]] bool IsConnected() const override { return true; }
     [[nodiscard]] const IStatistics& GetStatistics() const override { return _statistics; }
@@ -158,7 +168,7 @@ private:
 // A message of one packet, as the server answers a getattr that failed.
 IPacket::List MakeAnswer(MessageType type, std::uint64_t requestId, int error)
 {
-    MessageWriter writer(UDPQueue::CreateBuffers(2));
+    MessageWriter writer(FastTransport::Test::CreateBuffers(2));
     writer.SetId(requestId);
     writer << type << requestId << error;
     return writer.GetWritedPackets();
@@ -174,6 +184,60 @@ bool WaitForReplies(FakeSession& session, int replies)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     return true;
+}
+
+// Notes the thread it runs on.
+class ThreadNoteJob : public FastTransport::TaskQueue::DiskJob {
+public:
+    ThreadNoteJob(std::uint64_t inode, std::promise<std::thread::id>& thread)
+        : _inode(inode)
+        , _thread(thread)
+    {
+    }
+
+    [[nodiscard]] std::optional<std::uint64_t> GetWrittenInode() const override { return _inode; }
+    Data ExecuteDisk(ITaskScheduler& /*scheduler*/, Data&& free) override
+    {
+        _thread.get().set_value(std::this_thread::get_id());
+        return std::move(free);
+    }
+
+private:
+    std::uint64_t _inode;
+    std::reference_wrapper<std::promise<std::thread::id>> _thread;
+};
+
+class SignallingCacheJob : public FastTransport::TaskQueue::CacheTreeJob {
+public:
+    SignallingCacheJob(std::uint64_t inode, std::promise<void>& ran)
+        : _inode(inode)
+        , _ran(ran)
+    {
+    }
+    [[nodiscard]] std::uint64_t GetInode() const noexcept override { return _inode; }
+    void ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FastTransport::FileSystem::FileTree& /*tree*/) override { _ran.get().set_value(); }
+
+private:
+    std::uint64_t _inode;
+    std::reference_wrapper<std::promise<void>> _ran;
+};
+
+// A file of one block, which is in memory.
+FastTransport::FileSystem::Leaf& AddCachedFile(FastTransport::FileSystem::FileTree& tree)
+{
+    constexpr auto Block = static_cast<std::size_t>(FastTransport::FileSystem::Leaf::BlockSize);
+    auto& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, Block);
+    auto packets = FastTransport::Test::CreateBuffers(FastTransport::Protocol::CountPackets(Block, FastTransport::Test::PayloadSize()));
+    for (auto& packet : packets) {
+        packet->SetPayloadSize(FastTransport::Test::PayloadSize());
+    }
+    (void)tree.GetCache().AddData(leaf, 0, Block, std::move(packets));
+    return leaf;
+}
+
+std::unique_ptr<FastTransport::FileCache::FuseReadFileJob> ReadAll(FakeSession& session, const FastTransport::FileSystem::Leaf& leaf)
+{
+    return std::make_unique<FastTransport::FileCache::FuseReadFileJob>(session.NewRequest(), FastTransport::Test::InodeOf(leaf), leaf.GetSize(), 0, FastTransport::FileSystem::RemoteFileId::Invalid);
 }
 
 // Returns after a while if the process does not end.
@@ -202,9 +266,31 @@ TEST(TaskSchedulerTest, ReceivedPacketsReturnWhileTheReaderWaits)
     ASSERT_TRUE(connection.WaitForReader());
 
     // A block that left the memory, too short for the cache file.
-    scheduler.ScheduleCacheTreeJob(std::make_unique<FastTransport::FileCache::WriteFileCacheJob>(0, 0, 0, UDPQueue::CreateBuffers(10), nullptr, 0));
+    scheduler.ScheduleCacheTreeJob(std::make_unique<FastTransport::FileCache::WriteFileCacheJob>(0, 0, 0, FastTransport::Test::CreateBuffers(10), nullptr, 0));
 
     EXPECT_TRUE(connection.WaitForReturned(10));
+}
+
+// Regression guard: all disk threads wrote the blocks of one file to its cache file,
+// and spun while the kernel let in one at a time.
+TEST(TaskSchedulerTest, OneThreadWritesACacheFile)
+{
+    EXPECT_EQ(FastTransport::FileCache::StoreBlockJob(nullptr, 7, nullptr, 0, 0, {}, 0).GetWrittenInode(), 7U);
+
+    FullConnection connection;
+    FastTransport::FileSystem::FileTree tree("/", std::filesystem::temp_directory_path());
+    FastTransport::TaskQueue::ClientTaskScheduler scheduler(connection, tree);
+    const auto threadFor = [&](std::uint64_t inode) {
+        std::promise<std::thread::id> thread;
+        scheduler.ScheduleDiskJob(std::make_unique<ThreadNoteJob>(inode, thread));
+        return thread.get_future().get();
+    };
+    using FastTransport::FileSystem::CacheIndex;
+    const auto thread = threadFor(CacheIndex::InodeOfShard(0));
+    for (int i = 0; i < 8; ++i) {
+        EXPECT_EQ(threadFor(CacheIndex::InodeOfShard(0)), thread);
+    }
+    EXPECT_NE(threadFor(CacheIndex::InodeOfShard(1)), thread) << "other files need not wait";
 }
 
 // The job that read the message threw, and nothing was read from then on.
@@ -259,6 +345,52 @@ TEST(TaskSchedulerTest, ReaderThatFailsEndsTheProcess)
 {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     EXPECT_EXIT(ReadFromBrokenConnection(), testing::KilledBySignal(SIGABRT), "receive failed");
+}
+
+// Regression guard: the shard of a file copied the replies to all its reads itself, one
+// after another, and was the limit of a fast read.
+TEST(TaskSchedulerTest, RepliesToLargeReadsDoNotHoldTheShard)
+{
+    // Most replies wait until the test reads them.
+    constexpr int Reads = 12;
+    FakeSession session;
+    session.LimitUnreadReplies(2 * static_cast<int>(FastTransport::FileSystem::Leaf::BlockSize));
+    FullConnection connection;
+    FastTransport::FileSystem::FileTree tree("/", std::filesystem::temp_directory_path());
+    const auto& leaf = AddCachedFile(tree);
+    FastTransport::TaskQueue::ClientTaskScheduler scheduler(connection, tree);
+    for (int i = 0; i < Reads; ++i) {
+        scheduler.Schedule(ReadAll(session, leaf));
+    }
+    std::promise<void> ran;
+    scheduler.Schedule(std::make_unique<SignallingCacheJob>(FastTransport::Test::InodeOf(leaf), ran));
+    EXPECT_EQ(ran.get_future().wait_for(FastTransport::Test::TimeLimit(std::chrono::seconds(5))), std::future_status::ready);
+    EXPECT_TRUE(WaitForReplies(session, Reads));
+}
+
+TEST(TaskSchedulerTest, EachReadGetsOneReplyWhenTheClientEnds)
+{
+    constexpr int Reads = 100;
+    FakeSession session;
+    session.LimitUnreadReplies(2 * static_cast<int>(FastTransport::FileSystem::Leaf::BlockSize));
+    FullConnection connection;
+    FastTransport::FileSystem::FileTree tree("/", std::filesystem::temp_directory_path());
+    const auto& leaf = AddCachedFile(tree);
+    std::vector<std::unique_ptr<FastTransport::FileCache::FuseReadFileJob>> reads;
+    reads.reserve(Reads);
+    for (int i = 0; i < Reads; ++i) {
+        reads.push_back(ReadAll(session, leaf));
+    }
+    {
+        const std::jthread client([&] {
+            FastTransport::TaskQueue::ClientTaskScheduler scheduler(connection, tree);
+            for (auto& read : reads) {
+                scheduler.Schedule(std::move(read));
+            }
+        });
+        EXPECT_TRUE(WaitForReplies(session, Reads));
+    }
+    EXPECT_EQ(session.Replies(), Reads);
 }
 
 #endif // __linux__

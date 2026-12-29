@@ -28,7 +28,7 @@ namespace FastTransport::Protocol {
 
 class FastTransportContext : public ConnectionEvents, public UDPQueueEvents {
 public:
-    explicit FastTransportContext(const ConnectionAddr& address);
+    FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize);
     FastTransportContext(const FastTransportContext& that) = delete;
     FastTransportContext(FastTransportContext&& that) = delete;
     FastTransportContext& operator=(const FastTransportContext& that) = delete;
@@ -50,7 +50,13 @@ private:
     static constexpr int ThreadCount = 4;
     // The packets are created here, at start, and shared by the connections.
     // What the transport needs to receive with, whatever the applications hold.
+    // With larger packets fewer would do, but InitialWindow of them may arrive at once.
     static constexpr int RecvPacketsPerThread = 2048;
+    static constexpr int LeastRecvPacketsPerThread = 1024;
+    [[nodiscard]] static int GetRecvPacketsPerThread(std::size_t payloadSize);
+    // What a send thread takes at once: two calls of Socket::SendMsg. With more, one
+    // thread takes all there is, and the packets wait for it while the others idle.
+    static constexpr int SendPacketsPerThread = 128;
     // They come back as soon as they are sent.
     static constexpr std::size_t ServicePackets = 2000;
 
@@ -96,6 +102,9 @@ private:
     std::jthread _recvContextThread;
 
     IPacket::List OnReceive(IPacket::Ptr&& packet);
+    // The connection the packet is for, unless it needs more than to be passed on.
+    [[nodiscard]] Connection::Ptr FindReceiver(const IPacket& packet);
+    [[nodiscard]] static bool IsFor(const IPacket& packet, const ConnectionKey& key);
     // For the first connection with the address `packet` came from: its connection
     // ID cannot be trusted. One from another address is not counted.
     void CountDropped(const IPacket& packet);
@@ -114,6 +123,8 @@ private:
     IPacket::List GetConnectionsFreeRecvPackets();
 
     static ConnectionID GenerateID();
+    // Send thread: the UDPQueue has sent them.
+    void GiveBackSent(std::uint32_t sender, OutgoingPacket::List&& packets);
 
     // Tells the sender of `packet` that its connection is unknown here: this
     // program was started anew.

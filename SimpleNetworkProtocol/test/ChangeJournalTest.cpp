@@ -1,4 +1,5 @@
 #include "ChangeJournal.hpp"
+#include "TestPacketSize.hpp"
 #include <gtest/gtest.h>
 
 #ifdef __linux__
@@ -15,11 +16,16 @@
 #include <ios>
 #include <iterator>
 #include <memory>
+#include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
+#include "FileCache/CacheFile.hpp"
+#include "FileSystem/RequestWriteJob.hpp"
 #include "FileTree.hpp"
 #include "Inode.hpp"
 #include "JournalReplay.hpp"
@@ -29,7 +35,6 @@
 #include "MessageWriter.hpp"
 #include "RemoteFileHandle.hpp"
 #include "SharedData.hpp"
-#include "UDPQueue.hpp"
 #include "UnsyncedChanges.hpp"
 
 namespace {
@@ -40,7 +45,6 @@ using FastTransport::FileSystem::RootInode;
 using FastTransport::FileSystem::UnsyncedChanges;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::ChangeJournal;
 using FastTransport::TaskQueue::JournalContext;
 using FastTransport::TaskQueue::JournalReplay;
@@ -56,12 +60,20 @@ std::filesystem::path MakeDirectoryName()
 
 class ChangeJournalTest : public testing::Test {
 protected:
-    void SetUp() override { std::filesystem::remove_all(directory); }
-    void TearDown() override { std::filesystem::remove_all(directory); }
+    void SetUp() override
+    {
+        TearDown();
+        std::filesystem::create_directories(cacheFolder);
+    }
+    void TearDown() override
+    {
+        std::filesystem::remove_all(directory);
+        std::filesystem::remove_all(cacheFolder);
+    }
 
     [[nodiscard]] std::unique_ptr<ChangeJournal> Open() const
     {
-        auto journal = std::make_unique<ChangeJournal>(directory);
+        auto journal = std::make_unique<ChangeJournal>(directory, cacheFolder);
         journal->SetOwner(Client, Share);
         return journal;
     }
@@ -71,6 +83,23 @@ protected:
         return static_cast<std::size_t>(std::ranges::count_if(files, [](const auto& entry) { return entry.path().filename() != "lock"; }));
     }
 
+    [[nodiscard]] ChangeJournal::CacheFile MakeCacheFile(const std::string& name, std::streamoff offset, const std::vector<std::byte>& data) const
+    {
+        std::ofstream stream(cacheFolder / name, std::ios::binary);
+        stream.seekp(offset);
+        stream.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        return std::make_shared<const FastTransport::FileSystem::FileCache::CacheFile>(cacheFolder / name);
+    }
+    [[nodiscard]] bool JournalContains(const std::vector<std::byte>& data) const
+    {
+        const std::string_view text(reinterpret_cast<const char*>(data.data()), data.size()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        return std::ranges::any_of(std::filesystem::directory_iterator(directory), [&](const auto& entry) {
+            std::ifstream stream(entry.path(), std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(stream), {}).contains(text);
+        });
+    }
+
+    std::filesystem::path cacheFolder = MakeDirectoryName() += "_cache"; // NOLINT(cppcoreguidelines-non-private-member-variables-in-classes,misc-non-private-member-variables-in-classes)
     std::filesystem::path directory = MakeDirectoryName(); // NOLINT(cppcoreguidelines-non-private-member-variables-in-classes,misc-non-private-member-variables-in-classes)
 };
 
@@ -90,6 +119,26 @@ bool Add(ChangeJournal& journal, std::uint64_t request, std::size_t size, const 
     const auto content = Content(request, size);
     const auto middle = content.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(size, 50));
     return journal.Add(request, context, std::make_shared<const std::vector<std::byte>>(content.begin(), middle), FastTransport::Test::MakeSharedData(std::span(middle, content.end())));
+}
+
+// What the server gets of the data; nothing if it refuses the message.
+std::vector<std::byte> ReadBack(const ChangeJournal::FileData& data)
+{
+    // The end of the head is the size.
+    std::vector<std::byte> head(16);
+    std::ranges::copy(std::as_bytes(std::span(&data.size, 1)), head.begin() + 8);
+    MessageWriter writer(FastTransport::Test::CreateBuffers((data.size / 1000) + 2));
+    FastTransport::TaskQueue::RequestWriteJob::Repeat(writer, head, data);
+    MessageReader reader(writer.GetWritedPackets());
+    std::uint64_t ignored = 0;
+    reader >> ignored;
+    const auto parts = reader.ReadParts();
+    return reader.IsBad() ? std::vector<std::byte>() : FastTransport::Test::ToVector(parts);
+}
+
+bool AddPlacedLater(ChangeJournal& journal, std::uint64_t request, const std::vector<std::byte>& data)
+{
+    return journal.Add(request, {}, std::make_shared<const std::vector<std::byte>>(Content(request, 50)), FastTransport::Test::MakeSharedData(data), ChangeJournal::DataPlace::ToldLater);
 }
 
 bool Write(ChangeJournal& journal, std::uint64_t request, std::size_t size, const JournalContext& context)
@@ -118,7 +167,7 @@ public:
     JournalReplay::Send GetSend()
     {
         return [this](std::uint64_t messageId, std::size_t bytes, const std::function<void(MessageWriter&)>& write) {
-            MessageWriter writer(UDPQueue::CreateBuffers((bytes / 1000) + 2));
+            MessageWriter writer(FastTransport::Test::CreateBuffers((bytes / 1000) + 2));
             writer.SetId(messageId);
             write(writer);
             MessageReader reader(writer.GetWritedPackets());
@@ -152,8 +201,8 @@ public:
 
 ChangeJournal::Record MakeRecord(std::uint64_t request, MessageType type)
 {
-    ChangeJournal::Record record { .context = {}, .request = request, .content = {}, .file = nullptr };
-    MessageWriter writer(UDPQueue::CreateBuffers(2));
+    ChangeJournal::Record record { .context = {}, .request = request, .content = {}, .file = nullptr, .data = {} };
+    MessageWriter writer(FastTransport::Test::CreateBuffers(2));
     writer << type << std::uint64_t { 0 };
     const auto content = std::make_shared<const std::vector<std::byte>>(writer.CopyWritten());
     record.content = *content;
@@ -163,7 +212,7 @@ ChangeJournal::Record MakeRecord(std::uint64_t request, MessageType type)
 
 ChangeJournal::Unfinished MakeUnfinished(std::vector<ChangeJournal::Record> records)
 {
-    return { .client = Client, .share = Share, .records = std::move(records), .files = {} };
+    return { .client = Client, .share = Share, .records = std::move(records), .files = {}, .cacheFiles = {} };
 }
 
 } // namespace
@@ -227,7 +276,7 @@ TEST_F(ChangeJournalTest, HalfWrittenRecordIsIgnored)
     journal->Abandon(false);
     journal.reset();
     // The state of the second record as it is while the record is being copied.
-    // Records begin at 128 with a header of 24 bytes; the second of its numbers is
+    // Records begin at 128 with a header of 48 bytes; the second of its numbers is
     // the size of the context.
     for (const auto& entry : std::filesystem::directory_iterator(directory)) {
         if (entry.path().filename() != "lock") {
@@ -235,7 +284,7 @@ TEST_F(ChangeJournalTest, HalfWrittenRecordIsIgnored)
             std::array<char, 4> bytes {};
             file.seekg(132);
             file.read(bytes.data(), bytes.size());
-            file.seekp(128 + ((24 + std::bit_cast<std::uint32_t>(bytes) + 100 + 7) / 8 * 8));
+            file.seekp(128 + ((48 + std::bit_cast<std::uint32_t>(bytes) + 100 + 7) / 8 * 8));
             file.write("\0\0\0\0", 4);
         }
     }
@@ -355,64 +404,54 @@ TEST_F(ChangeJournalTest, NothingIsTakenBeforeTheServerIsKnown)
     ChangeJournal journal(directory);
     EXPECT_FALSE(journal.IsReady());
     EXPECT_FALSE(Add(journal, 1, 10, {}));
-    bool replied = false;
-    journal.WhenSafe(1, [&] { replied = true; });
-    EXPECT_TRUE(replied) << "the server's answer counts";
 }
 
-// Changes wait for the server then, until there is room again.
+// Changes wait for the server then, until there is room again and the server has
+// what could not be written.
 TEST_F(ChangeJournalTest, DiskCannotBeWritten)
 {
     auto journal = Open();
     std::filesystem::remove_all(directory);
     EXPECT_FALSE(Write(*journal, 1, 100));
-    std::atomic<int> replies = 0;
-    journal->WhenSafe(1, [&] { ++replies; });
-    EXPECT_FALSE(journal->IsReady());
-    journal->Drain();
-    EXPECT_EQ(replies, 0) << "the change would be lost with the client";
     EXPECT_EQ(journal->GetData(1)->GetData().Size(), 50U) << "it may have to be sent again";
-    journal->Answered(1);
-    EXPECT_EQ(replies, 1);
 
     std::filesystem::create_directories(directory);
     EXPECT_FALSE(journal->IsReady()) << "looks again in the background";
     journal->Drain();
+    EXPECT_FALSE(Write(*journal, 2, 100)) << "it would be sent without the first one";
+    EXPECT_NE(journal->GetData(2), nullptr);
+    journal->Answered(1);
+    EXPECT_FALSE(journal->IsReady());
+    journal->Answered(2);
     EXPECT_TRUE(journal->IsReady());
-    EXPECT_TRUE(Write(*journal, 2, 100));
+    EXPECT_TRUE(Write(*journal, 3, 100));
+    journal->Abandon(false);
+    journal.reset();
+    journal = Open();
+    ASSERT_EQ(journal->GetUnfinished().size(), 1U);
+    ASSERT_EQ(journal->GetUnfinished().front().records.size(), 1U);
+    EXPECT_EQ(journal->GetUnfinished().front().records.front().request, 3U);
 }
 
-// The main queue goes on while the disk is slow; the application is not told of
-// a change that a crash would undo.
-TEST_F(ChangeJournalTest, RepliesWaitForTheDiskOrTheServer)
+// The main queue goes on while the disk is slow.
+TEST_F(ChangeJournalTest, AnsweredChangeIsNotWritten)
 {
     auto journal = Open();
     journal->Drain();
     journal->Pause(true);
-    std::atomic<int> written = 0;
-    std::atomic<int> answered = 0;
     ASSERT_TRUE(Add(*journal, 1, 100, {}));
     ASSERT_TRUE(Add(*journal, 2, 1'000'000, {}));
     ASSERT_TRUE(Add(*journal, 3, 100, {}));
-    journal->WhenSafe(1, [&] { ++written; });
-    journal->WhenSafe(2, [&] { ++answered; });
-    journal->WhenSafe(3, [&] { ++written; });
     EXPECT_TRUE(journal->IsReady()) << "slow is not full";
-    EXPECT_EQ(written + answered, 0);
     journal->Answered(2);
-    EXPECT_EQ(answered, 1);
-    EXPECT_EQ(written, 0);
     const auto data = journal->GetData(1);
     ASSERT_NE(data, nullptr);
     EXPECT_EQ(data->GetData().Size(), 50U);
 
     journal->Pause(false);
     journal->Drain();
-    EXPECT_EQ(written, 2);
     EXPECT_EQ(journal->GetData(1), nullptr) << "only the journal has it now";
-    EXPECT_TRUE(std::ranges::equal(journal->GetWritten(1), FastTransport::Test::ToVector(data->GetData())));
-    journal->WhenSafe(1, [&] { ++written; });
-    EXPECT_EQ(written, 3) << "at once";
+    EXPECT_TRUE(std::ranges::equal(journal->GetWritten(1).bytes, FastTransport::Test::ToVector(data->GetData())));
 
     journal->Abandon(false);
     journal.reset();
@@ -422,6 +461,42 @@ TEST_F(ChangeJournalTest, RepliesWaitForTheDiskOrTheServer)
     ASSERT_EQ(records.size(), 2U) << "what the server has was not written";
     EXPECT_EQ(records[0].request, 1U);
     EXPECT_EQ(records[1].request, 3U);
+}
+
+// The application was told of both. After a crash a file that was written and then
+// renamed over another must not be there without its data.
+TEST_F(ChangeJournalTest, NothingIsWrittenBeforeWhatWasMadeEarlier)
+{
+    auto journal = Open();
+    const auto data = Content(1, 1000);
+    ASSERT_TRUE(Add(*journal, 1, 100, {}));
+    ASSERT_TRUE(AddPlacedLater(*journal, 2, data));
+    ASSERT_TRUE(AddPlacedLater(*journal, 3, data));
+    ASSERT_TRUE(Add(*journal, 4, 100, {}));
+    journal->Place(3, MakeCacheFile("leaf-3", 0, data), 0);
+    journal->Drain();
+    EXPECT_EQ(journal->GetData(1), nullptr);
+    EXPECT_NE(journal->GetData(3), nullptr);
+    EXPECT_NE(journal->GetData(4), nullptr);
+    EXPECT_TRUE(journal->HasUnwritten());
+
+    // The server has it: the others need not wait any more.
+    journal->Answered(2);
+    journal->Drain();
+    EXPECT_FALSE(journal->HasUnwritten());
+    EXPECT_EQ(journal->GetData(4), nullptr);
+
+    ASSERT_TRUE(AddPlacedLater(*journal, 5, data));
+    ASSERT_TRUE(Add(*journal, 6, 100, {}));
+    journal->Abandon(false);
+    journal.reset();
+    journal = Open();
+    ASSERT_EQ(journal->GetUnfinished().size(), 1U);
+    const auto& records = journal->GetUnfinished().front().records;
+    ASSERT_EQ(records.size(), 3U);
+    EXPECT_EQ(records[0].request, 1U);
+    EXPECT_EQ(records[1].request, 3U);
+    EXPECT_EQ(records[2].request, 4U);
 }
 
 // What waits when the client ends is written.
@@ -439,17 +514,122 @@ TEST_F(ChangeJournalTest, NothingIsLostAtTheEnd)
     EXPECT_EQ(journal->GetUnfinished().front().records.size(), 50U);
 }
 
-TEST_F(ChangeJournalTest, TooLargeAChangeWaitsForTheServer)
+// The data of a write is in a cache file already: the journal has no copy, and keeps
+// the file though the cache has no use for it any more.
+TEST_F(ChangeJournalTest, DataStaysInTheCacheFile)
 {
     auto journal = Open();
-    std::atomic<int> replies = 0;
-    ASSERT_TRUE(Add(*journal, 1, ChangeJournal::SegmentSize, {}));
-    journal->WhenSafe(1, [&] { ++replies; });
+    const auto data = Content(1, 100'000);
+    auto file = MakeCacheFile("leaf-5", 1000, data);
+    const auto path = file->GetPath();
+    ASSERT_TRUE(AddPlacedLater(*journal, 1, data));
     journal->Drain();
-    EXPECT_EQ(replies, 0);
-    EXPECT_TRUE(journal->IsReady());
+    EXPECT_NE(journal->GetData(1), nullptr) << "nobody has written it yet";
+    journal->Place(1, std::move(file), 1000);
+    journal->Drain();
+    EXPECT_EQ(journal->GetData(1), nullptr) << "the packets are free";
+    EXPECT_EQ(ReadBack(journal->GetWritten(1).file), data);
+    EXPECT_FALSE(JournalContains(data)) << "a second copy";
+
+    journal->Abandon(false);
+    journal.reset();
+    journal = Open();
+    ASSERT_EQ(journal->GetUnfinished().size(), 1U);
+    const auto& record = journal->GetUnfinished().front().records.front();
+    EXPECT_TRUE(std::ranges::equal(record.content, Content(1, 50)));
+    EXPECT_EQ(ReadBack(record.data), data);
+    EXPECT_EQ(journal->GetCacheFiles(), (std::set<std::filesystem::path> { "leaf-5" }));
+    journal->DropUnfinished(Client);
+    EXPECT_FALSE(std::filesystem::exists(path));
+}
+
+TEST_F(ChangeJournalTest, AnsweredWriteNeedsNoCacheFile)
+{
+    auto journal = Open();
+    const auto data = Content(1, 1000);
+    auto file = MakeCacheFile("leaf-5", 0, data);
+    const auto path = file->GetPath();
+    for (const std::uint64_t request : { 1, 2 }) {
+        ASSERT_TRUE(AddPlacedLater(*journal, request, data));
+        journal->Place(request, file, 0);
+    }
+    file.reset();
     journal->Answered(1);
-    EXPECT_EQ(replies, 1);
+    journal->Drain();
+    EXPECT_TRUE(std::filesystem::exists(path));
+    journal->Answered(2);
+    journal->Drain();
+    EXPECT_FALSE(std::filesystem::exists(path));
+
+    // The answer may come first.
+    ASSERT_TRUE(AddPlacedLater(*journal, 3, data));
+    journal->Answered(3);
+    journal->Place(3, MakeCacheFile("leaf-6", 0, data), 0);
+    journal->Drain();
+    EXPECT_EQ(journal->Size(), 0U);
+    EXPECT_FALSE(std::filesystem::exists(cacheFolder / "leaf-6"));
+}
+
+// The cache could not take it, or the client ends before it was asked.
+TEST_F(ChangeJournalTest, DataThatIsInNoCacheFileIsCopied)
+{
+    auto journal = Open();
+    const auto data = Content(1, 1000);
+    ASSERT_TRUE(AddPlacedLater(*journal, 1, data));
+    ASSERT_TRUE(AddPlacedLater(*journal, 2, data));
+    journal->Place(1, nullptr, 0);
+    journal->Drain();
+    EXPECT_TRUE(std::ranges::equal(journal->GetWritten(1).bytes, data));
+    journal.reset();
+    journal = Open();
+    ASSERT_EQ(journal->GetUnfinished().size(), 1U);
+    const auto& records = journal->GetUnfinished().front().records;
+    ASSERT_EQ(records.size(), 2U);
+    EXPECT_EQ(records[0].content.size(), 1050U);
+    EXPECT_EQ(records[1].content.size(), 1050U);
+}
+
+// An orderly end keeps the file for the next client. Other bytes than those
+// written must not be sent.
+TEST_F(ChangeJournalTest, WriteWithoutItsCacheFileIsNotSent)
+{
+    auto journal = Open();
+    const auto data = Content(1, 1000);
+    for (const std::uint64_t request : { 1, 2, 3 }) {
+        ASSERT_TRUE(AddPlacedLater(*journal, request, data));
+        journal->Place(request, MakeCacheFile("leaf-" + std::to_string(request), 0, data), 0);
+    }
+    journal.reset();
+    std::filesystem::remove(cacheFolder / "leaf-1");
+    std::filesystem::resize_file(cacheFolder / "leaf-2", 999);
+    journal = Open();
+    ASSERT_EQ(journal->GetUnfinished().size(), 1U);
+    const auto& records = journal->GetUnfinished().front().records;
+    ASSERT_EQ(records.size(), 1U);
+    EXPECT_EQ(records[0].request, 3U);
+    EXPECT_EQ(ReadBack(records[0].data), data);
+}
+
+// Neither other bytes nor fewer may reach the server, however few packets they take.
+TEST_F(ChangeJournalTest, DataThatCannotBeReadIsRefusedByTheServer)
+{
+    for (const std::size_t size : { 10, 5000, 1'000'000 }) {
+        const auto data = Content(1, size);
+        const auto file = MakeCacheFile("leaf-5", 7, data);
+        const ChangeJournal::FileData place { .file = file->GetPath(), .offset = 7, .size = size };
+        EXPECT_EQ(ReadBack(place), data);
+        std::filesystem::resize_file(place.file, size + 6);
+        EXPECT_TRUE(ReadBack(place).empty()) << "too short: " << size;
+        std::filesystem::remove(place.file);
+        EXPECT_TRUE(ReadBack(place).empty()) << "gone: " << size;
+    }
+}
+
+TEST_F(ChangeJournalTest, ChangesWaitForTheServerAfterATooLargeOne)
+{
+    auto journal = Open();
+    EXPECT_FALSE(Write(*journal, 1, ChangeJournal::SegmentSize));
+    journal->Answered(1);
     EXPECT_TRUE(Write(*journal, 2, 100));
 }
 

@@ -7,6 +7,8 @@
 #include <string>
 #include <string_view>
 
+#include "PayloadSize.hpp"
+
 namespace FastTransport::FileSystem {
 class FileTree;
 } // namespace FastTransport::FileSystem
@@ -27,6 +29,10 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     std::chrono::seconds cacheLifetime = std::chrono::minutes(30);
     // Bytes the files in cacheDir may take.
     std::uint64_t cacheSize = 10ULL * 1024 * 1024 * 1024;
+    // Bytes of file data in memory, taken at start: the packets it is received in.
+    std::uint64_t cacheMemory = 500ULL * 1024 * 1024;
+    // Bytes of data in a packet: the same as the server's.
+    std::size_t payloadSize = Protocol::DefaultPayloadSize;
     // Bytes of confirmed writes the server may not have yet; 0: writes wait for it.
     std::uint64_t maxUnsynced = 32ULL * 1024 * 1024;
     // fsync fails when nothing came from the server for this long.
@@ -38,6 +44,11 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
                                               "                         allow_other lets other users in (default if root mounts)\n"
                                               "  --cache-lifetime=TIME  drop what was not used for TIME, e.g. 90s, 30m, 2h (default 30m)\n"
                                               "  --cache-size=SIZE      limit of the cache on disk, e.g. 500M, 10G (default 10G)\n"
+                                              "  --cache-memory=SIZE    file data kept in memory, at least 13M (default 500M);\n"
+                                              "                         the client takes about 1.3 times that at start\n"
+                                              "  --packet-size=SIZE     data in a packet, 1300 to 8872 bytes (default 1300); the server\n"
+                                              "                         must use the same. More than 1452 bytes need jumbo frames\n"
+                                              "                         on the whole way: 8K an MTU of at least 8240\n"
                                               "  --max-unsynced=SIZE    writes confirmed before the server has them, 0K for none (default 32M);\n"
                                               "                         above 32M the client takes that much more memory at start\n"
                                               "  --server-timeout=TIME  fsync fails with EIO when the server was silent for TIME,\n"
@@ -49,7 +60,11 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     void Apply(FileSystem::FileTree& tree) const;
     // Packets to create at start for what the client sends: the confirmed
     // writes must not take them all, other requests need some too.
+    // With packets of DefaultPayloadSize; the writes leave them to the other requests.
+    static constexpr std::size_t PacketsForOtherRequests = 4000;
     [[nodiscard]] std::size_t GetSendPackets() const;
+    // The same for what it receives: the cache in memory, and what is on its way.
+    [[nodiscard]] std::size_t GetRecvPackets() const;
 };
 
 } // namespace FastTransport::TaskQueue

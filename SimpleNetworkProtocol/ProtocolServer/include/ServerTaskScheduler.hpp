@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -36,6 +38,8 @@ protected:
 private:
     using Mode = RequestLane::Mode;
 
+    // Has a thread of the writes run the next one it was given.
+    void WakeWriter(std::size_t thread);
     // Main queue.
     void AddToLane(const std::stop_token& stop, const Protocol::MessageReader& reader, RequestLane::Request&& request);
     void RunRequest(const std::stop_token& stop, ResponseFuseNetworkJob& job, std::uint32_t session, Mode mode);
@@ -65,9 +69,14 @@ private:
     // Main queue.
     RequestLane _lane;
     RequestProgress _progress;
-    // The writes of the lane, in order. A disk slower than the network does not
-    // hold up what overtakes them.
-    TaskQueue _writeQueue;
+    static constexpr std::size_t WriteThreadCount = 4;
+    // The writes of the lane, those of a file in order. A disk slower than the
+    // network does not hold up what overtakes them.
+    std::array<TaskQueue, WriteThreadCount> _writeQueues;
+    // Has the kernel begin to write big files to the disk. That takes as long as a
+    // write to its page cache, so it would hold up the writes, or the reads and fsyncs
+    // of the disk queues.
+    TaskQueue _writebackQueue;
     // Dedicated queue for InotifyWatcherJob so it doesn't block the mainQueue.
     TaskQueue _inotifyQueue;
 };

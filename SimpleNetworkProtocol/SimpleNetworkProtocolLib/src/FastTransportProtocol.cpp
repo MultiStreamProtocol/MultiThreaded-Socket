@@ -6,10 +6,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <random>
 #include <shared_mutex>
 #include <stdexcept>
@@ -28,6 +28,7 @@
 #include "IncomingSyns.hpp"
 #include "Logger.hpp"
 #include "OutgoingPacket.hpp"
+#include "PayloadSize.hpp"
 #include "ThreadName.hpp"
 #include "UDPQueue.hpp"
 
@@ -41,11 +42,16 @@ class ConnectionAddr;
 
 namespace FastTransport::Protocol {
 
-FastTransportContext::FastTransportContext(const ConnectionAddr& address)
-    : _freeRecvPackets(UDPQueue::CreateBuffers(static_cast<std::size_t>(ThreadCount) * RecvPacketsPerThread))
-    , _servicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(ServicePackets)))
+int FastTransportContext::GetRecvPacketsPerThread(std::size_t payloadSize)
+{
+    return std::max(LeastRecvPacketsPerThread, static_cast<int>(ScalePackets(RecvPacketsPerThread, payloadSize)));
+}
+
+FastTransportContext::FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize)
+    : _freeRecvPackets(UDPQueue::CreateBuffers(static_cast<std::size_t>(ThreadCount) * static_cast<std::size_t>(GetRecvPacketsPerThread(payloadSize)), payloadSize))
+    , _servicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(ServicePackets, payloadSize)))
     , _instance(std::random_device {}())
-    , _udpQueue(address, ThreadCount, 10000, RecvPacketsPerThread)
+    , _udpQueue(address, payloadSize, ThreadCount, SendPacketsPerThread, GetRecvPacketsPerThread(payloadSize))
     , _sendContextThread(SendThread, std::ref(*this))
     , _recvContextThread(RecvThread, std::ref(*this))
 {
@@ -101,12 +107,38 @@ IPacket::List FastTransportContext::OnReceive(IPacket::List&& packets) // NOLINT
     ZoneScopedN("FastTransport::OnReceive(batch)");
     IPacket::List freePackets;
 
-    for (auto&& packet : packets) {
-        auto packets = OnReceive(std::move(packet));
-        freePackets.splice(std::move(packets));
+    while (!packets.empty()) {
+        // Mostly many packets in a row are for one connection.
+        const auto connection = FindReceiver(*packets.front());
+        if (connection == nullptr) {
+            auto single = packets.TryGenerate(1);
+            freePackets.splice(OnReceive(std::move(single.front())));
+            continue;
+        }
+        const ConnectionKey& key = connection->GetConnectionKey();
+        const auto end = std::ranges::find_if(packets, [&key](const IPacket::Ptr& packet) { return !IsFor(*packet, key); });
+        IPacket::List samePackets;
+        samePackets.splice(packets, packets.begin(), end);
+        freePackets.splice(connection->OnRecvPackets(std::move(samePackets)));
     }
 
     return freePackets;
+}
+
+bool FastTransportContext::IsFor(const IPacket& packet, const ConnectionKey& key)
+{
+    return packet.IsValid() && packet.GetPacketType() != PacketType::Syn && packet.GetPacketType() != PacketType::Close
+        && packet.GetDstConnectionID() == key.GetID() && packet.GetDstAddr() == key.GetDestinaionAddr();
+}
+
+Connection::Ptr FastTransportContext::FindReceiver(const IPacket& packet)
+{
+    if (!packet.IsValid()) {
+        return nullptr;
+    }
+    const std::shared_lock lock(_connectionsMutex);
+    const auto connection = _connections.find(ConnectionKey(packet.GetDstAddr(), packet.GetDstConnectionID()));
+    return connection != _connections.end() && IsFor(packet, connection->first) ? connection->second : nullptr;
 }
 
 IPacket::List FastTransportContext::OnReceive(IPacket::Ptr&& packet)
@@ -247,37 +279,33 @@ void FastTransportContext::SendQueueStep(std::stop_token stop)
         _readySend = true;
     }
 
-    OutgoingPacket::List inFlightPackets = Send(stop, packets);
+    OutgoingPacket::List sentPackets = Send(stop, packets);
 
-    const auto giveBack = [this](const ConnectionKey& connectionKey, OutgoingPacket::List&& outgoingPackets) {
-        const std::shared_lock lock(_connectionsMutex);
-        const auto connection = _connections.find(connectionKey);
-
-        if (connection != _connections.end()) {
-            connection->second->ProcessSentPackets(std::move(outgoingPackets));
-        } else {
-            for (OutgoingPacket& packet : outgoingPackets) {
-                auto& freePackets = packet.NeedAck() ? _freeSendPackets : *_servicePackets;
-                freePackets.push_back(std::move(packet.GetPacket()));
-            }
-        }
-    };
-
-    // Packets of one connection follow each other.
-    std::optional<ConnectionKey> lastKey;
-    OutgoingPacket::List samePackets;
-    for (auto& outgoingPacket : inFlightPackets) {
-        const auto& packet = outgoingPacket.GetPacket();
-        const ConnectionKey key(packet->GetDstAddr(), packet->GetSrcConnectionID());
-
-        if (lastKey && !(*lastKey == key)) {
-            giveBack(*lastKey, std::exchange(samePackets, {}));
-        }
-        lastKey = key;
-        samePackets.push_back(std::move(outgoingPacket));
+    // Packets of one connection follow each other. Only the sender is looked at: the
+    // packets themselves were last used by other threads.
+    while (!sentPackets.empty()) {
+        const std::uint32_t sender = sentPackets.front().GetSender();
+        const auto end = std::ranges::find_if(sentPackets, [sender](const OutgoingPacket& packet) { return packet.GetSender() != sender; });
+        OutgoingPacket::List samePackets;
+        samePackets.splice(sentPackets, sentPackets.begin(), end);
+        GiveBackSent(sender, std::move(samePackets));
     }
-    if (lastKey) {
-        giveBack(*lastKey, std::move(samePackets));
+}
+
+void FastTransportContext::GiveBackSent(std::uint32_t sender, OutgoingPacket::List&& packets)
+{
+    {
+        const std::shared_lock lock(_connectionsMutex);
+        const auto connection = std::ranges::find_if(_connections, [sender](const auto& pair) { return pair.second->GetNumber() == sender; });
+        if (connection != _connections.end()) {
+            connection->second->ProcessSentPackets(std::move(packets));
+            return;
+        }
+    }
+    // Resets, or the connection is gone.
+    for (OutgoingPacket& packet : packets) {
+        auto& freePackets = packet.NeedAck() ? _freeSendPackets : *_servicePackets;
+        freePackets.push_back(std::move(packet.GetPacket()));
     }
 }
 

@@ -6,8 +6,8 @@
 #include <fuse3/fuse_lowlevel.h>
 
 #include "FuseNetworkJob.hpp"
-#include "HeaderTypes.hpp"
 #include "MessageType.hpp"
+#include "PayloadSize.hpp"
 #include "PendingSyncs.hpp"
 
 namespace FastTransport::TaskQueue {
@@ -20,7 +20,7 @@ class RequestFsyncJob : public FuseNetworkJob {
 public:
     // `syncId`: the request in `pending`, which must outlive the job.
     RequestFsyncJob(const FileSystem::PendingSyncs& pending, std::uint64_t syncId, fuse_ino_t inode, FileHandle* handle, bool dataOnly);
-    [[nodiscard]] std::size_t GetWriterPacketsNeeded() const override { return (MaxHurriedRequests * sizeof(std::uint64_t) / Protocol::MaxPayloadSize) + 2; }
+    [[nodiscard]] std::size_t GetWriterPacketsNeeded() const override { return (MaxHurriedRequests * sizeof(std::uint64_t) / Protocol::DefaultPayloadSize) + 2; }
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:

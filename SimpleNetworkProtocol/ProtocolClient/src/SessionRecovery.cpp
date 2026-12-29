@@ -21,6 +21,7 @@
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
 #include "MessageWriter.hpp"
+#include "PayloadSize.hpp"
 #include "ReclaimedLeaves.hpp"
 #include "RequestLog.hpp"
 #include "SharedPackets.hpp"
@@ -30,7 +31,7 @@ namespace FastTransport::TaskQueue {
 namespace {
     std::size_t PacketsFor(std::size_t bytes)
     {
-        return ((bytes + Protocol::MessageWriter::HeaderSize) / Protocol::MaxPayloadSize) + 1;
+        return ((bytes + Protocol::MessageWriter::HeaderSize) / Protocol::DefaultPayloadSize) + 1;
     }
 } // namespace
 
@@ -173,7 +174,7 @@ void SessionRecovery::SendReclaimedLeaves(const std::stop_token& stop, std::uint
     // Names are at most 255 bytes long.
     constexpr std::size_t LeavesPerMessage = 500;
     constexpr std::size_t MostBytesPerLeaf = 300;
-    constexpr std::size_t Packets = (LeavesPerMessage * MostBytesPerLeaf / Protocol::MaxPayloadSize) + 2;
+    constexpr std::size_t Packets = (LeavesPerMessage * MostBytesPerLeaf / Protocol::DefaultPayloadSize) + 2;
     const auto leaves = CollectReclaimedLeaves(_tree.get().GetRoot(), _requestLog.get().GetRequests(), done);
     for (std::span left(leaves); !left.empty();) {
         const auto part = left.first(std::min(left.size(), LeavesPerMessage));
@@ -196,7 +197,7 @@ void SessionRecovery::SendReclaimedFiles(const std::stop_token& stop, std::uint6
 {
     constexpr std::size_t FilesPerMessage = 1000;
     constexpr std::size_t MostBytesPerFile = 32;
-    constexpr std::size_t Packets = (FilesPerMessage * MostBytesPerFile / Protocol::MaxPayloadSize) + 2;
+    constexpr std::size_t Packets = (FilesPerMessage * MostBytesPerFile / Protocol::DefaultPayloadSize) + 2;
     std::vector<std::pair<FileSystem::RemoteFileId, FileSystem::ClientSession::OpenFile>> files;
     for (const auto& [remoteFile, file] : _tree.get().GetClientSession().GetOpenFiles()) {
         // The others are opened by the requests sent again. An open is not among

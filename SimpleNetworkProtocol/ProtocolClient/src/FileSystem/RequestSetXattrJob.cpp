@@ -11,11 +11,11 @@
 #include <utility>
 
 #include "ClientLeaf.hpp"
-#include "HeaderTypes.hpp"
 #include "Leaf.hpp"
 #include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
+#include "PayloadSize.hpp"
 #include "ServerInode.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[RequestSetXattrJob] " // NOLINT(cppcoreguidelines-macro-usage)
@@ -36,7 +36,7 @@ std::size_t RequestSetXattrJob::GetWriterPacketsNeeded() const
 {
     // The header of the message and the fields around the two strings.
     constexpr std::size_t Fields = 256;
-    return ((_name.size() + (_value ? _value->size() : 0) + Fields) / Protocol::MaxPayloadSize) + 1;
+    return ((_name.size() + (_value ? _value->size() : 0) + Fields) / Protocol::DefaultPayloadSize) + 1;
 }
 
 FuseNetworkJob::Message RequestSetXattrJob::ExecuteMain(std::stop_token /*stop*/, Writer& writer)

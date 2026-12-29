@@ -1,4 +1,5 @@
 #include "SharedPackets.hpp"
+#include "TestPacketSize.hpp"
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -51,7 +52,7 @@ namespace {
 TEST(SharedPacketsTest, PacketsAreFreeWhenTheConnectionAndTheReadersAreDone)
 {
     const auto pool = std::make_shared<SendPool>();
-    pool->GiveBack(UDPQueue::CreateBuffers(6));
+    pool->GiveBack(FastTransport::Test::CreateBuffers(6));
     for (const bool readersLast : { true, false }) {
         auto message = pool->Take({}, 4, 4, 0, 0ms);
         ASSERT_EQ(message.size(), 4U);
@@ -75,7 +76,7 @@ TEST(SharedPacketsTest, PacketsAreFreeWhenTheConnectionAndTheReadersAreDone)
 TEST(SharedPacketsTest, MessageIsSentAgainInItsOrder)
 {
     const auto pool = std::make_shared<SendPool>();
-    auto message = UDPQueue::CreateBuffers(50);
+    auto message = FastTransport::Test::CreateBuffers(50);
     std::vector<const IPacket*> order;
     for (const auto& packet : message) {
         order.push_back(packet.get());
@@ -104,11 +105,28 @@ TEST(SharedPacketsTest, MessageIsSentAgainInItsOrder)
     EXPECT_EQ(pool->CountFree(), order.size());
 }
 
+// It used to take the ones that had been free the longest, and those had left the CPU's cache.
+TEST(SharedPacketsTest, PacketsUsedLastAreTakenFirst)
+{
+    const auto pool = std::make_shared<SendPool>();
+    pool->GiveBack(FastTransport::Test::CreateBuffers(100));
+    auto message = pool->Take({}, 5, 5, 0, 0ms);
+    std::vector<const IPacket*> used;
+    for (const auto& packet : message) {
+        used.push_back(packet.get());
+    }
+    pool->GiveBack(std::move(message));
+    message = pool->Take({}, 5, 5, 0, 0ms);
+    ASSERT_EQ(message.size(), used.size());
+    EXPECT_TRUE(std::equal(message.begin(), message.end(), used.begin(), [](const auto& packet, const auto* expected) { return packet.get() == expected; }));
+    EXPECT_EQ(pool->CountFree(), 95U);
+}
+
 // The packets of the writes leave some for what brings them back.
 TEST(SharedPacketsTest, PoolKeepsTheReserve)
 {
     const auto pool = std::make_shared<SendPool>();
-    pool->GiveBack(UDPQueue::CreateBuffers(10));
+    pool->GiveBack(FastTransport::Test::CreateBuffers(10));
     EXPECT_TRUE(pool->Take({}, 7, 7, 4, 1ms).empty());
     auto packets = pool->Take({}, 1, 100, 4, 1ms);
     EXPECT_EQ(packets.size(), 6U);
@@ -126,12 +144,12 @@ TEST(SharedPacketsTest, PoolKeepsTheReserve)
 TEST(SharedPacketsTest, DataStaysWhereItIs)
 {
     constexpr std::size_t Offset = MessageWriter::HeaderSize + (2 * sizeof(std::size_t));
-    for (const std::size_t size : { std::size_t { 0 }, std::size_t { 1 }, MaxPayloadSize - Offset, MaxPayloadSize - Offset + 1, (3 * MaxPayloadSize) - Offset, std::size_t { 5000 } }) {
+    for (const std::size_t size : { std::size_t { 0 }, std::size_t { 1 }, FastTransport::Test::PayloadSize() - Offset, FastTransport::Test::PayloadSize() - Offset + 1, (3 * FastTransport::Test::PayloadSize()) - Offset, std::size_t { 5000 } }) {
         const auto bytes = Bytes(size);
-        MessageWriter copied(UDPQueue::CreateBuffers(6));
+        MessageWriter copied(FastTransport::Test::CreateBuffers(6));
         copied << std::size_t { 7 } << std::span<const std::byte>(bytes);
 
-        auto packets = FastTransport::Test::MakeFreePackets(((Offset + size + MaxPayloadSize - 1) / MaxPayloadSize));
+        auto packets = FastTransport::Test::MakeFreePackets(((Offset + size + FastTransport::Test::PayloadSize() - 1) / FastTransport::Test::PayloadSize()));
         std::span<const std::byte> left(bytes);
         std::size_t offset = Offset;
         for (auto& packet : packets) {
@@ -160,10 +178,10 @@ TEST(SharedPacketsTest, DataStaysWhereItIs)
 
 TEST(SharedPacketsTest, ReaderDoesNotLeaveTheMessage)
 {
-    MessageWriter writer(UDPQueue::CreateBuffers(2));
+    MessageWriter writer(FastTransport::Test::CreateBuffers(2));
     writer << std::size_t { 1'000'000 };
     MessageReader reader(writer.GetWritedPackets());
-    EXPECT_LT(reader.ReadParts().Size(), MaxPayloadSize);
+    EXPECT_LT(reader.ReadParts().Size(), FastTransport::Test::PayloadSize());
 }
 
 TEST(SharedPacketsTest, PartsOfParts)

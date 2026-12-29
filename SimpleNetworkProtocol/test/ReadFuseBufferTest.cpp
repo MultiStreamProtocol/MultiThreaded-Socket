@@ -14,11 +14,11 @@
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
 #include "SharedData.hpp"
+#include "TestPacketSize.hpp"
 
 namespace {
 
 using FastTransport::Protocol::IPacket;
-using FastTransport::Protocol::MaxPayloadSize;
 using FastTransport::TaskQueue::ReadFuseBuffer;
 using FastTransport::Test::MakeFreePackets;
 
@@ -76,10 +76,10 @@ private:
 TEST(ReadFuseBufferTest, FromAPipeIntoThePackets)
 {
     // The last one has more packets than one readv takes.
-    for (const std::size_t size : { std::size_t { 1 }, MaxPayloadSize - Offset, std::size_t { 4096 }, std::size_t { 700'000 } }) {
+    for (const std::size_t size : { std::size_t { 1 }, FastTransport::Test::PayloadSize() - Offset, std::size_t { 4096 }, std::size_t { 700'000 } }) {
         const auto text = Text(size);
         const Pipe pipe(text);
-        const auto packets = MakeFreePackets(((Offset + size) / MaxPayloadSize) + 1);
+        const auto packets = MakeFreePackets(((Offset + size) / FastTransport::Test::PayloadSize()) + 1);
         auto buffer = pipe.Buffer(size);
         EXPECT_EQ(ReadFuseBuffer(buffer, packets, Offset), static_cast<ssize_t>(size));
         EXPECT_TRUE(Payloads(packets, size) == text) << size;

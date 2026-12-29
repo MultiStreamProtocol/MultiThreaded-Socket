@@ -17,8 +17,10 @@
 #include <utility>
 #include <vector>
 
+#include "BlockCache.hpp"
 #include "FileCache/ApplyWriteToCacheJob.hpp"
 #include "FileCache/FuseReadFileJob.hpp"
+#include "FileCache/ReadReplyJob.hpp"
 #include "FileSystem/FlushTimesJob.hpp"
 #include "FileSystem/RequestGetAttrJob.hpp"
 #include "FileSystem/RequestLookupJob.hpp"
@@ -27,6 +29,7 @@
 #include "FileSystem/ResponseWriteInJob.hpp"
 #include "FileTree.hpp"
 #include "HeaderTypes.hpp"
+#include "IPacket.hpp"
 #include "IPendingJob.hpp"
 #include "InodeOf.hpp"
 #include "Leaf.hpp"
@@ -38,9 +41,11 @@
 #include "ReadAhead.hpp"
 #include "RemoteFileHandle.hpp"
 #include "SharedData.hpp"
-#include "UDPQueue.hpp"
+#include "TestPacketSize.hpp"
 
 using FastTransport::FileCache::FuseReadFileJob;
+using FastTransport::FileCache::ReadReplyJob;
+using FastTransport::FileSystem::BlockCache;
 using FastTransport::FileSystem::CacheIndex;
 using FastTransport::FileSystem::FileTree;
 using FastTransport::FileSystem::Leaf;
@@ -49,7 +54,6 @@ using FastTransport::FileSystem::ReadAhead;
 using FastTransport::FileSystem::RemoteFileId;
 using FastTransport::Protocol::MessageReader;
 using FastTransport::Protocol::MessageWriter;
-using FastTransport::Protocol::UDPQueue;
 using FastTransport::TaskQueue::ApplyWriteToCacheJob;
 using FastTransport::TaskQueue::FlushTimesJob;
 using FastTransport::TaskQueue::RequestGetAttrJob;
@@ -241,7 +245,7 @@ TEST_F(MetadataCacheTest, OwnChangesOfTheMtimeKeepTheData)
     constexpr std::size_t Length = 100;
     auto* const write = session.NewRequest();
     ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, 2 * Leaf::BlockSize, FastTransport::Test::MakeWriteData(Length))));
-    MessageWriter message(UDPQueue::CreateBuffers(2));
+    MessageWriter message(FastTransport::Test::CreateBuffers(2));
     message << std::uint64_t { 1 } << 0 << DataSize << timespec { .tv_sec = 5, .tv_nsec = 7 };
     Receive(ResponseWriteInJob {}, message);
     auto written = Attributes(FileMode, DataSize, 5);
@@ -280,7 +284,7 @@ TEST_F(MetadataCacheTest, OldMtimeAfterAnOwnWriteKeepsTheData)
     constexpr std::size_t Length = 100;
     auto* const write = session.NewRequest();
     ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, DataSize, FastTransport::Test::MakeWriteData(Length))));
-    MessageWriter message(UDPQueue::CreateBuffers(2));
+    MessageWriter message(FastTransport::Test::CreateBuffers(2));
     message << std::uint64_t { 1 } << 0 << static_cast<off_t>(DataSize + Length) << timespec { .tv_sec = 5, .tv_nsec = 0 };
     Receive(ResponseWriteInJob {}, message);
     ReceiveGetAttr(getattr, file, Attributes(FileMode, DataSize, 1));
@@ -293,8 +297,8 @@ TEST_F(MetadataCacheTest, OldMtimeAfterAnOwnWriteKeepsTheData)
 // fetches ends before the read does. The read ran again and again, for ever.
 TEST_F(MetadataCacheTest, ReadOfAShrunkFileEnds)
 {
-    constexpr std::size_t Packet = FastTransport::Protocol::MaxPayloadSize;
-    const auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 10 * Packet, 1));
+    const std::size_t Packet = FastTransport::Test::PayloadSize();
+    const auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, static_cast<off_t>(10 * Packet), 1));
     const int before = session.Replies();
     // One read runs past the new end, the other starts there.
     FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 10 * Packet, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
@@ -302,7 +306,7 @@ TEST_F(MetadataCacheTest, ReadOfAShrunkFileEnds)
     EXPECT_EQ(session.Replies(), before + 1);
     EXPECT_EQ(session.LastReplySize(), 4 * Packet);
 
-    FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 2 * Packet, 6 * Packet, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 2 * Packet, static_cast<off_t>(6 * Packet), RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
     scheduler.RunCacheTreeJobs(tree);
     ReceivePackets(leaf, 0, 4);
     EXPECT_EQ(session.Replies(), before + 2);
@@ -313,8 +317,8 @@ TEST_F(MetadataCacheTest, ReadOfAShrunkFileEnds)
 // not taken for the end of the file.
 TEST_F(MetadataCacheTest, ShortCachedBlockIsFetchedAgain)
 {
-    constexpr std::size_t Packet = FastTransport::Protocol::MaxPayloadSize;
-    const auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 10 * Packet, 1));
+    const std::size_t Packet = FastTransport::Test::PayloadSize();
+    const auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, static_cast<off_t>(10 * Packet), 1));
     ReceivePackets(leaf, 0, 4);
     const int before = session.Replies();
     FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 10 * Packet, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
@@ -352,12 +356,11 @@ void MoveToDisk(FileTree& tree, Leaf& leaf, std::size_t index, char fill)
 // the block on disk, and the ones in memory came after them.
 TEST_F(MetadataCacheTest, ShortBlockAfterOneOnDiskIsFetchedAgain)
 {
-    constexpr std::size_t Packet = 1000;
-    constexpr std::size_t BlockPackets = static_cast<std::size_t>(Leaf::BlockSize) / FastTransport::Protocol::MaxPayloadSize;
+    const std::size_t Packet = FastTransport::Test::PayloadSize() * 3 / 4; // two are more than a packet
     auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 3 * Leaf::BlockSize, 1));
-    ReceivePackets(leaf, 0, BlockPackets);
-    ReceivePackets(leaf, 1, 1); // 1300 bytes
-    ReceivePackets(leaf, 2, BlockPackets);
+    ReceivePackets(leaf, 0, BlockPackets());
+    ReceivePackets(leaf, 1, 1); // one packet
+    ReceivePackets(leaf, 2, BlockPackets());
     MoveToDisk(tree, leaf, 0, 'a');
     MoveToDisk(tree, leaf, 2, 'c');
     const int before = session.Replies();
@@ -369,7 +372,7 @@ TEST_F(MetadataCacheTest, ShortBlockAfterOneOnDiskIsFetchedAgain)
     if (session.Replies() != before) {
         FAIL() << "answered with " << session.LastReplySize() << " bytes, right: " << (session.LastReplyText() == expected);
     }
-    ReceivePackets(leaf, 1, BlockPackets);
+    ReceivePackets(leaf, 1, BlockPackets());
     scheduler.RunCacheTreeJobs(tree);
     EXPECT_EQ(scheduler.RunDiskJobs(), 1U);
     EXPECT_EQ(session.Replies(), before + 1);
@@ -380,10 +383,10 @@ TEST_F(MetadataCacheTest, ShortBlockAfterOneOnDiskIsFetchedAgain)
 // As above, but the file has shrunk on the server: it does end in that block.
 TEST_F(MetadataCacheTest, ReadFromDiskEndsWhereTheServersFileDoes)
 {
-    constexpr std::size_t Part = 1000;
-    constexpr std::size_t Packet = FastTransport::Protocol::MaxPayloadSize;
+    const std::size_t Part = FastTransport::Test::PayloadSize() * 3 / 4; // two are more than a packet
+    const std::size_t Packet = FastTransport::Test::PayloadSize();
     auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 3 * Leaf::BlockSize, 1));
-    ReceivePackets(leaf, 0, static_cast<std::size_t>(Leaf::BlockSize) / Packet);
+    ReceivePackets(leaf, 0, BlockPackets());
     ReceivePackets(leaf, 1, 1);
     MoveToDisk(tree, leaf, 0, 'a');
     const int before = session.Replies();
@@ -435,7 +438,23 @@ TEST_F(MetadataCacheTest, ReadAheadStopsAtTheLimitOfFetches)
     file.CancelAllPendingJobs();
 }
 
-#endif // __linux__
+namespace {
+
+// What a RequestReadFileJob asks for: [begin, end) in the file.
+std::pair<off_t, off_t> ReadRequestedRange(FastTransport::Protocol::IPacket::List&& message)
+{
+    MessageReader reader(std::move(message));
+    MessageType type {};
+    const fuse_req* request = nullptr;
+    fuse_ino_t inode = 0;
+    std::size_t size = 0;
+    off_t offset = 0;
+    off_t skipped = 0;
+    reader >> type >> request >> inode >> size >> offset >> skipped;
+    return { offset + skipped, offset + static_cast<off_t>(size) };
+}
+
+} // namespace
 
 // The client has the bytes it wrote: the server sends only what is between the
 // first and the last gap, the rest would be thrown away.
@@ -461,15 +480,116 @@ TEST_F(MetadataCacheTest, OnlyTheMissingPartOfABlockIsRequested)
     const auto requests = scheduler.TakeRequests();
     ASSERT_EQ(requests.size(), 1U) << "both gaps with one";
     ASSERT_TRUE(Send(std::move(*requests.front())));
-    MessageReader reader(std::exchange(sent, {}));
-    MessageType type {};
-    const fuse_req* request = nullptr;
-    fuse_ino_t inode = 0;
-    std::size_t size = 0;
-    off_t offset = 0;
-    off_t skipped = 0;
-    reader >> type >> request >> inode >> size >> offset >> skipped;
-    EXPECT_EQ(offset + skipped, FirstGap);
-    EXPECT_EQ(offset + static_cast<off_t>(size), LastGapEnd);
+    EXPECT_EQ(ReadRequestedRange(std::exchange(sent, {})), std::pair(FirstGap, LastGapEnd));
     std::filesystem::remove_all(tree.GetCache().GetCacheFolder());
 }
+
+// Regression guard: a read of 4 KB anywhere fetched a block of 128 KB.
+TEST_F(MetadataCacheTest, OnlyReadsInOrderFetchWholeBlocks)
+{
+    constexpr off_t Block = Leaf::BlockSize;
+    constexpr off_t Read = 4096;
+    auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100 * Block, 1));
+    const auto requested = [&](off_t offset, off_t size) {
+        FuseReadFileJob(session.NewRequest(), InodeOf(leaf), static_cast<std::size_t>(size), offset, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+        std::vector<std::pair<off_t, off_t>> ranges;
+        for (const auto& request : scheduler.TakeRequests()) {
+            EXPECT_TRUE(Send(std::move(*request)));
+            ranges.push_back(ReadRequestedRange(std::exchange(sent, {})));
+        }
+        return ranges;
+    };
+    const std::vector<std::pair<off_t, off_t>> part { { (50 * Block) + Read, (50 * Block) + Read + static_cast<off_t>(BlockCache::PartialReadSize) } };
+    EXPECT_EQ(requested((50 * Block) + Read, Read), part);
+    const std::vector<std::pair<off_t, off_t>> whole { { 10 * Block, 11 * Block } };
+    EXPECT_EQ(requested(10 * Block, 100000), whole) << "a large read";
+
+    const auto inOrder = requested((10 * Block) + 100000, Read);
+    ASSERT_EQ(inOrder.size(), ReadAhead::Min) << "the blocks after it";
+    EXPECT_EQ(inOrder.front(), std::pair(11 * Block, 12 * Block));
+    leaf.CancelAllPendingJobs();
+}
+
+// Regression guard: assigned over, a pin was forgotten and not released. A read from memory
+// and a cache file that cannot be opened does that, and the block was never evicted again.
+TEST_F(MetadataCacheTest, PinAssignedOverIsReleased)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    ASSERT_TRUE(file.Blocks().SetInFlight(0));
+    ReceiveBlock(file, 0, false);
+    auto view = file.Blocks().GetData(0, 1);
+    EXPECT_EQ(file.Blocks().GetFirstBlockIndex(), SIZE_MAX);
+    view = {};
+    EXPECT_EQ(file.Blocks().GetFirstBlockIndex(), 0U);
+}
+
+// Replies to large reads run on threads of their own, so the file's shard goes on meanwhile.
+TEST_F(MetadataCacheTest, LargeReadIsAnsweredOnAnotherThread)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    ASSERT_TRUE(file.Blocks().SetInFlight(0));
+    ReceiveBlock(file, 0, false);
+    scheduler.HoldReadReplies();
+    const auto read = [&](std::size_t size) {
+        FuseReadFileJob(session.NewRequest(), InodeOf(file), size, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    };
+    read(ReadReplyJob::MinSize - 4096);
+    EXPECT_EQ(session.Replies(), 1) << "a small one at once";
+
+    read(ReadReplyJob::MinSize);
+    EXPECT_EQ(session.Replies(), 1);
+    auto replies = scheduler.TakeReadReplies();
+    ASSERT_EQ(replies.size(), 1U);
+    EXPECT_EQ(file.Blocks().GetFirstBlockIndex(), SIZE_MAX) << "the block must stay until then";
+    replies.front()->Reply();
+    EXPECT_EQ(session.Replies(), 2);
+    EXPECT_EQ(session.LastError(), 0);
+    EXPECT_EQ(session.LastReplySize(), ReadReplyJob::MinSize);
+    EXPECT_EQ(session.LastReplyText().find_first_not_of(static_cast<char>(FetchedByte)), std::string::npos);
+    EXPECT_EQ(file.Blocks().GetFirstBlockIndex(), 0U) << "it may be evicted, though the job is still there";
+    replies.clear();
+    EXPECT_EQ(session.Replies(), 2);
+}
+
+TEST_F(MetadataCacheTest, ReadReplyThatNeverRunsIsAnError)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    ASSERT_TRUE(file.Blocks().SetInFlight(0));
+    ReceiveBlock(file, 0, false);
+    scheduler.HoldReadReplies();
+    FuseReadFileJob(session.NewRequest(), InodeOf(file), ReadReplyJob::MinSize, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    ASSERT_EQ(scheduler.TakeReadReplies().size(), 1U);
+    EXPECT_EQ(session.Replies(), 1);
+    EXPECT_EQ(session.LastError(), -EIO);
+    EXPECT_EQ(file.Blocks().GetFirstBlockIndex(), 0U);
+}
+
+// The reply that waits has the bytes from before; its packets go back to the pool after it.
+TEST_F(MetadataCacheTest, WriteAndTruncateLeaveAWaitingReadReplyAlone)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    std::filesystem::create_directories(tree.GetCache().GetCacheFolder());
+    ASSERT_TRUE(file.Blocks().SetInFlight(0));
+    ReceiveBlock(file, 0, false);
+    scheduler.HoldReadReplies();
+    const auto read = [&] {
+        FuseReadFileJob(session.NewRequest(), InodeOf(file), ReadReplyJob::MinSize, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    };
+    read();
+    const auto waiting = scheduler.TakeReadReplies();
+    ASSERT_EQ(waiting.size(), 1U);
+
+    const auto data = FastTransport::Test::MakeSharedData(std::vector<std::byte>(ReadReplyJob::MinSize, std::byte { 'w' }));
+    ApplyWriteToCacheJob(file.shared_from_this(), InodeOf(file), 0, data, nullptr).ExecuteCachedTree(scheduler, {}, tree);
+    EXPECT_TRUE(file.Blocks().Truncate(ReadReplyJob::MinSize / 2).empty());
+    EXPECT_TRUE(file.Blocks().TakeReleasedRetiredPackets().empty()) << "the reply needs them";
+
+    waiting.front()->Reply();
+    EXPECT_EQ(session.Replies(), 1);
+    EXPECT_EQ(session.LastReplySize(), ReadReplyJob::MinSize);
+    EXPECT_EQ(session.LastReplyText().find_first_not_of(static_cast<char>(FetchedByte)), std::string::npos);
+    EXPECT_EQ(file.Blocks().TakeReleasedRetiredPackets().size(), BlockPackets());
+    std::filesystem::remove_all(tree.GetCache().GetCacheFolder());
+}
+
+#endif // __linux__

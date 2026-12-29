@@ -28,7 +28,6 @@ static constexpr SeqNumberType MaxAcksSize = 300;
 // Packets a side may send before the other has announced its receive window (the
 // sequence number of a Sack is the first number that may not be sent yet).
 static constexpr SeqNumberType InitialWindow = 1000;
-static constexpr std::size_t MaxPayloadSize = 1300;
 
 static constexpr size_t HeaderSize = sizeof(MagicNumber) + sizeof(PacketType) + sizeof(ConnectionID) + sizeof(ConnectionID) + sizeof(SeqNumberType) + sizeof(SeqNumberType) + sizeof(PayloadSizeType);
 } // namespace FastTransport::Protocol

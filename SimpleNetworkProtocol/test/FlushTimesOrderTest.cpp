@@ -8,6 +8,7 @@
 #include <stop_token>
 #include <vector>
 
+#include "FileCache/ReadReplyJob.hpp"
 #include "FileSystem/RemoteFileSystem.hpp"
 #include "FileSystem/RequestForgetMultiJob.hpp"
 #include "FileTree.hpp"
@@ -46,6 +47,7 @@ public:
     void ScheduleFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::FuseNetworkJob>&& /*job*/) override { }
     void ScheduleResponseInFuseNetworkJob(std::unique_ptr<FastTransport::TaskQueue::ResponseInFuseNetworkJob>&& /*job*/) override { }
     void ScheduleFlushTimes() override { steps.push_back(Step::FlushTimes); }
+    void ScheduleReadReply(std::unique_ptr<FastTransport::FileCache::ReadReplyJob>&& job) override { job->Reply(); }
 
     std::vector<Step> steps; // NOLINT(misc-non-private-member-variables-in-classes)
 };
