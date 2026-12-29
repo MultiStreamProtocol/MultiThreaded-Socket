@@ -555,21 +555,22 @@ IPacket::Ptr Connection::RecvPacket(IPacket::Ptr&& packet)
     return std::move(freePacket);
 }
 
-void Connection::ReSendPackets(OutgoingPacket::List&& packets)
-{
-    _statistics.AddLostPackets(packets.size());
-    _sendQueue->ReSendPackets(std::move(packets));
-    NotifySendPacketsEvent();
-}
-
 IPacket::List Connection::ProcessAcks()
 {
     return _inFlightQueue->ProcessAcks();
 }
 
-OutgoingPacket::List Connection::CheckTimeouts()
+IInFlightQueue::Repeated Connection::CheckTimeouts()
 {
     return _inFlightQueue->CheckTimeouts();
+}
+
+void Connection::ReSendPackets(IInFlightQueue::Repeated&& packets) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved): its parts are
+{
+    _statistics.AddLostPackets(packets.lost.size());
+    _sendQueue->ReSendPackets(std::move(packets.lost));
+    _sendQueue->ReSendPackets(std::move(packets.copies));
+    NotifySendPacketsEvent();
 }
 
 void Connection::AddAcks(std::span<SeqNumberType> acks)

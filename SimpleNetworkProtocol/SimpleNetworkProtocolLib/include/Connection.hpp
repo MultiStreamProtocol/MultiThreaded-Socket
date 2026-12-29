@@ -124,13 +124,13 @@ public:
     void SendDataPackets(IPacket::List&& packets) override;
     void SendUrgentDataPackets(IPacket::List&& packets, const std::vector<std::uint64_t>& needed) override;
     void SendServicePackets(IPacket::List&& packets) override;
-    void ReSendPackets(OutgoingPacket::List&& packets) override;
 
     [[nodiscard]] IPacket::Ptr RecvPacket(IPacket::Ptr&& packet) override;
     void CountDroppedPacket() override { _statistics.AddDroppedPackets(); }
 
     [[nodiscard]] IPacket::List ProcessAcks() override;
-    [[nodiscard]] OutgoingPacket::List CheckTimeouts() override;
+    [[nodiscard]] IInFlightQueue::Repeated CheckTimeouts() override;
+    void ReSendPackets(IInFlightQueue::Repeated&& packets) override;
     void AddAcks(std::span<SeqNumberType> acks) override;
     void SetLastAck(SeqNumberType acks) override;
     void SetSendWindowEnd(SeqNumberType end) override;

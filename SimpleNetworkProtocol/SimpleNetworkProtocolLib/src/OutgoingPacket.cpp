@@ -41,6 +41,7 @@ void OutgoingPacket::SetStamp(const SpeedController::Stamp& stamp) noexcept
 {
     _stamp = stamp;
     _stamp.repeated = _sent;
+    _repeatedOnce = _sent && !_repeatedOnce;
     _sent = true;
 }
 

@@ -78,13 +78,13 @@ TEST(StatisticaTest, BasicStatisticaTest)
 
     OutgoingPacket::List outgoingPackets;
     outgoingPackets.push_back(OutgoingPacket(std::make_unique<Packet>(1500), true));
-    connection.ReSendPackets(std::move(outgoingPackets));
+    connection.ReSendPackets({ .lost = std::move(outgoingPackets), .copies = {} });
     EXPECT_EQ(statistics.GetLostPackets(), 1);
 
     OutgoingPacket::List outgoingPackets2;
     outgoingPackets2.push_back(OutgoingPacket(std::make_unique<Packet>(1500), true));
     outgoingPackets2.push_back(OutgoingPacket(std::make_unique<Packet>(1500), true));
-    connection.ReSendPackets(std::move(outgoingPackets2));
+    connection.ReSendPackets({ .lost = std::move(outgoingPackets2), .copies = {} });
     EXPECT_EQ(statistics.GetLostPackets(), 3);
 
     auto recvPacket = std::make_unique<Packet>(1500);

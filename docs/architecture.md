@@ -346,6 +346,11 @@ window; the side that gets them takes the number closest to the last one it know
 (`FromWire`). Only a `Sack` acknowledges: the acknowledgement number of a `Data` packet means
 nothing.
 
+**Lost packets:** everything after a lost packet waits for it, one more round trip each time it
+gets lost. So one that is sent again goes twice, `CopyDelay` apart (`SpeedController::CheckCopy`),
+unless the round trip is short or many packets are lost. An ack behind a gap is told in two `Sack`s
+(`RecvQueue::TakeSelectiveAcks`), as one of them may get lost.
+
 A file operation is a chain of jobs, e.g. for create: `RequestCreateJob` (client, sends) →
 `ResponseCreateJob` (server, does it and answers) → `ResponseCreateInJob` (client, applies
 the answer).

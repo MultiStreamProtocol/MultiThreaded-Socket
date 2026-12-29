@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <optional>
@@ -56,6 +57,8 @@ private:
     std::size_t _widenFrom = Min;
     // What the way to the server allows.
     std::size_t _limit = MaxUnmeasured;
+    std::array<double, 6> _limits {};
+    std::size_t _nextLimit = 0;
 
     // The block that is watched, since when, and how many came since.
     std::optional<std::size_t> _watched;

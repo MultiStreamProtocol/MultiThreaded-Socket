@@ -54,6 +54,10 @@ namespace {
     constexpr auto TimeoutMargin = 50ms;
     // Packets go through several sockets and threads and overtake each other.
     constexpr SpeedController::clock::duration MinReordering = 5ms;
+    // Links lose packets that go one after another together.
+    constexpr auto CopyDelay = 2ms;
+    // With a shorter round trip a copy saves little.
+    constexpr auto CopyRtt = 10ms;
 } // namespace
 
 SpeedController::SpeedController(const std::shared_ptr<ConnectionContext>& context)
@@ -364,6 +368,17 @@ bool SpeedController::CheckLost(clock::time_point sent, clock::time_point now)
     _timedOut = _timedOut || !overtaken;
     _inFlight -= std::min<std::size_t>(_inFlight, 1);
     ++_roundLost;
+    return true;
+}
+
+bool SpeedController::CheckCopy(clock::time_point sent, clock::time_point now)
+{
+    // All packets after it wait for it, for one more round trip each time it gets lost. Not
+    // with many lost: the link is full then, and copies make it worse.
+    if (_smoothRtt < CopyRtt || now - sent < CopyDelay || _lossRates.at((_round + LossRounds - 1) % LossRounds) > StartupLost) {
+        return false;
+    }
+    _inFlight -= std::min<std::size_t>(_inFlight, 1);
     return true;
 }
 

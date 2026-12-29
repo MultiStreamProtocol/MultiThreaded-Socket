@@ -31,7 +31,7 @@ public:
     void SetLastAck(SeqNumberType lastAck) override;
     void AddAcks(std::span<SeqNumberType> acks) override;
     [[nodiscard]] IPacket::List ProcessAcks() override;
-    [[nodiscard]] OutgoingPacket::List CheckTimeouts() override;
+    [[nodiscard]] Repeated CheckTimeouts() override;
     [[nodiscard]] size_t GetNumberPacketToSend() override;
     void OnSend(OutgoingPacket::List& packets) override;
     [[nodiscard]] bool WaitsForTime() const override { return _speedController.WaitsForTime(); }

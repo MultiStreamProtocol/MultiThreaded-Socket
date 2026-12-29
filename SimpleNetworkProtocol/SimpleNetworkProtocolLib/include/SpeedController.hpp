@@ -57,6 +57,9 @@ public:
     void OnAcksEnd(clock::time_point now);
     // Whether to send it again; it is no longer on its way then.
     [[nodiscard]] bool CheckLost(clock::time_point sent, clock::time_point now);
+    // Whether a packet that was lost and sent again at `sent` goes once more, though nobody
+    // knows yet if it arrived; it is no longer on its way then.
+    [[nodiscard]] bool CheckCopy(clock::time_point sent, clock::time_point now);
     // After CheckLost of all packets.
     void OnLostEnd();
 

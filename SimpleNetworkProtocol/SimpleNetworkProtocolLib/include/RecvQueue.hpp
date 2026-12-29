@@ -49,6 +49,9 @@ private:
     std::vector<PacketNumber> _selectiveAcks;
     // The two change places, so that both keep their memory.
     std::vector<PacketNumber> _takenAcks;
+    // So many of them were not taken before; the others are repeated.
+    std::size_t _newAcks = 0;
+    std::vector<PacketNumber> _repeatedAcks;
     std::atomic<PacketNumber> _beginFullRecievedAck;
     // Moves on by the packets the application gives (back). So the queue and the
     // application together never hold more than that, plus InitialWindow, which

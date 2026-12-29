@@ -133,9 +133,9 @@ IPacket::List InFlightQueue::ProcessAcks()
     return freePackets;
 }
 
-OutgoingPacket::List InFlightQueue::CheckTimeouts()
+IInFlightQueue::Repeated InFlightQueue::CheckTimeouts()
 {
-    OutgoingPacket::List needToSend;
+    Repeated result;
 
     const auto now = clock::now();
     std::size_t left = _count;
@@ -146,13 +146,16 @@ OutgoingPacket::List InFlightQueue::CheckTimeouts()
         }
         --left;
         if (_speedController.CheckLost(packet.GetSendTime(), now)) {
-            needToSend.push_back(std::move(packet));
+            result.lost.push_back(std::move(packet));
+            --_count;
+        } else if (packet.IsRepeatedOnce() && _speedController.CheckCopy(packet.GetSendTime(), now)) {
+            result.copies.push_back(std::move(packet));
             --_count;
         }
     }
     _speedController.OnLostEnd();
 
-    return needToSend;
+    return result;
 }
 
 std::size_t InFlightQueue::GetNumberPacketToSend()

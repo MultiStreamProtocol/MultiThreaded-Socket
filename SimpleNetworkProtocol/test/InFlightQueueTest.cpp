@@ -157,11 +157,43 @@ TEST_F(InFlightQueueTest, AckOfALostPacketFreesItsRepetition)
     EXPECT_EQ(Return(SendBefore(10s, MakePackets(1, 1))), Numbers {});
     EXPECT_EQ(Return(Send(MakePackets(2, 2))), Numbers {});
     EXPECT_EQ(Ack({ 2 }), Numbers { 2 });
-    auto lost = queue.CheckTimeouts();
+    auto lost = queue.CheckTimeouts().lost;
     ASSERT_EQ(lost.size(), 1U);
-    EXPECT_TRUE(queue.CheckTimeouts().empty());
+    EXPECT_TRUE(queue.CheckTimeouts().lost.empty());
     EXPECT_EQ(Ack({ 1 }), Numbers {});
     EXPECT_EQ(Return(Send(std::move(lost))), Numbers { 1 });
+}
+
+// A repeated packet that got lost too held up all after it for one more round trip.
+TEST_F(InFlightQueueTest, RepeatedPacketGoesTwice)
+{
+    // Over a round trip of 100 ms.
+    EXPECT_EQ(Return(SendBefore(10s, MakePackets(1, 1))), Numbers {});
+    EXPECT_EQ(Return(SendBefore(100ms, MakePackets(2, 2))), Numbers {});
+    EXPECT_EQ(Ack({ 2 }), Numbers { 2 });
+    auto first = queue.CheckTimeouts();
+    ASSERT_EQ(first.lost.size(), 1U);
+    EXPECT_TRUE(first.copies.empty());
+    EXPECT_EQ(Return(SendBefore(5ms, std::move(first.lost))), Numbers {});
+
+    auto second = queue.CheckTimeouts();
+    EXPECT_TRUE(second.lost.empty()) << "nobody knows that yet";
+    ASSERT_EQ(second.copies.size(), 1U);
+    EXPECT_EQ(Return(SendBefore(5ms, std::move(second.copies))), Numbers {});
+    EXPECT_TRUE(queue.CheckTimeouts().copies.empty()) << "one copy is enough";
+    EXPECT_EQ(Ack({ 1 }), Numbers { 1 });
+}
+
+// There a lost packet is known soon.
+TEST_F(InFlightQueueTest, NoCopiesOnAShortLink)
+{
+    EXPECT_EQ(Return(SendBefore(10s, MakePackets(1, 1))), Numbers {});
+    EXPECT_EQ(Return(SendBefore(1ms, MakePackets(2, 2))), Numbers {});
+    EXPECT_EQ(Ack({ 2 }), Numbers { 2 });
+    auto first = queue.CheckTimeouts();
+    ASSERT_EQ(first.lost.size(), 1U);
+    EXPECT_EQ(Return(SendBefore(4ms, std::move(first.lost))), Numbers {});
+    EXPECT_TRUE(queue.CheckTimeouts().copies.empty());
 }
 
 // Numbers nobody has sent: they must not take memory, nor count later.
@@ -216,8 +248,10 @@ TEST_F(InFlightQueueTest, NoPacketIsLostOrFreedTooEarly)
         std::ranges::shuffle(acks, random);
         queue.SetLastAck(waiting.empty() ? sent : *waiting.begin() - 1);
         free(Ack(std::move(acks)));
-        if (auto lost = queue.CheckTimeouts(); !lost.empty()) {
-            inUdp.push_back(Send(std::move(lost)));
+        auto repeated = queue.CheckTimeouts();
+        repeated.lost.splice(std::move(repeated.copies));
+        if (!repeated.lost.empty()) {
+            inUdp.push_back(Send(std::move(repeated.lost)));
         }
         ASSERT_FALSE(HasFatalFailure());
     }

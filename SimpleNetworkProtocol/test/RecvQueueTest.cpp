@@ -47,7 +47,8 @@ TEST(RecvQueueTest, RecvQueue)
     EXPECT_EQ(result.size(), PacketCount);
 }
 
-TEST(RecvQueueTest, AcksAreTakenOnce)
+// Each lost packet with acks made the other side send all they were for again.
+TEST(RecvQueueTest, AcksAfterAGapAreRepeated)
 {
     RecvQueue queue;
     const auto receive = [&queue](SeqNumberType number) {
@@ -62,10 +63,17 @@ TEST(RecvQueueTest, AcksAreTakenOnce)
 
     receive(1);
     receive(3);
+    queue.ProccessUnorderedPackets();
     EXPECT_EQ(take(), (std::vector<PacketNumber> { 1, 3 }));
+    EXPECT_TRUE(take().empty()) << "no reason to send a packet";
+    receive(5);
+    EXPECT_EQ(take(), (std::vector<PacketNumber> { 5, 3 })) << "1 is told by the last ack";
+    receive(6);
+    EXPECT_EQ(take(), (std::vector<PacketNumber> { 6, 5 })) << "once";
     receive(2);
-    EXPECT_EQ(take(), std::vector<PacketNumber> { 2 });
-    EXPECT_TRUE(take().empty());
+    receive(4);
+    queue.ProccessUnorderedPackets();
+    EXPECT_EQ(take(), (std::vector<PacketNumber> { 2, 4 })) << "no gap is left";
 }
 
 // All after the overflow counted as duplicates, and 0xFFFFFFFF ended the process.

@@ -119,6 +119,34 @@ TEST(ReadAheadTest, GrowsWithTheLink)
     EXPECT_EQ(ReadOver(100ms, 110us, 250ms), ReadAhead::Max);
 }
 
+// A block that was lost four times made the client ask for a quarter of what the link holds.
+TEST(ReadAheadTest, OneSlowBlockDoesNotNarrowIt)
+{
+    ReadAhead readAhead;
+    ReadAhead::clock::time_point now { 1h };
+    // A block is watched, `blocks` of them came with it.
+    const auto fetch = [&](std::size_t blocks, ReadAhead::clock::duration time) {
+        readAhead.NoteFetch(0, now);
+        for (std::size_t block = 1; block < blocks; ++block) {
+            readAhead.NoteArrival(block, now);
+        }
+        now += time;
+        readAhead.NoteArrival(0, now);
+    };
+    fetch(1000, 100ms);
+    for (std::size_t block = 0; readAhead.GetBlocks() < 1500; ++block) {
+        readAhead.NoteReaderWaits(block);
+    }
+    const auto before = readAhead.GetBlocks();
+    fetch(300, 600ms);
+    EXPECT_EQ(readAhead.GetBlocks(), before);
+    // Slow for longer: so is the link.
+    for (int i = 0; i < 10; ++i) {
+        fetch(300, 600ms);
+    }
+    EXPECT_LT(readAhead.GetBlocks(), 500U);
+}
+
 // Regression guard: 200 MB were still on their way after the reader had stopped, and a write
 // waited 5 s for them.
 TEST(ReadAheadTest, DoesNotFloodASlowLink)

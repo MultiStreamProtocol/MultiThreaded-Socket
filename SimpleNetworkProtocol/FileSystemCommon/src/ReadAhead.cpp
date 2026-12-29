@@ -63,7 +63,10 @@ void ReadAhead::NoteArrival(std::size_t blockIndex, clock::time_point now) noexc
     // double then.
     constexpr double Times = 8;
     const double limit = Times * static_cast<double>(_arrived) * (static_cast<double>(_leastTime.count()) / static_cast<double>(time.count()));
-    _limit = static_cast<std::size_t>(std::clamp(limit, static_cast<double>(MaxUnmeasured), static_cast<double>(Max)));
+    // One block that was lost several times says little: the best of the last ones.
+    _limits.at(_nextLimit) = limit;
+    _nextLimit = (_nextLimit + 1) % _limits.size();
+    _limit = static_cast<std::size_t>(std::clamp(std::ranges::max(_limits), static_cast<double>(MaxUnmeasured), static_cast<double>(Max)));
     _blocks = std::min(_blocks, _limit);
 }
 

@@ -322,7 +322,8 @@ Every exception is logged with the name of the job. What is missing:
   ([performance.md](performance.md)). A lost packet holds back all after it for a round trip or two, so
   two or three times what the link holds must be on its way. `--log-connection` shows who waits for what.
 - The receive queue holds 65536 packets (`RecvQueue::QueueSize`): with 1300 bytes 85 MB, less than `--network-memory`.
-- A lost `Sack` is not made up for: the packets only it told of are sent again, about 2 % at a loss of 2 %.
+- `SpeedController::CheckLost` waits a quarter of a round trip for a packet that others have overtaken. On links that keep
+  the order less would do, but nothing measures that.
 - `TimeRangedStats` and `SampleStats` are left from the control before that; only
   their tests use them.
 - The size of a packet is a setting of both programs (`--packet-size`, 1300 bytes of data by

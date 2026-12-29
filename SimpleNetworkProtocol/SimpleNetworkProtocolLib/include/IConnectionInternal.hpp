@@ -2,6 +2,7 @@
 
 #include "HeaderTypes.hpp"
 #include "IConnection.hpp"
+#include "IInFlightQueue.hpp"
 #include "IPacket.hpp"
 #include "OutgoingPacket.hpp"
 
@@ -18,14 +19,14 @@ public:
     virtual void SendDataPackets(IPacket::List&& packets) = 0;
     virtual void SendUrgentDataPackets(IPacket::List&& packets, const std::vector<std::uint64_t>& needed) = 0;
     virtual void SendServicePackets(IPacket::List&& packets) = 0;
-    virtual void ReSendPackets(OutgoingPacket::List&& packets) = 0;
 
     [[nodiscard]] virtual IPacket::Ptr RecvPacket(IPacket::Ptr&& packet) = 0;
     // A packet arrived that the connection cannot use in its state.
     virtual void CountDroppedPacket() = 0;
 
     [[nodiscard]] virtual IPacket::List ProcessAcks() = 0;
-    [[nodiscard]] virtual OutgoingPacket::List CheckTimeouts() = 0;
+    [[nodiscard]] virtual IInFlightQueue::Repeated CheckTimeouts() = 0;
+    virtual void ReSendPackets(IInFlightQueue::Repeated&& packets) = 0;
     virtual void AddAcks(std::span<SeqNumberType> acks) = 0;
     virtual void SetLastAck(SeqNumberType acks) = 0;
     virtual void SetSendWindowEnd(SeqNumberType end) = 0;

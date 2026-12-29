@@ -285,7 +285,25 @@ write of 512 MB with `fsync`. With a long round trip much of the time goes to th
 | 100 ms, 0 % | 385 (378-389) | 710 | 291 (290-293) | 362 (342-584) |
 | 100 ms, 2 % | 154 (128-166) | 265 | 98 (92-100) | 237 (226-245) |
 
-Without loss and delay nothing changed against master with PR 114, packets of 8 KB: 5 rounds at 10 Gbit/s and 6 at
+The tables above are from before these further changes. Files of 3 GB (read for at most 12 s, as the write), 10 Gbit/s, 8 KB, a round trip of 100 ms, 2 % each way,
+`--max-unsynced=256M`, and after the change `--network-memory=512M`. Medians of 3 runs in MB/s (lowest-highest):
+
+| | Read | Its second half | Write |
+|---|---|---|---|
+| Master with PR 114 | 45 (28-46) | 62 | 51 (42-53) |
+| The speed control and the larger pools | 289 (272-308) | 460 | 496 (486-514) |
+| and acks repeated | 141 (119-286) | 212 | 485 (477-494) |
+| and a second copy of repeated packets | 384 (364-394) | 630 | 595 (585-600) |
+| and one slow block does not narrow `ReadAhead` | 383 (365-411) | 627 | 629 (590-631) |
+
+- A block took 0.45 s on average: each time a packet gets lost all after it wait 125 ms, and among so many there is
+  nearly always one that is lost two or three times in a row.
+- Repeated acks bring the packets that arrive twice from 2 % to 0, the copies bring them back to 2 %.
+- Reads sometimes fell to 119 to 144 without the last two changes: `ReadAhead` asked for a quarter after one slow block. With the
+  copies alone that did not happen in 3 runs, so the last change is covered by its unit test, not by these numbers.
+- With `--max-unsynced=512M --network-memory=1G` a write reached 770 and 807 (2 runs).
+
+Without loss and delay nothing changed against master with PR 114 (before the further changes, not measured again), packets of 8 KB: 5 rounds at 10 Gbit/s and 6 at
 full speed, speed and CPU are within the noise.
 
 ## What limits it
