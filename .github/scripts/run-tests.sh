@@ -55,10 +55,9 @@ start_container() {
 }
 
 docker run --rm "${settings[@]}" "$image" bash -c \
-    '# Images before v18 do not have it; without it the build is only slower.
-    command -v ccache >/dev/null || dnf install -y -q ccache || true
-    cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug "$@" .. && cmake --build . -- -j"$(nproc)" || exit 1
-    if command -v ccache >/dev/null; then ccache -s; chmod -R a+rwX "$CCACHE_DIR"; fi' build "$@"
+    'cmake -G Ninja -DCMAKE_BUILD_TYPE=Debug "$@" .. && cmake --build . -- -j"$(nproc)" || exit 1
+    # The next step of the job, which keeps it, is another user.
+    ccache -s; chmod -R a+rwX "$CCACHE_DIR"' build "$@"
 echo "=== built in $SECONDS s"
 
 failed=0
