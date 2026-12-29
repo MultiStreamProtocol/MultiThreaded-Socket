@@ -155,6 +155,9 @@ it an expectation.
   and more from one day to another.
 - Say where the files are. tmpfs hides the disk, and a disk image with holes
   or a loop device behaves unlike a disk.
+- Profile a surprising result before believing it, the kernel's part too: tmpfs
+  with huge pages once took 2 MB for each file of 4 KB, and turned a gain of 30 %
+  into a loss of 15 %.
 - To find the limit, leave stages out one after another (a server that does not
   read the file, a client that answers at once). A busy thread in a profile shows
   where time goes, not what a change would gain.

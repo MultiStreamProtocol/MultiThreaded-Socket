@@ -25,7 +25,8 @@ counts the memory traffic. Nothing else should run meanwhile, and 8 GB of memory
 version takes about 20 s per round.
 
 Server and client run on one machine and talk over `127.0.0.1`. The exported files and both cache
-folders are on tmpfs with huge pages (`huge=always`), so neither a disk nor a network limits
+folders are on tmpfs with huge pages (`huge=always`; for small files and the cache of random reads with
+normal ones), so neither a disk nor a network limits
 them, but they share the CPU and the memory. Each test starts with a new server and client. The
 result is the median of the rounds, with the lowest and the highest value.
 
@@ -67,11 +68,38 @@ data that begins at a page. 5 rounds.
 | Read through the kernel's page cache, RAM bytes per byte | 28.1 (27.1-28.5) | 18.9 (18.8-19.5) | 19.1 (18.5-19.9) |
 | Write + fsync, MB/s | 766 (758-771) | 1499 (1487-1509) | 1478 (1384-1481) |
 | Write + fsync, RAM bytes per byte | 27.8 (27.2-27.9) | 17.3 (17.1-17.7) | 17.7 (17.6-19.2) |
-| Create files of 4 KB, files/s | 1085 (1061-1112) | 912 (895-968) | 923 (913-979) |
-| Random reads of 4 KB, 16 processes, reads/s | 9588 (9408-9709) | 16842 (16388-17120) | 16819 (16383-17264) |
 
-**Two things are slower than in `master`**, and it is not known why: files of 4 KB are created
-about 15 % slower, and a file is read again from the client's cache about 15 % slower.
+**Reading a file again from the client's cache with `O_DIRECT` is slower than in `master`**, because
+of the 500 MB of `--cache-memory`. The kernel hands out the pages of the cache file faster than the
+client gathers packets of 1300 bytes from its memory. Medians of 5, `3126a86`:
+
+| | Read again, `O_DIRECT`, MB/s | First read, MB/s |
+|---|---|---|
+| `41b12c7` | 10,253 (9057-10,534) | 1124 |
+| `3126a86`, 500 MB in memory | 8426 (8190-8923) | 2230 |
+| `--cache-memory=16M` | 10,957 (10,367-11,562) | 1857 |
+| `--cache-memory=2000M`: all of the file | 7593 (7494-7671) | 2456 |
+
+Through the page cache reading again is the same everywhere, about 2300 MB/s. The memory pays off when
+the kernel does not hold the cache file any more, and for a first read.
+
+### 2026-12-29, small files and random reads
+
+`8681a5c` measures these on tmpfs with normal pages. 5 rounds.
+
+| Test | Packets | 41b12c7 | edbb236 | 8681a5c |
+|---|---|---|---|---|
+| Create files of 4 KB, files/s | 1300 | 3823 (3731-3882) | 5022 (4896-5179) | 5123 (4958-5167) |
+| | 8 KB | | 5061 (4966-5247) | 5128 (4975-5214) |
+| Random reads of 4 KB, 16 processes, reads/s | 1300 | 9579 (9251-9641) | 17649 (17394-18054) | 17631 (17390-17651) |
+| | 8 KB | | 20512 (20283-20749) | 20661 (20313-20883) |
+
+With all of it on the NVMe disk (btrfs), 10,000 files, two runs: `41b12c7` 3495 and 3487, `3126a86`
+5237 and 5205 files/s.
+
+The first version of this test used huge pages here too and said 1085 files/s for `41b12c7` and 912
+for `edbb236`, a slowdown where there is a gain. Each file took 2 MB, which the kernel cleared and,
+once the space ran out, split again.
 
 ### 2026-12-29, packets of 8 KB
 
@@ -87,8 +115,6 @@ about 15 % slower, and a file is read again from the client's cache about 15 % s
 | Read through the kernel's page cache, RAM bytes per byte | 16.5 (16.3-16.6) | 16.2 (16.1-16.6) |
 | Write + fsync, MB/s | 1731 (1693-1767) | 1774 (1740-1787) |
 | Write + fsync, RAM bytes per byte | 15.6 (15.6-15.9) | 15.5 (15.4-15.6) |
-| Create files of 4 KB, files/s | 949 (925-974) | 962 (903-967) |
-| Random reads of 4 KB, 16 processes, reads/s | 18454 (17977-18644) | 18533 (18425-18672) |
 
 ### 2026-12-29, the server's files on a disk
 

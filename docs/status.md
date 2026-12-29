@@ -7,11 +7,9 @@ the failures described were not reproduced. Remove an entry when it is done.
 
 1. **Sessions for several clients.** The server listens, clients connect.
    Keepalive, a restart of either side and repeated requests work for one client.
-2. **The two things that got slower**: creating small files, and reading a file again from the
-   client's cache, each about 15 % ([performance.md](performance.md)). The reason is not known.
-3. **A comparison with NFS** on the same machine and the same link. Replacing it is the goal, and
+2. **A comparison with NFS** on the same machine and the same link. Replacing it is the goal, and
    nobody has measured how far that is.
-4. **Remaining file semantics and scaling.**
+3. **Remaining file semantics and scaling.**
 
 Encryption, authentication and server-side locks depend on the intended use,
 which the user has not decided: one machine on a trusted LAN can wait for them,
@@ -135,7 +133,8 @@ done in the client's tree, answered at once and sent without waiting
   as a use: such a file leaves the client's cache, and the kernel keeps its pages.
   Blocks with unsynced writes are dropped freely: the bytes are in the stream, and a
   block fetched again is read after them.
-- The limit of the data in memory is `--cache-memory` (500 MB by default). The packets for
+- The limit of the data in memory is `--cache-memory` (500 MB by default). Reading a file again
+  with `O_DIRECT` is about 20 % slower from there than from the kernel's page cache of the cache file. The packets for
   it are created at start, so the client takes about 1.3 times that also when it is idle.
   A file that does not fit still goes through the memory to the disk while it is read.
 - A block that leaves the memory is written to the cache file by a disk thread
