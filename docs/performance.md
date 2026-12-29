@@ -142,6 +142,37 @@ Other ways to write to btrfs with checksums, tried with 7 rounds: an `O_DIRECT` 
 copies, 1502; the page cache alone 1602; with `sync_file_range` after each write 1634; that and
 dropping the pages (what `4a152a2` does) 1726; `RWF_DONTCACHE` 1092.
 
+### 2026-12-29, two machines in EC2, with NFS
+
+`7ab254e` on two `m7i-flex.large` (eu-central-1), one with the server and one with the client: 2 CPUs
+of an Intel Xeon Platinum 8488C, 8 GB, Fedora 44, Linux 7.3.11, `sysctl.conf` applied, MTU 9001. The
+files are on tmpfs. NFS 4.2 with `rsize` and `wsize` of 1 MB, exported `async`. Medians of 3 rounds,
+files of 1 GB in MB/s; behind them the CPU of the whole client machine, of 200 %:
+
+| Test | 1300 bytes | 8 KB | NFS, 1 connection | NFS, `nconnect=8` |
+|---|---|---|---|---|
+| Read, `O_DIRECT` | 570 (529-595), 176 % | 1167 (1141-1184), 191 % | 591 (591-591), 28 % | 994 (989-1009), 45 % |
+| The same again | 4082 (3984-4162), 163 % | 4640 (4509-4696), 159 % | 591 (591-591), 29 % | 1000 (991-1003), 45 % |
+| Read through the page cache | 564 (553-565), 193 % | 849 (846-862), 189 % | 591 (591-592), 39 % | 1431 (919-1476), 89 % |
+| Write + `fsync` | 482 (473-485), 148 % | 980 (946-987), 197 % | 542 (541-542), 44 % | 1194 (1186-1196), 98 % |
+| Create 5000 files of 4 KB, files/s | 4778-4877 | 4955-4977 | 2389-2453 | not measured |
+| List and stat 3000 files, files/s | 98,138 | 103,827 | 217,374 | 220,761 |
+
+The network alone (`iperf3`): 0.24 ms ping at best, 0.40 on average; 4.97 Gbit/s for one TCP flow and
+12.4 for four; for four UDP flows with packets of 1300 bytes 5.3. So:
+
+- **Packets of 1300 bytes are the limit of these machines**, not the program: reads reach what `iperf3`
+  does with them. A fast network needs `--packet-size 8K`.
+- **The CPU of the client is the limit with 8 KB**: both are full. Per byte
+  NFS needs 2.4 to 3.6 times less, and is faster through the page cache and for writes with 8 connections.
+- **Creating small files is twice as fast**, since the client does not wait for the server. The ping is
+  short here; a longer one should widen the gap, which was not measured.
+- Reading again comes from the client's cache. NFS asks its server each time with `O_DIRECT`, as it should.
+
+These machines have no guaranteed network speed and only 2 CPUs, so this does not show what the program
+can do at 40 Gbit/s. The scripts are in the private repository `ec2-performance-tests`; `measure.py`
+there is a later rewrite of those that gave these numbers.
+
 ## What limits it
 
 On one machine it is mostly the memory: client, server and the "network" share it. Reading 1 GB
@@ -184,9 +215,9 @@ the code of that day. Compare only the numbers within one line.
 
 ## Not measured
 
-- Two machines. On one, client and server share the memory, which limits large reads.
+- Two machines with more than 12 Gbit/s and more than 2 CPUs.
 - A network with delay or loss.
-- NFS on the same machine, the reference for the goal of this project.
+- NFS with files on a disk.
 - ZFS, and ext4 or XFS on a partition of their own.
 
 ## A new entry

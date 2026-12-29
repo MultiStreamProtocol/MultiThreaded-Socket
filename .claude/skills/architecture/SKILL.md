@@ -166,7 +166,8 @@ it an expectation.
 - For delay and loss use `tc netem` inside a container or network namespace, not
   on the host's interfaces.
 - NFS on the same machines and the same link is the reference for the goal.
-  `mount-nfs.sh` mounts one. There is no recorded comparison yet.
+  `mount-nfs.sh` mounts one. The first comparison is in
+  `docs/performance.md`.
 
 If the result is slower or within noise, say so, and do not keep the added
 complexity for its own sake. The writeback cache experiment is the example: 225 s

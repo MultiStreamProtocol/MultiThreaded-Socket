@@ -7,8 +7,8 @@ the failures described were not reproduced. Remove an entry when it is done.
 
 1. **Sessions for several clients.** The server listens, clients connect.
    Keepalive, a restart of either side and repeated requests work for one client.
-2. **A comparison with NFS** on the same machine and the same link. Replacing it is the goal, and
-   nobody has measured how far that is.
+2. **CPU per byte.** The first comparison with NFS ([performance.md](performance.md)) shows it as the
+   largest gap: the client takes 2.4 to 3.6 times as much, which limits it on small machines.
 3. **Remaining file semantics and scaling.**
 
 Encryption, authentication and server-side locks depend on the intended use,
@@ -403,4 +403,4 @@ Every exception is logged with the name of the job. What is missing:
   sender keeps to it (`SendQueue::GetAllowedPackets`). A slow application on one side
   so stops the sender instead of using up the packets for acknowledgements.
 - `--max-unsynced` above 25 MB adds to the client's packets, up to 260 MB.
-- No benchmark against NFS.
+- Compared with NFS only on two small machines, with files in memory and without delay or loss.
