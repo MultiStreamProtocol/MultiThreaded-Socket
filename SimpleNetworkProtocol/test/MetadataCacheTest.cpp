@@ -233,6 +233,47 @@ TEST_F(MetadataCacheTest, LookupReplyDoesNotUndoAWriteInFlight)
     EXPECT_EQ(file.GetSize(), 5000U);
 }
 
+TEST_F(MetadataCacheTest, ListedFileNeedsNoGetAttr)
+{
+    const auto attributes = Attributes(FileMode, 100, 5);
+    ReceiveReadDirPlus("file", attributes);
+    auto& file = *tree.GetRoot().FindChild("file");
+    // The kernel asks after a read: it changes the atime.
+    EXPECT_FALSE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(file), RemoteFileId::Invalid)));
+    const auto known = file.Client().GetCachedStat(InodeOf(file));
+    ASSERT_TRUE(known);
+    // NOLINTBEGIN(bugprone-unchecked-optional-access)
+    EXPECT_EQ(known->st_size, 100);
+    EXPECT_EQ(known->st_mtim.tv_sec, 5);
+    EXPECT_EQ(known->st_mode, FileMode);
+    // NOLINTEND(bugprone-unchecked-optional-access)
+
+    auto device = Attributes(S_IFCHR | 0600, 0, 5); // NOLINT(bugprone-signed-bitwise)
+    device.st_rdev = 0x103;
+    ReceiveReadDirPlus("null", device);
+    auto& null = *tree.GetRoot().FindChild("null");
+    const auto knownDevice = null.Client().GetCachedStat(InodeOf(null));
+    ASSERT_TRUE(knownDevice);
+    EXPECT_EQ(knownDevice->st_rdev, 0x103U); // NOLINT(bugprone-unchecked-optional-access)
+
+    ReceiveReadDirPlus("dir", Attributes(DirectoryMode, 0, 5));
+    const auto& directory = *tree.GetRoot().FindChild("dir");
+    EXPECT_TRUE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(directory), RemoteFileId::Invalid))) << "nobody watches it";
+}
+
+// A listing that is older than the client's own change says nothing.
+TEST_F(MetadataCacheTest, OldListingDoesNotReplaceTheAttributes)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 5));
+    ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, RemoteFileId::Invalid)));
+    auto own = Attributes(S_IFREG | 0600, 100, 6); // NOLINT(bugprone-signed-bitwise)
+    file.Client().SetAttributesLocally(own);
+    ReceiveListed("file", Attributes(FileMode, 100, 5), 0);
+    const auto known = file.Client().GetCachedStat(InodeOf(file));
+    ASSERT_TRUE(known);
+    EXPECT_EQ(known->st_mode, own.st_mode); // NOLINT(bugprone-unchecked-optional-access)
+}
+
 // The same through a directory listing.
 TEST_F(MetadataCacheTest, ReadDirPlusTakesTheNewSize)
 {

@@ -62,6 +62,7 @@ fuse_ino_t ResolveClientInode(std::string_view name, fuse_ino_t parentInode, Fas
     attr.st_nlink = entry.entry_out.attr.nlink;
     attr.st_uid = entry.entry_out.attr.uid;
     attr.st_gid = entry.entry_out.attr.gid;
+    attr.st_rdev = entry.entry_out.attr.rdev;
     attr.st_atim = { .tv_sec = static_cast<time_t>(entry.entry_out.attr.atime), .tv_nsec = static_cast<long>(entry.entry_out.attr.atimensec) }; // NOLINT(google-runtime-int)
     attr.st_ctim = { .tv_sec = static_cast<time_t>(entry.entry_out.attr.ctime), .tv_nsec = static_cast<long>(entry.entry_out.attr.ctimensec) }; // NOLINT(google-runtime-int)
     child.Client().NoteLastAttributes(attr);
@@ -158,6 +159,12 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
         const DataChange change = CheckData(leaf, attr);
         if (change != DataChange::None) {
             leaf.Client().InvalidateAttributes();
+        }
+        // The server watches the listed directory, so it tells of changes of the files in it, but
+        // not of what happens in the directories.
+        if (leaf.GetType() != std::filesystem::file_type::directory) {
+            struct stat known = attr;
+            leaf.Client().UpdateAttributes(known);
         }
         leaf.Client().SetNoXattrs(noXattrs);
         if (change == DataChange::None) {

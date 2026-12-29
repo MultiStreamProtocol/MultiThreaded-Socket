@@ -321,6 +321,15 @@ sent twice.
 | Copy 20 KB (`copy_file_range`) | 100 → 100 | 111 → 101 | 261 → 109 |
 | Write 4 KB and `fsync` | 100 → 100 | 120 → 101 | 351 → 108 |
 
+The client keeps the attributes a listing brings, so the kernel's `getattr` after a read does not go to the server. A round trip of
+100 ms without loss, one run each, before and after this change alone:
+
+| | Before | After |
+|---|---|---|
+| Read 20 small files of a listed directory, one after another | 4.0 s | 2.0 s |
+| `ls -l` of 50 symbolic links | 9.5 s | 5.5 s |
+| `cp -r` of 20 small files, both on the mount | 3.9 s | 2.6 s |
+
 A read of more than 32 KB brings its whole block of 128 KB, about 100 packets: too many for copies.
 
 ## What limits it

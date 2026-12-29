@@ -466,6 +466,9 @@ The kernel asks for a directory page by page (`RequestReadDirPlusJob`), and
 - A page without kept names, as after a restart of the server, reads the directory again.
 - The names go with the handle: when the directory is closed or the client is gone.
 - Only the entries that are sent get a `Leaf`.
+- The client keeps the attributes of the listed files (`ClientMetadata::UpdateAttributes`), as after a lookup, and answers
+  the kernel's `getattr` itself: the server watches the directory and tells of changes. Not those of
+  subdirectories, which are not watched yet, and not of a file the client has changed since it asked.
 
 ### Local change: unlink
 

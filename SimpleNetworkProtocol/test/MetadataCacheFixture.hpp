@@ -260,10 +260,17 @@ protected:
     }
     void ReceiveReadDirPlus(const std::string& name, const struct stat& attr, std::uint32_t flags)
     {
+        ASSERT_TRUE(Send(TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, FileSystem::RemoteFileId::Invalid)));
+        ReceiveListed(name, attr, flags);
+    }
+    // The answer to the listing sent last.
+    void ReceiveListed(const std::string& name, const struct stat& attr, std::uint32_t flags)
+    {
         fuse_direntplus entry {};
         entry.entry_out.nodeid = ServerInode;
         entry.entry_out.attr.flags = flags;
         entry.entry_out.attr.mode = attr.st_mode;
+        entry.entry_out.attr.rdev = static_cast<std::uint32_t>(attr.st_rdev);
         entry.entry_out.attr.size = static_cast<std::uint64_t>(attr.st_size);
         entry.entry_out.attr.mtime = static_cast<std::uint64_t>(attr.st_mtim.tv_sec);
         entry.entry_out.attr.mtimensec = static_cast<std::uint32_t>(attr.st_mtim.tv_nsec);
@@ -272,7 +279,6 @@ protected:
         std::memcpy(payload.data(), &entry, sizeof(entry));
         std::memcpy(payload.data() + FUSE_NAME_OFFSET_DIRENTPLUS, name.data(), name.size()); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
 
-        ASSERT_TRUE(Send(TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, FileSystem::RemoteFileId::Invalid)));
         Protocol::IPacket::List data = FastTransport::Test::CreateBuffers(1);
         data.front()->SetPayload(payload);
         Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
