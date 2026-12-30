@@ -8,16 +8,11 @@ High-performance custom transport protocol over UDP with a FUSE3-based remote fi
 ```
 /
 ├── SimpleNetworkProtocol/     # Main project (C++23, CMake)
-├── MS Network API test/       # Legacy Windows prototype using WinSock select API
 ├── clang-tidy-docker/         # Docker image definition, see its Dockerfile
 └── docs/                      # Documentation: architecture.md, status.md, performance.md
 ```
 
 The build output is in `SimpleNetworkProtocol/build/`.
-
-### MS Network API test/
-
-Early Windows prototype of the network API built on WinSock2 `select()`. Contains `IPacket`/`IPipe` interfaces and `SelectPipe`/`SelectWriteThread` implementations. Superseded by `SimpleNetworkProtocol/`.
 
 ## Build & Workflow
 
