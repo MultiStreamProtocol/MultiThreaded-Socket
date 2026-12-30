@@ -520,6 +520,10 @@ come, and the client fetches their data before they are opened.
 - The file is closed when the answer is here (`RequestReleaseAheadJob`), not at once: the server reads on another
   thread, which would not find the handle.
 - The data is kept, dropped and written to the cache file like any other.
+- Files opened in no order, or by several threads: `WholeDirectories`. After 4 different small files of a directory, and
+  one of 32 it has, all its other files of 128 KB or less are fetched, if they are 4 MB or less together. At most 128 are
+  asked for at once; `RequestReleaseAheadJob` asks for the next when one is here. After 5 s without an open in the directory it
+  starts anew.
 
 ### A listing the client answers
 
@@ -846,6 +850,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `ClientSession` | Client: requests on their way, open files, unsynced changes | Main | `FileSystemCommon/include/ClientSession.hpp` |
 | `DirectoryReadAhead` | Client: which directories to ask for while an application walks through a tree | Main | `FileSystemCommon/include/DirectoryReadAhead.hpp` |
 | `FileReadAhead` | Client: which small files to fetch while an application reads one after another | Main | `FileSystemCommon/include/FileReadAhead.hpp` |
+| `WholeDirectories` | Part of it: directories whose files are read in no order | Main | `FileSystemCommon/include/WholeDirectories.hpp` |
 | `ServerFiles` | Server: which file a `Leaf` is, the IDs given to the client, what the client holds. The open handles hold the names of directories being listed | Main | `FileSystemCommon/include/ServerFiles.hpp` |
 | `ServerFileState` | Server: the device and inode of one file, its open handles and listings, its watch | Main | `FileSystemCommon/include/ServerFileState.hpp` |
 | `BlockCache` | Client: the data of one file, in memory, in the cache file and on its way | Shard | `FileSystemCommon/include/BlockCache.hpp` |

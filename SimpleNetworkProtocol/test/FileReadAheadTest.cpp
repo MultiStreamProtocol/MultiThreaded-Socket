@@ -29,6 +29,7 @@
 #include "MessageWriter.hpp"
 #include "MetadataCacheFixture.hpp"
 #include "RemoteFileHandle.hpp"
+#include "WholeDirectories.hpp"
 
 // While an application reads the small files of a directory one after another the client
 // fetches those to come.
@@ -40,6 +41,7 @@ namespace {
     using FileSystem::FileTree;
     using FileSystem::Leaf;
     using FileSystem::RemoteFileId;
+    using FileSystem::WholeDirectories;
     using Names = std::vector<std::string>;
 
     class FileReadAheadTest : public testing::Test {
@@ -84,6 +86,32 @@ namespace {
             }
             ADD_FAILURE() << "too few files";
             return 0;
+        }
+        // Until something is to be fetched, `most` at most. Returns the opened ones.
+        std::vector<Leaf*> OpenInNoOrder(const std::vector<Leaf*>& files, std::size_t most)
+        {
+            std::vector<Leaf*> opened { files.front() };
+            Open(*files.front());
+            while (opened.size() < most) {
+                EXPECT_TRUE(Take().empty()) << opened.size();
+                opened.push_back(UnrelatedToAll(files, opened));
+                Open(*opened.back());
+            }
+            return opened;
+        }
+        // As Unrelated, and not one of `opened`.
+        static Leaf* UnrelatedToAll(const std::vector<Leaf*>& files, const std::vector<Leaf*>& opened)
+        {
+            std::vector<Leaf*> byInode = files;
+            std::ranges::sort(byInode, {}, [](const Leaf* file) { return InodeOf(*file); });
+            const auto follows = [&opened](const std::vector<Leaf*>& order, const Leaf* file) {
+                const auto place = std::ranges::find(order, file);
+                return place != order.begin() && *std::prev(place) == opened.back();
+            };
+            const auto found = std::ranges::find_if(files, [&](const Leaf* file) {
+                return std::ranges::find(opened, file) == opened.end() && !follows(files, file) && !follows(byInode, file);
+            });
+            return *found;
         }
         void Open(Leaf& file) { ahead.NoteOpened(file, now); }
         // All that may be fetched now.
@@ -240,6 +268,54 @@ TEST_F(FileReadAheadTest, InTheOrderOfInodes)
     }
 }
 
+// Not even by chance is one the next in some order.
+TEST_F(FileReadAheadTest, WholeDirectoryReadInNoOrder)
+{
+    auto& directory = AddDirectory(tree.GetRoot(), "d");
+    const auto files = AddFiles(directory, 200, 10);
+    AddFile(directory, "large", static_cast<std::uintmax_t>(Leaf::BlockSize) + 1);
+    const auto opened = OpenInNoOrder(files, 6);
+    ASSERT_EQ(opened.size(), 6U) << "4 are not enough: 201 / 32 are needed";
+    auto taken = Take();
+    EXPECT_EQ(taken.size(), WholeDirectories::MaxOnTheWay) << "no more at the same time";
+    EXPECT_TRUE(Take().empty());
+
+    // Each one that arrives makes place for the next.
+    for (std::uint64_t count = 0; count < files.size(); ++count) {
+        const auto remoteFile = static_cast<RemoteFileId>(count + 1); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
+        ahead.NoteHandle(remoteFile, {});
+        (void)ahead.TakeHandle(remoteFile);
+        const auto next = Take();
+        EXPECT_LE(next.size(), 1U);
+        taken.insert(taken.end(), next.begin(), next.end());
+    }
+    EXPECT_EQ(taken.size(), files.size() - opened.size()) << "not the large one";
+    std::ranges::sort(taken);
+    EXPECT_TRUE(std::ranges::adjacent_find(taken) == taken.end());
+    for (const auto* file : opened) {
+        EXPECT_FALSE(std::ranges::binary_search(taken, file->GetName().native()));
+    }
+}
+
+TEST_F(FileReadAheadTest, TooLargeDirectoryReadInNoOrder)
+{
+    auto& directory = AddDirectory(tree.GetRoot(), "d");
+    const auto files = AddFiles(directory, 60, static_cast<std::uintmax_t>(Leaf::BlockSize));
+    EXPECT_EQ(OpenInNoOrder(files, 10).size(), 10U);
+    EXPECT_TRUE(Take().empty());
+}
+
+TEST_F(FileReadAheadTest, SlowReadsInNoOrder)
+{
+    auto& directory = AddDirectory(tree.GetRoot(), "d");
+    const auto files = AddFiles(directory, 60, 10);
+    for (std::size_t index = 0; index < 20; index += 2) {
+        now += FileReadAhead::Pause + std::chrono::seconds(1);
+        Open(*files.at(index));
+        EXPECT_TRUE(Take().empty());
+    }
+}
+
 TEST_F(FileReadAheadTest, WaitsForAnUnknownDirectory)
 {
     auto& top = AddDirectory(tree.GetRoot(), "top");
@@ -338,6 +414,31 @@ TEST_F(FileAheadJobsTest, FileInTheCacheIsNotFetched)
     ReceivePackets(third, 0, 1);
     EXPECT_TRUE(Open(first).empty());
     EXPECT_TRUE(Open(second).empty());
+}
+
+TEST_F(FileAheadJobsTest, FileThatArrivesBringsTheNextOne)
+{
+    ReceiveSession(Caller, DirectoryMode);
+    std::vector<Leaf*> files;
+    for (int index = 100; index < 100 + static_cast<int>(WholeDirectories::MaxOnTheWay) + 40; ++index) {
+        files.push_back(&AddSmall(std::to_string(index)));
+    }
+    std::vector<std::unique_ptr<TaskQueue::FuseNetworkJob>> requests;
+    // Backwards, and not each one.
+    for (std::size_t count = 0; count < files.size() / 3 && requests.size() < WholeDirectories::MaxOnTheWay; ++count) {
+        requests = Open(*files.at(files.size() - 1 - (3 * count)));
+    }
+    ASSERT_EQ(requests.size(), WholeDirectories::MaxOnTheWay);
+    ASSERT_TRUE(SendAs(lastRequest + 1, *requests.front()));
+    ReceiveAhead(*files.front(), AheadFile(), 0);
+    auto release = scheduler.TakeRequests();
+    ASSERT_EQ(release.size(), 1U);
+    ASSERT_TRUE(SendAs(lastRequest + 1, *release.front()));
+    for (auto& job : release.front()->TakeCacheJobs()) {
+        scheduler.ScheduleCacheTreeJob(std::move(job));
+    }
+    scheduler.RunCacheTreeJobs(tree);
+    EXPECT_EQ(scheduler.TakeRequests().size(), 1U);
 }
 
 // The block does not stay InFlight: a read would wait for it forever.

@@ -8,6 +8,7 @@
 #include <unordered_map>
 
 #include "RemoteFileHandle.hpp"
+#include "WholeDirectories.hpp"
 
 namespace FastTransport::FileSystem {
 
@@ -19,7 +20,8 @@ struct FileHandle;
 // An application that opens a file and then the next one of the directory is likely to go on
 // (cat *, cp -r, grep -r). From then on the files after it are asked for, a few at first,
 // and twice as many with each one that is opened. The next one is that in the order of the
-// names, as in a listing, or of the inode numbers: cp sorts by them.
+// names, as in a listing, or of the inode numbers: cp sorts by them. Files opened in no order
+// are left to WholeDirectories.
 class FileReadAhead {
 public:
     static constexpr std::size_t FirstWindow = 8;
@@ -36,12 +38,16 @@ public:
     // The next file to fetch, or nullptr. It counts as fetched.
     [[nodiscard]] std::shared_ptr<Leaf> TakeNext();
 
+    // One block brings the whole file, and the client may open it itself.
+    [[nodiscard]] static bool IsWorthFetching(const Leaf& file);
+
     // The handles the client itself has opened to fetch these files, until the data came.
     struct Handle {
         FileHandle* handle = nullptr;
         std::shared_ptr<Leaf> leaf;
     } __attribute__((aligned(32)));
     void NoteHandle(RemoteFileId remoteFile, Handle handle) { _handles.insert_or_assign(remoteFile, std::move(handle)); }
+    // The data came: another file may be fetched.
     [[nodiscard]] Handle TakeHandle(RemoteFileId remoteFile);
 
     enum class Order : std::uint8_t {
@@ -60,6 +66,7 @@ private:
     // Whether it was among those ahead. The ones before it are skipped.
     bool TakeAhead(const Leaf& file);
     void DropAhead();
+    std::shared_ptr<Leaf> TakeNextOfRun();
 
     // 0: no run.
     std::size_t _window = 0;
@@ -76,6 +83,7 @@ private:
     std::uintmax_t _bytesAhead = 0;
     std::weak_ptr<Leaf> _cursor;
     std::unordered_map<RemoteFileId, Handle> _handles;
+    WholeDirectories _wholeDirectories;
 };
 
 } // namespace FastTransport::FileSystem
