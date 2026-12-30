@@ -237,6 +237,12 @@ void FileSystem::FuseInit(void* userdata, struct fuse_conn_info* conn)
     // Must match the max_read mount option (FileSystem::Start).
     conn->max_read = BlockCache::MaxKernelRead;
 
+    // Reads through the page cache count as background requests. The kernel's default is 12
+    // at once, so with a delay the 13th reader waited for a round trip of the others too.
+    // libfuse derives congestion_threshold from it.
+    constexpr unsigned MaxBackground = 256;
+    conn->max_background = MaxBackground;
+
     // Since Linux 6.7 a direct write also drops the pages that a read put into the
     // page cache while the write was going on. 7.40 is the protocol of Linux 6.9.
     constexpr unsigned Major = 7;

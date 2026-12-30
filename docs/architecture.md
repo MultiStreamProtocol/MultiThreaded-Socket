@@ -451,6 +451,8 @@ flowchart TD
   ranges the client wrote (`BlockCache::MergeBlock`). The second read that misses in the
   same block gets the rest of it, so many small reads in one place cost at most two round
   trips per block.
+- The kernel counts reads through the page cache as background requests and sends only so many at once:
+  256 (`FileSystem::FuseInit`), not its default of 12, or with a delay readers wait for the round trips of others.
 - The client's own truncate leaves zeros after the new end, and they are not asked for. Whole blocks of them are `Zero`.
   In the block with the end, or in one written to since, `BlockCache` remembers from where on the gaps between the known
   ranges are zeros (`Written::zerosFrom`). The first read there puts them into the cache file

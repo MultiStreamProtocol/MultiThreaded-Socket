@@ -101,6 +101,20 @@ The first version of this test used huge pages here too and said 1085 files/s fo
 for `edbb236`, a slowdown where there is a gain. Each file took 2 MB, which the kernel cleared and,
 once the space ran out, split again.
 
+### 2026-12-30, random reads by many threads with a delay of 100 ms
+
+Reads of 4 KB in a file of 256 MB that is not in the cache, client and server in one container, `lo` with `netem`, one run each.
+The kernel sent at most 12 of them at once (`max_background`), now 256:
+
+| | 12 at once | 256 at once | 12, 2 % loss each way | 256, 2 % loss |
+|---|---|---|---|---|
+| 1000 reads, 16 threads | 8.1 s | 6.2 s | 13.9 s | 8.6 s |
+| 3000 reads, 64 threads | 13.2 s | 4.2 s | 18.5 s | 8.8 s |
+
+NFS 4.2 took 6.2 s for the first row, and 8.2 s with loss. One thread takes one round trip for each read, as before.
+Without a delay `bench/run.sh` (5 rounds, 8 KB packets) shows 24895 (24778-25005) reads/s against 22888 (22301-23068), and
+the other tests are the same.
+
 ### 2026-12-29, packets of 8 KB
 
 `master` has only packets of 1300 bytes. 5 rounds.
