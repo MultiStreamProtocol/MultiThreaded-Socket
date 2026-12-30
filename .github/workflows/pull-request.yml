@@ -260,3 +260,55 @@ jobs:
                 ASAN_OPTIONS: halt_on_error=0:abort_on_error=0:exitcode=66
                 UBSAN_OPTIONS: halt_on_error=0:print_stacktrace=1:exitcode=66
               run: .github/scripts/run-tests.sh ghcr.io/multistreamprotocol/clang-tidy-image:v18 -DENABLE_TSAN=OFF -DENABLE_ASAN=ON
+
+    # The memory model of arm64 is weaker than that of x86-64, and some types of
+    # libc have another size.
+    test-arm64-job:
+        needs: clang-format-job
+        runs-on: ubuntu-26.04-arm
+        timeout-minutes: 40
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v4
+              with:
+                ref: ${{ github.head_ref }}
+                submodules: true
+
+            - name: Install and load FUSE
+              run: |
+                sudo apt-get update
+                sudo apt-get install -y fuse3
+                sudo modprobe fuse
+
+            - name: Configure kernel network parameters
+              run: |
+                sudo sysctl -p ${{ github.workspace }}/SimpleNetworkProtocol/sysctl.conf
+                sudo tc qdisc replace dev lo root fq
+
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@v4
+
+            # The image in the registry is for x86-64 only.
+            - name: Build the image
+              uses: docker/build-push-action@v7
+              with:
+                context: clang-tidy-docker
+                load: true
+                tags: clang-tidy-image:arm64
+                cache-from: type=gha,scope=clang-tidy-image-arm64
+                cache-to: type=gha,scope=clang-tidy-image-arm64
+
+            - name: Compiled before
+              uses: actions/cache@v4
+              with:
+                path: .ccache
+                key: ccache-test-arm64-job-${{ github.sha }}
+                restore-keys: ccache-test-arm64-job-
+
+            - name: Build and Run tests on arm64
+              env:
+                CC: clang
+                CXX: clang++
+                TSAN_OPTIONS: halt_on_error=0:exitcode=66
+                UBSAN_OPTIONS: halt_on_error=0:print_stacktrace=1:exitcode=66
+              run: .github/scripts/run-tests.sh clang-tidy-image:arm64
