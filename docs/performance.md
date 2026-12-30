@@ -387,6 +387,26 @@ A large file is as fast as before all of this. 3 GB, 10 Gbit/s, packets of 8 KB,
 | read, RTT 20 ms | 940 MB/s | 973 MB/s |
 | write with `fsync`, RTT 20 ms | 1056 MB/s | 1059 MB/s |
 
+Nor did anything get slower without a network. `bench/run.sh`, 5 rounds, `3bd2bf3` against `737c28d` (master), median:
+
+| | 1300 bytes, before | after | 8 KB, before | after |
+|---|---|---|---|---|
+| Read, `O_DIRECT`, MB/s | 2338 | 2357 | 2805 | 2848 |
+| Read through the page cache, MB/s | 1603 | 1609 | 1674 | 1649 |
+| Write + `fsync`, MB/s | 1558 | 1570 | 1890 | 1877 |
+| Create files of 4 KB, files/s | 5946 | 6096 | 6099 | 6380 |
+| Random reads of 4 KB, reads/s | 19899 | 19755 | 23359 | 23466 |
+
+The same two versions over loopback, median of 3 runs in turn:
+
+| | Before | After |
+|---|---|---|
+| `ls -lR`, 40 directories with 100 files each | 128 ms | 78 ms |
+| the same again | 109 ms | 61 ms |
+| read 2000 files of 4 KB in order | 387 ms | 218 ms |
+| read 2000 other files in random order | 381 ms | 379 ms |
+| read the first 2000 again | 266 ms | 120 ms |
+
 A read of more than 32 KB brings its whole block of 128 KB, about 100 packets: too many for copies.
 
 ## What limits it
