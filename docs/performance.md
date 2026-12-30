@@ -389,7 +389,8 @@ with the `fsync`. RelWithDebInfo, master `336b23c` with its default `--max-unsyn
 ### 2026-12-30, what holds a large file back with 2 % loss
 
 `netem` on one machine, 10 Gbit/s, packets of 8 KB, a round trip of 100 ms, loss each way. A file of 4 GB, the client's cache on disk limited to
-1 GB, server and cache on a RAM disk, all bytes compared. RelWithDebInfo, before: `9b02576`. MB/s (10^6 bytes), medians of 5 runs with loss, both of 2 without:
+1 GB, server and cache on a RAM disk. One thread reads or writes 1 MB after the other, a read with `O_DIRECT`. A write was compared whole
+with the file on the server, of a read the first 8 bytes and the last 4 KB of each MB. RelWithDebInfo, before: `9b02576`. MB/s (10^6 bytes), medians of 5 runs with loss, both of 2 without:
 
 | | Before | After | After the first 2 s, before | after |
 |---|---|---|---|---|
@@ -404,7 +405,25 @@ with the `fsync`. RelWithDebInfo, master `336b23c` with its default `--max-unsyn
 - A read waited for its requests too: a lost one holds up all after it. They go twice now (`InFlightQueue::SmallPayload`), before only while at most
   32 packets were on their way.
 - `--network-memory` and `--max-unsynced` of 512 MB gave 760 for a write, of 1 GB 811 (1 run each, before the change). A read did not gain from
-  512 MB (1 run); what limits it now is not known.
+  512 MB alone (1 run): `--cache-memory` limits it too, see the next entry.
+- Loopback did not change (5 rounds, all within the noise).
+
+### 2026-12-30, more memory for reads on the client
+
+The same setup. Before: `430c512`, `--network-memory` of 256 MB and `--cache-memory` of 500 MB by default. After: 320 MB and 512 MB, so that a read may
+have 256 MB on its way (`ReadAhead::Max`), not 205. MB/s, medians of 5 runs of a read with loss, both of 2 for the rest:
+
+| | Before | After | After the first 2 s, before | after |
+|---|---|---|---|---|
+| Read, 2 % | 479 (463-485) | 542 (517-556) | 560 | 674 |
+| Read, no loss | 946, 946 | 946, 957 | 1240 | 1240 |
+| Write + `fsync`, 2 % | 495, 497 | 495, 496 | 570 | 568 |
+| Client's RSS at start, packets of 1300 bytes / 8 KB, MB | 1351 / 1167 | 1450 / 1250 | | |
+
+- With the changes of the entry before, set by options: 523 (498-545) before and 571 (549-696) after, 5 runs each.
+- With 2 % loss the client had as much on its way as it may nearly all the time.
+- `--network-memory=512M --cache-memory=1G` gave 667 against 582 (3 runs each). `ReadAhead::Max` of 512 MB on top gave 688: within the noise.
+- A third copy of lost packets did not help reads. Copies of requests also while there is more to send made some runs collapse to 90 to 180 MB/s.
 - Loopback did not change (5 rounds, all within the noise).
 
 ### Small operations with delay and loss

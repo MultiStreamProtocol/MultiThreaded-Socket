@@ -32,11 +32,12 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     // Bytes the files in cacheDir may take.
     std::uint64_t cacheSize = 10ULL * 1024 * 1024 * 1024;
     // Bytes of file data in memory, taken at start: the packets it is received in.
-    std::uint64_t cacheMemory = 500ULL * 1024 * 1024;
+    std::uint64_t cacheMemory = 512ULL * 1024 * 1024;
     // Bytes of data in a packet: the same as the server's.
     std::size_t payloadSize = Protocol::DefaultPayloadSize;
-    // Bytes of packets for data on its way from the server, taken at start.
-    std::uint64_t networkMemory = Protocol::PacketPools::DefaultMemory;
+    // Bytes of packets for data on its way from the server, taken at start. With the default
+    // of cacheMemory it lets a read have ReadAhead::Max on its way.
+    std::uint64_t networkMemory = 320ULL * 1024 * 1024;
     // Bytes of confirmed writes the server may not have yet; 0: writes wait for it.
     std::uint64_t maxUnsynced = FileSystem::UnsyncedChanges::DefaultLimit;
     // fsync fails when nothing came from the server for this long.
@@ -50,12 +51,12 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
                                               "                         allow_other lets other users in (default if root mounts)\n"
                                               "  --cache-lifetime=TIME  drop what was not used for TIME, e.g. 90s, 30m, 2h (default 30m)\n"
                                               "  --cache-size=SIZE      limit of the cache on disk, e.g. 500M, 10G (default 10G)\n"
-                                              "  --cache-memory=SIZE    file data kept in memory, at least 13M (default 500M);\n"
+                                              "  --cache-memory=SIZE    file data kept in memory, at least 13M (default 512M);\n"
                                               "                         the client takes about 1.3 times that at start\n"
                                               "  --packet-size=SIZE     data in a packet, 1300 to 8872 bytes (default 1300); the server\n"
                                               "                         must use the same. More than 1452 bytes need jumbo frames\n"
                                               "                         on the whole way: 8K an MTU of at least 8240\n"
-                                              "  --network-memory=SIZE  for data on its way from the server, at least 32M (default 256M), taken\n"
+                                              "  --network-memory=SIZE  for data on its way from the server, at least 32M (default 320M), taken\n"
                                               "                         at start: a fast link with a long round trip or loss needs much\n"
                                               "  --max-unsynced=SIZE    writes confirmed before the server has them, 0K for none (default 256M),\n"
                                               "                         and the memory for them, taken at start: with a long round\n"

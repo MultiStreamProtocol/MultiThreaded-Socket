@@ -17,6 +17,7 @@
 #include "FileTree.hpp"
 #include "Leaf.hpp"
 #include "PayloadSize.hpp"
+#include "ReadAhead.hpp"
 #include "TestPacketSize.hpp"
 #include "UDPQueue.hpp"
 
@@ -44,10 +45,10 @@ TEST(ClientSettingsTest, Defaults)
     EXPECT_EQ(settings.fuseOptions, "");
     EXPECT_EQ(settings.cacheLifetime, 30min);
     EXPECT_EQ(settings.cacheSize, 10ULL << 30U);
-    EXPECT_EQ(settings.cacheMemory, 500ULL << 20U);
+    EXPECT_EQ(settings.cacheMemory, 512ULL << 20U);
     EXPECT_EQ(settings.maxUnsynced, 256ULL << 20U);
     EXPECT_EQ(settings.payloadSize, 1300U);
-    EXPECT_EQ(settings.networkMemory, 256ULL << 20U);
+    EXPECT_EQ(settings.networkMemory, 320ULL << 20U);
     EXPECT_EQ(settings.serverTimeout, 30s);
     EXPECT_EQ(settings.logInterval, 0s);
 }
@@ -92,15 +93,15 @@ TEST(ClientSettingsTest, PacketsForUnsyncedWrites)
 // What fills the cache cannot be received into: the network memory is left for that.
 TEST(ClientSettingsTest, PacketsForTheCacheInMemory)
 {
-    EXPECT_EQ(Parse({}).GetRecvPackets(), ((256U << 20U) / 1300U) + ((500U << 20U) / 1300U));
-    EXPECT_EQ(Parse({ "--cache-memory=13M" }).GetRecvPackets(), ((256U << 20U) / 1300U) + ((13U << 20U) / 1300U));
+    EXPECT_EQ(Parse({}).GetRecvPackets(), ((320U << 20U) / 1300U) + ((512U << 20U) / 1300U));
+    EXPECT_EQ(Parse({ "--cache-memory=13M" }).GetRecvPackets(), ((320U << 20U) / 1300U) + ((13U << 20U) / 1300U));
 }
 
 TEST(ClientSettingsTest, NetworkMemory)
 {
     using FastTransport::FileSystem::CacheIndex;
     EXPECT_EQ(Parse({ "--network-memory=1G" }).networkMemory, 1ULL << 30U);
-    EXPECT_GT(Parse({}).GetMaxFetches(), 1500);
+    EXPECT_EQ(static_cast<std::size_t>(Parse({}).GetMaxFetches()), FastTransport::FileSystem::ReadAhead::Max) << "the defaults do not limit a read";
     EXPECT_EQ(Parse({ "--network-memory=32M" }).GetMaxFetches(), 204) << "four fifths of it";
     EXPECT_EQ(Parse({ "--cache-memory=13M" }).GetMaxFetches(), CacheIndex::MaxFetches) << "it would leave the memory unread";
 }
@@ -117,7 +118,7 @@ TEST(ClientSettingsTest, PacketSize)
 TEST(ClientSettingsTest, FullCacheLeavesPacketsToReceiveWith)
 {
     using FastTransport::FileSystem::CacheIndex;
-    for (const char* memory : { "--cache-memory=13M", "--cache-memory=500M" }) {
+    for (const char* memory : { "--cache-memory=13M", "--cache-memory=512M" }) {
         for (const char* size : { "--packet-size=1300", "--packet-size=8K", "--packet-size=8872" }) {
             const auto settings = Parse({ memory, size });
             const std::size_t cached = settings.cacheMemory / settings.payloadSize;

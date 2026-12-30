@@ -55,7 +55,7 @@ done in the client's tree, answered at once and sent without waiting
   because the new mtime reaches it with the next getattr (`AUTO_INVAL_DATA`).
 - Reading ahead starts at 4 MB and grows to 24 MB with the blocks that arrive while the reader waits (at most 8 times what it has read), and to 256 MB if the way to the server holds that much
   (`ReadAhead::NoteReaderWaits`). `ClientSettings::GetMaxFetches` limits it for all files together,
-  so that the packets in the pools suffice: 1638 blocks (205 MB) by default, less with a small
+  so that the packets in the pools suffice: all 256 MB by default, less with a small
   `--network-memory` or `--cache-memory`. The client does not know the server's `--network-memory`.
 - A small read out of order fetches only 32 KB (`BlockCache::GetNeeded`), but the
   limit of the cache on disk counts a whole block for them (`CacheIndex::NoteBlockOnDisk`):
@@ -136,7 +136,7 @@ done in the client's tree, answered at once and sent without waiting
   as a use: such a file leaves the client's cache, and the kernel keeps its pages.
   Blocks with unsynced writes are dropped freely: the bytes are in the stream, and a
   block fetched again is read after them.
-- The limit of the data in memory is `--cache-memory` (500 MB by default). Reading a file again
+- The limit of the data in memory is `--cache-memory` (512 MB by default). Reading a file again
   with `O_DIRECT` is about 20 % slower from there than from the kernel's page cache of the cache file. The packets for
   it are created at start, so the client takes about 1.3 times that also when it is idle.
   A file that does not fit still goes through the memory to the disk while it is read.
@@ -415,8 +415,8 @@ Every exception is logged with the name of the job. What is missing:
 - Metadata of all files shares the server's one main queue, and the writes of
   one file one thread (up to four with `--direct-writes`); reads and `fsync` go to the disk queues. A change of a name waits for the writes
   before it, whatever files they are for.
-- 80,000 packets for one connection on the server, about 130 MB of RSS, and 480,000 on the
-  client, 750 MB: 400,000 of them for `--cache-memory`. 70,000 of the server's are the
+- 80,000 packets for one connection on the server, about 130 MB of RSS. The client takes
+  1.4 GB of RSS at start, 1.2 GB with packets of 8 KB, the largest part for `--cache-memory`. 70,000 of the server's are the
   application's (`PacketPools`). With `--packet-size=8K` there are fewer, for the same
   amount of data (`ScalePackets`). Each
   further connection needs its own, created at start, so the number of clients must
