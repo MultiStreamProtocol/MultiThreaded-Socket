@@ -10,6 +10,7 @@
 #include <random>
 #include <set>
 #include <span>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -203,6 +204,33 @@ TEST_F(InFlightQueueTest, FewPacketsGoTwice)
     ASSERT_GT(queue.GetNumberPacketToSend(), 0U);
     EXPECT_EQ(Return(SendBefore(5ms, MakePackets(5, 5 + InFlightQueue::FewPackets))), Numbers {});
     EXPECT_TRUE(queue.CheckTimeouts().copies.empty()) << "many packets";
+}
+
+// Many requests for the blocks of a file are on their way at once, and one that got lost held up all after it.
+TEST_F(InFlightQueueTest, SmallPacketsGoTwiceHoweverMany)
+{
+    // A round trip of 100 ms.
+    EXPECT_EQ(Return(SendBefore(100ms, MakePackets(1, 1))), Numbers {});
+    EXPECT_EQ(Ack({ 1 }), Numbers { 1 });
+
+    constexpr SeqNumberType Together = 8;
+    constexpr SeqNumberType Many = 2 * InFlightQueue::FewPackets;
+    for (SeqNumberType first = 2; first < 2 + Many; first += Together) {
+        auto packets = MakePackets(first, first + Together - 1);
+        for (auto& packet : packets) {
+            packet.GetPacket()->SetPayloadSize(InFlightQueue::SmallPayload);
+        }
+        while (queue.GetNumberPacketToSend() <= Together) {
+            // There is no more to send than may go now.
+            std::this_thread::yield();
+        }
+        EXPECT_EQ(Return(SendBefore(5ms, std::move(packets))), Numbers {});
+    }
+    auto copies = queue.CheckTimeouts();
+    EXPECT_TRUE(copies.lost.empty());
+    ASSERT_EQ(copies.copies.size(), Many);
+    EXPECT_EQ(Return(SendBefore(5ms, std::move(copies.copies))), Numbers {});
+    EXPECT_TRUE(queue.CheckTimeouts().copies.empty()) << "one copy is enough";
 }
 
 // There a lost packet is known soon.

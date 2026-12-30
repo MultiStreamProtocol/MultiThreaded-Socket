@@ -348,7 +348,8 @@ nothing.
 gets lost. So one that is sent again goes twice, `CopyDelay` apart (`SpeedController::CheckCopy`),
 unless the round trip is short or many packets are lost. So does each packet of a small message: with
 nothing more to send and at most `InFlightQueue::FewPackets` on their way, a lost one would cost a round trip and a half,
-and the copies are little traffic. An ack counts from the first time then, so that round trips are still measured. An ack behind a gap is told in two `Sack`s
+and the copies are little traffic. Those of at most `InFlightQueue::SmallPayload` bytes go twice however many there are: a client
+that reads a large file has hundreds of requests on their way. An ack counts from the first time then, so that round trips are still measured. An ack behind a gap is told in two `Sack`s
 (`RecvQueue::TakeSelectiveAcks`), as one of them may get lost.
 
 A file operation is a chain of jobs, e.g. for create: `RequestCreateJob` (client, sends) →

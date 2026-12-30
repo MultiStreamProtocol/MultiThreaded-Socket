@@ -27,6 +27,9 @@ public:
     // With at most that many on their way, and no more to send, each packet goes twice
     // (SpeedController::CheckCopy). As many as a read of 32 KB takes.
     static constexpr std::size_t FewPackets = 32;
+    // Those with at most that many bytes go twice however many are on their way: many
+    // requests at once are little traffic, but a lost one holds up all after it.
+    static constexpr std::size_t SmallPayload = 256;
 
     explicit InFlightQueue(const std::shared_ptr<ConnectionContext>& context);
     // `first` is the number of the first packet.

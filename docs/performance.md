@@ -386,6 +386,27 @@ with the `fsync`. RelWithDebInfo, master `336b23c` with its default `--max-unsyn
   is the limit (`--network-memory`).
 - The client takes 1134 MB at start instead of 918. Loopback did not change (5 rounds, all within the noise).
 
+### 2026-12-30, what holds a large file back with 2 % loss
+
+`netem` on one machine, 10 Gbit/s, packets of 8 KB, a round trip of 100 ms, loss each way. A file of 4 GB, the client's cache on disk limited to
+1 GB, server and cache on a RAM disk, all bytes compared. RelWithDebInfo, before: `9b02576`. MB/s (10^6 bytes), medians of 5 runs with loss, both of 2 without:
+
+| | Before | After | After the first 2 s, before | after |
+|---|---|---|---|---|
+| Read, 2 % | 479 (448-495) | 569 (510-607) | 565 | 676 |
+| Write + `fsync`, 2 % | 499 (493-504) | 736 (698-775) | 562 | 930 |
+| Read, no loss | 958, 958 | 943, 957 | 1240 | 1239 |
+| Write + `fsync`, no loss | 930, 942 | 915, 925 | 1176 | 1142 |
+
+- Among the 15000 packets of a round trip some are always lost, and what comes after waits about 125 ms for the next try. So
+  data is on its way for 225 ms, not 100: about 280 MB at 10 Gbit/s.
+- The server received into half of `--network-memory`, 128 MB, and the client waited for its window all the time. Now all of it: 256 MB.
+- A read waited for its requests too: a lost one holds up all after it. They go twice now (`InFlightQueue::SmallPayload`), before only while at most
+  32 packets were on their way.
+- `--network-memory` and `--max-unsynced` of 512 MB gave 760 for a write, of 1 GB 811 (1 run each, before the change). A read did not gain from
+  512 MB (1 run); what limits it now is not known.
+- Loopback did not change (5 rounds, all within the noise).
+
 ### Small operations with delay and loss
 
 `netem` on one machine, packets of 1300 bytes, a round trip of 100 ms, 2 % lost each way; 20 to 30 operations in a run, 2 runs with

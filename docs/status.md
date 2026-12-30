@@ -431,5 +431,6 @@ Every exception is logged with the name of the job. What is missing:
 - The receiver announces its window in the sequence number of a `Sack`, and the
   sender keeps to it (`SendQueue::GetAllowedPackets`). A slow application on one side
   so stops the sender instead of using up the packets for acknowledgements.
+- The server takes `--network-memory` twice, for what it sends and for what it receives: 0.5 GB by default.
 - `--max-unsynced` above 25 MB adds to the client's packets, up to 286 MB: with the default the client takes 1.1 GB at start.
 - Compared with NFS on two small machines without delay or loss, and with them only on one computer (`netem`). Always with files in memory.
