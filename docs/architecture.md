@@ -234,7 +234,7 @@ flowchart LR
 | FUSE threads, up to 100 (`FileSystem::Start`) | Client | Nothing: they make jobs, and answer a few requests themselves. `FileSystem::Start` does not change the working directory of the process | None between threads. It begins at the queue the job goes to | The server. A write may wait here for free packets (`RemoteFileSystem::FuseWriteBuf`) |
 | `FuseNotifier` | Client | Its queue of notifications | As they were queued | May block in the kernel; that is why it exists. No job queue may make these calls itself |
 | Main queue | Client | `Leaf` tree, `ClientMetadata`, `ClientDirectory`, `ClientSession`, `SessionRecovery`, `RequestLog`, `PendingRequests` | As scheduled. This is the order in which changes get their request IDs | Kernel notifications, file data on the disk, packets that only a later job of this queue gives back |
-| Main queue | Server | `Leaf` tree, `ServerFiles`, `RequestLane` | As scheduled; the lane keeps the client's order | File data on the disk, packets that only a later job of this queue gives back |
+| Main queue | Server | `Leaf` tree, `ServerFiles`, `ServerFileState`, `RequestLane` | As scheduled; the lane keeps the client's order | File data on the disk, packets that only a later job of this queue gives back |
 | `cacheTreeQueue`, 4 shards | Client | `BlockCache` with its parts and the entries of `CacheIndex`, for the inodes of the shard | As scheduled for one inode; none between shards | The server. It does write the client's own bytes to the cache file |
 | Disk queues, 4 | Both | Each its own free disk packets | None: jobs are dealt out in turn. Only those that store blocks in one cache file run in order on one thread (`DiskJob::GetWrittenInode`) | May block on the disk, but must not wait for the main queue |
 | Reply queues, 4 (`ClientTaskScheduler`) | Client | A buffer each | None: replies to large reads are dealt out in turn | The disk and the other queues. The kernel takes a reply without waiting for anybody |
@@ -849,6 +849,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `DirectoryReadAhead` | Client: which directories to ask for while an application walks through a tree | Main | `FileSystemCommon/include/DirectoryReadAhead.hpp` |
 | `FileReadAhead` | Client: which small files to fetch while an application reads one after another | Main | `FileSystemCommon/include/FileReadAhead.hpp` |
 | `ServerFiles` | Server: which file a `Leaf` is, the IDs given to the client, what the client holds. The open handles hold the names of directories being listed | Main | `FileSystemCommon/include/ServerFiles.hpp` |
+| `ServerFileState` | Server: the device and inode of one file, its open handles and listings, its watch | Main | `FileSystemCommon/include/ServerFileState.hpp` |
 | `BlockCache` | Client: the data of one file, in memory, in the cache file and on its way | Shard | `FileSystemCommon/include/BlockCache.hpp` |
 | `BlockFetches` | Part of `BlockCache`: the blocks on their way and the reads that wait | Shard | `FileSystemCommon/include/BlockFetches.hpp` |
 | `ReadAhead` | Part of `BlockCache`: how far ahead of the reader to fetch | Shard | `FileSystemCommon/include/ReadAhead.hpp` |

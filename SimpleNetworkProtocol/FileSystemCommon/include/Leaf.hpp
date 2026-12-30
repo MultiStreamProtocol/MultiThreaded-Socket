@@ -22,9 +22,8 @@
 #include "FileAttributes.hpp"
 #include "FileCache/BufferView.hpp"
 #include "FileCache/Range.hpp"
-#include "IDirectoryWatcher.hpp"
 #include "MultiList.hpp"
-#include "RemoteFileHandle.hpp"
+#include "ServerFileState.hpp"
 
 namespace FastTransport::Protocol {
 class IPacket;
@@ -38,7 +37,8 @@ class FileTree;
 
 // A file or directory in the tree: its names, its children and who refers to it. The
 // data is in BlockCache, what the client knows of the attributes in ClientMetadata,
-// and of the names in a directory in ClientDirectory.
+// and of the names in a directory in ClientDirectory. What only the server needs is in
+// ServerFileState.
 // A file may have several names (hard links): all of them
 // share the Leaf, and so the data, the attributes and the inode. GetName,
 // GetParent and GetFullPath tell the first one; every name works as well as
@@ -156,30 +156,9 @@ public:
     // Whether SetServerInode gave this Leaf the inode of a server Leaf.
     [[nodiscard]] bool HasServerInode() const noexcept { return _serverInode != 0; }
 
-    // Server, main queue: the device and the inode, to find the Leaf by when the
-    // file turns up under another name (ServerFiles::NoteFileId).
-    using FileId = std::pair<dev_t, ino_t>;
-    [[nodiscard]] const std::optional<FileId>& GetFileId() const noexcept { return _fileId; }
-    void SetFileId(const std::optional<FileId>& fileId) noexcept { _fileId = fileId; }
-
-    // Server, main queue: the open handles of the file or directory. An unlinked one is
-    // reached through them, its name is gone or another file's.
-    void NoteOpened(const std::shared_ptr<RemoteFileHandle>& handle) const;
-    [[nodiscard]] std::shared_ptr<RemoteFileHandle> GetOpenHandle() const;
-
-    // Server, main queue: opendir and releasedir. While a directory is listed
-    // its entries keep their Leaves. The offsets in the listing do not depend on
-    // it (RemoteFileHandle::names).
-    void NoteListing(int change) const noexcept { _listings += change; }
-    [[nodiscard]] bool IsListed() const noexcept { return _listings > 0; }
-
     // Client, main queue: the last use of the entry (FileTree::NoteUsed).
     [[nodiscard]] std::chrono::steady_clock::time_point GetLastUse() const noexcept { return _lastUse; }
     void SetLastUse(std::chrono::steady_clock::time_point time) noexcept { _lastUse = time; }
-
-    // Server, main queue: the directory's watch (ServerFiles::WatchDirectory).
-    [[nodiscard]] int GetWatch() const noexcept { return _watch; }
-    void SetWatch(int watch) const noexcept { _watch = watch; }
 
     void SetTree(FileTree* tree) noexcept { _tree = tree; }
     [[nodiscard]] FileTree* GetTree() const noexcept { return _tree; }
@@ -228,6 +207,10 @@ public:
     [[nodiscard]] ClientDirectory& Directory() noexcept { return _directory; }
     [[nodiscard]] const ClientDirectory& Directory() const noexcept { return _directory; }
 
+    // What the server keeps for it. It is not part of the tree, so a const Leaf lets it
+    // change. Main queue.
+    [[nodiscard]] ServerFileState& Server() const noexcept { return _server; }
+
 private:
     // This Leaf and what is in it left the tree, or came into a directory that
     // did: nobody finds them by the server's inode or drops them as unused. A
@@ -246,7 +229,6 @@ private:
     std::atomic<uintmax_t> _size;
     Leaf* _parent;
     std::vector<FileName> _otherNames;
-    std::optional<FileId> _fileId;
     bool _detached = false;
     // Kernel-side reference count. AddRef is called whenever we hand a
     // newly-resolved client inode to the kernel (fuse_reply_entry from a
@@ -268,16 +250,13 @@ private:
     mutable std::shared_ptr<const Leaf> _selfPin;
     std::uint64_t _serverInode = 0;
     FileTree* _tree = nullptr;
-    mutable std::vector<std::weak_ptr<RemoteFileHandle>> _openHandles;
-    mutable int _watch = IDirectoryWatcher::NotWatched;
     std::uint64_t _serverLookups = 0;
     std::chrono::steady_clock::time_point _lastUse;
-    // Server: open listings (NoteListing).
-    mutable int _listings = 0;
     std::atomic<std::chrono::steady_clock::time_point> _lastDataUse;
     std::unique_ptr<BlockCache> _blocks;
     ClientMetadata _client;
     ClientDirectory _directory;
+    mutable ServerFileState _server;
 };
 
 } // namespace FastTransport::FileSystem

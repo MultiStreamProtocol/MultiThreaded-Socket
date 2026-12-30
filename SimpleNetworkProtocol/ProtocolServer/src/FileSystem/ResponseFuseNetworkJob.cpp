@@ -172,7 +172,7 @@ void ResponseFuseNetworkJob::WriteStatus(Writer& writer, std::uint64_t inode, co
 std::filesystem::path ResponseFuseNetworkJob::GetFilePath(const Leaf& leaf)
 {
     if (leaf.IsDetached()) {
-        const auto handle = leaf.GetOpenHandle();
+        const auto handle = leaf.Server().GetOpenHandle();
         if (const auto* file = handle != nullptr ? dynamic_cast<const FileSystem::NativeFile*>(handle->file2.get()) : nullptr; file != nullptr) {
             return std::filesystem::path("/proc/self/fd") / std::to_string(file->GetHandle());
         }

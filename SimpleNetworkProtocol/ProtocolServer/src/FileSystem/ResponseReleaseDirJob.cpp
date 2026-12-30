@@ -42,7 +42,7 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
 
     auto& leaf = GetLeaf(inode, fileTree);
     if (&leaf != &fileTree.GetServerFiles().GetStaleLeaf()) {
-        leaf.NoteListing(-1);
+        leaf.Server().NoteListing(-1);
         FileSystem::ServerFiles::DropUnreferencedChildren(leaf);
     }
     fileTree.GetServerFiles().ReleaseReferences(leaf, 1);

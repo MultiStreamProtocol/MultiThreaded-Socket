@@ -19,7 +19,7 @@ namespace {
     // Of a directory only while the server watches it: else the client would not hear of its next change.
     bool MayTellAttributes(const FileSystem::Leaf& leaf)
     {
-        return !leaf.IsDetached() && (leaf.GetType() != std::filesystem::file_type::directory || leaf.GetWatch() != FileSystem::IDirectoryWatcher::NotWatched);
+        return !leaf.IsDetached() && (leaf.GetType() != std::filesystem::file_type::directory || leaf.Server().GetWatch() != FileSystem::IDirectoryWatcher::NotWatched);
     }
 } // namespace
 

@@ -475,22 +475,6 @@ void Leaf::CancelAllPendingJobs()
     }
 }
 
-void Leaf::NoteOpened(const std::shared_ptr<RemoteFileHandle>& handle) const
-{
-    std::erase_if(_openHandles, [](const auto& opened) { return opened.expired(); });
-    _openHandles.push_back(handle);
-}
-
-std::shared_ptr<RemoteFileHandle> Leaf::GetOpenHandle() const
-{
-    for (const auto& opened : _openHandles) {
-        if (auto handle = opened.lock(); handle != nullptr) {
-            return handle;
-        }
-    }
-    return nullptr;
-}
-
 bool Leaf::IsFresh(std::chrono::steady_clock::time_point received) const noexcept
 {
     return _tree == nullptr

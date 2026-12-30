@@ -236,7 +236,7 @@ TEST(OpenDirectoryTest, ServerTakesTheIdOfTheClient)
         const auto handle = files.GetRemoteFileHandleRegistry().Acquire(ClientFile);
         ASSERT_NE(handle, nullptr);
         EXPECT_EQ(handle->openError == 0, exists);
-        EXPECT_TRUE(opened.IsListed());
+        EXPECT_TRUE(opened.Server().IsListed());
         EXPECT_EQ(opened.GetNlookup(), 1U);
 
         const FileHandle* const clientHandle = nullptr;
@@ -244,7 +244,7 @@ TEST(OpenDirectoryTest, ServerTakesTheIdOfTheClient)
         release << std::uint64_t { 0 } << inode << ClientFile << clientHandle;
         (void)RunJob<TaskQueue::ResponseReleaseDirJob>(tree, release);
         EXPECT_EQ(files.GetRemoteFileHandleRegistry().Acquire(ClientFile), nullptr);
-        EXPECT_FALSE(held->IsListed());
+        EXPECT_FALSE(held->Server().IsListed());
         EXPECT_EQ(held->GetNlookup(), 0U);
     }
 }

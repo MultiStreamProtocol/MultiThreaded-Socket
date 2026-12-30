@@ -154,7 +154,7 @@ done in the client's tree, answered at once and sent without waiting
   (Linux 6.18); on an older kernel they stay until it needs memory. A directory
   stays as long as something in it.
 - The server drops a `Leaf` nothing refers to (`ServerFiles::ReleaseReferences`), but
-  not while its directory is listed (`Leaf::IsListed`). Offsets no longer need that
+  not while its directory is listed (`ServerFileState::IsListed`). Offsets no longer need that
   rule, so it can be removed.
   A client that disappears never forgets.
 - The server watches only the directories the client uses, from the first reply
