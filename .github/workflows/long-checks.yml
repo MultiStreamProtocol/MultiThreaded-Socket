@@ -52,7 +52,7 @@ jobs:
 
             # run.sh builds the server and client itself (RelWithDebInfo, no sanitizers).
             - name: Run xfstests (basic.list)
-              run: PACKET_SIZE=${{ matrix.packet-size }} SERVER_OPTIONS=${{ matrix.server-options }} BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v18 SimpleNetworkProtocol/xfstests/run.sh
+              run: PACKET_SIZE=${{ matrix.packet-size }} SERVER_OPTIONS=${{ matrix.server-options }} BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v19 SimpleNetworkProtocol/xfstests/run.sh
 
             - name: Upload xfstests results
               if: always()
@@ -92,4 +92,4 @@ jobs:
                 password: ${{ secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
 
             - name: Run the kill test
-              run: BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v18 SimpleNetworkProtocol/killtest/run.sh
+              run: BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v19 SimpleNetworkProtocol/killtest/run.sh

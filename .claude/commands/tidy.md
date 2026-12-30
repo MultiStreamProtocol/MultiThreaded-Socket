@@ -35,7 +35,7 @@ Run clang-tidy on all C/C++ files changed vs master, auto-fix all warnings, then
 4. **Report results** — show which files were modified and summarize any remaining issues.
 
 ## Notes
-- The Docker image is `clang-tidy-image` (built from `clang-tidy-docker/`). If it's not present, tell the user to build it first: `cd clang-tidy-docker && ./builddocker.sh`
+- The Docker image is `clang-tidy-image` (built from `clang-tidy-docker/`). If it's not present, tell the user to build it first: `cd clang-tidy-docker && ./builddocker.sh build`
 - Claude Code runs inside a container, so `/workspace` is not a valid host path for Docker bind mounts. `tidy-get-files.sh` resolves the real host path automatically.
 - The repo root is mounted at `/build` inside the container
 - File paths passed to clang-tidy/clang-format inside the container must use the `/build/` prefix

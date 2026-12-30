@@ -168,7 +168,7 @@ cd clang-tidy-docker
 docker build --pull --tag clang-tidy-image .
 ```
 
-(`clang-tidy-docker/builddocker.sh` does the same and also pushes the image to `ghcr.io`, which needs registry credentials.)
+(`clang-tidy-docker/builddocker.sh` builds it for x86-64 and arm64 and also pushes both to `ghcr.io` under one tag, which needs registry credentials; `builddocker.sh build` only builds.)
 
 Run the configure and build commands inside the container, with the repository root mounted at `/build`:
 

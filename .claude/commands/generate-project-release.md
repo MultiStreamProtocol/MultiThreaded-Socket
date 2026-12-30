@@ -17,5 +17,5 @@ Configure the project in Release mode using cmake inside the local Docker contai
    - On failure: show the errors clearly and stop.
 
 ## Notes
-- The Docker image is `clang-tidy-image` (built from `clang-tidy-docker/`). If it's not present, tell the user to build it first: `cd clang-tidy-docker && ./builddocker.sh`
+- The Docker image is `clang-tidy-image` (built from `clang-tidy-docker/`). If it's not present, tell the user to build it first: `cd clang-tidy-docker && ./builddocker.sh build`
 - The repo root is mounted at `/build` inside the container

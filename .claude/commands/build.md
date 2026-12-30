@@ -17,5 +17,5 @@ Build the project using ninja inside the local Docker container (`clang-tidy-ima
    - On failure: show the errors clearly and stop. Do not attempt to fix build errors unless the user asks.
 
 ## Notes
-- The Docker image is `clang-tidy-image` (built from `clang-tidy-docker/`). If it's not present, tell the user to build it first: `cd clang-tidy-docker && ./builddocker.sh`
+- The Docker image is `clang-tidy-image` (built from `clang-tidy-docker/`). If it's not present, tell the user to build it first: `cd clang-tidy-docker && ./builddocker.sh build`
 - The repo root is mounted at `/build` inside the container
