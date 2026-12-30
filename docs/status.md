@@ -36,7 +36,7 @@ done in the client's tree, answered at once and sent without waiting
   message being sent, up to 1 MB: 80 ms at 100 Mbit/s for each round trip. Writes
   split into smaller messages would shorten that. Changes keep the common order,
   save for those an `fsync` needs.
-- Past `--max-unsynced` (32 MB) of confirmed bytes the writer waits.
+- Past `--max-unsynced` (256 MB) of confirmed bytes the writer waits.
 - `fsync` waits until the file is on the server's disk. A confirmed write that
   fails later is reported once by `fsync` or `close` of every handle open at the
   time (`ClientMetadata::TakeWriteError`); `close` does not wait, so an error that comes after
@@ -318,10 +318,12 @@ Every exception is logged with the name of the job. What is missing:
   (`SpeedControllerTest`) and with `netem`. Not done: how it shares a link with TCP or
   with a second connection was not measured, and after the round trip of the route
   grows a lot it needs up to 10 s to notice.
-- With loss and a long round trip the unsynced data limits a write: 32 MB (`--max-unsynced`) gave 70 MB/s
-  of 1 Gbit/s at a loss of 2 % and 100 ms, and 95 MB/s of 10 Gbit/s; with 240M the latter was 236 MB/s
-  ([performance.md](performance.md)). A lost packet holds back all after it for a round trip or two, so
-  two or three times what the link holds must be on its way. `--log-connection` shows who waits for what.
+- With loss and a long round trip the unsynced data limits a write if `--max-unsynced` is small: 32 MB gave 134 MB/s of
+  10 Gbit/s at a loss of 2 % and 100 ms, the default of 256 MB 430 MB/s ([performance.md](performance.md)). A lost packet
+  holds back all after it for a round trip or two, so two or three times what the link holds must be on its way. With more,
+  the server's `--network-memory` is the limit. `--log-connection` shows who waits for what.
+- `--max-unsynced` does not depend on the link: at 100 Mbit/s the server may be 20 s behind, and an `fsync` of a large file
+  waits for that.
 - The receive queue holds 65536 packets (`RecvQueue::QueueSize`): with 1300 bytes 85 MB, less than `--network-memory`.
 - `SpeedController::CheckLost` waits a quarter of a round trip for a packet that others have overtaken. On links that keep
   the order less would do, but nothing measures that.
@@ -429,5 +431,5 @@ Every exception is logged with the name of the job. What is missing:
 - The receiver announces its window in the sequence number of a `Sack`, and the
   sender keeps to it (`SendQueue::GetAllowedPackets`). A slow application on one side
   so stops the sender instead of using up the packets for acknowledgements.
-- `--max-unsynced` above 25 MB adds to the client's packets, up to 260 MB.
+- `--max-unsynced` above 25 MB adds to the client's packets, up to 286 MB: with the default the client takes 1.1 GB at start.
 - Compared with NFS on two small machines without delay or loss, and with them only on one computer (`netem`). Always with files in memory.

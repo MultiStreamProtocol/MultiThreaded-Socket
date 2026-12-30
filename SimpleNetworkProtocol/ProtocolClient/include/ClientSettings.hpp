@@ -9,6 +9,7 @@
 
 #include "PacketPools.hpp"
 #include "PayloadSize.hpp"
+#include "UnsyncedChanges.hpp"
 
 namespace FastTransport::FileSystem {
 class FileTree;
@@ -37,7 +38,7 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     // Bytes of packets for data on its way from the server, taken at start.
     std::uint64_t networkMemory = Protocol::PacketPools::DefaultMemory;
     // Bytes of confirmed writes the server may not have yet; 0: writes wait for it.
-    std::uint64_t maxUnsynced = 32ULL * 1024 * 1024;
+    std::uint64_t maxUnsynced = FileSystem::UnsyncedChanges::DefaultLimit;
     // fsync fails when nothing came from the server for this long.
     std::chrono::seconds serverTimeout { 30 };
     // Between two lines about the connection in the log; 0: none.
@@ -56,8 +57,10 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
                                               "                         on the whole way: 8K an MTU of at least 8240\n"
                                               "  --network-memory=SIZE  for data on its way from the server, at least 32M (default 256M), taken\n"
                                               "                         at start: a fast link with a long round trip or loss needs much\n"
-                                              "  --max-unsynced=SIZE    writes confirmed before the server has them, 0K for none (default 32M);\n"
-                                              "                         above 32M the client takes that much more memory at start\n"
+                                              "  --max-unsynced=SIZE    writes confirmed before the server has them, 0K for none (default 256M),\n"
+                                              "                         and the memory for them, taken at start: with a long round\n"
+                                              "                         trip fewer make the writer wait, on a slow link fsync waits\n"
+                                              "                         until all of them are sent\n"
                                               "  --server-timeout=TIME  fsync fails with EIO when the server was silent for TIME,\n"
                                               "                         at least 10s (default 30s); the data is still sent later\n"
                                               "  --log-connection=TIME  each TIME, e.g. 10s, a line about the connection goes to the log:\n"
