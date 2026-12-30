@@ -628,6 +628,12 @@ sequenceDiagram
   done and answered ahead of the answers to earlier ones.
 - Past `--max-unsynced` the reply is held back (`UnsyncedChanges::AddWrite`) until the
   server has caught up (`TakeConfirmed`).
+- A `copy_file_range` of up to 128 KB is such a write too if the client has all the bytes
+  (`CopyCachedRangeJob`, on the shard of the file they come from): `ReadCopiedRangeJob` reads them into free packets on
+  a disk queue, and `RequestWriteJob` goes on as with an application's write. The bytes travel, though the server has them,
+  but the application does not wait, and the message can be repeated: a copy the server makes could take newer bytes the second
+  time. For longer copies, and for bytes the client does not have, the server copies (`RequestCopyRangeJob`) and the
+  application waits.
 - The server runs writes on its four write queues, not on the main queue. Those to one file
   run one after another: the kernel lets only one at a time write a file through its page
   cache. Those to different files run at the same time (`RequestLane`). A write for which no single file is known, such
