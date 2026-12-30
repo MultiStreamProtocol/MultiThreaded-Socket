@@ -167,14 +167,6 @@ void TaskSchedulerBase::ScheduleDiskJob(std::unique_ptr<DiskJob>&& job)
     });
 }
 
-void TaskSchedulerBase::ReturnFreeDiskPackets(Protocol::IPacket::List&& packets)
-{
-    const size_t idx = _nextDiskQueue.fetch_add(1, std::memory_order_relaxed) % DiskThreadCount;
-    _diskQueues.at(idx).Async([packets = std::move(packets), this, idx](std::stop_token /*stop*/) mutable {
-        _freeDiskPackets.at(idx).splice(std::move(packets));
-    });
-}
-
 void TaskSchedulerBase::ReturnFreeRecvPackets(Protocol::IPacket::List&& packets)
 {
     _connection.get().AddFreeRecvPackets(std::move(packets));

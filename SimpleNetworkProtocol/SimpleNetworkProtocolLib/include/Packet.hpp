@@ -66,16 +66,6 @@ public:
         _dstAddr = addr;
     }
 
-    [[nodiscard]] std::chrono::nanoseconds GetTime() const
-    {
-        return _time;
-    }
-
-    void SetTime(const std::chrono::nanoseconds& time)
-    {
-        _time = time;
-    }
-
     std::span<ElementType> GetHeader() override { return { _header, HeaderSize }; }
     std::span<ElementType> GetPayloadBuffer() override { return _payload; }
     void SetDatagram(std::span<const ElementType> datagram) override;
@@ -94,7 +84,6 @@ private:
     std::size_t _receivedSize; // the whole buffer if the packet was made here
 
     ConnectionAddr _dstAddr;
-    std::chrono::nanoseconds _time;
 };
 
 } // namespace FastTransport::Protocol

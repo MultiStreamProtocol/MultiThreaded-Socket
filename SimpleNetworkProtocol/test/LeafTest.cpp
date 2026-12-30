@@ -7,59 +7,14 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
-#include <sstream>
 #include <string>
 
-#include "ByteStream.hpp"
 #include "FileTree.hpp"
-#include "LeafSerializer.hpp"
 #include "Packet.hpp"
 
 namespace {
 
 using FastTransport::FileSystem::Leaf;
-
-std::shared_ptr<Leaf> GetTestLeaf()
-{
-    auto root = std::make_shared<Leaf>("test", std::filesystem::file_type::directory, 0, nullptr);
-
-    root->AddChild(
-            "folder1",
-            std::filesystem::file_type::directory, 0)
-        .AddChild(
-            "file1",
-            std::filesystem::file_type::regular, 100);
-
-    Leaf& folder2 = root->AddChild(
-        "folder2",
-        std::filesystem::file_type::directory, 0);
-
-    folder2.AddChild(
-        "file2_1",
-        std::filesystem::file_type::regular, 200);
-    folder2.AddChild(
-        "file2_2",
-        std::filesystem::file_type::regular, 300);
-
-    return root;
-}
-
-void CompareLeaf(const Leaf& left, const Leaf& right) // NOLINT(misc-no-recursion)
-{
-    EXPECT_EQ(left.GetName(), right.GetName());
-    EXPECT_EQ(left.GetType(), right.GetType());
-    EXPECT_EQ(left.GetChildren().size(), right.GetChildren().size());
-
-    for (const auto& [name, child] : left.GetChildren()) {
-        const auto& rightChild = right.GetChildren().find(name);
-        if (rightChild == right.GetChildren().end()) {
-            FAIL() << "Child not found: " << name;
-            break;
-        }
-
-        CompareLeaf(*child, *rightChild->second);
-    }
-}
 
 FastTransport::Protocol::IPacket::List GetTestData(size_t size, char value)
 {
@@ -83,21 +38,6 @@ FastTransport::Protocol::IPacket::List GetTestData(size_t size, char value)
 } // namespace
 
 namespace FastTransport::FileSystem {
-
-TEST(LeafTest, LeafSerializationTest)
-{
-    const auto root = GetTestLeaf();
-
-    std::basic_stringstream<std::byte> stream;
-    OutputByteStream<std::basic_stringstream<std::byte>> out(stream);
-
-    LeafSerializer::Serialize(*root, out);
-
-    InputByteStream<std::basic_stringstream<std::byte>> input(stream);
-    const auto deserializedRoot = LeafSerializer::Deserialize(input, nullptr);
-
-    CompareLeaf(*root, *deserializedRoot);
-}
 
 TEST(LeafTest, LeafGetDataTest)
 {
@@ -411,33 +351,8 @@ TEST(LeafTest, LeafOutlivesItsRemovedDirectory)
         EXPECT_FALSE(leaf->GetFullPath().native().starts_with("/tmp/test_lost_parent"));
     }
 
-    FastTransport::FileSystem::FileTree moved(std::move(tree));
     EXPECT_NE(looked.GetFullPath(), held->GetFullPath());
-    moved.GetServerFiles().ReleaseReferences(const_cast<Leaf&>(looked), 1); // NOLINT(cppcoreguidelines-pro-type-const-cast)
-}
-
-// A moved tree still knows what the server has not confirmed.
-TEST(LeafTest, MovedTreeKeepsTheClientSession)
-{
-    FastTransport::FileSystem::FileTree tree("/tmp/test", "/tmp/test/cache");
-    auto& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 1);
-    auto& session = tree.GetClientSession();
-    session.AddPendingTimes(file.shared_from_this());
-    session.NoteNameChanging(tree.GetRoot(), "file");
-    session.GetUnsyncedChanges().AddOther();
-    const auto change = session.NextChange();
-
-    FastTransport::FileSystem::FileTree moved(std::move(tree));
-    auto& kept = moved.GetClientSession();
-    EXPECT_TRUE(kept.HasPendingTimes());
-    EXPECT_TRUE(kept.IsNameChanging(moved.GetRoot(), "file"));
-    EXPECT_FALSE(kept.GetUnsyncedChanges().WaitUntilSynced(std::chrono::seconds(0)));
-    EXPECT_GT(kept.NextChange(), change);
-    kept.GetUnsyncedChanges().OtherAnswered();
-
-    FastTransport::FileSystem::FileTree target("/tmp/other", "/tmp/other/cache");
-    target = std::move(moved);
-    EXPECT_TRUE(target.GetClientSession().HasPendingTimes());
+    tree.GetServerFiles().ReleaseReferences(const_cast<Leaf&>(looked), 1); // NOLINT(cppcoreguidelines-pro-type-const-cast)
 }
 
 // Regression: what came into a removed directory was tracked like the rest of

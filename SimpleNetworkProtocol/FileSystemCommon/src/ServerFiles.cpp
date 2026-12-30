@@ -35,14 +35,6 @@ ServerFiles::ServerFiles(FileTree& tree)
 {
 }
 
-void ServerFiles::SetTree(FileTree& tree) noexcept
-{
-    _tree = tree;
-    if (_staleLeaf != nullptr) {
-        _staleLeaf->SetTree(&tree);
-    }
-}
-
 void ServerFiles::DropPins()
 {
     if (_staleLeaf != nullptr) {
@@ -94,29 +86,29 @@ Leaf& ServerFiles::GetStaleLeaf()
 
 void ServerFiles::NoteFileId(Leaf& leaf, const struct stat& status)
 {
-    const Leaf::FileId fileId { status.st_dev, status.st_ino };
-    if (leaf.GetType() == std::filesystem::file_type::directory || leaf.IsDetached() || leaf.GetFileId() == fileId) {
+    const ServerFileState::FileId fileId { status.st_dev, status.st_ino };
+    if (leaf.GetType() == std::filesystem::file_type::directory || leaf.IsDetached() || leaf.Server().GetFileId() == fileId) {
         return;
     }
     ForgetFileId(leaf);
-    leaf.SetFileId(fileId);
+    leaf.Server().SetFileId(fileId);
     _files.insert_or_assign(fileId, leaf.weak_from_this());
 }
 
 void ServerFiles::ForgetFileId(Leaf& leaf)
 {
-    if (!leaf.GetFileId()) {
+    if (!leaf.Server().GetFileId()) {
         return;
     }
-    if (const auto entry = _files.find(*leaf.GetFileId()); entry != _files.end()) {
+    if (const auto entry = _files.find(*leaf.Server().GetFileId()); entry != _files.end()) {
         if (const auto known = entry->second.lock(); known == nullptr || known.get() == &leaf) {
             _files.erase(entry);
         }
     }
-    leaf.SetFileId(std::nullopt);
+    leaf.Server().SetFileId(std::nullopt);
 }
 
-std::shared_ptr<Leaf> ServerFiles::FindFile(const Leaf::FileId& fileId, std::filesystem::file_type type) const
+std::shared_ptr<Leaf> ServerFiles::FindFile(const ServerFileState::FileId& fileId, std::filesystem::file_type type) const
 {
     const auto entry = _files.find(fileId);
     const auto leaf = entry != _files.end() ? entry->second.lock() : nullptr;
@@ -125,26 +117,26 @@ std::shared_ptr<Leaf> ServerFiles::FindFile(const Leaf::FileId& fileId, std::fil
     }
     // The file may be gone while nobody watched, and its inode used again.
     struct stat status {};
-    const bool same = lstat(leaf->GetFullPath().c_str(), &status) == 0 && Leaf::FileId { status.st_dev, status.st_ino } == fileId;
+    const bool same = lstat(leaf->GetFullPath().c_str(), &status) == 0 && ServerFileState::FileId { status.st_dev, status.st_ino } == fileId;
     return same ? leaf : nullptr;
 }
 
 Leaf& ServerFiles::BindEntry(Leaf& parent, const std::string& name, const struct stat& status, std::filesystem::file_type type, bool replace)
 {
-    const Leaf::FileId fileId { status.st_dev, status.st_ino };
+    const ServerFileState::FileId fileId { status.st_dev, status.st_ino };
     auto child = parent.FindChild(name);
-    if (child != nullptr && child->GetFileId() == fileId && child->GetType() == type && !replace) {
+    if (child != nullptr && child->Server().GetFileId() == fileId && child->GetType() == type && !replace) {
         return *child;
     }
     // Something else may have taken the name while nobody watched. A Leaf with
     // other names is theirs.
-    if (child != nullptr && (replace || child->GetType() != type || (child->HasOtherNames() && child->GetFileId()))) {
+    if (child != nullptr && (replace || child->GetType() != type || (child->HasOtherNames() && child->Server().GetFileId()))) {
         parent.RemoveChild(name);
         child = nullptr;
     }
     // One the client knows, of which this server has not seen the file yet,
     // stays what it is for the client.
-    const bool free = child == nullptr || child->GetFileId() || child->GetNlookup() == 0;
+    const bool free = child == nullptr || child->Server().GetFileId() || child->GetNlookup() == 0;
     if (const auto known = free && type != std::filesystem::file_type::directory ? FindFile(fileId, type) : nullptr; known != nullptr) {
         parent.AddLink(name, known);
         return *known;
@@ -157,18 +149,18 @@ Leaf& ServerFiles::BindEntry(Leaf& parent, const std::string& name, const struct
 
 bool ServerFiles::WatchDirectory(const Leaf& leaf)
 {
-    if (_directoryWatcher == nullptr || leaf.GetType() != std::filesystem::file_type::directory || _directoryWatcher->IsWatched(leaf.GetWatch())) {
+    if (_directoryWatcher == nullptr || leaf.GetType() != std::filesystem::file_type::directory || _directoryWatcher->IsWatched(leaf.Server().GetWatch())) {
         return false;
     }
-    leaf.SetWatch(_directoryWatcher->Watch(leaf.GetFullPath()));
-    return leaf.GetWatch() != IDirectoryWatcher::NotWatched;
+    leaf.Server().SetWatch(_directoryWatcher->Watch(leaf.GetFullPath()));
+    return leaf.Server().GetWatch() != IDirectoryWatcher::NotWatched;
 }
 
 void ServerFiles::UnwatchDirectory(const Leaf& leaf)
 {
-    if (_directoryWatcher != nullptr && leaf.GetWatch() != IDirectoryWatcher::NotWatched) {
-        _directoryWatcher->Unwatch(leaf.GetWatch());
-        leaf.SetWatch(IDirectoryWatcher::NotWatched);
+    if (_directoryWatcher != nullptr && leaf.Server().GetWatch() != IDirectoryWatcher::NotWatched) {
+        _directoryWatcher->Unwatch(leaf.Server().GetWatch());
+        leaf.Server().SetWatch(IDirectoryWatcher::NotWatched);
     }
 }
 
@@ -191,7 +183,7 @@ void ServerFiles::ReleaseReferences(Leaf& leaf, std::uint64_t nlookup)
             continue;
         }
         for (const auto& [parent, name] : current->GetNames()) {
-            if (!parent->IsListed()) {
+            if (!parent->Server().IsListed()) {
                 released.push_back(parent->shared_from_this());
                 parent->RemoveChild(name.native());
             }
@@ -201,7 +193,7 @@ void ServerFiles::ReleaseReferences(Leaf& leaf, std::uint64_t nlookup)
 
 void ServerFiles::DropUnreferencedChildren(Leaf& directory)
 {
-    if (directory.IsListed()) {
+    if (directory.Server().IsListed()) {
         return;
     }
     std::vector<std::string> unreferenced;

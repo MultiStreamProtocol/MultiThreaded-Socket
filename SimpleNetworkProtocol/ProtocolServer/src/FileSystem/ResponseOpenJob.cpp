@@ -61,7 +61,7 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
         // ResponseReleaseJob drops it, also when the open failed.
         leaf.AddRef();
         if (error == 0) {
-            leaf.NoteOpened(handle);
+            leaf.Server().NoteOpened(handle);
         } else {
             writer << MessageType::ResponseOpen;
             writer << requestId;
@@ -84,7 +84,7 @@ ResponseFuseNetworkJob::Message ResponseOpenJob::ExecuteResponse(std::stop_token
     // The registry owns the handle; a never-reused RemoteFileId goes on the
     // wire. See RemoteFileHandleRegistry.hpp for the hazards this avoids.
     auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file));
-    leaf.NoteOpened(handle);
+    leaf.Server().NoteOpened(handle);
     writer << fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Register(std::move(handle));
 
     return {};

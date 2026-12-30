@@ -42,7 +42,7 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
     // the same negative entry the server's ENOENT gives (ResponseLookupInJob).
     // Longer names go to the server, which answers ENAMETOOLONG.
     auto* const parent = GetTree() != nullptr ? LocalChanges::ToLeaf(GetTree(), _parent) : ToClientLeaf(_parent);
-    if (parent != nullptr && _name.size() <= NAME_MAX && parent->IsKnownMissing(_name)) {
+    if (parent != nullptr && _name.size() <= NAME_MAX && parent->Directory().IsKnownMissing(_name)) {
         TRACER() << "missing, answered by the client"
                  << " request: " << _request;
         fuse_entry_param negative {};
@@ -89,7 +89,7 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
     writer << WaitForAnswer(_request);
     writer << ToServerInode(_parent);
     writer << _name;
-    if (parent != nullptr && parent->TakeListingTurn()) {
+    if (parent != nullptr && parent->Directory().TakeListingTurn()) {
         // Where one name is asked for, others follow.
         SetNext(std::make_unique<RequestDirectoryJob>(parent->shared_from_this()));
     }

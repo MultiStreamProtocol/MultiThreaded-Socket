@@ -207,7 +207,7 @@ void ResponseInFuseNetworkJob::NoteMissing(FileTree& fileTree)
     const auto parent = _missingIn == FastTransport::FileSystem::RootInode ? fileTree.GetRoot().shared_from_this() : fileTree.FindLeafByServerInode(_missingIn);
     if (parent != nullptr && !fileTree.GetClientSession().IsNameChanging(*parent, _missingName)) {
         parent->RemoveChild(_missingName);
-        parent->NoteMissing(_missingName);
+        parent->Directory().NoteMissing(_missingName);
     }
 }
 

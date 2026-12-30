@@ -183,7 +183,7 @@ protected:
         EXPECT_TRUE(RunOpen(tree, *file, O_RDWR, ClientFile).empty());
         EXPECT_TRUE(RunOpen(tree, *other, O_RDWR, OtherFile).empty());
         EXPECT_TRUE(RunOpen(tree, *directory, O_RDONLY, Directory).empty());
-        directory->NoteListing(1);
+        directory->Server().NoteListing(1);
         before = ReadFiles();
     }
 
@@ -206,7 +206,7 @@ protected:
         for (const Leaf* leaf : { file, other, directory }) {
             EXPECT_EQ(leaf->GetNlookup(), 1U) << leaf->GetFullPath();
         }
-        EXPECT_TRUE(directory->IsListed());
+        EXPECT_TRUE(directory->Server().IsListed());
         auto& registry = tree.GetServerFiles().GetRemoteFileHandleRegistry();
         for (const RemoteFileId handle : { ClientFile, OtherFile, Directory }) {
             EXPECT_NE(registry.Acquire(handle), nullptr) << handle;

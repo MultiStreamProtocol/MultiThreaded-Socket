@@ -1,6 +1,7 @@
 #include "WriteFileCacheJob.hpp"
 #include <Tracy.hpp>
 
+#include <cassert>
 #include <cerrno>
 #include <cstdint>
 #include <memory>

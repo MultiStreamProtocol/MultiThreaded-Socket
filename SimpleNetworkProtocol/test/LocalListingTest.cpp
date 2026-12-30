@@ -128,7 +128,7 @@ TEST_F(LocalListingTest, AKnownDirectoryIsListedByTheClient)
     ASSERT_FALSE(Asks(handle, entries.back().next, WholePage));
     EXPECT_TRUE(entries.empty()) << "the end";
 
-    tree.GetRoot().SetChildrenKnown(false);
+    tree.GetRoot().Directory().SetChildrenKnown(false);
     EXPECT_TRUE(Asks(handle, 0, WholePage));
 }
 
@@ -146,7 +146,7 @@ TEST_F(LocalListingTest, PagesFitTogetherIfTheDirectoryChanges)
     ASSERT_FALSE(CreateFile(FUSE_ROOT_ID, "a").Empty());
     ASSERT_FALSE(Remove(FUSE_ROOT_ID, "b", false).Empty());
     ASSERT_FALSE(Remove(FUSE_ROOT_ID, "d", false).Empty());
-    tree.GetRoot().SetChildrenKnown(false);
+    tree.GetRoot().Directory().SetChildrenKnown(false);
     ASSERT_FALSE(Asks(handle, offset, WholePage)) << "the server has other offsets";
     EXPECT_EQ(Names(), NameList { "e" });
 }
@@ -186,7 +186,7 @@ TEST_F(LocalListingTest, ManyEntriesWithoutAttributesAreListedByTheServer)
     for (std::size_t index = 0; index <= TaskQueue::MaxDirectoryEntries; ++index) {
         AddKnown(std::to_string(index), std::filesystem::file_type::regular, Attributes(FileMode, 1, 1));
     }
-    root.SetChildrenKnown(true);
+    root.Directory().SetChildrenKnown(true);
     FileHandle handle;
     EXPECT_FALSE(Asks(handle, 0, 4096));
     root.FindChild("7")->Client().InvalidateAttributes();
@@ -208,7 +208,7 @@ TEST_F(LocalListingTest, OpendirDoesNotWait)
     EXPECT_TRUE(files.at(handle->remoteFile).directory);
     EXPECT_EQ(files.at(handle->remoteFile).serverInode, FileSystem::RootInode);
 
-    tree.GetRoot().SetChildrenKnown(false);
+    tree.GetRoot().Directory().SetChildrenKnown(false);
     ASSERT_TRUE(Send(TaskQueue::RequestOpenDirJob(session.NewRequest(), FUSE_ROOT_ID, &fileInfo)));
     EXPECT_EQ(session.Replies(), replies + 1) << "the client does not know it";
 }
@@ -236,7 +236,7 @@ TEST(OpenDirectoryTest, ServerTakesTheIdOfTheClient)
         const auto handle = files.GetRemoteFileHandleRegistry().Acquire(ClientFile);
         ASSERT_NE(handle, nullptr);
         EXPECT_EQ(handle->openError == 0, exists);
-        EXPECT_TRUE(opened.IsListed());
+        EXPECT_TRUE(opened.Server().IsListed());
         EXPECT_EQ(opened.GetNlookup(), 1U);
 
         const FileHandle* const clientHandle = nullptr;
@@ -244,7 +244,7 @@ TEST(OpenDirectoryTest, ServerTakesTheIdOfTheClient)
         release << std::uint64_t { 0 } << inode << ClientFile << clientHandle;
         (void)RunJob<TaskQueue::ResponseReleaseDirJob>(tree, release);
         EXPECT_EQ(files.GetRemoteFileHandleRegistry().Acquire(ClientFile), nullptr);
-        EXPECT_FALSE(held->IsListed());
+        EXPECT_FALSE(held->Server().IsListed());
         EXPECT_EQ(held->GetNlookup(), 0U);
     }
 }

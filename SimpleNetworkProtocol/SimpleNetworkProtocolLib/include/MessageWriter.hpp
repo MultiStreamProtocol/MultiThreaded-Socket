@@ -63,7 +63,6 @@ public:
     // The next `size` bytes of the message are the caller's to fill, before the
     // message is taken (GetWritedPackets). In the order of the message.
     [[nodiscard]] std::vector<std::span<std::byte>> Reserve(std::size_t size);
-    MessageWriter& flush();
     // What follows begins in the next packet. The one the writer is in ends here: it must
     // have something in it.
     void EndPacket();

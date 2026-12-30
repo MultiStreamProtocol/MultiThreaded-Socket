@@ -164,10 +164,10 @@ ResponseFuseNetworkJob::Message ResponseReclaimFilesJob::ExecuteResponse(std::st
         if (&leaf == &fileTree.GetServerFiles().GetStaleLeaf()) {
             // Released without a trace.
         } else if (directory != 0) {
-            GetLeaf(inode, fileTree).NoteListing(1);
+            GetLeaf(inode, fileTree).Server().NoteListing(1);
         }
         if (error == 0) {
-            leaf.NoteOpened(handle);
+            leaf.Server().NoteOpened(handle);
         }
         fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Reclaim(remoteFile, std::move(handle));
     }

@@ -41,7 +41,6 @@ public:
     void ScheduleDiskJob(std::unique_ptr<DiskJob>&& job) override;
     void ScheduleCacheTreeJob(std::unique_ptr<CacheTreeJob>&& job) override;
     void OnConnectionRestarted() override;
-    void ReturnFreeDiskPackets(FastTransport::Protocol::IPacket::List&& packets) override;
     void ReturnFreeRecvPackets(FastTransport::Protocol::IPacket::List&& packets) override;
 
 protected:
@@ -100,8 +99,7 @@ private:
     TaskQueue _readNetworkQueue;
     TaskQueue _mainQueue;
     std::array<TaskQueue, DiskThreadCount> _diskQueues;
-    // CacheTreeJob is shard-affine by inode and used by both sides
-    // (server SetPieceOnDiskJob, client FuseReadFileJob/ApplyBlockCacheJob/etc.).
+    // A CacheTreeJob goes to the queue of its shard, by inode. Only the client has any.
     std::array<TaskQueue, CacheTreeThreadCount> _cacheTreeQueues;
 };
 

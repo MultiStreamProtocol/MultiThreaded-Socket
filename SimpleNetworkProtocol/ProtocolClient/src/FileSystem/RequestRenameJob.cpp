@@ -102,7 +102,7 @@ bool RequestRenameJob::RenameLocally()
     const auto replaced = newParent->FindChild(_names.newName);
     // What is replaced must be known: a directory may have entries.
     const bool canReplace = replaced == nullptr
-        ? newParent->IsKnownMissing(_names.newName)
+        ? newParent->Directory().IsKnownMissing(_names.newName)
         : _flags == 0U && replaced != leaf && replaced->GetType() != std::filesystem::file_type::directory;
     if (leaf == nullptr || !canReplace) {
         return false;
@@ -114,7 +114,7 @@ bool RequestRenameJob::RenameLocally()
         replaced->Client().InvalidateAttributes();
     }
     parent->MoveChild(_names.name, *newParent, _names.newName);
-    parent->NoteMissing(_names.name);
+    parent->Directory().NoteMissing(_names.name);
     const timespec now = LocalChanges::Now();
     leaf->Client().NoteOwnChange(now, false, 0);
     const int links = directory && parent != newParent ? 1 : 0;

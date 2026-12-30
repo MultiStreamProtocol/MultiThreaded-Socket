@@ -28,9 +28,9 @@ void ResponseOpenDirJob::OpenAs(FileSystem::RemoteFileId remoteFile, const Leaf&
     }
     // ResponseReleaseDirJob drops them, also when the open failed.
     leaf.AddRef();
-    leaf.NoteListing(1);
+    leaf.Server().NoteListing(1);
     if (error == 0) {
-        leaf.NoteOpened(handle);
+        leaf.Server().NoteOpened(handle);
     } else {
         // The client has listed it from what it knew. An fsync gets the error.
         LOGGER() << "[ResponseOpenDirJob] " << "cannot open a directory the application was told is open: " << leaf.GetFullPath() << " error: " << error;
@@ -75,10 +75,10 @@ ResponseFuseNetworkJob::Message ResponseOpenDirJob::ExecuteResponse(std::stop_to
         return {};
     }
 
-    leaf.NoteListing(1);
+    leaf.Server().NoteListing(1);
     writer << 0; // No error
     const auto handle = std::make_shared<FileSystem::RemoteFileHandle>(std::move(file));
-    leaf.NoteOpened(handle);
+    leaf.Server().NoteOpened(handle);
     writer << fileTree.GetServerFiles().GetRemoteFileHandleRegistry().Register(handle);
 
     return {};

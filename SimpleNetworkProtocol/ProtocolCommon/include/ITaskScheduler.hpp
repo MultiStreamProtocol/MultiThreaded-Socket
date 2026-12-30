@@ -31,14 +31,11 @@ public:
     virtual void ScheduleWriteNetworkJob(std::unique_ptr<WriteNetworkJob>&& job) = 0;
     virtual void ScheduleReadNetworkJob(std::unique_ptr<ReadNetworkJob>&& job) = 0;
     virtual void ScheduleDiskJob(std::unique_ptr<DiskJob>&& job) = 0;
-    // CacheTreeJob is used on both sides: client cache jobs (FuseReadFileJob,
-    // ApplyBlockCacheJob, ...) and server post-disk callbacks (SetPieceOnDiskJob)
-    // both need shard-affine dispatch by inode.
+    // The jobs of a file's cache go to the queue of its shard, by inode.
     virtual void ScheduleCacheTreeJob(std::unique_ptr<CacheTreeJob>&& job) = 0;
     // Read queue: the other side was started anew, and the connection to it is
     // there again (IConnection::Restart).
     virtual void OnConnectionRestarted() { }
-    virtual void ReturnFreeDiskPackets(FastTransport::Protocol::IPacket::List&& packets) = 0;
     // Any thread. Received packets nobody needs any more go back to the
     // connection at once, not through the read queue: its thread may be waiting
     // for the rest of a message that needs them.

@@ -131,15 +131,6 @@ IPacket::List MessageReader::GetPackets()
     return std::move(_packets);
 }
 
-IPacket::List MessageReader::GetFreePackets()
-{
-    IPacket::List freePackets;
-    if (!_packets.empty()) {
-        freePackets.splice(_packets, _packets.begin(), _packet);
-    }
-    return freePackets;
-}
-
 IPacket& MessageReader::GetPacket()
 {
     return **_packet;

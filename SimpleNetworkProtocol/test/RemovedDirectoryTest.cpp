@@ -151,7 +151,7 @@ TEST_F(RemovedDirectoryJobsTest, AnsweredBeforeTheServerRemovedIt)
 {
     ReceiveSession(0, DirectoryMode);
     auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 5));
-    directory.SetChildrenKnown(true);
+    directory.Directory().SetChildrenKnown(true);
     auto change = Remove(FUSE_ROOT_ID, "dir", true);
     ASSERT_FALSE(change.Empty());
     EXPECT_FALSE(AskFor(directory));

@@ -360,29 +360,6 @@ TEST(RemoteFileHandleRegistryTest, UnlinkedFileKeepsItsInode)
     EXPECT_TRUE(second.expired());
 }
 
-// A moved tree knows the files and their IDs as before.
-TEST(RemoteFileHandleRegistryTest, MovedTreeKeepsTheIssuedInodes)
-{
-    const TempDir dir;
-    (void)dir.WriteFile("file", "data");
-    FileTree source(std::filesystem::path(dir.Path()), dir.Path() / "cache");
-    std::uint64_t inode = 0;
-    ASSERT_EQ(RunLookup(source, FastTransport::FileSystem::RootInode, "file", inode), 0);
-    (void)source.GetServerFiles().GetStaleLeaf();
-
-    FileTree moved(std::move(source));
-    const auto leaf = moved.GetServerFiles().FindIssuedLeaf(inode);
-    ASSERT_NE(leaf, nullptr);
-    EXPECT_EQ(moved.GetServerFiles().GetStaleLeaf().GetTree(), &moved);
-
-    // Found by device and inode, too.
-    std::filesystem::create_hard_link(dir.Path() / "file", dir.Path() / "other");
-    std::uint64_t other = 0;
-    ASSERT_EQ(RunLookup(moved, FastTransport::FileSystem::RootInode, "other", other), 0);
-    EXPECT_EQ(other, inode);
-    leaf->ReleaseRef(2);
-}
-
 // Requests about a file nobody knows fail, each in its own way.
 TEST(RemoteFileHandleRegistryTest, UnknownInodeIsAnError)
 {

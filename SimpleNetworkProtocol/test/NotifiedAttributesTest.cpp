@@ -149,7 +149,7 @@ TEST_F(NotifiedAttributesTest, OlderThanAnOwnChangeAreNotKept)
 
 TEST_F(NotifiedAttributesTest, ANewFileIsKnown)
 {
-    tree.GetRoot().SetChildrenKnown(true);
+    tree.GetRoot().Directory().SetChildrenKnown(true);
     NotifyName("file", 20, Attributes(FileMode, 100, 1), "");
     NotifyName("link", 21, Attributes(S_IFLNK | 0777, 6, 1), "target"); // NOLINT(bugprone-signed-bitwise)
     NotifyName("dir", 22, Attributes(DirectoryMode, 0, 1), "");
@@ -163,7 +163,7 @@ TEST_F(NotifiedAttributesTest, ANewFileIsKnown)
 // The server counted a lookup for the client.
 TEST_F(NotifiedAttributesTest, ANameTheClientChangesIsGivenBack)
 {
-    tree.GetRoot().SetChildrenKnown(true);
+    tree.GetRoot().Directory().SetChildrenKnown(true);
     const auto made = CreateFile(FUSE_ROOT_ID, "file");
     ASSERT_FALSE(made.Empty());
     NotifyName("file", 20, Attributes(FileMode, 100, 1), "");

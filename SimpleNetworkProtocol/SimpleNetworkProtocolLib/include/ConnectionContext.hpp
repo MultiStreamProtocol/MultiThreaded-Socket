@@ -19,8 +19,6 @@ enum class Settings {
 
 class ConnectionContext {
 public:
-    using IntCallback = std::function<void(size_t)>;
-
     ConnectionContext();
 
     void SetInt(Settings key, size_t value);

@@ -92,10 +92,8 @@ flowchart TD
     Lib --> Packet
     Lib --> LockedList
     Lib --> Logger
-    Lib --> Memory
+    Lib --> Thread
     Packet --> LockedList
-    Memory --> Logger
-    Memory --> Thread
     LockedList --> Thread
 ```
 
@@ -110,7 +108,7 @@ flowchart TD
 | `SimpleNetworkProtocolLib` | Reliable transport over UDP; knows nothing about files |
 | `Packet` | `IPacket` and the pool of packets to send |
 | `LockedList` | List with constant-time splice, and its variant with a lock |
-| `Memory`, `Logger`, `Thread` | Pool allocators, logging, `SpinLock` |
+| `Logger`, `Thread` | Logging, `SpinLock` |
 
 - `FileSystemCommon`, `Packet` and `SimpleNetworkProtocolLib` also link Tracy, and some
   targets link pthread. Both are left out of the diagram.
@@ -233,8 +231,8 @@ flowchart LR
 |---|---|---|---|---|
 | FUSE threads, up to 100 (`FileSystem::Start`) | Client | Nothing: they make jobs, and answer a few requests themselves. `FileSystem::Start` does not change the working directory of the process | None between threads. It begins at the queue the job goes to | The server. A write may wait here for free packets (`RemoteFileSystem::FuseWriteBuf`) |
 | `FuseNotifier` | Client | Its queue of notifications | As they were queued | May block in the kernel; that is why it exists. No job queue may make these calls itself |
-| Main queue | Client | `Leaf` tree, `ClientMetadata`, `ClientSession`, `SessionRecovery`, `RequestLog`, `PendingRequests` | As scheduled. This is the order in which changes get their request IDs | Kernel notifications, file data on the disk, packets that only a later job of this queue gives back |
-| Main queue | Server | `Leaf` tree, `ServerFiles`, `RequestLane` | As scheduled; the lane keeps the client's order | File data on the disk, packets that only a later job of this queue gives back |
+| Main queue | Client | `Leaf` tree, `ClientMetadata`, `ClientDirectory`, `ClientSession`, `SessionRecovery`, `RequestLog`, `PendingRequests` | As scheduled. This is the order in which changes get their request IDs | Kernel notifications, file data on the disk, packets that only a later job of this queue gives back |
+| Main queue | Server | `Leaf` tree, `ServerFiles`, `ServerFileState`, `RequestLane` | As scheduled; the lane keeps the client's order | File data on the disk, packets that only a later job of this queue gives back |
 | `cacheTreeQueue`, 4 shards | Client | `BlockCache` with its parts and the entries of `CacheIndex`, for the inodes of the shard | As scheduled for one inode; none between shards | The server. It does write the client's own bytes to the cache file |
 | Disk queues, 4 | Both | Each its own free disk packets | None: jobs are dealt out in turn. Only those that store blocks in one cache file run in order on one thread (`DiskJob::GetWrittenInode`) | May block on the disk, but must not wait for the main queue |
 | Reply queues, 4 (`ClientTaskScheduler`) | Client | A buffer each | None: replies to large reads are dealt out in turn | The disk and the other queues. The kernel takes a reply without waiting for anybody |
@@ -475,7 +473,7 @@ The kernel asks for a directory page by page (`RequestReadDirPlusJob`), and
 ### A directory in advance
 
 With the first name the application looks up in a directory the client does not know, the client also asks for
-everything in it (`Leaf::TakeListingTurn`, `RequestDirectoryJob`). It does so once per metadata lifetime.
+everything in it (`ClientDirectory::TakeListingTurn`, `RequestDirectoryJob`). It does so once per metadata lifetime.
 The first `opendir` does the same: this request goes first, then the open.
 
 - The client asks, the server does not send on its own: both messages leave together, so the answers come together too.
@@ -486,7 +484,7 @@ The first `opendir` does the same: this request goes first, then the open.
   It does not touch what is mounted in the directory: that may be the client of this server, and both would wait for
   each other. Then the client does not take the names for all.
 - `ResponseDirectoryInJob` puts them into the tree as a listing does (`TakeListed`) and then knows all names
-  (`Leaf::SetChildrenKnown`): it answers lookups, creates files and renames without waiting. A name the client is
+  (`ClientDirectory::SetChildrenKnown`): it answers lookups, creates files and renames without waiting. A name the client is
   changing stays as the client has it, also if the change was made after the request.
 - The kernel hears nothing of the entries and holds none. The client counts a lookup for each (`NoteServerLookup`) and
   gives it back when the entry was not used for the lifetime.
@@ -525,7 +523,7 @@ come, and the client fetches their data before they are opened.
 
 ### A listing the client answers
 
-If the client knows all names in a directory (`Leaf::ChildrenKnown`), it answers `opendir` and `readdirplus` itself.
+If the client knows all names in a directory (`ClientDirectory::ChildrenKnown`), it answers `opendir` and `readdirplus` itself.
 
 - `RequestOpenDirJob` sends the open with an ID the client chose and does not wait, as for a file. The server's handle is
   for an `fsync`, and for a listing the client cannot answer after all.
@@ -844,10 +842,12 @@ An application that calls `fsync` before it closes the file is not affected.
 | `FileTree` | The files one side knows; holds `CacheIndex`, `ServerFiles` and `ClientSession` | Main | `FileSystemCommon/include/FileTree.hpp` |
 | `Leaf` | A file or directory in the tree: names, children, who refers to it | Main | `FileSystemCommon/include/Leaf.hpp` |
 | `ClientMetadata` | Client: a file's attributes and the own changes the server has not confirmed | Main | `FileSystemCommon/include/ClientMetadata.hpp` |
+| `ClientDirectory` | Client: which names a directory has and has not, and when the client asked | Main | `FileSystemCommon/include/ClientDirectory.hpp` |
 | `ClientSession` | Client: requests on their way, open files, unsynced changes | Main | `FileSystemCommon/include/ClientSession.hpp` |
 | `DirectoryReadAhead` | Client: which directories to ask for while an application walks through a tree | Main | `FileSystemCommon/include/DirectoryReadAhead.hpp` |
 | `FileReadAhead` | Client: which small files to fetch while an application reads one after another | Main | `FileSystemCommon/include/FileReadAhead.hpp` |
 | `ServerFiles` | Server: which file a `Leaf` is, the IDs given to the client, what the client holds. The open handles hold the names of directories being listed | Main | `FileSystemCommon/include/ServerFiles.hpp` |
+| `ServerFileState` | Server: the device and inode of one file, its open handles and listings, its watch | Main | `FileSystemCommon/include/ServerFileState.hpp` |
 | `BlockCache` | Client: the data of one file, in memory, in the cache file and on its way | Shard | `FileSystemCommon/include/BlockCache.hpp` |
 | `BlockFetches` | Part of `BlockCache`: the blocks on their way and the reads that wait | Shard | `FileSystemCommon/include/BlockFetches.hpp` |
 | `ReadAhead` | Part of `BlockCache`: how far ahead of the reader to fetch | Shard | `FileSystemCommon/include/ReadAhead.hpp` |
@@ -868,6 +868,10 @@ An application that calls `fsync` before it closes the file is not affected.
 | `RequestLog` | The requests the server has not answered, to send them again | Main | `ProtocolClient/include/RequestLog.hpp` |
 | `PendingRequests` | The requests of the kernel that wait for the server, by request ID. Those left when the client ends get `EIO` | Main | `FileSystemClient/include/PendingRequests.hpp` |
 | `ChangeJournal` | The confirmed changes the server has not answered, in files that outlive the process | Main adds, own thread writes | `ProtocolClient/include/ChangeJournal.hpp` |
+| `JournalSegments` | Part of `ChangeJournal`: the files it writes and the records in them | Journal's thread | `ProtocolClient/include/JournalSegments.hpp` |
+| `UnfinishedChanges` | Part of `ChangeJournal`: reads what earlier clients left | Main | `ProtocolClient/include/UnfinishedChanges.hpp` |
+| `JournalFormat` | The layout of the journal's files and its version (`Magic`) | - | `ProtocolClient/include/JournalFormat.hpp` |
+| `JournalContext` | What a server that never heard of the client must be told before a change | Main | `ProtocolClient/include/JournalContext.hpp` |
 | `SessionRecovery` | How a session begins: what a server started anew is told, and the changes an earlier client left in the journal | Main | `ProtocolClient/include/SessionRecovery.hpp` |
 
 ### Server
@@ -894,9 +898,6 @@ An application that calls `fsync` before it closes the file is not affected.
 | `SendErrors` | Part of `UDPQueue`: when to log that sending fails, and that it works again | `WriteThread` x4, `SendThread` | `SimpleNetworkProtocolLib/include/SendErrors.hpp` |
 | `MessageWriter`, `MessageReader` | `<<` and `>>` over the packets of a message. Reading past the end gives zeros and sets `IsBad` | The job that has it | `SimpleNetworkProtocolLib/include/MessageWriter.hpp`, `MessageReader.hpp` |
 
-`ConnectionWriter` and `ConnectionReader` are blocking streams over a connection. Only
-tests use them.
-
 ### Packets and basics
 
 | Class | Role | Thread | Header |
@@ -910,7 +911,6 @@ tests use them.
 | `MultiList` | List of chunks of 32 elements, for handing over packets: whole chunks change lists, and only at the ends of what is moved up to a chunk is moved one by one. Its chunks come from `NodeAllocator`: each thread keeps those it freed | One holder at a time | `LockedList/include/MultiList.hpp` |
 | `LockedList` | `MultiList` with a mutex and a condition variable | Any | `LockedList/include/LockedList.hpp` |
 | `LOGGER`, `TRACE_LOGGER` | Lines with a timestamp on stdout, written whole (`std::osyncstream`). `TRACE_LOGGER` is on in Debug builds; `SNP_TRACE=0` or `1` overrides that | Any | `Logger/include/Logger.hpp` |
-| `PoolAllocator` | `std::pmr::memory_resource` with a pool per thread over a common one. Only its test uses it | Any | `Memory/include/PoolAllocator.hpp` |
 
 ## Design decisions
 

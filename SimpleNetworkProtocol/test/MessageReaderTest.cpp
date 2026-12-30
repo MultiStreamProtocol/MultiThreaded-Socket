@@ -238,13 +238,11 @@ TEST(MessageReader, WithoutAMessage)
     MessageReader none;
     EXPECT_FALSE(none.IsBad());
     ExpectAtEnd(none);
-    EXPECT_TRUE(none.GetFreePackets().empty());
 
     ForFreshAndMoved([] { return IPacket::List(); }, [](MessageReader& reader) {
         EXPECT_TRUE(reader.IsBad());
         EXPECT_EQ(reader.GetId(), 0U);
         ExpectAtEnd(reader);
-        EXPECT_TRUE(reader.GetFreePackets().empty());
         EXPECT_TRUE(reader.GetPackets().empty()); });
 }
 

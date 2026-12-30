@@ -225,7 +225,7 @@ TEST_F(MetadataCacheTest, TimesOfAFileWithExpiredAttributesGoToTheServer)
 TEST_F(MetadataCacheTest, NamesOfADirectoryExpire)
 {
     auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
-    directory.SetChildrenKnown(true);
+    directory.Directory().SetChildrenKnown(true);
 
     EXPECT_FALSE(Send(RequestLookupJob(session.NewRequest(), InodeOf(directory), "missing")));
     tree.SetMetadataLifetime(0ms);
@@ -381,7 +381,7 @@ TEST_F(MetadataCacheTest, KernelKeepsNamesNoLongerThanTheClient)
 TEST_F(MetadataCacheTest, KernelForgetsAndTheClientKeeps)
 {
     auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
-    directory.SetChildrenKnown(true);
+    directory.Directory().SetChildrenKnown(true);
     auto& file = directory.AddOrReplaceChild("file", std::filesystem::file_type::regular, DataSize, ServerInode + 1);
     file.AddServerLookup();
     AskAttributes(file, Attributes(FileMode, DataSize, 1));
@@ -389,7 +389,7 @@ TEST_F(MetadataCacheTest, KernelForgetsAndTheClientKeeps)
     ReceiveBlock(file, 0, false);
 
     EXPECT_FALSE(KernelForgets({ &file, &directory }));
-    EXPECT_TRUE(directory.ChildrenKnown());
+    EXPECT_TRUE(directory.Directory().ChildrenKnown());
     EXPECT_TRUE(HasBlock(file, 0));
 
     EXPECT_FALSE(Send(RequestLookupJob(session.NewRequest(), InodeOf(directory), "file")));
@@ -464,7 +464,7 @@ TEST_F(MetadataCacheTest, DroppedNameIsAskedFromTheServer)
     // Later, not "2 hours ago": the clock starts at 0 when the machine boots.
     const auto now = std::chrono::steady_clock::now() + 2h;
     auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
-    directory.SetChildrenKnown(true);
+    directory.Directory().SetChildrenKnown(true);
     auto& file = directory.AddOrReplaceChild("file", std::filesystem::file_type::regular, 0, ServerInode + 1);
     file.AddServerLookup();
     KernelForgets({ &file });
@@ -493,7 +493,7 @@ TEST_F(MetadataCacheTest, DeletedFileIsForgottenOnTheServer)
 TEST_F(MetadataCacheTest, LostNotificationsMakeTheClientAskAgain)
 {
     auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
-    directory.SetChildrenKnown(true);
+    directory.Directory().SetChildrenKnown(true);
     auto& file = tree.GetRoot().AddOrReplaceChild("file", std::filesystem::file_type::regular, DataSize, ServerInode + 1);
     file.AddServerLookup();
     AskAttributes(file, Attributes(FileMode, DataSize, 1));
@@ -510,7 +510,7 @@ TEST_F(MetadataCacheTest, LostNotificationsMakeTheClientAskAgain)
 
     ReceiveGetAttr(late, directory, Attributes(DirectoryMode, 0, 1));
     EXPECT_FALSE(directory.Client().GetCachedStat(InodeOf(directory)).has_value());
-    EXPECT_FALSE(directory.ChildrenKnown());
+    EXPECT_FALSE(directory.Directory().ChildrenKnown());
     ASSERT_TRUE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(file), RemoteFileId::Invalid)));
     EXPECT_TRUE(HasBlock(file, 0));
     ReceiveGetAttr(lastRequest, file, Attributes(FileMode, DataSize, 1));
@@ -539,15 +539,15 @@ TEST_F(MetadataCacheTest, FileDroppedDuringAListingIsNotMissing)
     tree.SetMetadataLifetime(1h);
     const auto now = std::chrono::steady_clock::now() + 2h;
     auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
-    directory.NoteListed(0, 5, tree.GetClientSession().NextChange());
+    directory.Directory().NoteListed(0, 5, tree.GetClientSession().NextChange());
     auto& file = directory.AddOrReplaceChild("file", std::filesystem::file_type::regular, 0, ServerInode + 1);
     file.AddServerLookup();
     KernelForgets({ &file });
     tree.NoteUsed(file, now - 2h);
     (void)tree.DropUnusedLeaves(now);
     ASSERT_EQ(directory.FindChild("file"), nullptr);
-    directory.NoteListed(5, 5, tree.GetClientSession().NextChange());
-    EXPECT_FALSE(directory.IsKnownMissing("file"));
+    directory.Directory().NoteListed(5, 5, tree.GetClientSession().NextChange());
+    EXPECT_FALSE(directory.Directory().IsKnownMissing("file"));
 }
 
 // A listing read from beginning to end without a change tells all names.
@@ -555,21 +555,21 @@ TEST_F(MetadataCacheTest, WholeListingMakesTheNamesKnown)
 {
     auto& root = tree.GetRoot();
     const auto now = [&] { return tree.GetClientSession().NextChange(); };
-    root.NoteListed(0, 5, now());
-    root.NoteListed(5, 9, now());
-    EXPECT_FALSE(root.ChildrenKnown());
-    root.NoteListed(9, 9, now());
-    EXPECT_TRUE(root.ChildrenKnown());
+    root.Directory().NoteListed(0, 5, now());
+    root.Directory().NoteListed(5, 9, now());
+    EXPECT_FALSE(root.Directory().ChildrenKnown());
+    root.Directory().NoteListed(9, 9, now());
+    EXPECT_TRUE(root.Directory().ChildrenKnown());
 
-    root.SetChildrenKnown(false);
-    root.NoteListed(5, 9, now());
-    root.NoteListed(9, 9, now());
-    EXPECT_FALSE(root.ChildrenKnown()) << "not from the beginning";
+    root.Directory().SetChildrenKnown(false);
+    root.Directory().NoteListed(5, 9, now());
+    root.Directory().NoteListed(9, 9, now());
+    EXPECT_FALSE(root.Directory().ChildrenKnown()) << "not from the beginning";
 
-    root.NoteListed(0, 5, now());
+    root.Directory().NoteListed(0, 5, now());
     root.Client().NoteOwnChange({}, true, 0);
-    root.NoteListed(5, 5, now());
-    EXPECT_FALSE(root.ChildrenKnown()) << "changed meanwhile";
+    root.Directory().NoteListed(5, 5, now());
+    EXPECT_FALSE(root.Directory().ChildrenKnown()) << "changed meanwhile";
 }
 
 #endif // __linux__

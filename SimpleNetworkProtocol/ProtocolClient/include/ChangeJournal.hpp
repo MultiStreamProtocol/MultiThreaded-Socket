@@ -1,12 +1,10 @@
 #pragma once
 
-#include <array>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
-#include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -20,52 +18,12 @@
 #include <vector>
 
 #include "FileCache/CacheFile.hpp"
-#include "FileKind.hpp"
-#include "RemoteFileHandle.hpp"
+#include "JournalContext.hpp"
+#include "JournalSegments.hpp"
 #include "SharedPackets.hpp"
-
-namespace FastTransport::FileSystem {
-class Leaf;
-} // namespace FastTransport::FileSystem
+#include "UnfinishedChanges.hpp"
 
 namespace FastTransport::TaskQueue {
-
-// What a server that never heard of the client must be told before a change,
-// so that the IDs in the request mean something.
-struct JournalContext {
-    // A file or directory, where it is when the server gets the request.
-    struct Place {
-        std::uint64_t inode;
-        std::uint64_t parent;
-        FileKind kind;
-        std::string name;
-    } __attribute__((aligned(64)));
-    // NOLINTBEGIN(misc-non-private-member-variables-in-classes)
-    // Parents first.
-    std::vector<Place> places;
-    // Open for writing.
-    FileSystem::RemoteFileId file = FileSystem::RemoteFileId::Invalid;
-    std::uint64_t fileInode = 0;
-    // What the request itself makes.
-    std::uint64_t createdInode = 0;
-    FileSystem::RemoteFileId createdFile = FileSystem::RemoteFileId::Invalid;
-
-    // A rename takes the entry from here.
-    std::uint64_t renamedParent = 0;
-    std::string renamedName;
-    // It is not done in the client's tree until the answer.
-    bool renameWaits = false;
-
-    // The places of `leaf` and the directories it is in.
-    void Need(const FileSystem::Leaf& leaf);
-    // Nothing was needed: the request does not go into the journal.
-    [[nodiscard]] bool Empty() const noexcept { return !needed; }
-
-    // Of Need; not in the journal.
-    bool needed = false;
-    const FileSystem::Leaf* lastParent = nullptr;
-    // NOLINTEND(misc-non-private-member-variables-in-classes)
-} __attribute__((aligned(128)));
 
 // Client: the changes confirmed to applications that the server has not
 // answered yet, in files that outlive the process. The next client sends them
@@ -87,32 +45,12 @@ struct JournalContext {
 // main queue.
 class ChangeJournal {
 public:
-    // Data that is in a cache file.
-    struct FileData {
-        std::filesystem::path file;
-        off_t offset = 0;
-        std::size_t size = 0; // 0: there is none
-    } __attribute__((aligned(64)));
-    struct Record {
-        JournalContext context;
-        std::uint64_t request;
-        // Of the file, which is mapped as long as there is a record of it.
-        std::span<const std::byte> content;
-        std::shared_ptr<const void> file;
-        // What the message goes on with, if that is in a cache file.
-        FileData data;
-    } __attribute__((aligned(128)));
+    using FileData = UnfinishedChanges::FileData;
+    using Record = UnfinishedChanges::Record;
     // Of an earlier client.
-    struct Unfinished {
-        std::uint64_t client;
-        std::uint64_t share;
-        std::vector<Record> records;
-        std::vector<std::filesystem::path> files;
-        // Names in the cache folder.
-        std::set<std::filesystem::path> cacheFiles;
-    } __attribute__((aligned(128)));
+    using Unfinished = UnfinishedChanges::Client;
 
-    static constexpr std::size_t SegmentSize = 8UL * 1024 * 1024;
+    static constexpr std::size_t SegmentSize = JournalSegments::Size;
     using Bytes = std::shared_ptr<const std::vector<std::byte>>;
     // In the packets it is sent with.
     using Data = Protocol::SharedPackets::Ptr;
@@ -170,11 +108,11 @@ public:
     // Waits until all is written that can be: what waits for Place cannot.
     void Drain();
 
-    [[nodiscard]] const std::vector<Unfinished>& GetUnfinished() const noexcept { return _unfinished; }
+    [[nodiscard]] const std::vector<Unfinished>& GetUnfinished() const noexcept { return _unfinished.Get(); }
     // The names of the cache files with their data.
-    [[nodiscard]] std::set<std::filesystem::path> GetCacheFiles() const;
+    [[nodiscard]] std::set<std::filesystem::path> GetCacheFiles() const { return _unfinished.GetCacheFiles(); }
     // Its changes are on the server.
-    void DropUnfinished(std::uint64_t client);
+    void DropUnfinished(std::uint64_t client) { _unfinished.Drop(client); }
 
     // For a test: the files stay as they are, as after a crash of the process, or
     // of the system.
@@ -185,10 +123,6 @@ public:
     void Pause(bool paused);
 
 private:
-    using BootId = std::array<char, 40>;
-    struct Segment;
-    struct SegmentHeader;
-    struct RecordHeader;
     enum class State : std::uint8_t {
         // Until Place.
         Unplaced,
@@ -208,9 +142,7 @@ private:
         Data data;
         State state;
         // Once it is written.
-        std::span<const std::byte> written;
-        Segment* segment;
-        RecordHeader* header;
+        JournalSegments::Record written;
         // Set if the data is there.
         CacheFile file;
         off_t fileOffset;
@@ -230,13 +162,7 @@ private:
         std::uint64_t client;
         std::uint64_t share;
     } __attribute__((aligned(64)));
-    static constexpr std::size_t MaxSpare = 6;
 
-    static BootId ReadBootId();
-    void ReadUnfinished();
-    void ReadFile(const std::filesystem::path& file);
-    // False if the cache file `name` has not all of it.
-    [[nodiscard]] bool FindData(Record& record, const std::string& name, std::uint64_t offset, std::uint64_t size) const;
     // The cache files of the records that are left, to the disk.
     [[nodiscard]] bool SyncCacheFiles() const;
 
@@ -248,27 +174,12 @@ private:
     // On the journal's thread.
     void Execute(const Task& task);
     void WriteEntry(Entry& entry);
-    // Makes room for a record; false if there is none.
-    [[nodiscard]] bool Prepare(std::size_t size);
-    std::unique_ptr<Segment> NewSegment();
-    void Reset(Segment& segment);
-    void Release(const Entry& entry);
-    void Retire(Segment& segment);
 
     std::filesystem::path _directory;
-    std::filesystem::path _cacheFolder;
     int _lock = -1;
-    BootId _boot;
-    std::vector<Unfinished> _unfinished;
-
+    UnfinishedChanges _unfinished;
     // Of the journal's thread, once it runs.
-    std::uint64_t _client = 0;
-    std::uint64_t _share = 0;
-    std::uint64_t _lastSequence = 0;
-    std::vector<std::unique_ptr<Segment>> _segments;
-    std::vector<std::unique_ptr<Segment>> _spare;
-    std::vector<std::unique_ptr<Segment>> _abandoned;
-    Segment* _current = nullptr;
+    JournalSegments _segments;
 
     mutable std::mutex _mutex;
     // Under _mutex, as is what the entries hold; the thread reads the bytes of
@@ -281,6 +192,7 @@ private:
     std::uint64_t _ownerShare = 0;
     bool _busy = false;
     bool _paused = false;
+    // JournalSegments::HasFailed, for the main queue.
     bool _failed = false;
     bool _retrying = false;
     // Entries in the state Failed.

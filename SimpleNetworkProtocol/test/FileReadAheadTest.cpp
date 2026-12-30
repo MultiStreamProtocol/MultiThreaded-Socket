@@ -48,7 +48,7 @@ namespace {
         {
             auto& directory = parent.AddChild(std::filesystem::path(name), std::filesystem::file_type::directory, 0);
             directory.SetServerInode(++_inode);
-            directory.SetChildrenKnown(true);
+            directory.Directory().SetChildrenKnown(true);
             return directory;
         }
         Leaf& AddFile(Leaf& parent, const std::string& name, std::uintmax_t size)
@@ -247,7 +247,7 @@ TEST_F(FileReadAheadTest, WaitsForAnUnknownDirectory)
     auto& first = AddFile(top, "a", 10);
     auto& second = AddFile(AddDirectory(top, "b"), "b1", 10);
     AddFile(top, "d", 10);
-    unknown.SetChildrenKnown(false);
+    unknown.Directory().SetChildrenKnown(false);
     Open(first);
     Open(second);
     EXPECT_TRUE(Take().empty());

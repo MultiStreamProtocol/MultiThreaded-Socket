@@ -39,90 +39,6 @@ FileTree::FileTree(std::filesystem::path&& name, std::filesystem::path&& cacheFo
     _root->SetTree(this);
 }
 
-namespace {
-    // Walk the subtree rooted at `root` and point every Leaf's _tree at `tree`.
-    // Used by FileTree's move ctor/assignment: children copy _tree from their
-    // parent at AddChild time, so after a move the descendants still reference
-    // the moved-from FileTree. Without this rebind, any RegisterLeaf/
-    // UnregisterLeaf from a non-root Leaf would land on the empty moved-from
-    // index.
-    void RebindSubtreeTree(Leaf& root, FileTree* tree) noexcept
-    {
-        std::vector<Leaf*> queue { &root };
-        while (!queue.empty()) {
-            Leaf* current = queue.back();
-            queue.pop_back();
-            current->SetTree(tree);
-            for (const auto& [name, child] : current->GetChildren()) {
-                queue.push_back(child.get());
-            }
-        }
-    }
-} // namespace
-
-FileTree::FileTree(FileTree&& that) noexcept
-    : _metadataLifetime(that._metadataLifetime.load())
-    , _leavesByUse(std::move(that._leavesByUse))
-    , _trackedLeaves(that._trackedLeaves.load())
-    , _serverForgets(std::move(that._serverForgets))
-    , _cache(std::move(that._cache))
-    , _server(std::move(that._server))
-    , _serverInodeIndex(std::move(that._serverInodeIndex))
-    , _goneDirectory(std::move(that._goneDirectory))
-    , _root(std::move(that._root))
-    , _detachedLeaves(std::move(that._detachedLeaves))
-    , _session(std::move(that._session))
-{
-    if (_server != nullptr) {
-        _server->SetTree(*this);
-    }
-    if (_goneDirectory != nullptr) {
-        _goneDirectory->SetTree(this);
-    }
-    if (_root != nullptr) {
-        RebindSubtreeTree(*_root, this);
-    }
-    for (const auto& [key, leaf] : _detachedLeaves) {
-        RebindSubtreeTree(*leaf, this);
-    }
-}
-
-FileTree& FileTree::operator=(FileTree&& that) noexcept
-{
-    if (this == &that) {
-        return *this;
-    }
-    // First: it may hold the last references to Leaves of the old tree.
-    _session = std::move(that._session);
-    _serverInodeIndex = std::move(that._serverInodeIndex);
-    _root = std::move(that._root);
-    _cache = std::move(that._cache);
-    _metadataLifetime = that._metadataLifetime.load();
-    _leavesByUse = std::move(that._leavesByUse);
-    _trackedLeaves = that._trackedLeaves.load();
-    _serverForgets = std::move(that._serverForgets);
-    _server = std::move(that._server);
-    if (_server != nullptr) {
-        _server->SetTree(*this);
-    }
-    _detachedLeaves = std::move(that._detachedLeaves);
-    // Swapped: Leaves this tree had until now may still have it for a parent.
-    std::swap(_goneDirectory, that._goneDirectory);
-    if (_goneDirectory != nullptr) {
-        _goneDirectory->SetTree(this);
-    }
-    if (that._goneDirectory != nullptr) {
-        that._goneDirectory->SetTree(&that);
-    }
-    if (_root != nullptr) {
-        RebindSubtreeTree(*_root, this);
-    }
-    for (const auto& [key, leaf] : _detachedLeaves) {
-        RebindSubtreeTree(*leaf, this);
-    }
-    return *this;
-}
-
 FileTree::~FileTree()
 {
     // Safety net for shutdown: if FUSE forgets arrived after the scheduler
@@ -135,12 +51,8 @@ FileTree::~FileTree()
         leaf->DropPinsRecursively();
     }
     _detachedLeaves.clear();
-    if (_root != nullptr) {
-        _root->DropPinsRecursively();
-    }
-    if (_server != nullptr) {
-        _server->DropPins();
-    }
+    _root->DropPinsRecursively();
+    _server->DropPins();
 }
 
 void FileTree::DropServerForgets()
@@ -149,38 +61,9 @@ void FileTree::DropServerForgets()
     _moreToDrop = _moreUnusedLeaves;
 }
 
-void FileTree::SetRoot(std::shared_ptr<Leaf> root) noexcept
-{
-    _root = std::move(root);
-    if (_root != nullptr) {
-        _root->SetTree(this);
-    }
-}
-
 Leaf& FileTree::GetRoot()
 {
     return *_root;
-}
-
-FileTree FileTree::GetTestFileTree()
-{
-    FileTree tree("/tmp/test", "/tmp/test/cache");
-
-    auto& root = tree.GetRoot();
-
-    auto& folder1 = root.AddChild("folder1", std::filesystem::file_type::directory, 0);
-
-    folder1.AddChild("file1", std::filesystem::file_type::regular, 100);
-
-    auto& folder2 = root.AddChild("folder2", std::filesystem::file_type::directory, 0);
-
-    folder2.AddChild("file2", std::filesystem::file_type::regular, 200);
-    return tree;
-}
-
-void FileTree::Scan()
-{
-    Scan(_root->GetFullPath(), *_root);
 }
 
 FileCache::BufferView FileTree::GetData(std::uint64_t inode, off_t offset, size_t size) const
@@ -188,29 +71,6 @@ FileCache::BufferView FileTree::GetData(std::uint64_t inode, off_t offset, size_
     const auto& leaf = inode == RootInode ? *_root : *(reinterpret_cast<const Leaf*>(inode)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
     const auto* blocks = leaf.FindBlocks();
     return blocks != nullptr ? blocks->GetData(offset, size) : FileCache::BufferView {};
-}
-
-void FileTree::Scan(const std::filesystem::path& directoryPath, Leaf& root) // NOLINT(misc-no-recursion)
-{
-    try {
-        std::filesystem::directory_iterator itt(directoryPath);
-
-        for (; itt != std::filesystem::directory_iterator(); itt++) {
-            const std::filesystem::path& path = itt->path();
-            if (itt->is_symlink()) {
-                root.AddChild(path.filename(), std::filesystem::file_type::symlink, 0);
-            } else if (std::filesystem::is_regular_file(path)) {
-                root.AddChild(path.filename(), std::filesystem::file_type::regular, std::filesystem::file_size(path));
-
-            } else if (std::filesystem::is_directory(path)) {
-                auto& directory = root.AddChild(path.filename(), std::filesystem::file_type::directory, 0);
-                Scan(path, directory);
-            }
-        }
-    } catch (const std::filesystem::filesystem_error& e) {
-        LOGGER() << "[FileTree] " << "Error: " << e.what();
-        return;
-    }
 }
 
 std::shared_ptr<Leaf> FileTree::FindLeafByServerInode(std::uint64_t serverInode)
@@ -342,7 +202,7 @@ std::vector<std::uint64_t> FileTree::DropUnusedLeaves(std::chrono::steady_clock:
         ++dropped;
         for (const auto& [parent, name] : leaf->GetNames()) {
             // A name that is not there is no longer missing on the server.
-            parent->SetChildrenKnown(false);
+            parent->Directory().SetChildrenKnown(false);
             parent->RemoveChild(name.native());
         }
     }

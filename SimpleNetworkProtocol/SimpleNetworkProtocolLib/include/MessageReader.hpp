@@ -52,7 +52,6 @@ public:
 
     // Nothing can be read after it.
     [[nodiscard]] IPacket::List GetPackets();
-    [[nodiscard]] IPacket::List GetFreePackets();
 
 private:
     IPacket& GetPacket();

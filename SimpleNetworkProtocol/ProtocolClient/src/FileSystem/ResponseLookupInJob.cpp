@@ -56,7 +56,7 @@ ResponseInFuseNetworkJob::Message ResponseLookupInJob::ExecuteResponse(ITaskSche
     // mkdir: the client knows every entry of the empty directory it made.
     if (_notFound == NotFound::Error && S_ISDIR(entry.attr.st_mode)) { // NOLINT(bugprone-signed-bitwise)
         if (auto* leaf = ToClientLeaf(entry.ino); leaf != nullptr) {
-            leaf->SetChildrenKnown(true);
+            leaf->Directory().SetChildrenKnown(true);
         }
     }
     ReplyEntry(scheduler, request, entry, [entry](fuse_req_t req) { return fuse_reply_entry(req, &entry); });

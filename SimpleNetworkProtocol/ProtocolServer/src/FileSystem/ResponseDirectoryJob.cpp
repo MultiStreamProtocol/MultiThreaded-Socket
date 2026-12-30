@@ -131,7 +131,7 @@ ResponseFuseNetworkJob::Message ResponseDirectoryJob::ExecuteResponse(std::stop_
         fileTree.GetServerFiles().WatchDirectory(*directory);
         const auto path = directory->GetFullPath();
         struct stat own {};
-        const bool hasStatus = directory->GetWatch() != FileSystem::IDirectoryWatcher::NotWatched && lstat(path.c_str(), &own) == 0;
+        const bool hasStatus = directory->Server().GetWatch() != FileSystem::IDirectoryWatcher::NotWatched && lstat(path.c_str(), &own) == 0;
         writer << hasStatus;
         if (hasStatus) {
             WriteStatus(writer, inode, own, path);

@@ -13,18 +13,17 @@
 #include <string>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "BlockCache.hpp"
+#include "ClientDirectory.hpp"
 #include "ClientMetadata.hpp"
 #include "FileAttributes.hpp"
 #include "FileCache/BufferView.hpp"
 #include "FileCache/Range.hpp"
-#include "IDirectoryWatcher.hpp"
 #include "MultiList.hpp"
-#include "RemoteFileHandle.hpp"
+#include "ServerFileState.hpp"
 
 namespace FastTransport::Protocol {
 class IPacket;
@@ -32,12 +31,13 @@ class IPacket;
 
 namespace FastTransport::FileSystem {
 
-class File;
 class NativeFile;
 class FileTree;
 
 // A file or directory in the tree: its names, its children and who refers to it. The
-// data is in BlockCache, what the client knows of the attributes in ClientMetadata.
+// data is in BlockCache, what the client knows of the attributes in ClientMetadata,
+// and of the names in a directory in ClientDirectory. What only the server needs is in
+// ServerFileState.
 // A file may have several names (hard links): all of them
 // share the Leaf, and so the data, the attributes and the inode. GetName,
 // GetParent and GetFullPath tell the first one; every name works as well as
@@ -52,7 +52,6 @@ class FileTree;
 // ReleaseRef releases _selfPin; whichever shared_ptr is the actual last
 // reference (parent's or the pin) destroys the Leaf.
 class Leaf : public std::enable_shared_from_this<Leaf> {
-    using FilePtr = std::unique_ptr<File>;
     using Data = Containers::MultiList<std::unique_ptr<Protocol::IPacket>>;
 
 public:
@@ -66,7 +65,6 @@ public:
     const std::filesystem::path& GetName() const;
     std::filesystem::file_type GetType() const;
     std::uintmax_t GetSize() const;
-    bool IsDeleted() const;
     Leaf& AddChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size);
     Leaf& AddChild(std::shared_ptr<Leaf> leaf);
     // Takes the name away. The Leaf leaves the tree with its last one.
@@ -156,30 +154,9 @@ public:
     // Whether SetServerInode gave this Leaf the inode of a server Leaf.
     [[nodiscard]] bool HasServerInode() const noexcept { return _serverInode != 0; }
 
-    // Server, main queue: the device and the inode, to find the Leaf by when the
-    // file turns up under another name (ServerFiles::NoteFileId).
-    using FileId = std::pair<dev_t, ino_t>;
-    [[nodiscard]] const std::optional<FileId>& GetFileId() const noexcept { return _fileId; }
-    void SetFileId(const std::optional<FileId>& fileId) noexcept { _fileId = fileId; }
-
-    // Server, main queue: the open handles of the file or directory. An unlinked one is
-    // reached through them, its name is gone or another file's.
-    void NoteOpened(const std::shared_ptr<RemoteFileHandle>& handle) const;
-    [[nodiscard]] std::shared_ptr<RemoteFileHandle> GetOpenHandle() const;
-
-    // Server, main queue: opendir and releasedir. While a directory is listed
-    // its entries keep their Leaves. The offsets in the listing do not depend on
-    // it (RemoteFileHandle::names).
-    void NoteListing(int change) const noexcept { _listings += change; }
-    [[nodiscard]] bool IsListed() const noexcept { return _listings > 0; }
-
     // Client, main queue: the last use of the entry (FileTree::NoteUsed).
     [[nodiscard]] std::chrono::steady_clock::time_point GetLastUse() const noexcept { return _lastUse; }
     void SetLastUse(std::chrono::steady_clock::time_point time) noexcept { _lastUse = time; }
-
-    // Server, main queue: the directory's watch (ServerFiles::WatchDirectory).
-    [[nodiscard]] int GetWatch() const noexcept { return _watch; }
-    void SetWatch(int watch) const noexcept { _watch = watch; }
 
     void SetTree(FileTree* tree) noexcept { _tree = tree; }
     [[nodiscard]] FileTree* GetTree() const noexcept { return _tree; }
@@ -189,28 +166,6 @@ public:
     {
         return _type == std::filesystem::file_type::regular && !_detached && !_client.IsOpenRefused() && HasServerInode() && HasServerLookups();
     }
-    // Client, main queue: the children are every entry the directory has. It
-    // was created by this client, which keeps them current with its own
-    // changes and the server's notifications of the others, so a name that is
-    // not among them is missing without asking the server. Holds for
-    // FileTree::GetMetadataLifetime: a notification may be lost.
-    void SetChildrenKnown(bool known) noexcept;
-    [[nodiscard]] bool ChildrenKnown() const noexcept;
-    // Whether to ask the server for everything in the directory now: the client does not
-    // know it, and has not asked since the metadata became older than its lifetime.
-    [[nodiscard]] bool TakeListingTurn() noexcept;
-    // The same for the attributes of what is in it: not again within the time those of a
-    // directory are good for (ClientMetadata::GetListedStat).
-    [[nodiscard]] bool TakeRefreshTurn() noexcept;
-    // The server said there is no `name`, or the client removed it. Holds as
-    // long as attributes do, or until something gets the name.
-    void NoteMissing(const std::string& name);
-    // Whether a lookup of `name` fails, without asking the server.
-    [[nodiscard]] bool IsKnownMissing(const std::string& name) const;
-    // A page of a listing came: it began at `offset`, ends before `next`, and was
-    // asked for at `changes` (ClientSession::SentRequest). At the end of a whole
-    // listing the children are known.
-    void NoteListed(off_t offset, off_t next, std::uint64_t changes);
     // Client, main queue: a lookup may be answered locally only while the
     // server holds a lookup of the Leaf, so that it cannot free its own.
     [[nodiscard]] bool HasServerLookups() const noexcept { return _serverLookups > 0; }
@@ -246,6 +201,13 @@ public:
     // What the client knows of it besides. Main queue.
     [[nodiscard]] ClientMetadata& Client() noexcept { return _client; }
     [[nodiscard]] const ClientMetadata& Client() const noexcept { return _client; }
+    // And of the names in it, if it is a directory. Main queue.
+    [[nodiscard]] ClientDirectory& Directory() noexcept { return _directory; }
+    [[nodiscard]] const ClientDirectory& Directory() const noexcept { return _directory; }
+
+    // What the server keeps for it. It is not part of the tree, so a const Leaf lets it
+    // change. Main queue.
+    [[nodiscard]] ServerFileState& Server() const noexcept { return _server; }
 
 private:
     // This Leaf and what is in it left the tree, or came into a directory that
@@ -265,7 +227,6 @@ private:
     std::atomic<uintmax_t> _size;
     Leaf* _parent;
     std::vector<FileName> _otherNames;
-    std::optional<FileId> _fileId;
     bool _detached = false;
     // Kernel-side reference count. AddRef is called whenever we hand a
     // newly-resolved client inode to the kernel (fuse_reply_entry from a
@@ -287,23 +248,13 @@ private:
     mutable std::shared_ptr<const Leaf> _selfPin;
     std::uint64_t _serverInode = 0;
     FileTree* _tree = nullptr;
-    mutable std::vector<std::weak_ptr<RemoteFileHandle>> _openHandles;
-    mutable int _watch = IDirectoryWatcher::NotWatched;
-    static constexpr std::size_t MaxMissing = 10000;
-    std::unordered_map<std::string, std::chrono::steady_clock::time_point> _missing;
-    // The listing so far: when it began, and where it goes on.
-    std::uint64_t _listedSince = 0;
-    off_t _listedUpTo = -1;
-    bool _childrenKnown = false;
-    std::chrono::steady_clock::time_point _childrenKnownSince;
-    std::chrono::steady_clock::time_point _listingAsked;
     std::uint64_t _serverLookups = 0;
     std::chrono::steady_clock::time_point _lastUse;
-    // Server: open listings (NoteListing).
-    mutable int _listings = 0;
     std::atomic<std::chrono::steady_clock::time_point> _lastDataUse;
     std::unique_ptr<BlockCache> _blocks;
     ClientMetadata _client;
+    ClientDirectory _directory;
+    mutable ServerFileState _server;
 };
 
 } // namespace FastTransport::FileSystem

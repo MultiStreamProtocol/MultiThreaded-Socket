@@ -157,7 +157,7 @@ cmake -S SimpleNetworkProtocol -B SimpleNetworkProtocol/build -G Ninja -DCMAKE_B
 
 ### Platform notes
 
-The FileSystem and Protocol modules are Linux-only. Linux is the supported build platform. The `MS Network API test/` directory is a separate legacy Windows prototype and is not part of the CMake build.
+The FileSystem and Protocol modules are Linux-only. Linux is the supported build platform.
 
 ### Docker (optional)
 

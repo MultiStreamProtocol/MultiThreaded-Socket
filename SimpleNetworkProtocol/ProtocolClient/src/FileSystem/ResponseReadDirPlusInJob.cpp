@@ -197,7 +197,7 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
     }
 
     if (sent.offset >= 0) {
-        parentLeaf.NoteListed(sent.offset, next, sent.changes);
+        parentLeaf.Directory().NoteListed(sent.offset, next, sent.changes);
     }
 
     FUSE_ASSERT_REPLY(fuse_reply_data(FUSE_UNTRACK(request), buffVector.get(), fuse_buf_copy_flags::FUSE_BUF_SPLICE_MOVE));

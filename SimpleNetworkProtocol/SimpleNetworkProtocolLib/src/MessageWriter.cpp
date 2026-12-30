@@ -137,11 +137,6 @@ void MessageWriter::Accept(std::size_t offset, std::size_t size)
     }
 }
 
-MessageWriter& MessageWriter::flush()
-{
-    return *this;
-}
-
 IPacket::List MessageWriter::GetPackets()
 {
     return std::move(_packets);

@@ -13,8 +13,8 @@ endif()
 if (NOT TARGET Logger)
 add_subdirectory(../Logger Logger)
 endif()
-if (NOT TARGET Memory)
-add_subdirectory(../Memory Memory)
+if (NOT TARGET Thread)
+add_subdirectory(../Thread Thread)
 endif()
 if (NOT TARGET LockedList)
     add_subdirectory(../LockedList LockdList)
@@ -31,7 +31,7 @@ file(GLOB_RECURSE SRC_FILES src/*.cpp include/*.hpp)
 include_directories(${COMMON_INCLUDES})
 
 add_library(SimpleNetworkProtocolLib ${SRC_FILES})
-target_link_libraries(SimpleNetworkProtocolLib PUBLIC Packet LockedList Logger Memory Tracy)
+target_link_libraries(SimpleNetworkProtocolLib PUBLIC Packet LockedList Logger Thread Tracy)
 
 if(WIN32)
   target_link_libraries(SimpleNetworkProtocolLib PRIVATE wsock32 ws2_32 )
@@ -39,7 +39,7 @@ else()
   target_link_libraries(SimpleNetworkProtocolLib PRIVATE pthread)
 endif()
 
-target_include_directories(Memory
+target_include_directories(SimpleNetworkProtocolLib
     PUBLIC
         ${PROJECT_SOURCE_DIR}/include
 )
