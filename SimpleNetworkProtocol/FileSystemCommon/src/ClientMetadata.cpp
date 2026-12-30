@@ -137,7 +137,7 @@ void ClientMetadata::NoteMtimeSent(const timespec& mtime) noexcept
 void ClientMetadata::NoteWriteSent(std::uintmax_t end, const timespec& now)
 {
     ++_writesInFlight;
-    NoteSizeSent(std::max<std::uintmax_t>(_localSize.value_or(_leaf.GetSize()), end));
+    NoteSizeSent(std::max<std::uintmax_t>(GetSize(), end));
     constexpr mode_t ClearedByWrite = S_ISUID | S_ISGID; // NOLINT(bugprone-signed-bitwise)
     if (_attributes && (_attributes->mode & ClearedByWrite) != 0) {
         InvalidateAttributes();
@@ -148,13 +148,34 @@ void ClientMetadata::NoteWriteSent(std::uintmax_t end, const timespec& now)
 
 void ClientMetadata::NoteTruncateSent(std::uintmax_t size)
 {
+    _newestWrite = 0;
     NoteSizeSent(size);
+}
+
+void ClientMetadata::NoteTruncated(std::uintmax_t size) noexcept
+{
+    _size = size;
+    if (_localSize) {
+        // The answers to the writes before it are still to come.
+        _localSize = size;
+    }
+}
+
+std::uintmax_t ClientMetadata::GetSizeAfter(std::uint64_t writeId, std::uintmax_t size) const noexcept
+{
+    return _localSize || writeId != _newestWrite ? GetSize() : size;
+}
+
+std::uintmax_t ClientMetadata::GetSize() const noexcept
+{
+    return _size.value_or(_leaf.GetSize());
 }
 
 void ClientMetadata::NoteSizeSent(std::uintmax_t size)
 {
     ++_sizeChanges;
     _localSize = size;
+    _size = size;
 }
 
 void ClientMetadata::NoteSizeAnswered() noexcept
@@ -300,8 +321,7 @@ struct stat ClientMetadata::ToStat(const FileAttributes& attributes, std::uint64
     reply.st_uid = attributes.uid;
     reply.st_gid = attributes.gid;
     reply.st_rdev = attributes.rdev;
-    // Writes and truncates keep the Leaf's size current, on its shard.
-    reply.st_size = S_ISREG(attributes.mode) ? static_cast<off_t>(_localSize.value_or(_leaf.GetSize())) : attributes.size; // NOLINT(bugprone-signed-bitwise)
+    reply.st_size = S_ISREG(attributes.mode) ? static_cast<off_t>(GetSize()) : attributes.size; // NOLINT(bugprone-signed-bitwise)
     reply.st_atim = attributes.atime;
     reply.st_mtim = attributes.mtime;
     reply.st_ctim = attributes.ctime;

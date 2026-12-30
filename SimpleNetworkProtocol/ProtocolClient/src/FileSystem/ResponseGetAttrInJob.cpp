@@ -107,6 +107,9 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
     const double timeout = stale ? 0.0 : 1.0;
     const bool isFile = S_ISREG(stbuf.st_mode); // NOLINT(bugprone-signed-bitwise)
     DataChange change = DataChange::None;
+    if (isFile && sent.truncate) {
+        leaf.Client().NoteTruncated(*sent.truncate);
+    }
     if (stale) {
         leaf.Client().ShowOwnChanges(stbuf);
         leaf.Client().NoteLastAttributes(stbuf);

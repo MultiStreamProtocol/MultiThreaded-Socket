@@ -18,12 +18,15 @@
 #include "FileSystem/RequestSetAttrJob.hpp"
 #include "FileSystem/RequestWriteJob.hpp"
 #include "FileSystem/ResponseGetAttrInJob.hpp"
+#include "FileSystem/ResponseWriteInJob.hpp"
 #include "InodeOf.hpp"
+#include "MessageReader.hpp"
 #include "MessageWriter.hpp"
 #include "MetadataCacheFixture.hpp"
 #include "RemoteFileHandle.hpp"
 #include "SharedData.hpp"
 #include "TestPacketSize.hpp"
+#include "UnsyncedChanges.hpp"
 
 using FastTransport::FileSystem::RemoteFileId;
 using FastTransport::Protocol::MessageWriter;
@@ -257,6 +260,76 @@ TEST_F(MetadataCacheTest, SizeFollowsTheLastOwnChange)
     ReceiveWritten(2, 0, 100, 4);
     EXPECT_EQ(size(), 100U);
     EXPECT_FALSE(file.Client().GetLocalSize());
+}
+
+// The answer to a write that made the file longer is here, and the shard has not
+// heard of it: the next write and a stat must not see the old size.
+TEST_F(MetadataCacheTest, SizeDoesNotWaitForTheShard)
+{
+    ReceiveSession(0, DirectoryMode);
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+    const auto sizeAfterAnswer = [&](std::uint64_t writeId, off_t size) {
+        MessageWriter message(FastTransport::Test::CreateBuffers(2));
+        message << writeId << 0 << size << timespec { .tv_sec = 2, .tv_nsec = 0 };
+        FastTransport::TaskQueue::ResponseWriteInJob job;
+        job.InitReader(FastTransport::Protocol::MessageReader(message.GetWritedPackets()));
+        job.ExecuteResponse(scheduler, {}, tree);
+        const auto known = file.Client().GetCachedStat(InodeOf(file));
+        return known ? known->st_size : -1;
+    };
+    file.Client().NoteWriteSent(1000, { .tv_sec = 2, .tv_nsec = 0 });
+    FastTransport::FileSystem::UnsyncedChanges::Reply confirmed;
+    const auto first = tree.GetClientSession().GetUnsyncedChanges().AddWrite(file.shared_from_this(), 900, 100, confirmed);
+    file.Client().NoteNewestWrite(first);
+    EXPECT_EQ(sizeAfterAnswer(first, 1000), 1000);
+    ASSERT_EQ(file.GetSize(), 100U) << "the shard has not run";
+
+    file.Client().NoteWriteSent(100, { .tv_sec = 3, .tv_nsec = 0 });
+    EXPECT_EQ(file.Client().GetLocalSize(), 1000U) << "a write inside the file";
+    scheduler.RunCacheTreeJobs(tree);
+    EXPECT_EQ(file.GetSize(), 1000U);
+}
+
+// An fsync has a truncate and a write done ahead of the order, so the answer to an
+// earlier write comes last. Its size is an old one.
+TEST_F(MetadataCacheTest, LateAnswerDoesNotChangeTheSize)
+{
+    ReceiveSession(0, DirectoryMode);
+    const auto check = [&](const std::string& name, bool waits) {
+        auto& file = AddKnown(name, std::filesystem::file_type::regular, Attributes(FileMode, 100, 1));
+        const auto write = [&](off_t offset) {
+            ASSERT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(file), RemoteFileId::Invalid, offset, FastTransport::Test::MakeWriteData(100))));
+            scheduler.RunCacheTreeJobs(tree);
+        };
+        const std::uint64_t first = waits ? 1 : 2;
+        write(900);
+        struct stat attr {};
+        attr.st_size = 300;
+        if (waits) {
+            // The client does not know enough of the file to answer itself.
+            file.Client().InvalidateAttributes();
+        }
+        auto truncated = Change(RequestSetAttrJob(session.NewRequest(), InodeOf(file), attr, FUSE_SET_ATTR_SIZE, RemoteFileId::Invalid, &scheduler)); // NOLINT(bugprone-signed-bitwise)
+        scheduler.RunCacheTreeJobs(tree);
+        ASSERT_EQ(truncated.Empty(), waits);
+        if (waits) {
+            ReceiveGetAttr(lastRequest, file, Attributes(FileMode, 300, 3));
+        } else {
+            MessageWriter answer(FastTransport::Test::CreateBuffers(2));
+            answer << static_cast<fuse_req_t>(nullptr) << 0 << InodeOf(file);
+            WriteAttributes(answer, Attributes(FileMode, 300, 3));
+            ReceiveAnswer(ResponseGetAttrInJob {}, std::move(truncated), answer);
+            write(0);
+            ReceiveWritten(first + 1, 0, 300, 4);
+        }
+        ReceiveWritten(first, 0, 1000, 2);
+        EXPECT_EQ(file.GetSize(), 300U) << name;
+        const auto known = file.Client().GetCachedStat(InodeOf(file));
+        EXPECT_TRUE(known);
+        EXPECT_EQ(known ? known->st_size : -1, 300) << name;
+    };
+    check("waits", true);
+    check("local", false);
 }
 
 // The server tells of a name the client has changed since: older news.

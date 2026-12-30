@@ -56,7 +56,8 @@ ResponseInFuseNetworkJob::Message ResponseCopyRangeInJob::ExecuteResponse(ITaskS
     }
     // One that failed may have copied a part.
     const ResizeLeafCacheJob::Replaced replaced { .offset = copy->offset, .length = error != 0 ? copy->length : std::min<std::size_t>(copied, copy->length) };
-    const auto newSize = leaf.Client().GetLocalSize().value_or(error != 0 ? leaf.GetSize() : static_cast<std::uintmax_t>(size));
+    const auto newSize = leaf.Client().GetSizeAfter(copyId, error != 0 ? leaf.GetSize() : static_cast<std::uintmax_t>(size));
+    leaf.Client().NoteSize(newSize);
     // The application must not read the old data after the reply.
     scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(copy->leaf, GetINode(leaf), newSize, replaced, nullptr,
         [reply = std::move(copy->reply), error, copied = replaced.length](fuse_req_t) {
