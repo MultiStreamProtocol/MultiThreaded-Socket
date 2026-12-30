@@ -506,6 +506,23 @@ before they are opened, with the same `RequestDirectoryJob`.
 - The answer also has the attributes of the directory itself. The server watches it by then, so they stay good like those of a file.
 - The server does not read ahead what is mounted (the flag `ahead` in the request), for the reason above.
 
+### Small files in a row
+
+`cat *`, `cp -r` or `grep -r` read one small file after another. `FileReadAhead` (client, main queue) picks the files to
+come, and the client fetches their data before they are opened.
+
+- It begins when a file is opened to be read right after the one before it: in the order of the names, or of the inode
+  numbers, by which `cp` sorts. If the files of several directories are read, it goes on into the next one, but not out
+  of the directory that has all of them.
+- At first 8 files are ahead. Each one that is opened doubles that, up to 128 files or 4 MB. An open of another file halves
+  it, 5 s without an open end it. Only files of one block (128 KB) or less are fetched.
+- `RequestOpenJob` gives the files to `ReadFileAheadJob` on their shards (`FuseNetworkJob::AddCacheJob`). It marks the block
+  as on its way, unless it is there, and `RequestFileAheadJob` opens the file with an ID of its own (`AheadFileIdBit`) and asks
+  for the block. An application that reads it meanwhile waits for the same answer.
+- The file is closed when the answer is here (`RequestReleaseAheadJob`), not at once: the server reads on another
+  thread, which would not find the handle.
+- The data is kept, dropped and written to the cache file like any other.
+
 ### A listing the client answers
 
 If the client knows all names in a directory (`Leaf::ChildrenKnown`), it answers `opendir` and `readdirplus` itself.
@@ -823,6 +840,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `ClientMetadata` | Client: a file's attributes and the own changes the server has not confirmed | Main | `FileSystemCommon/include/ClientMetadata.hpp` |
 | `ClientSession` | Client: requests on their way, open files, unsynced changes | Main | `FileSystemCommon/include/ClientSession.hpp` |
 | `DirectoryReadAhead` | Client: which directories to ask for while an application walks through a tree | Main | `FileSystemCommon/include/DirectoryReadAhead.hpp` |
+| `FileReadAhead` | Client: which small files to fetch while an application reads one after another | Main | `FileSystemCommon/include/FileReadAhead.hpp` |
 | `ServerFiles` | Server: which file a `Leaf` is, the IDs given to the client, what the client holds. The open handles hold the names of directories being listed | Main | `FileSystemCommon/include/ServerFiles.hpp` |
 | `BlockCache` | Client: the data of one file, in memory, in the cache file and on its way | Shard | `FileSystemCommon/include/BlockCache.hpp` |
 | `BlockFetches` | Part of `BlockCache`: the blocks on their way and the reads that wait | Shard | `FileSystemCommon/include/BlockFetches.hpp` |

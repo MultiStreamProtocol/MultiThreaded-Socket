@@ -22,6 +22,12 @@ inline FileSystem::Leaf* ToClientLeaf(fuse_ino_t inode)
     return reinterpret_cast<FileSystem::Leaf*>(inode); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 }
 
+// The other way round, for a file: the root has no address of its own there.
+inline fuse_ino_t FileInodeOf(const FileSystem::Leaf& file) noexcept
+{
+    return reinterpret_cast<fuse_ino_t>(&file); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+}
+
 // The kernel asked for the entry: it stays for another lifetime.
 inline void NoteUsed(fuse_ino_t inode)
 {

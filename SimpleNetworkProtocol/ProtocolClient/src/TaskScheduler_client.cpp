@@ -171,6 +171,9 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         if (auto next = job->TakeNext(); next != nullptr) {
             ScheduleFuseNetworkJob(std::move(next));
         }
+        for (auto& cacheJob : job->TakeCacheJobs()) {
+            ScheduleCacheTreeJob(std::move(cacheJob));
+        }
     });
 }
 

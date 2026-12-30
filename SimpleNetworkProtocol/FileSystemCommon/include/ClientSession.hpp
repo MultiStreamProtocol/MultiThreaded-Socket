@@ -16,6 +16,7 @@
 
 #include "DirectoryReadAhead.hpp"
 #include "FileHandle.hpp"
+#include "FileReadAhead.hpp"
 #include "RequestOrder.hpp"
 #include "UnsyncedChanges.hpp"
 
@@ -84,6 +85,9 @@ public:
     // The ID of a file the client opens without waiting for the server
     // (RequestOpenJob).
     [[nodiscard]] RemoteFileId NewClientFileId() noexcept { return static_cast<RemoteFileId>(ClientFileIdBit | ++_lastClientFile); } // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
+
+    [[nodiscard]] RemoteFileId NewAheadFileId() noexcept { return static_cast<RemoteFileId>(ClientFileIdBit | AheadFileIdBit | ++_lastClientFile); } // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
+    [[nodiscard]] FileReadAhead& GetFileReadAhead() noexcept { return _fileReadAhead; }
 
     // Leaves with times set on the client only (ClientMetadata::SetTimesLocally).
     // HasPendingTimes may be asked from any thread.
@@ -165,6 +169,7 @@ private:
     std::atomic<bool> _hasPendingTimes { false };
     RequestOrder _requestOrder;
     DirectoryReadAhead _directoryReadAhead;
+    FileReadAhead _fileReadAhead;
     UnsyncedChanges _unsyncedChanges;
 };
 
