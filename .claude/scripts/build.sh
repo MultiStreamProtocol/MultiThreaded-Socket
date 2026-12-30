@@ -15,6 +15,7 @@ case "$COMMAND" in
     docker run --rm \
       -u 1000 \
       -e CCACHE_DISABLE=1 \
+      --security-opt label=disable \
       --mount type=bind,src="$HOST_SRC",dst=/build \
       clang-tidy-image -c "
         CC=clang CXX=clang++ cmake -S /build/SimpleNetworkProtocol -B /build/SimpleNetworkProtocol/build -G Ninja -DCMAKE_BUILD_TYPE=Debug
@@ -24,6 +25,7 @@ case "$COMMAND" in
     docker run --rm \
       -u 1000 \
       -e CCACHE_DISABLE=1 \
+      --security-opt label=disable \
       --mount type=bind,src="$HOST_SRC",dst=/build \
       clang-tidy-image -c "
         CC=clang CXX=clang++ cmake -S /build/SimpleNetworkProtocol -B /build/SimpleNetworkProtocol/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
@@ -33,6 +35,7 @@ case "$COMMAND" in
     docker run --rm \
       -u 1000 \
       -e CCACHE_DISABLE=1 \
+      --security-opt label=disable \
       --mount type=bind,src="$HOST_SRC",dst=/build \
       clang-tidy-image -c "
         cmake --build /build/SimpleNetworkProtocol/build
@@ -48,6 +51,7 @@ case "$COMMAND" in
       -u 1000 \
       --device /dev/fuse \
       --cap-add SYS_ADMIN \
+      --security-opt label=disable \
       --mount type=bind,src="$HOST_SRC",dst=/build \
       --mount type=bind,src=/usr/bin/fusermount3,dst=/usr/bin/fusermount3,readonly \
       clang-tidy-image -c "

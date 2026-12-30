@@ -33,7 +33,7 @@ result is the median of the rounds, with the lowest and the highest value.
 | Test | What it does |
 |---|---|
 | Read, `O_DIRECT` | `dd bs=1M iflag=direct` of a file of 1 GB. The client's cache is empty |
-| The same again | The same file once more: with 500 MB of cache in memory (13 MB in `41b12c7`) a half comes from there, the rest from the cache file |
+| The same again | The same file once more: with 512 MB of cache in memory (500 MB before `543eac6`, 13 MB in `41b12c7`) a half comes from there, the rest from the cache file |
 | Read through the kernel's page cache | `dd bs=1M` of another file of 1 GB |
 | Write + `fsync` | `dd bs=1M conv=fsync` of 1 GB into a new file |
 | Create files of 4 KB | 10,000 new files in one folder, one after another, until the last `close`. The server may still write the last ones |
@@ -50,7 +50,7 @@ result is the median of the rounds, with the lowest and the highest value.
 | Memory | 32 GB DDR4-3200, gives 33-35 GB/s at most |
 | Disk | Samsung 970 EVO Plus 1 TB (NVMe), btrfs with checksums and `compress=zstd:1` |
 | System | Fedora 44, Linux 7.3.11-200.fc44, Docker 29.10.2 |
-| Socket buffers | 4 MB (`net.core.rmem_max`, `wmem_max`): `sysctl.conf` was not applied |
+| Socket buffers | At first 4 MB (`net.core.rmem_max`, `wmem_max`): `sysctl.conf` was not applied. On 2026-12-31 it is: 80 MB, of which the programs ask for 10. Which entries had it was not noted |
 | Build | clang 23.1.8, libstdc++ 16.2.1, libfuse 3.18.3, in `clang-tidy-image` (Fedora 45) |
 
 ### 2026-12-29, packets of 1300 bytes
@@ -666,7 +666,7 @@ the code of that day. Compare only the numbers within one line.
 ## Not measured
 
 - Two machines with more than 12 Gbit/s and more than 2 CPUs.
-- A network with delay or loss.
+- A real network with delay or loss: all of that was `netem` on one computer.
 - NFS with files on a disk.
 - ZFS, and ext4 or XFS on a partition of their own.
 
