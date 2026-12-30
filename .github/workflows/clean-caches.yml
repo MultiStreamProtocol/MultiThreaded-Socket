@@ -1,0 +1,34 @@
+name: Clean Caches
+
+# GitHub shows a cache of a pull request or of a branch to nobody else, and keeps it
+# after they are closed. One run of the checks keeps 2 GB, and the limit of the
+# repository is 10 GB: the old ones would push out those in use.
+on:
+    pull_request:
+        types: [closed]
+
+jobs:
+    clean-caches-job:
+        # The token of a fork's pull request may not delete.
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        runs-on: ubuntu-26.04
+        timeout-minutes: 5
+        permissions:
+            actions: write
+        steps:
+            - name: Delete the caches of the pull request and of its branch
+              env:
+                GH_TOKEN: ${{ github.token }}
+                GH_REPO: ${{ github.repository }}
+                PULL_REQUEST: refs/pull/${{ github.event.pull_request.number }}/merge
+                # The long checks run on the branch.
+                BRANCH: refs/heads/${{ github.head_ref }}
+              run: |
+                for ref in "$PULL_REQUEST" "$BRANCH"; do
+                  ids=$(gh cache list --ref "$ref" --limit 1000 --json id --jq '.[].id')
+                  for id in $ids; do
+                    echo "$ref: $id"
+                    # GitHub may have deleted it meanwhile.
+                    gh cache delete "$id" || echo "::warning::cache $id is not deleted"
+                  done
+                done
