@@ -19,5 +19,7 @@ private:
     fuse_req_t _request;
     fuse_ino_t _inode;
     fuse_file_info _fileInfo;
+    // What is in the directory was asked for just before.
+    bool _afterContent = false;
 };
 } // namespace FastTransport::TaskQueue

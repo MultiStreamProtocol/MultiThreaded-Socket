@@ -44,27 +44,39 @@ namespace {
     struct Sent {
         std::map<std::string, std::string> names;
         bool complete = false;
+        // Of the directory itself.
+        bool hasStatus = false;
     } __attribute__((aligned(64)));
-    Sent AskServer(FileSystem::FileTree& tree, std::uint64_t inode)
+    Sent AskServer(FileSystem::FileTree& tree, std::uint64_t inode, bool ahead)
     {
         Protocol::MessageWriter request(MakeFreePackets(4));
-        request << std::uint64_t { 1 } << inode;
+        request << std::uint64_t { 1 } << inode << ahead;
         Protocol::MessageReader reply(RunJob<ResponseDirectoryJob>(tree, request, 400));
         MessageType type {};
         std::uint64_t requestId = 0;
         std::uint64_t directory = 0;
         bool more = false;
-        reply >> type >> requestId >> directory >> more;
+        Sent sent;
+        reply >> type >> requestId >> directory >> sent.hasStatus;
         EXPECT_EQ(type, MessageType::ResponseDirectory);
         EXPECT_EQ(directory, inode);
-        Sent sent;
-        while (more && !reply.IsBad()) {
-            std::string name;
+        const auto readStatus = [&reply](std::string& linkTarget) {
             int error = 0;
             struct stat attr {};
             bool noXattrs = false;
-            reply >> name >> error >> attr.st_ino >> attr.st_mode >> attr.st_nlink >> attr.st_size >> attr.st_uid >> attr.st_gid >> attr.st_mtim >> attr.st_atim >> attr.st_ctim >> attr.st_rdev;
-            reply >> noXattrs >> sent.names[name] >> more;
+            reply >> error >> attr.st_ino >> attr.st_mode >> attr.st_nlink >> attr.st_size >> attr.st_uid >> attr.st_gid >> attr.st_mtim >> attr.st_atim >> attr.st_ctim >> attr.st_rdev;
+            reply >> noXattrs >> linkTarget;
+        };
+        if (sent.hasStatus) {
+            std::string linkTarget;
+            readStatus(linkTarget);
+        }
+        reply >> more;
+        while (more && !reply.IsBad()) {
+            std::string name;
+            reply >> name;
+            readStatus(sent.names[name]);
+            reply >> more;
         }
         reply >> sent.complete;
         EXPECT_FALSE(reply.IsBad());
@@ -184,18 +196,30 @@ TEST(DirectoryInAdvanceTest, ServerSendsAllOrNothing)
     std::filesystem::create_directory(share / "dir");
     FileSystem::FileTree tree(std::filesystem::path(share), dir.Path() / "cache");
 
-    auto sent = AskServer(tree, FileSystem::RootInode);
+    auto sent = AskServer(tree, FileSystem::RootInode, false);
     EXPECT_TRUE(sent.complete);
     EXPECT_EQ(sent.names, (std::map<std::string, std::string> { { "0", "" }, { "1", "" }, { "2", "" }, { "dir", "" }, { "link", "nowhere" } }));
 
     CreateFiles(share, ResponseDirectoryJob::MaxEntries);
-    sent = AskServer(tree, FileSystem::RootInode);
+    sent = AskServer(tree, FileSystem::RootInode, false);
     EXPECT_FALSE(sent.complete) << "too many";
     EXPECT_TRUE(sent.names.empty());
 
-    sent = AskServer(tree, 12345);
+    sent = AskServer(tree, 12345, false);
     EXPECT_FALSE(sent.complete) << "there is none";
     tree.GetServerFiles().ForgetClient();
+}
+
+// What is mounted there may be the client of this server: both would wait for each other.
+TEST(DirectoryInAdvanceTest, MountPointsAreNotReadAhead)
+{
+    const TempDir dir;
+    FileSystem::FileTree tree(std::filesystem::path("/"), dir.Path() / "cache");
+    const auto inode = tree.GetServerFiles().IssueServerInode(tree.GetRoot().AddChild("proc", std::filesystem::file_type::directory, 0));
+    const auto sent = AskServer(tree, inode, true);
+    EXPECT_FALSE(sent.complete);
+    EXPECT_FALSE(sent.hasStatus);
+    EXPECT_TRUE(sent.names.empty());
 }
 
 } // namespace FastTransport::Test

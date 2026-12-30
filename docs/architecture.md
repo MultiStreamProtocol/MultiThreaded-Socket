@@ -476,6 +476,7 @@ The kernel asks for a directory page by page (`RequestReadDirPlusJob`), and
 
 With the first name the application looks up in a directory the client does not know, the client also asks for
 everything in it (`Leaf::TakeListingTurn`, `RequestDirectoryJob`). It does so once per metadata lifetime.
+The first `opendir` does the same: this request goes first, then the open.
 
 - The client asks, the server does not send on its own: both messages leave together, so the answers come together too.
   The request is repeated after a lost connection like any other.
@@ -489,6 +490,21 @@ everything in it (`Leaf::TakeListingTurn`, `RequestDirectoryJob`). It does so on
   changing stays as the client has it, also if the change was made after the request.
 - The kernel hears nothing of the entries and holds none. The client counts a lookup for each (`NoteServerLookup`) and
   gives it back when the entry was not used for the lifetime.
+
+### A walk through a tree
+
+`find`, `cp -r` or `ls -R` open one directory after another. `DirectoryReadAhead` (client, main queue) asks for the next ones
+before they are opened, with the same `RequestDirectoryJob`.
+
+- It begins when a directory is opened after its parent. A single `ls` asks for nothing more.
+- The next directories are taken in the order of such a walk, sorted by path from the one opened last, then from the
+  beginning.
+- At first at most 8 are on their way or not opened yet. Each one that is opened doubles that, up to 128. With 20000
+  entries in directories not opened yet it waits. After 5 s without an `opendir` it starts anew.
+- `RequestOpenDirJob` and `ResponseDirectoryInJob` ask for the next (`RequestDirectoryJob::CreateAhead`), so the levels below
+  follow as soon as their names are known.
+- The answer also has the attributes of the directory itself. The server watches it by then, so they stay good like those of a file.
+- The server does not read ahead what is mounted (the flag `ahead` in the request), for the reason above.
 
 ### A listing the client answers
 
@@ -806,6 +822,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `Leaf` | A file or directory in the tree: names, children, who refers to it | Main | `FileSystemCommon/include/Leaf.hpp` |
 | `ClientMetadata` | Client: a file's attributes and the own changes the server has not confirmed | Main | `FileSystemCommon/include/ClientMetadata.hpp` |
 | `ClientSession` | Client: requests on their way, open files, unsynced changes | Main | `FileSystemCommon/include/ClientSession.hpp` |
+| `DirectoryReadAhead` | Client: which directories to ask for while an application walks through a tree | Main | `FileSystemCommon/include/DirectoryReadAhead.hpp` |
 | `ServerFiles` | Server: which file a `Leaf` is, the IDs given to the client, what the client holds. The open handles hold the names of directories being listed | Main | `FileSystemCommon/include/ServerFiles.hpp` |
 | `BlockCache` | Client: the data of one file, in memory, in the cache file and on its way | Shard | `FileSystemCommon/include/BlockCache.hpp` |
 | `BlockFetches` | Part of `BlockCache`: the blocks on their way and the reads that wait | Shard | `FileSystemCommon/include/BlockFetches.hpp` |

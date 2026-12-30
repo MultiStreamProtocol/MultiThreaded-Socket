@@ -21,10 +21,29 @@ RequestDirectoryJob::RequestDirectoryJob(std::shared_ptr<FileSystem::Leaf> direc
 {
 }
 
+RequestDirectoryJob::RequestDirectoryJob(std::shared_ptr<FileSystem::Leaf> directory, std::unique_ptr<FuseNetworkJob> then)
+    : _directory(std::move(directory))
+    , _then(std::move(then))
+{
+}
+
+std::unique_ptr<RequestDirectoryJob> RequestDirectoryJob::CreateAhead(FileSystem::FileTree& tree)
+{
+    auto directory = tree.GetClientSession().GetDirectoryReadAhead().TakeNext();
+    if (directory == nullptr) {
+        return nullptr;
+    }
+    auto job = std::make_unique<RequestDirectoryJob>(std::move(directory));
+    job->_ahead = true;
+    return job;
+}
+
 FuseNetworkJob::Message RequestDirectoryJob::ExecuteMain(std::stop_token /*stop*/, Writer& writer)
 {
     ZoneScopedN("RequestDirectoryJob::ExecuteMain");
+    SetNext(_ahead ? CreateAhead(*GetTree()) : std::move(_then));
     if (_directory->IsDetached()) {
+        GetTree()->GetClientSession().GetDirectoryReadAhead().NoteAnswered(*_directory, false);
         return {};
     }
     const std::uint64_t serverInode = _directory->GetParent() == nullptr ? FileSystem::RootInode : _directory->GetServerInode();
@@ -40,6 +59,7 @@ FuseNetworkJob::Message RequestDirectoryJob::ExecuteMain(std::stop_token /*stop*
     writer << MessageType::RequestDirectory;
     writer << GetRequestId();
     writer << serverInode;
+    writer << _ahead;
 
     return {};
 }

@@ -356,7 +356,20 @@ A directory whose names the client knows is listed without the server. Same cond
 | `ls` of 3000 files | 1.7 s | 6 ms |
 | `ls -l` of 1000 files after a `stat` of one | 0.73 s | 17 ms |
 
-The first `ls` did not change: 0.8 s for 1000 files, 1.9 s for 3000.
+The first listing brings the whole directory with the `opendir`, and a walk through a tree brings the next directories in
+advance. Same conditions, nothing known to the client (one run before, three after, within 2 %):
+
+| | Before | After |
+|---|---|---|
+| `find`, 20 directories with 10 files each | 8.1 s | 0.41 s |
+| `ls -lR` of the same | 8.1 s | 0.21 s |
+| `find`, a tree of 69 directories, 3 levels | 22.9 s | 0.94 s |
+| `cp -r` from the server, 5 directories with 10 small files each | 7.4 s | 5.3 s |
+| first `ls` of 300 files | 0.51 s | 0.11 s |
+| first `ls` of 1000 files | 0.82 s | 0.23 s |
+| first `ls` of 3000 files, too many to be sent at once | 1.9 s | 1.9 s |
+
+`cp -r` still waits a round trip for the data of each file.
 
 A read of more than 32 KB brings its whole block of 128 KB, about 100 packets: too many for copies.
 

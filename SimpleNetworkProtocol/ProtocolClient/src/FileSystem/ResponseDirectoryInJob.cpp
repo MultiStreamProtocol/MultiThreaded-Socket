@@ -6,6 +6,7 @@
 #include <stop_token>
 #include <string>
 #include <sys/stat.h>
+#include <utility>
 
 #include "FileKind.hpp"
 #include "FileTree.hpp"
@@ -13,6 +14,7 @@
 #include "Inode.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
+#include "RequestDirectoryJob.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseDirectoryInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -31,6 +33,17 @@ ResponseInFuseNetworkJob::Message ResponseDirectoryInJob::ExecuteResponse(ITaskS
     const auto directory = serverInode == FileSystem::RootInode ? fileTree.GetRoot().shared_from_this() : fileTree.FindLeafByServerInode(serverInode);
     // Nothing from before then is trusted.
     const bool outdated = directory == nullptr || directory->IsDetached() || session.GetAllChangedAt() > sent.changes;
+
+    // The server watches it now, so it tells of the next change of these.
+    bool hasStatus = false;
+    reader >> hasStatus;
+    Status status;
+    if (hasStatus) {
+        ReadStatus(status);
+    }
+    if (hasStatus && !reader.IsBad() && !outdated && !directory->Client().ChangedSince(sent.changes) && IsStatusCurrent(fileTree, *directory, status)) {
+        KeepStatus(*directory, status);
+    }
 
     bool more = false;
     reader >> more;
@@ -68,6 +81,12 @@ ResponseInFuseNetworkJob::Message ResponseDirectoryInJob::ExecuteResponse(ITaskS
     // The names the client is changing are in the tree as it wants them.
     if (complete && !reader.IsBad() && !outdated) {
         directory->SetChildrenKnown(true);
+    }
+    if (directory != nullptr) {
+        fileTree.GetClientSession().GetDirectoryReadAhead().NoteAnswered(*directory, directory->ChildrenKnown());
+        if (auto next = RequestDirectoryJob::CreateAhead(fileTree); next != nullptr) {
+            scheduler.Schedule(std::move(next));
+        }
     }
     return {};
 }

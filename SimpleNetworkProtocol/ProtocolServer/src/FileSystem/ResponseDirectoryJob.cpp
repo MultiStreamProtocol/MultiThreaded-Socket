@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "FileTree.hpp"
+#include "IDirectoryWatcher.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
@@ -53,6 +54,18 @@ namespace {
             return false;
         }
         return errno == EXDEV;
+    }
+
+    // The same for a directory itself, by its name in the parent.
+    bool IsMountPoint(const FileSystem::Leaf& directory)
+    {
+        if (directory.GetParent() == nullptr) {
+            return false;
+        }
+        const auto path = directory.GetFullPath();
+        FileSystem::NativeFile parent(path.parent_path());
+        parent.Open();
+        return !parent.IsOpened() || IsMountPoint(parent, path.filename().native());
     }
 
     // Nothing if the directory cannot be read or has too much in it.
@@ -101,20 +114,31 @@ ResponseFuseNetworkJob::Message ResponseDirectoryJob::ExecuteResponse(std::stop_
     std::uint64_t inode = 0;
     reader >> requestId;
     reader >> inode;
+    // The application has not asked for anything in it.
+    bool ahead = false;
+    reader >> ahead;
 
     writer << MessageType::ResponseDirectory;
     writer << requestId;
     writer << inode;
 
     Content content;
-    if (!reader.IsBad()) {
-        Leaf& directory = GetLeaf(inode, fileTree);
+    Leaf* const directory = reader.IsBad() ? nullptr : &GetLeaf(inode, fileTree);
+    if (directory == nullptr || (ahead && IsMountPoint(*directory))) {
+        writer << false;
+    } else {
         // Before it is read: what changes later is told.
-        fileTree.GetServerFiles().WatchDirectory(directory);
-        const auto path = directory.GetFullPath();
+        fileTree.GetServerFiles().WatchDirectory(*directory);
+        const auto path = directory->GetFullPath();
+        struct stat own {};
+        const bool hasStatus = directory->GetWatch() != FileSystem::IDirectoryWatcher::NotWatched && lstat(path.c_str(), &own) == 0;
+        writer << hasStatus;
+        if (hasStatus) {
+            WriteStatus(writer, inode, own, path);
+        }
         content = ReadContent(path);
         for (const auto& [name, status, linkTarget] : content.entries) {
-            Leaf& leaf = fileTree.GetServerFiles().BindEntry(directory, name, status, FileTypeFromMode(status.st_mode), false);
+            Leaf& leaf = fileTree.GetServerFiles().BindEntry(*directory, name, status, FileTypeFromMode(status.st_mode), false);
             leaf.AddRef();
             writer << true;
             writer << name;

@@ -305,7 +305,7 @@ protected:
     void ReceiveDirectory(const std::map<std::string, struct stat>& entries, bool complete)
     {
         Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(4));
-        message << lastRequest << std::uint64_t { FileSystem::RootInode };
+        message << lastRequest << std::uint64_t { FileSystem::RootInode } << false;
         for (const auto& [name, attr] : entries) {
             message << true << name << 0 << static_cast<fuse_ino_t>(attr.st_ino);
             WriteAttributes(message, attr);

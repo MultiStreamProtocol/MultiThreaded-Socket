@@ -389,6 +389,9 @@ Every exception is logged with the name of the job. What is missing:
   arrives, about half a round trip later.
 - A notification brings the attributes, not the data: the next read of the file is a round trip. While
   the client's own requests about the file are unanswered it does not keep them and asks (`IsStatusCurrent`).
+- A walk through a tree is guessed (`DirectoryReadAhead`): directories the application skips were read for nothing, at
+  most 128 of them. They keep their places, so after so many the client asks for no more until there was no `opendir`
+  for 5 s. Directories with more than 1000 entries or 256 KB are not sent ahead.
 - The times of a subdirectory from a listing may be 2 s old: the client and then the kernel keep them for a second.
 - If the server cannot open a directory the client lists itself, only an `fsync` of it gets the error; the server
   logs it (`ResponseOpenDirJob`).

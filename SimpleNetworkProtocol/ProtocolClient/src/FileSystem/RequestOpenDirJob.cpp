@@ -1,8 +1,11 @@
 #include "RequestOpenDirJob.hpp"
 #include <Tracy.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
+#include <memory>
+#include <utility>
 
 #include "ClientLeaf.hpp"
 #include "FileTree.hpp"
@@ -13,6 +16,7 @@
 #include "MessageType.hpp"
 #include "PendingRequests.hpp"
 #include "RemoteFileHandle.hpp"
+#include "RequestDirectoryJob.hpp"
 #include "ServerInode.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[RequestOpenDirJob] " // NOLINT(cppcoreguidelines-macro-usage)
@@ -36,9 +40,20 @@ FuseNetworkJob::Message RequestOpenDirJob::ExecuteMain(std::stop_token /*stop*/,
              << " fileInfo: " << &_fileInfo;
     NoteUsed(_inode);
 
-    if (const auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode); leaf != nullptr && !leaf->IsDetached() && leaf->ChildrenKnown()) {
-        OpenLocally(writer);
-        return {};
+    if (auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode); leaf != nullptr) {
+        if (!_afterContent && leaf->TakeListingTurn()) {
+            // What is in it first, so that the client can answer the listing. Then this again.
+            auto open = std::make_unique<RequestOpenDirJob>(_request, _inode, &_fileInfo);
+            open->_afterContent = true;
+            SetNext(std::make_unique<RequestDirectoryJob>(leaf->shared_from_this(), std::move(open)));
+            return {};
+        }
+        GetTree()->GetClientSession().GetDirectoryReadAhead().NoteOpened(*leaf, std::chrono::steady_clock::now());
+        SetNext(RequestDirectoryJob::CreateAhead(*GetTree()));
+        if (!leaf->IsDetached() && leaf->ChildrenKnown()) {
+            OpenLocally(writer);
+            return {};
+        }
     }
     if (GetTree() != nullptr) {
         GetTree()->GetClientSession().NoteOpenSent(GetRequestId(), 0, ToServerInode(_inode));

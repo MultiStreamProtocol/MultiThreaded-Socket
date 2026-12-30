@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "DirectoryReadAhead.hpp"
 #include "FileHandle.hpp"
 #include "RequestOrder.hpp"
 #include "UnsyncedChanges.hpp"
@@ -78,6 +79,7 @@ public:
     [[nodiscard]] const UnsyncedChanges& GetUnsyncedChanges() const noexcept { return _unsyncedChanges; }
 
     [[nodiscard]] RequestOrder& GetRequestOrder() noexcept { return _requestOrder; }
+    [[nodiscard]] DirectoryReadAhead& GetDirectoryReadAhead() noexcept { return _directoryReadAhead; }
 
     // The ID of a file the client opens without waiting for the server
     // (RequestOpenJob).
@@ -162,6 +164,7 @@ private:
     std::vector<std::weak_ptr<Leaf>> _pendingTimes;
     std::atomic<bool> _hasPendingTimes { false };
     RequestOrder _requestOrder;
+    DirectoryReadAhead _directoryReadAhead;
     UnsyncedChanges _unsyncedChanges;
 };
 
