@@ -2,6 +2,7 @@
 #include <Tracy.hpp>
 
 #include <bit>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -12,6 +13,8 @@
 #include <stop_token>
 #include <string>
 #include <sys/stat.h>
+#include <unordered_map>
+#include <utility>
 
 #include "FileCache/PinnedFuseBufVec.hpp"
 #include "FileKind.hpp"
@@ -62,6 +65,7 @@ fuse_ino_t ResolveClientInode(std::string_view name, fuse_ino_t parentInode, Fas
     attr.st_nlink = entry.entry_out.attr.nlink;
     attr.st_uid = entry.entry_out.attr.uid;
     attr.st_gid = entry.entry_out.attr.gid;
+    attr.st_rdev = entry.entry_out.attr.rdev;
     attr.st_atim = { .tv_sec = static_cast<time_t>(entry.entry_out.attr.atime), .tv_nsec = static_cast<long>(entry.entry_out.attr.atimensec) }; // NOLINT(google-runtime-int)
     attr.st_ctim = { .tv_sec = static_cast<time_t>(entry.entry_out.attr.ctime), .tv_nsec = static_cast<long>(entry.entry_out.attr.ctimensec) }; // NOLINT(google-runtime-int)
     child.Client().NoteLastAttributes(attr);
@@ -139,7 +143,22 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
     }
     const auto sent = fileTree.GetClientSession().TakeSentRequest(requestId);
 
+    std::uint32_t linkCount = 0;
+    reader >> linkCount;
+    // By the server's inode.
+    std::unordered_map<std::uint64_t, std::string> linkTargets;
+    for (std::uint32_t index = 0; index < linkCount && !reader.IsBad(); ++index) {
+        std::uint64_t link = 0;
+        std::string target;
+        reader >> link >> target;
+        linkTargets.insert_or_assign(link, std::move(target));
+    }
     reader >> data;
+    if (reader.IsBad()) {
+        // Empty would mean the end of the directory.
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EIO));
+        return data;
+    }
 
     auto buffVector = FileSystem::FileCache::AllocateFuseBufVec(data.size());
     buffVector->off = 0;
@@ -148,22 +167,9 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
 
     Leaf& parentLeaf = GetLeaf(clientInode, fileTree);
 
-    // A file whose data is not what the client knew. Every read the kernel
-    // sends after this reply runs after the update, on the same shard; the
-    // attributes the client keeps are as old as the data.
-    const auto checkData = [&scheduler, &sent](Leaf& leaf, fuse_ino_t inode, const struct stat& attr, bool noXattrs) {
-        if (leaf.Client().ChangedSince(sent.changes)) {
-            return;
-        }
-        const DataChange change = CheckData(leaf, attr);
-        if (change != DataChange::None) {
-            leaf.Client().InvalidateAttributes();
-        }
-        leaf.Client().SetNoXattrs(noXattrs);
-        if (change == DataChange::None) {
-            return;
-        }
-        UpdateData(scheduler, leaf, inode, static_cast<std::uintmax_t>(attr.st_size), change, nullptr, [](fuse_req_t) { return 0; });
+    const auto checkData = [&scheduler, &sent, &linkTargets](Leaf& leaf, fuse_ino_t inode, const struct stat& attr, bool noXattrs) {
+        const auto target = linkTargets.find(leaf.GetServerInode());
+        TakeListed(scheduler, leaf, inode, attr, noXattrs, target != linkTargets.end() ? target->second : std::string(), sent);
     };
 
     // The listing overtook a change of the file.

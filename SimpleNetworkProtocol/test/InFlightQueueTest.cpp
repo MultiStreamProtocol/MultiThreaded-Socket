@@ -184,6 +184,27 @@ TEST_F(InFlightQueueTest, RepeatedPacketGoesTwice)
     EXPECT_EQ(Ack({ 1 }), Numbers { 1 });
 }
 
+// A small request or answer waited for a round trip and a half more if one packet got lost.
+TEST_F(InFlightQueueTest, FewPacketsGoTwice)
+{
+    // A round trip of 100 ms.
+    EXPECT_EQ(Return(SendBefore(100ms, MakePackets(1, 1))), Numbers {});
+    EXPECT_EQ(Ack({ 1 }), Numbers { 1 });
+
+    ASSERT_GT(queue.GetNumberPacketToSend(), 3U) << "there was no more to send";
+    EXPECT_EQ(Return(SendBefore(5ms, MakePackets(2, 4))), Numbers {});
+    auto copies = queue.CheckTimeouts();
+    EXPECT_TRUE(copies.lost.empty());
+    ASSERT_EQ(copies.copies.size(), 3U);
+    EXPECT_EQ(Return(SendBefore(5ms, std::move(copies.copies))), Numbers {});
+    EXPECT_TRUE(queue.CheckTimeouts().copies.empty()) << "one copy is enough";
+    EXPECT_EQ(Ack({ 2, 3, 4 }), (Numbers { 2, 3, 4 }));
+
+    ASSERT_GT(queue.GetNumberPacketToSend(), 0U);
+    EXPECT_EQ(Return(SendBefore(5ms, MakePackets(5, 5 + InFlightQueue::FewPackets))), Numbers {});
+    EXPECT_TRUE(queue.CheckTimeouts().copies.empty()) << "many packets";
+}
+
 // There a lost packet is known soon.
 TEST_F(InFlightQueueTest, NoCopiesOnAShortLink)
 {

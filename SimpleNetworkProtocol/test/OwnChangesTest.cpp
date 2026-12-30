@@ -9,13 +9,16 @@
 #include <stop_token>
 #include <vector>
 
+#include "FileSystem/ResponseFuseNetworkJob.hpp"
 #include "FileTree.hpp"
 #include "ITaskScheduler.hpp"
 #include "InotifyWatcher.hpp"
 #include "Job.hpp"
 #include "Leaf.hpp"
+#include "MessageWriter.hpp"
 #include "OwnChanges.hpp"
 #include "ProcessInotifyEventJob.hpp"
+#include "ServerJobHelpers.hpp"
 
 namespace {
 
@@ -124,7 +127,9 @@ TEST(OwnChangesTest, OwnChangeIsNotSentBackToTheClient)
     // Once the watcher has read its queue, the same event is someone else's.
     tree.GetServerFiles().GetOwnChanges().ForgetUpTo(tree.GetServerFiles().GetOwnChanges().StartPass());
     ProcessInotifyEventJob(created, tree).ExecuteMainRead(std::stop_token(), scheduler);
-    EXPECT_FALSE(scheduler.jobs.empty());
+    ASSERT_FALSE(scheduler.jobs.empty());
+    FastTransport::Protocol::MessageWriter writer(FastTransport::Test::MakeFreePackets(4));
+    dynamic_cast<FastTransport::TaskQueue::ResponseFuseNetworkJob&>(*scheduler.jobs.front()).ExecuteResponse({}, writer, tree);
     EXPECT_NE(tree.GetRoot().FindChild("file"), nullptr);
 
     std::filesystem::remove_all(root);

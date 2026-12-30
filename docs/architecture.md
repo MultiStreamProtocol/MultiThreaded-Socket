@@ -348,7 +348,9 @@ nothing.
 
 **Lost packets:** everything after a lost packet waits for it, one more round trip each time it
 gets lost. So one that is sent again goes twice, `CopyDelay` apart (`SpeedController::CheckCopy`),
-unless the round trip is short or many packets are lost. An ack behind a gap is told in two `Sack`s
+unless the round trip is short or many packets are lost. So does each packet of a small message: with
+nothing more to send and at most `InFlightQueue::FewPackets` on their way, a lost one would cost a round trip and a half,
+and the copies are little traffic. An ack counts from the first time then, so that round trips are still measured. An ack behind a gap is told in two `Sack`s
 (`RecvQueue::TakeSelectiveAcks`), as one of them may get lost.
 
 A file operation is a chain of jobs, e.g. for create: `RequestCreateJob` (client, sends) →
@@ -431,6 +433,8 @@ flowchart TD
   for a block that came.
 - The read runs again, instead of using the block that came, because another block it needs
   may have been evicted meanwhile.
+- If several blocks are missing, all are asked for at once (`FuseReadFileJob::RequestRest`). The read runs again as each
+  comes.
 - The request overtakes others if no change of the same file waits
   (`FuseNetworkJob::OvertakeOthers`). Otherwise it follows that change, so the server
   reads the new bytes.
@@ -462,6 +466,91 @@ The kernel asks for a directory page by page (`RequestReadDirPlusJob`), and
 - A page without kept names, as after a restart of the server, reads the directory again.
 - The names go with the handle: when the directory is closed or the client is gone.
 - Only the entries that are sent get a `Leaf`.
+- The client keeps the attributes of the listed files (`ClientMetadata::UpdateAttributes`), as after a lookup, and answers
+  the kernel's `getattr` itself: the server watches the directory and tells of changes. Not those of
+  subdirectories, which are not watched yet, and not of a file the client has changed since it asked.
+- The targets of symbolic links go in front of the entries, not in them, because the kernel gets the entries as they
+  are. At most 64 KB per page; the client asks for the others (`RequestReadlinkJob`).
+
+### A directory in advance
+
+With the first name the application looks up in a directory the client does not know, the client also asks for
+everything in it (`Leaf::TakeListingTurn`, `RequestDirectoryJob`). It does so once per metadata lifetime.
+The first `opendir` does the same: this request goes first, then the open.
+
+- The client asks, the server does not send on its own: both messages leave together, so the answers come together too.
+  The request is repeated after a lost connection like any other.
+- `ResponseDirectoryJob` watches the directory, then reads it: from then on the server tells the client of every change in
+  it (`ProcessInotifyEventJob`) until the client forgets it. It sends names, attributes and targets of links, or
+  nothing if there are more than 1000 entries or 256 KB: with some of the names the client would still have to ask for each.
+  It does not touch what is mounted in the directory: that may be the client of this server, and both would wait for
+  each other. Then the client does not take the names for all.
+- `ResponseDirectoryInJob` puts them into the tree as a listing does (`TakeListed`) and then knows all names
+  (`Leaf::SetChildrenKnown`): it answers lookups, creates files and renames without waiting. A name the client is
+  changing stays as the client has it, also if the change was made after the request.
+- The kernel hears nothing of the entries and holds none. The client counts a lookup for each (`NoteServerLookup`) and
+  gives it back when the entry was not used for the lifetime.
+
+### A walk through a tree
+
+`find`, `cp -r` or `ls -R` open one directory after another. `DirectoryReadAhead` (client, main queue) asks for the next ones
+before they are opened, with the same `RequestDirectoryJob`.
+
+- It begins when a directory is opened after its parent. A single `ls` asks for nothing more.
+- The next directories are taken in the order of such a walk, sorted by path from the one opened last, then from the
+  beginning.
+- At first at most 8 are on their way or not opened yet. Each one that is opened doubles that, up to 128. With 20000
+  entries in directories not opened yet it waits. After 5 s without an `opendir` it starts anew.
+- `RequestOpenDirJob` and `ResponseDirectoryInJob` ask for the next (`RequestDirectoryJob::CreateAhead`), so the levels below
+  follow as soon as their names are known.
+- The answer also has the attributes of the directory itself. The server watches it by then, so they stay good like those of a file.
+- The server does not read ahead what is mounted (the flag `ahead` in the request), for the reason above.
+
+### Small files in a row
+
+`cat *`, `cp -r` or `grep -r` read one small file after another. `FileReadAhead` (client, main queue) picks the files to
+come, and the client fetches their data before they are opened.
+
+- It begins when a file is opened to be read right after the one before it: in the order of the names, or of the inode
+  numbers, by which `cp` sorts. If the files of several directories are read, it goes on into the next one, but not out
+  of the directory that has all of them.
+- At first 8 files are ahead. Each one that is opened doubles that, up to 128 files or 4 MB. An open of another file halves
+  it, 5 s without an open end it. Only files of one block (128 KB) or less are fetched.
+- `RequestOpenJob` gives the files to `ReadFileAheadJob` on their shards (`FuseNetworkJob::AddCacheJob`). It marks the block
+  as on its way, unless it is there, and `RequestFileAheadJob` opens the file with an ID of its own (`AheadFileIdBit`) and asks
+  for the block. An application that reads it meanwhile waits for the same answer.
+- The file is closed when the answer is here (`RequestReleaseAheadJob`), not at once: the server reads on another
+  thread, which would not find the handle.
+- The data is kept, dropped and written to the cache file like any other.
+
+### A listing the client answers
+
+If the client knows all names in a directory (`Leaf::ChildrenKnown`), it answers `opendir` and `readdirplus` itself.
+
+- `RequestOpenDirJob` sends the open with an ID the client chose and does not wait, as for a file. The server's handle is
+  for an `fsync`, and for a listing the client cannot answer after all.
+- `RequestReadDirPlusJob` takes the names when a listing begins (`FileHandle::names`), so an offset stays right while
+  the directory changes. They have the order and the offsets of the server. Removed names are left out.
+- An entry has the attributes a lookup would be answered with. Without them the kernel gets the name and the type,
+  and the client asks for the whole directory again at the same time (`RequestDirectoryJob`), at most once a second. A directory
+  with more entries than the server sends at once is then listed by the server.
+- The attributes of a subdirectory from a listing are good for a second (`ClientMetadata::GetListedStat`). What happens in it
+  changes its times, and the server does not watch it until the client uses it.
+
+### Someone else's change
+
+The server tells of a change in a watched directory together with what the client would ask for next
+(`SendNotifyInvalInodeJob`, `SendNotifyInvalEntryJob`): the attributes, whether there are extended ones, and the target
+of a link. They are read when the message is written, not when the event came, so several events in a row
+all bring the last state.
+
+- The client drops what it had, data included, and keeps the new attributes (`NotifyInvalInodeJob`): the next `stat` is
+  answered locally. It keeps them only if they are newer than all it did to the file itself (`IsStatusCurrent`): no
+  write and no other request about the file is on its way, and the mtime is not older than that of its last write. Else
+  it asks, as before.
+- The server sends none while a write of the client to the file runs (`OwnChanges`), and none of a directory it does not
+  watch, as the client would not hear of the next change there.
+- A new name counts as a lookup, like an entry of a listing (`NoteServerLookup`).
 
 ### Local change: unlink
 
@@ -756,6 +845,8 @@ An application that calls `fsync` before it closes the file is not affected.
 | `Leaf` | A file or directory in the tree: names, children, who refers to it | Main | `FileSystemCommon/include/Leaf.hpp` |
 | `ClientMetadata` | Client: a file's attributes and the own changes the server has not confirmed | Main | `FileSystemCommon/include/ClientMetadata.hpp` |
 | `ClientSession` | Client: requests on their way, open files, unsynced changes | Main | `FileSystemCommon/include/ClientSession.hpp` |
+| `DirectoryReadAhead` | Client: which directories to ask for while an application walks through a tree | Main | `FileSystemCommon/include/DirectoryReadAhead.hpp` |
+| `FileReadAhead` | Client: which small files to fetch while an application reads one after another | Main | `FileSystemCommon/include/FileReadAhead.hpp` |
 | `ServerFiles` | Server: which file a `Leaf` is, the IDs given to the client, what the client holds. The open handles hold the names of directories being listed | Main | `FileSystemCommon/include/ServerFiles.hpp` |
 | `BlockCache` | Client: the data of one file, in memory, in the cache file and on its way | Shard | `FileSystemCommon/include/BlockCache.hpp` |
 | `BlockFetches` | Part of `BlockCache`: the blocks on their way and the reads that wait | Shard | `FileSystemCommon/include/BlockFetches.hpp` |

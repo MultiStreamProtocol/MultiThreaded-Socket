@@ -1,9 +1,12 @@
 #include "RequestOpenJob.hpp"
 #include <Tracy.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <fcntl.h>
 #include <fuse3/fuse_lowlevel.h>
+#include <memory>
+#include <utility>
 
 #include "ClientLeaf.hpp"
 #include "DirectWrites.hpp"
@@ -13,6 +16,7 @@
 #include "Leaf.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
+#include "ReadFileAheadJob.hpp"
 #include "RemoteFileHandle.hpp"
 #include "ServerInode.hpp"
 
@@ -38,6 +42,9 @@ FuseNetworkJob::Message RequestOpenJob::ExecuteMain(std::stop_token /*stop*/, Wr
     NoteUsed(_inode);
     auto* const leaf = GetTree() != nullptr ? ToClientLeaf(_inode) : nullptr;
     OvertakeOthers(leaf);
+    if (leaf != nullptr && (_fileInfo.flags & O_ACCMODE) == O_RDONLY) { // NOLINT(bugprone-signed-bitwise)
+        ReadAhead(*leaf);
+    }
     if (leaf != nullptr && leaf->CanOpenLocally()) {
         if (!Overtakes()) {
             // An fsync may need the handle.
@@ -58,6 +65,15 @@ FuseNetworkJob::Message RequestOpenJob::ExecuteMain(std::stop_token /*stop*/, Wr
     }
     WriteRequest(writer, WaitForAnswer(_request), FileSystem::RemoteFileId::Invalid);
     return {};
+}
+
+void RequestOpenJob::ReadAhead(FileSystem::Leaf& leaf)
+{
+    auto& ahead = GetTree()->GetClientSession().GetFileReadAhead();
+    ahead.NoteOpened(leaf, std::chrono::steady_clock::now());
+    while (auto next = ahead.TakeNext()) {
+        AddCacheJob(std::make_unique<ReadFileAheadJob>(std::move(next)));
+    }
 }
 
 void RequestOpenJob::WriteRequest(Writer& writer, std::uint64_t requestId, FileSystem::RemoteFileId remoteFile) const

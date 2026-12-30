@@ -6,6 +6,8 @@
 
 namespace FastTransport::TaskQueue {
 
+// Someone else changed the file: tells the client, with the attributes it has now, so that the
+// client need not ask.
 class SendNotifyInvalInodeJob : public ResponseFuseNetworkJob {
 public:
     explicit SendNotifyInvalInodeJob(std::uint64_t serverInode);

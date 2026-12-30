@@ -224,6 +224,65 @@ ResponseInFuseNetworkJob::DataChange ResponseInFuseNetworkJob::CheckData(Leaf& l
     return leaf.Client().GetSize() != static_cast<std::uintmax_t>(attr.st_size) ? DataChange::Resized : DataChange::None;
 }
 
+void ResponseInFuseNetworkJob::TakeListed(ITaskScheduler& scheduler, Leaf& leaf, fuse_ino_t inode, const struct stat& attr, bool noXattrs, const std::string& linkTarget, const FileSystem::ClientSession::SentRequest& sent)
+{
+    // Every read the kernel sends after the reply to a listing runs after the
+    // update, on the same shard; the attributes the client keeps are as old as the data.
+    if (leaf.Client().ChangedSince(sent.changes)) {
+        return;
+    }
+    const DataChange change = CheckData(leaf, attr);
+    if (change != DataChange::None) {
+        leaf.Client().InvalidateAttributes();
+    }
+    // The server watches the listed directory, so it tells of changes of the files in it, but
+    // not of what happens in the directories.
+    if (leaf.GetType() != std::filesystem::file_type::directory) {
+        struct stat known = attr;
+        leaf.Client().UpdateAttributes(known);
+    } else {
+        leaf.Client().NoteListedAttributes(attr);
+    }
+    if (!linkTarget.empty()) {
+        leaf.Client().SetLinkTarget(linkTarget);
+    }
+    leaf.Client().SetNoXattrs(noXattrs);
+    if (change != DataChange::None) {
+        UpdateData(scheduler, leaf, inode, static_cast<std::uintmax_t>(attr.st_size), change, nullptr, [](fuse_req_t) { return 0; });
+    }
+}
+
+void ResponseInFuseNetworkJob::ReadStatus(Status& status)
+{
+    int error = 0; // none
+    _reader >> error;
+    ReadAttributes(status.attr);
+    _reader >> status.noXattrs;
+    _reader >> status.linkTarget;
+}
+
+bool ResponseInFuseNetworkJob::IsStatusCurrent(FileTree& fileTree, const Leaf& leaf, const Status& status)
+{
+    const auto& client = leaf.Client();
+    if (leaf.IsDetached() || leaf.GetType() != ToFileType(ToFileKind(status.attr.st_mode)) || client.HasWritesInFlight()
+        || !fileTree.GetClientSession().GetRequestOrder().IsDone(client.GetLastRequest())) {
+        return false;
+    }
+    // Writes run on other threads of the server: the answer to a later one may come first.
+    const auto& known = client.GetServerMtime();
+    return !known || std::pair(known->tv_sec, known->tv_nsec) <= std::pair(status.attr.st_mtim.tv_sec, status.attr.st_mtim.tv_nsec);
+}
+
+void ResponseInFuseNetworkJob::KeepStatus(Leaf& leaf, const Status& status)
+{
+    struct stat attr = status.attr;
+    leaf.Client().UpdateAttributes(attr);
+    leaf.Client().SetNoXattrs(status.noXattrs);
+    if (!status.linkTarget.empty()) {
+        leaf.Client().SetLinkTarget(status.linkTarget);
+    }
+}
+
 void ResponseInFuseNetworkJob::UpdateData(ITaskScheduler& scheduler, Leaf& leaf, fuse_ino_t inode, std::uintmax_t size, DataChange change, fuse_req_t request, std::function<int(fuse_req_t)> reply)
 {
     leaf.Client().NoteSize(size);

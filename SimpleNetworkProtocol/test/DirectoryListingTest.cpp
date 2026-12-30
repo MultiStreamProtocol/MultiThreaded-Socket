@@ -13,6 +13,7 @@
 #include <functional>
 #include <fuse3/fuse_lowlevel.h>
 #include <linux/fuse.h>
+#include <map>
 #include <memory>
 #include <span>
 #include <string>
@@ -77,7 +78,8 @@ void AppendEntries(std::span<const std::byte> payload, Page& page)
     }
 }
 
-Page RequestPage(FileTree& tree, RemoteFileId file, off_t offset)
+// The targets of the links in the page, by the server's inode, go into `links`.
+Page RequestPage(FileTree& tree, RemoteFileId file, off_t offset, std::map<std::uint64_t, std::string>& links)
 {
     MessageWriter request(MakeFreePackets(4));
     request << std::uint64_t { 0 } << fuse_ino_t {} << static_cast<fuse_ino_t>(RootInode) << PageSize << offset << file;
@@ -91,7 +93,15 @@ Page RequestPage(FileTree& tree, RemoteFileId file, off_t offset)
     std::uint64_t requestId = 0;
     fuse_ino_t clientInode = 0;
     IPacket::List data;
-    reply >> type >> requestId >> clientInode >> data;
+    std::uint32_t linkCount = 0;
+    reply >> type >> requestId >> clientInode >> linkCount;
+    for (std::uint32_t index = 0; index < linkCount && !reply.IsBad(); ++index) {
+        std::uint64_t link = 0;
+        reply >> link;
+        reply >> links[link];
+    }
+    reply >> data;
+    EXPECT_FALSE(reply.IsBad());
     EXPECT_EQ(type, MessageType::ResponseReadDirPlus);
     Page page;
     for (auto& packet : data) {
@@ -113,7 +123,7 @@ public:
     // Returns whether anything was in it.
     bool ReadPage()
     {
-        const Page page = RequestPage(_tree, _file, _offset);
+        const Page page = RequestPage(_tree, _file, _offset, _links);
         if (page.empty()) {
             return false;
         }
@@ -138,6 +148,7 @@ public:
     }
 
     [[nodiscard]] const Names& GetNames() const { return _names; }
+    [[nodiscard]] const std::map<std::uint64_t, std::string>& GetLinks() const { return _links; }
     [[nodiscard]] off_t GetOffset() const { return _offset; }
 
 private:
@@ -145,6 +156,7 @@ private:
     RemoteFileId _file;
     off_t _offset;
     Names _names;
+    std::map<std::uint64_t, std::string> _links;
 };
 
 // Counts how often a directory is opened, which is needed to read it.
@@ -208,7 +220,7 @@ protected:
     RemoteFileId OpenDirectory()
     {
         MessageWriter request(MakeFreePackets(4));
-        request << std::uint64_t { 0 } << static_cast<fuse_ino_t>(RootInode);
+        request << std::uint64_t { 0 } << static_cast<fuse_ino_t>(RootInode) << RemoteFileId::Invalid;
         MessageReader reply(RunJob<ResponseOpenDirJob>(tree, request));
         MessageType type {};
         std::uint64_t requestId = 0;
@@ -257,6 +269,19 @@ TEST_F(DirectoryListingTest, DirectoryIsReadOnce)
     EXPECT_GT(pages, 3);
     EXPECT_EQ(reads, 1U);
     EXPECT_EQ(listing.GetNames(), InitialNames());
+}
+
+TEST_F(DirectoryListingTest, TargetsOfLinksAreSent)
+{
+    std::filesystem::create_symlink("file10", share / "good");
+    std::filesystem::create_symlink("nowhere", share / "zbroken");
+    Listing listing(tree, OpenDirectory(), 0);
+    listing.ReadToEnd();
+    Names expected = InitialNames();
+    expected.insert(expected.end(), { "good", "zbroken" });
+    EXPECT_EQ(listing.GetNames(), expected);
+    const auto inode = [&](const std::string& name) { return tree.GetRoot().FindChild(name)->GetServerInode(); };
+    EXPECT_EQ(listing.GetLinks(), (std::map<std::uint64_t, std::string> { { inode("good"), "file10" }, { inode("zbroken"), "nowhere" } }));
 }
 
 // Regression: an offset was a position among the current files, so a new one

@@ -61,6 +61,7 @@ public:
     [[nodiscard]] bool NoteServerMtime(const timespec& mtime) noexcept;
     // `mtime` is the result of the client's own setattr.
     void SetServerMtime(const timespec& mtime) noexcept { _serverMtime = mtime; }
+    [[nodiscard]] const std::optional<timespec>& GetServerMtime() const noexcept { return _serverMtime; }
     // The client is sending `mtime` without waiting for a reply.
     void NoteMtimeSent(const timespec& mtime) noexcept;
     // Client, main queue: someone else changed the file's data. The kernel is
@@ -161,6 +162,12 @@ public:
     // The server sent `attr`, and the client does not keep them for its answers.
     // Those of a directory may be needed for GetRemovedStat.
     void NoteLastAttributes(const struct stat& attr);
+    // A listing told the attributes of a directory. Nobody tells of its changes if it was not
+    // used itself, so they are good for a moment only, as the kernel keeps them too.
+    void NoteListedAttributes(const struct stat& attr);
+    static constexpr std::chrono::seconds ListedLifetime { 1 };
+    // Those, or nullopt. The kernel may keep them for ListedLifetime.
+    [[nodiscard]] std::optional<struct stat> GetListedStat(std::uint64_t inode) const;
     // For a directory that is gone: the last attributes the client knew, however
     // old, without links. nullopt if it never knew any.
     [[nodiscard]] std::optional<struct stat> GetRemovedStat(std::uint64_t inode) const;
@@ -181,6 +188,9 @@ private:
     // A directory's, while there are no _attributes: for GetRemovedStat
     // only, they may be stale.
     std::unique_ptr<FileAttributes> _lastAttributes;
+    // Of NoteListedAttributes, and the changes known by then (ChangedSince).
+    std::chrono::steady_clock::time_point _listedAt;
+    std::uint64_t _listedChanges = 0;
     // The default value: it may have some.
     std::atomic<std::chrono::steady_clock::time_point> _noXattrsReceived;
     // Empty: not known.

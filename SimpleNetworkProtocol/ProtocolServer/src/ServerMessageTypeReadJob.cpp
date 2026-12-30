@@ -8,6 +8,7 @@
 
 #include "FileSystem/ResponseCopyRangeJob.hpp"
 #include "FileSystem/ResponseCreateJob.hpp"
+#include "FileSystem/ResponseDirectoryJob.hpp"
 #include "FileSystem/ResponseForgetMultiJob.hpp"
 #include "FileSystem/ResponseFsyncJob.hpp"
 #include "FileSystem/ResponseGetAttrJob.hpp"
@@ -97,6 +98,12 @@ bool ServerMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     }
     case MessageType::RequestReadDir: {
         auto job = std::make_unique<ResponseReadDirJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::RequestDirectory: {
+        auto job = std::make_unique<ResponseDirectoryJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

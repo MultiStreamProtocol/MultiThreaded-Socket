@@ -353,7 +353,8 @@ TEST_F(BadRequestTest, Open)
 {
     ExpectRefused<ResponseOpenJob>(ErrorAfter(1, 0), Waiting, InodeOf(*file), std::int32_t { O_RDWR }, NewFile);
     EXPECT_EQ(tree.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(NewFile), nullptr);
-    ExpectRefused<ResponseOpenDirJob>(ErrorAfter(1, 0), Waiting, InodeOf(*directory));
+    ExpectRefused<ResponseOpenDirJob>(ErrorAfter(1, 0), Waiting, InodeOf(*directory), NewFile);
+    EXPECT_EQ(tree.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(NewFile), nullptr);
 }
 
 TEST_F(BadRequestTest, Release)

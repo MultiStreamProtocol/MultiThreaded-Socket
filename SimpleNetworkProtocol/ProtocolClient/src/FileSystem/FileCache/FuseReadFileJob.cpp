@@ -130,7 +130,11 @@ void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, File
         // A read that runs again did not get enough with a part, or waited for
         // that of another read.
         const bool whole = _sequential || _runsAgain;
-        Request(leaf, blockIndex, whole ? blocks.GetMissing(blockIndex) : blocks.GetNeeded(blockIndex, _offset, _size), scheduler);
+        const auto range = whole ? blocks.GetMissing(blockIndex) : blocks.GetNeeded(blockIndex, _offset, _size);
+        Request(leaf, blockIndex, range, scheduler);
+        if (range.second <= static_cast<off_t>(blockIndex + 1) * Leaf::BlockSize) {
+            RequestRest(leaf, blockIndex, tree, scheduler);
+        }
 
         TriggerPrefetch(leaf, blockIndex, tree, scheduler);
     } else {
@@ -140,6 +144,25 @@ void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, File
             TriggerPrefetch(leaf, blockIndex, tree, scheduler);
         }
         blocks.AddPendingJob(blockIndex, makePendingJob());
+        RequestRest(leaf, blockIndex, tree, scheduler);
+    }
+}
+
+void FuseReadFileJob::RequestRest(FileSystem::Leaf& leaf, size_t blockIndex, const FileTree& tree, TaskQueue::ITaskScheduler& scheduler) const
+{
+    auto& blocks = leaf.Blocks();
+    const off_t readEnd = _offset + static_cast<off_t>(_size);
+    const auto lastBlock = static_cast<size_t>((readEnd - 1) / Leaf::BlockSize);
+    for (size_t index = blockIndex + 1; index <= lastBlock && tree.GetCache().GetFetches() < tree.GetCache().GetMaxFetches(); ++index) {
+        const off_t begin = static_cast<off_t>(index) * Leaf::BlockSize;
+        const off_t end = std::min(readEnd, begin + static_cast<off_t>(Leaf::BlockSize));
+        if (blocks.GetStatus(index) != FileSystem::PieceStatus::NotFound || blocks.IsOnDisk(begin, static_cast<size_t>(end - begin))) {
+            continue;
+        }
+        const auto range = blocks.GetNeeded(index, _offset, _size);
+        if (range.first != range.second && blocks.SetInFlight(index)) {
+            Request(leaf, index, range, scheduler);
+        }
     }
 }
 

@@ -35,6 +35,14 @@ enum class RemoteFileId : std::uint64_t {
 
 // Set in the IDs the client issues, so they never meet the server's.
 inline constexpr std::uint64_t ClientFileIdBit = 1ULL << 63U;
+// Set too in those of files the client reads before the application opens them (FileReadAhead).
+inline constexpr std::uint64_t AheadFileIdBit = 1ULL << 62U;
+
+[[nodiscard]] constexpr bool IsAheadFile(RemoteFileId handleId) noexcept
+{
+    constexpr auto Bits = ClientFileIdBit | AheadFileIdBit;
+    return (std::to_underlying(handleId) & Bits) == Bits;
+}
 
 inline std::ostream& operator<<(std::ostream& stream, RemoteFileId handleId) // NOLINT(fuchsia-overloaded-operator)
 {

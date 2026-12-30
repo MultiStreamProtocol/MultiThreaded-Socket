@@ -24,6 +24,10 @@ class ConnectionContext;
 // thread (SetLastAck, AddAcks); the rest is for the send thread only.
 class InFlightQueue final : public IInFlightQueue {
 public:
+    // With at most that many on their way, and no more to send, each packet goes twice
+    // (SpeedController::CheckCopy). As many as a read of 32 KB takes.
+    static constexpr std::size_t FewPackets = 32;
+
     explicit InFlightQueue(const std::shared_ptr<ConnectionContext>& context);
     // `first` is the number of the first packet.
     InFlightQueue(const std::shared_ptr<ConnectionContext>& context, PacketNumber first);

@@ -283,6 +283,24 @@ std::optional<struct stat> ClientMetadata::GetCachedStat(std::uint64_t inode) co
     return ToStat(*_attributes, inode);
 }
 
+void ClientMetadata::NoteListedAttributes(const struct stat& attr)
+{
+    if (_attributes || _leaf.GetTree() == nullptr) {
+        return;
+    }
+    NoteLastAttributes(attr);
+    _listedAt = std::chrono::steady_clock::now();
+    _listedChanges = _leaf.GetTree()->GetClientSession().NextChange();
+}
+
+std::optional<struct stat> ClientMetadata::GetListedStat(std::uint64_t inode) const
+{
+    if (_attributes || _lastAttributes == nullptr || ChangedSince(_listedChanges) || std::chrono::steady_clock::now() - _listedAt >= ListedLifetime) {
+        return std::nullopt;
+    }
+    return ToStat(*_lastAttributes, inode);
+}
+
 std::optional<struct stat> ClientMetadata::GetRemovedStat(std::uint64_t inode) const
 {
     const auto* const last = _attributes ? &*_attributes : _lastAttributes.get();

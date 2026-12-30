@@ -12,6 +12,7 @@
 #include <fuse3/fuse_lowlevel.h>
 #include <initializer_list>
 #include <linux/fuse.h>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -40,6 +41,7 @@
 #include "FileSystem/RequestReadDirPlusJob.hpp"
 #include "FileSystem/RequestRenameJob.hpp"
 #include "FileSystem/RequestUnlinkJob.hpp"
+#include "FileSystem/ResponseDirectoryInJob.hpp"
 #include "FileSystem/ResponseGetAttrInJob.hpp"
 #include "FileSystem/ResponseLookupInJob.hpp"
 #include "FileSystem/ResponseReadDirPlusInJob.hpp"
@@ -49,6 +51,7 @@
 #include "FileTree.hpp"
 #include "HeaderTypes.hpp"
 #include "IClientTaskScheduler.hpp"
+#include "Inode.hpp"
 #include "InodeOf.hpp"
 #include "Leaf.hpp"
 #include "LocalChange.hpp"
@@ -205,6 +208,7 @@ protected:
         lastRequest = requestId;
         Protocol::MessageWriter writer(PacketsOf(job));
         job.ExecuteMain({}, writer);
+        next = job.TakeNext();
         NoteSent(writer.GetWritedPackets());
         return !sent.empty();
     }
@@ -254,16 +258,30 @@ protected:
         Receive(TaskQueue::ResponseLookupInJob(TaskQueue::ResponseLookupInJob::NotFound::CacheNegative), message);
     }
 
+    void ReceiveMissing(std::uint64_t requestId, const std::string& name)
+    {
+        Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
+        message << requestId << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << name << ENOENT;
+        Receive(TaskQueue::ResponseLookupInJob(TaskQueue::ResponseLookupInJob::NotFound::CacheNegative), message);
+    }
+
     void ReceiveReadDirPlus(const std::string& name, const struct stat& attr)
     {
         ReceiveReadDirPlus(name, attr, 0);
     }
     void ReceiveReadDirPlus(const std::string& name, const struct stat& attr, std::uint32_t flags)
     {
+        ASSERT_TRUE(Send(TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, nullptr)));
+        ReceiveListed(name, attr, flags, "");
+    }
+    // The answer to the listing sent last. `target` is that of a link, if it is there.
+    void ReceiveListed(const std::string& name, const struct stat& attr, std::uint32_t flags, const std::string& target)
+    {
         fuse_direntplus entry {};
         entry.entry_out.nodeid = ServerInode;
         entry.entry_out.attr.flags = flags;
         entry.entry_out.attr.mode = attr.st_mode;
+        entry.entry_out.attr.rdev = static_cast<std::uint32_t>(attr.st_rdev);
         entry.entry_out.attr.size = static_cast<std::uint64_t>(attr.st_size);
         entry.entry_out.attr.mtime = static_cast<std::uint64_t>(attr.st_mtim.tv_sec);
         entry.entry_out.attr.mtimensec = static_cast<std::uint32_t>(attr.st_mtim.tv_nsec);
@@ -272,12 +290,29 @@ protected:
         std::memcpy(payload.data(), &entry, sizeof(entry));
         std::memcpy(payload.data() + FUSE_NAME_OFFSET_DIRENTPLUS, name.data(), name.size()); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
 
-        ASSERT_TRUE(Send(TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, FileSystem::RemoteFileId::Invalid)));
         Protocol::IPacket::List data = FastTransport::Test::CreateBuffers(1);
         data.front()->SetPayload(payload);
         Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
-        message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::move(data);
+        message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::uint32_t { target.empty() ? 0U : 1U };
+        if (!target.empty()) {
+            message << std::uint64_t { ServerInode } << target;
+        }
+        message << std::move(data);
         Receive(TaskQueue::ResponseReadDirPlusInJob {}, message);
+    }
+
+    // The answer to the request for the whole root directory sent last: what is in it.
+    void ReceiveDirectory(const std::map<std::string, struct stat>& entries, bool complete)
+    {
+        Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(4));
+        message << lastRequest << std::uint64_t { FileSystem::RootInode } << false;
+        for (const auto& [name, attr] : entries) {
+            message << true << name << 0 << static_cast<fuse_ino_t>(attr.st_ino);
+            WriteAttributes(message, attr);
+            message << true << std::string(S_ISLNK(attr.st_mode) ? "target" : ""); // NOLINT(bugprone-signed-bitwise)
+        }
+        message << false << complete;
+        Receive(TaskQueue::ResponseDirectoryInJob {}, message);
     }
 
     // getattr answered by the server with `attr`.
@@ -457,6 +492,7 @@ protected:
     ClientScheduler scheduler;
     Protocol::IPacket::List sent; // the last message Send sent
     std::uint64_t lastRequest = 0; // the ID of the last request sent
+    std::unique_ptr<TaskQueue::FuseNetworkJob> next; // what the last one has sent after it
     // NOLINTEND(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
 
 private:
