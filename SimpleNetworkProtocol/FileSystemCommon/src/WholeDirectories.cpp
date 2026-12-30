@@ -82,7 +82,12 @@ void WholeDirectories::AddFilesOf(const Leaf& leaf, Directory& directory)
     std::uintmax_t bytes = 0;
     std::size_t entries = 0;
     const std::string* last = nullptr;
+    // Those the client does not know yet have their turn later.
+    const auto knownUpTo = leaf.Directory().KnownUpTo();
     for (auto child = children.upper_bound(directory.last); child != children.end() && entries < MaxPortion; ++child) {
+        if (knownUpTo && child->first > *knownUpTo) {
+            break;
+        }
         const auto& file = child->second;
         if (FileReadAhead::IsWorthFetching(*file) && !directory.opened.contains(file.get())) {
             const std::uintmax_t size = file->GetSize();

@@ -15,6 +15,7 @@
 #include "IDirectoryWatcher.hpp"
 #include "OwnChanges.hpp"
 #include "RemoteFileHandleRegistry.hpp"
+#include "UnsentNames.hpp"
 
 struct stat;
 
@@ -86,6 +87,9 @@ public:
     // The client has forgotten `leaf`.
     void UnwatchDirectory(const Leaf& leaf);
 
+    // Of the directories that are watched.
+    UnsentNames& GetUnsentNames() noexcept { return _unsentNames; }
+
     // Another client begins. Closes the files and forgets the Leaves of the last
     // one.
     void ForgetClient();
@@ -105,6 +109,7 @@ private:
     OwnChanges _ownChanges;
     std::shared_ptr<IDirectoryWatcher> _directoryWatcher;
     RemoteFileHandleRegistry _remoteFileHandleRegistry;
+    UnsentNames _unsentNames;
     std::atomic<bool> _directWrites { false };
 };
 

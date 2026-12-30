@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <sys/types.h>
 #include <unordered_map>
@@ -32,6 +33,23 @@ public:
     // Whether to ask the server for everything in the directory now: the client does not
     // know it, and has not asked since the metadata became older than its lifetime.
     [[nodiscard]] bool TakeListingTurn() noexcept;
+    // The application asks for a name the client does not know. Which part of the directory
+    // to ask the server for: the names after this one; nothing if a part is on its way. In
+    // that case the next one is taken when it is here.
+    [[nodiscard]] std::optional<std::string> TakeNextPart();
+    // An answer came: the names after `after`, up to `next` if there are `more`. `all`: none
+    // was left out. With the last part the children are known.
+    struct Part {
+        std::string after;
+        std::string next;
+        bool more = false;
+        bool all = false;
+    } __attribute__((aligned(128)));
+    // `outdated`: it is not to be trusted. Returns whether the application asked for another
+    // name meanwhile.
+    bool NotePart(Part part, bool outdated);
+    // While parts are to come: the client knows all names up to this one, of the others some.
+    [[nodiscard]] std::optional<std::string> KnownUpTo() const;
     // The same for the attributes of what is in it: not again within the time those of a
     // directory are good for (ClientMetadata::GetListedStat).
     [[nodiscard]] bool TakeRefreshTurn() noexcept;
@@ -54,6 +72,11 @@ private:
     // The listing so far: when it began, and where it goes on.
     std::uint64_t _listedSince = 0;
     off_t _listedUpTo = -1;
+    // The parts so far (NotePart).
+    std::optional<std::string> _knownUpTo;
+    bool _allNames = true;
+    bool _partOnItsWay = false;
+    bool _partWanted = false;
     bool _childrenKnown = false;
     std::chrono::steady_clock::time_point _childrenKnownSince;
     std::chrono::steady_clock::time_point _listingAsked;

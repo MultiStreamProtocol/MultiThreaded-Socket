@@ -303,14 +303,19 @@ protected:
     // The answer to the request for the whole root directory sent last: what is in it.
     void ReceiveDirectory(const std::map<std::string, struct stat>& entries, bool complete)
     {
+        ReceivePart(entries, { .after = "", .next = "", .more = false, .all = complete });
+    }
+
+    void ReceivePart(const std::map<std::string, struct stat>& entries, const FileSystem::ClientDirectory::Part& part)
+    {
         Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(4));
-        message << lastRequest << std::uint64_t { FileSystem::RootInode } << false;
+        message << lastRequest << std::uint64_t { FileSystem::RootInode } << part.after << false;
         for (const auto& [name, attr] : entries) {
             message << true << name << 0 << static_cast<fuse_ino_t>(attr.st_ino);
             WriteAttributes(message, attr);
             message << true << std::string(S_ISLNK(attr.st_mode) ? "target" : ""); // NOLINT(bugprone-signed-bitwise)
         }
-        message << false << complete;
+        message << false << part.all << part.more << part.next;
         Receive(TaskQueue::ResponseDirectoryInJob {}, message);
     }
 

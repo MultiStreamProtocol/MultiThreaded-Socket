@@ -67,8 +67,8 @@ done in the client's tree, answered at once and sent without waiting
   the file, a special file, `RENAME_EXCHANGE`, or a directory that is replaced. The
   same holds past `UnsyncedChanges::MaxOthers` (4096) unanswered changes and with
   `--max-unsynced 0`. The first change in a directory so often costs one lookup;
-  it brings the whole directory, unless that has more than 1000 entries or 256 KB
-  (`ResponseDirectoryJob`): there each new name costs one.
+  it brings the whole directory, or 1000 entries of a large one (`ResponseDirectoryJob`): there each new name costs one until
+  all are known. With more than 20000 entries that is never so.
 - If the server refuses such a change, the client puts its tree right and reports the
   error once from `fsync` or `close` of the file and `fsync` of the directory. An
   application that calls neither does not hear of it: only the log tells.
@@ -391,11 +391,13 @@ Every exception is logged with the name of the job. What is missing:
   first two files of a run and files over 128 KB are not.
 - If the files of a directory are read in no order (`WholeDirectories`), the first 4 of them, or one of 32, wait for the
   server. The others are fetched then, 4 MB at a time, also if the application needs no more of them: up to 32 files for each one it
-  opened. The client has to know the names: a directory with more than 1000 entries is not sent ahead, so without
+  opened. The client has to know the names: a directory with more than 20000 entries is not sent in advance, so without
   a listing each file there takes two round trips.
+- A program that looks up a few names in a large directory makes the client keep 1000 entries for each one it did not know, at most
+  20000. Without a delay that is slower than to ask for each: 0.12 s more, once, for 15000 entries.
 - A walk through a tree is guessed (`DirectoryReadAhead`): directories the application skips were read for nothing, at
   most 128 of them. They keep their places, so after so many the client asks for no more until there was no `opendir`
-  for 5 s. Directories with more than 1000 entries or 256 KB are not sent ahead.
+  for 5 s. Directories with more than 1000 entries or 256 KB are not sent to a walk.
 - The times of a subdirectory from a listing may be 2 s old: the client and then the kernel keep them for a second.
 - If the server cannot open a directory the client lists itself, only an `fsync` of it gets the error; the server
   logs it (`ResponseOpenDirJob`).
