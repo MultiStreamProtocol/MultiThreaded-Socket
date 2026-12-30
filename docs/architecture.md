@@ -453,6 +453,10 @@ flowchart TD
   ranges the client wrote (`BlockCache::MergeBlock`). The second read that misses in the
   same block gets the rest of it, so many small reads in one place cost at most two round
   trips per block.
+- The client's own truncate leaves zeros after the new end, and they are not asked for. Whole blocks of them are `Zero`.
+  In the block with the end, or in one written to since, `BlockCache` remembers from where on the gaps between the known
+  ranges are zeros (`Written::zerosFrom`). The first read there puts them into the cache file
+  (`BlockCache::StoreZeros`). A block that was on its way from the server is fetched again: it may be older.
 
 ### Directory listing
 

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -59,8 +60,8 @@ public:
     // confirmed it. Like Resize, but the bytes between the two ends are zero
     // now, and so is everything past a shrunk end once the file grows again:
     // the blocks wholly in that range become Zero and are read without asking
-    // the server. Blocks in flight or with a write in flight are only dropped,
-    // as their data may still arrive.
+    // the server. The block holding the lower end remembers where its zeros
+    // begin. Blocks in flight are only dropped, as their data may still arrive.
     [[nodiscard]] Data Truncate(std::uintmax_t size);
     // A write of `data` at `offset` is on its way to the server: the file grows
     // at once if it ends past the end. The bytes go from the packets of the
@@ -183,8 +184,12 @@ public:
 
     // NotFound past the end. It changes only in here.
     [[nodiscard]] PieceStatus GetStatus(std::size_t index) const { return index < _piecesStatus.Size() ? _piecesStatus.GetStatus(index) : PieceStatus::NotFound; }
-    // A Zero block is to be read from the server like the others.
+    // A Zero block is to be read from the cache file like the others: after StoreZeros.
     void ForgetZeros(std::size_t index);
+    // Puts the bytes a truncate made zero into the cache file, those of
+    // [offset, offset + size) in blocks that are neither Zero nor whole. To be called
+    // before such a block is read.
+    void StoreZeros(off_t offset, std::size_t size);
 
     // The block is about to be asked for. The Leaf stays alive until FinishFetch,
     // also when the file is deleted and forgotten meanwhile.
@@ -233,6 +238,10 @@ private:
     // pieces to remember.
     [[nodiscard]] bool AddWritten(std::size_t index, off_t begin, off_t end);
     void DropWritten(std::size_t index);
+    // The bytes of the block from `begin` on are zero, unless written since.
+    void NoteZeros(std::size_t index, off_t begin);
+    // Where the zeros of the block begin; its end if it has none.
+    [[nodiscard]] off_t GetZerosFrom(std::size_t index) const;
     // The cache forgets bytes of the block, maybe the client's own: an answer
     // that is on its way for the block before may have older ones.
     void NoteForgotten(std::size_t index);
@@ -268,6 +277,9 @@ private:
         // The reads that waited for the block before the first of these writes
         // (BlockFetches::MarkStale), if it was being fetched.
         std::size_t readsBefore = 0;
+        // From here on what is not in `ranges` is zero, since a truncate. The cache
+        // file does not have these zeros (StoreZeros).
+        off_t zerosFrom = std::numeric_limits<off_t>::max();
     } __attribute__((aligned(64)));
     static constexpr std::size_t MaxWrittenRanges = 64;
     // Blocks NotFound or InFlight that are in the cache file in part.

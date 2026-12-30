@@ -398,9 +398,9 @@ TEST(FileTreeCacheTest, TruncateDataMarksTheCutBlocksZero)
     }
 }
 
-// A block being fetched or written may still get data the server had before
-// the truncate, or the client's own write: it is dropped, not marked Zero.
-TEST(FileTreeCacheTest, TruncateDataDoesNotZeroBlocksInFlightOrBeingWritten)
+// A block being fetched may still get data the server had before the truncate: it
+// is dropped, not marked Zero. The server does a write from before it first.
+TEST(FileTreeCacheTest, TruncateDataDoesNotZeroBlocksInFlight)
 {
     FileTree tree("/tmp/test_cache_tree", "/tmp/test_cache_tree/cache");
     Leaf& file = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 10LL * Leaf::BlockSize);
@@ -416,10 +416,10 @@ TEST(FileTreeCacheTest, TruncateDataDoesNotZeroBlocksInFlightOrBeingWritten)
     EXPECT_EQ(status.GetStatus(5), PieceStatus::InFlight);
     EXPECT_TRUE(file.Blocks().FinishFetch(5).stale);
     EXPECT_EQ(status.GetStatus(5), PieceStatus::NotFound);
-    EXPECT_EQ(status.GetStatus(6), PieceStatus::NotFound);
+    EXPECT_EQ(status.GetStatus(6), PieceStatus::Zero);
     EXPECT_EQ(status.GetStatus(7), PieceStatus::Zero);
 
-    // A write to a Zero block makes it an ordinary block, fetched when read.
+    // A write to a Zero block makes it an ordinary one.
     EXPECT_TRUE(tree.GetCache().ApplyWriteToCache(file, 7 * Leaf::BlockSize, Parts(written)).freePackets.empty());
     EXPECT_EQ(status.GetStatus(7), PieceStatus::NotFound);
 }
