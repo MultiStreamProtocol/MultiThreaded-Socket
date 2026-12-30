@@ -6,10 +6,12 @@
 #include <utility>
 
 #include "EvictCacheJob.hpp"
+#include "FetchAhead.hpp"
 #include "FileCache/FuseReplyBufVec.hpp"
 #include "FileCache/PinnedFuseBufVec.hpp"
 #include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
+#include "IPendingJob.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
@@ -33,6 +35,22 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
 {
     ZoneScopedN("ApplyBlockCacheJob::ExecuteCachedTree");
 
+    auto& leaf = GetLeaf(_inode, tree);
+    const auto pin = leaf.weak_from_this().lock(); // the last answer lets go of it
+    Apply(leaf, scheduler, tree);
+
+    // A reader that waits for a lost packet does not ask for more itself.
+    auto& blocks = leaf.Blocks();
+    if (const auto waitsFor = blocks.GetReadAhead().TakeWidened()) {
+        if (const auto* const read = blocks.GetPendingJob(*waitsFor); read != nullptr) {
+            FileCache::FetchAhead(leaf, *waitsFor, read->GetRemoteFile(), tree, scheduler);
+        }
+    }
+}
+
+void ApplyBlockCacheJob::Apply(FileSystem::Leaf& leaf, ITaskScheduler& scheduler, FileTree& tree)
+{
+
     const size_t readed = _data.empty()
         ? 0
         : ((_data.size() - 1) * _data.front()->GetPayload().size()) + _data.back()->GetPayload().size();
@@ -45,7 +63,6 @@ void ApplyBlockCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
              << " replySize=" << replySize;
 
     const size_t blockIndex = static_cast<size_t>(_offset + _skipped) / static_cast<size_t>(FileSystem::Leaf::BlockSize);
-    auto& leaf = GetLeaf(_inode, tree);
     auto& blocks = leaf.Blocks();
     auto fetch = blocks.FinishFetch(blockIndex);
 

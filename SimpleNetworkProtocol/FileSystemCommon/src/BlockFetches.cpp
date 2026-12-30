@@ -50,6 +50,12 @@ std::size_t BlockFetches::CountReads(std::size_t index) const
     return reads == _reads.end() ? 0 : reads->second.size();
 }
 
+const IPendingJob* BlockFetches::GetRead(std::size_t index) const
+{
+    const auto reads = _reads.find(index);
+    return reads == _reads.end() || reads->second.empty() ? nullptr : reads->second.front().get();
+}
+
 BlockFetches::Reads BlockFetches::TakeReads(std::size_t index)
 {
     const auto reads = _reads.find(index);

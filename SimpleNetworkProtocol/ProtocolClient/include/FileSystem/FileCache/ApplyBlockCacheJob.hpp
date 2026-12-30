@@ -24,6 +24,7 @@ public:
     [[nodiscard]] fuse_ino_t GetInode() const noexcept override { return _inode; }
 
 private:
+    void Apply(FileSystem::Leaf& leaf, ITaskScheduler& scheduler, FileTree& tree);
     // The client wrote parts of the block that are not in memory.
     void MergePart(FileSystem::Leaf& leaf, std::size_t blockIndex, std::size_t size, const FileSystem::BlockFetches::Reads& reads);
 

@@ -24,6 +24,12 @@ public:
     // So many are asked for together: one at a time, each request would wake every thread
     // on its way, on both sides.
     static constexpr std::size_t Step = 8;
+    // Doubles when one in so many of them came. The server may send up to 2.89 times as much
+    // with each round trip (SpeedController), and must not run out of requests meanwhile.
+    static constexpr std::size_t WidenAfter = 4;
+    // At most so many times what the reader has got to: one that needs only the beginning of
+    // a file may wait there for a lost packet too.
+    static constexpr std::size_t MaxGain = 8;
     // Bytes read in order somewhere in the file before it counts as reading in order:
     // a few small reads side by side are no reason to fetch megabytes.
     static constexpr std::size_t MinRun = 32UL * 1024;
@@ -34,27 +40,36 @@ public:
     // one, at most a block further on. A read run again after its block arrived does
     // not count.
     bool NoteRead(off_t offset, std::size_t size);
-    // The reader waits for `blockIndex`, which is being fetched. Doubles at most
-    // once in as many blocks as were read ahead: the kernel sends many reads at
-    // once, and all of them wait.
+    // The reader waits for `blockIndex`, which is being fetched.
     void NoteReaderWaits(std::size_t blockIndex) noexcept;
     // A block was asked for, and came or failed. One at a time is watched: how long it took
     // and how many came meanwhile.
     void NoteFetch(std::size_t blockIndex, clock::time_point now) noexcept;
     void NoteArrival(std::size_t blockIndex, clock::time_point now) noexcept;
+    // The block the reader waits for, if more are to be fetched since the last call. A lost
+    // packet holds the reader for one or more round trips: without this nothing would be
+    // asked for meanwhile, and the link would be idle.
+    [[nodiscard]] std::optional<std::size_t> TakeWidened() noexcept;
     // How many blocks to fetch ahead of a sequential reader. Starts small,
-    // doubles when the reader catches up with the fetches, so that a longer round
-    // trip gets more blocks on their way, and starts again when the reader jumps.
+    // doubles when WidenAfter of them came and the reader still waits, so that a longer
+    // round trip gets more blocks on their way, and starts again when the reader jumps.
     [[nodiscard]] std::size_t GetBlocks() const noexcept { return _blocks; }
 
 private:
+    void Widen() noexcept;
+
     // Where the last read ended.
     off_t _readEnd = 0;
     // Read in order since the last jump, up to MinRun.
     std::size_t _run = 0;
     std::size_t _blocks = Min;
-    // The first block whose wait widens it.
-    std::size_t _widenFrom = Min;
+    // The block where the reader began.
+    std::size_t _begin = 0;
+    // The last block the reader was seen waiting for, until it comes.
+    std::optional<std::size_t> _waitsFor;
+    // How many blocks came since it was widened.
+    std::size_t _arrivedSinceWider = 0;
+    bool _widened = false;
     // What the way to the server allows.
     std::size_t _limit = MaxUnmeasured;
     std::array<double, 6> _limits {};

@@ -350,6 +350,25 @@ The tables above are from before these further changes. Files of 3 GB (read for 
 Without loss and delay nothing changed against master with PR 114 (before the further changes, not measured again), packets of 8 KB: 5 rounds at 10 Gbit/s and 6 at
 full speed, speed and CPU are within the noise.
 
+### 2026-12-30, the start of a large read with a long round trip
+
+`netem` on one machine (its CPU and kernel: see "Machine"), 10 Gbit/s, packets of 8 KB, a round trip of 100 ms, loss each way, a file of 1 GB read once
+with `O_DIRECT`, default settings. RelWithDebInfo, before: master `b8722da`. MB/s, median (lowest-highest); 6 runs of the read with loss, 3 of the others:
+
+| | Before | After | Second half, before | after |
+|---|---|---|---|---|
+| Read, 2 % | 225 (217-237) | 319 (294-333) | 407 | 541 |
+| Read, no loss | 440 (399-447) | 544 (530-544) | 808 | 1070 |
+| Write of 512 MB with `fsync`, 2 % | 118 (116-121) | 121 (116-121) | | |
+
+- A log line each 100 ms showed the server waiting for requests most of the time at the start. The read-ahead grew when the reader came to its end,
+  and a lost packet stopped the reader for one or more round trips.
+- Growing with the blocks that arrive gave about 260 instead of 225, twice as fast 272. The rest came from the send window, which
+  did not grow in a round in which the server ran out of data once, even if the window had been full.
+- Doubling after an eighth of the blocks instead of a quarter was not faster. A read-ahead of 128 MB from the start gave 320 without the
+  change of the send window, but it would fetch that much for a reader of the first kilobytes.
+- Loopback did not change (5 rounds, all within the noise).
+
 ### Small operations with delay and loss
 
 `netem` on one machine, packets of 1300 bytes, a round trip of 100 ms, 2 % lost each way; 20 to 30 operations in a run, 2 runs with

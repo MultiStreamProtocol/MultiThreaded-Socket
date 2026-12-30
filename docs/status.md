@@ -53,7 +53,7 @@ done in the client's tree, answered at once and sent without waiting
 - An open keeps the kernel's pages (`keep_cache`) unless someone else changed the
   file (`ClientMetadata::NoteForeignChange`). After an own write the kernel still drops them,
   because the new mtime reaches it with the next getattr (`AUTO_INVAL_DATA`).
-- Reading ahead starts at 4 MB and grows to 24 MB while the reader has to wait, and to 256 MB if the way to the server holds that much
+- Reading ahead starts at 4 MB and grows to 24 MB with the blocks that arrive while the reader waits (at most 8 times what it has read), and to 256 MB if the way to the server holds that much
   (`ReadAhead::NoteReaderWaits`). `ClientSettings::GetMaxFetches` limits it for all files together,
   so that the packets in the pools suffice: 1638 blocks (205 MB) by default, less with a small
   `--network-memory` or `--cache-memory`. The client does not know the server's `--network-memory`.

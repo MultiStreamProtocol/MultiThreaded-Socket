@@ -4,7 +4,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <optional>
 #include <sys/types.h>
+#include <utility>
 
 #include "BlockSize.hpp"
 
@@ -21,9 +23,13 @@ bool ReadAhead::NoteRead(off_t offset, std::size_t size)
     const bool jumps = offset != 0 && std::abs(offset - _readEnd) > Jump;
     if (jumps) {
         _blocks = Min;
-        _widenFrom = static_cast<std::size_t>(offset / CacheBlockSize) + Min;
+        _begin = static_cast<std::size_t>(offset / CacheBlockSize);
+        _waitsFor.reset();
+        _arrivedSinceWider = 0;
+        _widened = false;
     }
     if (offset == 0) {
+        _begin = 0;
         _run = MinRun;
     } else if (_run < MinRun || jumps) {
         _run = std::min(continues ? _run + size : size, MinRun);
@@ -34,10 +40,26 @@ bool ReadAhead::NoteRead(off_t offset, std::size_t size)
 
 void ReadAhead::NoteReaderWaits(std::size_t blockIndex) noexcept
 {
-    if (blockIndex >= _widenFrom) {
-        _blocks = std::min(2 * _blocks, _limit);
-        _widenFrom = blockIndex + _blocks;
+    _waitsFor = blockIndex;
+    Widen();
+}
+
+void ReadAhead::Widen() noexcept
+{
+    if (!_waitsFor || *_waitsFor < _begin || _arrivedSinceWider < _blocks / WidenAfter) {
+        return;
     }
+    const std::size_t blocks = std::min({ 2 * _blocks, _limit, MaxGain * (*_waitsFor - _begin) });
+    if (blocks > _blocks) {
+        _blocks = blocks;
+        _arrivedSinceWider = 0;
+        _widened = true;
+    }
+}
+
+std::optional<std::size_t> ReadAhead::TakeWidened() noexcept
+{
+    return std::exchange(_widened, false) ? _waitsFor : std::nullopt;
 }
 
 void ReadAhead::NoteFetch(std::size_t blockIndex, clock::time_point now) noexcept
@@ -52,6 +74,11 @@ void ReadAhead::NoteFetch(std::size_t blockIndex, clock::time_point now) noexcep
 void ReadAhead::NoteArrival(std::size_t blockIndex, clock::time_point now) noexcept
 {
     ++_arrived;
+    ++_arrivedSinceWider;
+    if (_waitsFor == blockIndex) {
+        _waitsFor.reset();
+    }
+    Widen();
     if (_watched != blockIndex) {
         return;
     }

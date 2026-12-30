@@ -278,10 +278,11 @@ void SpeedController::EndRound()
             // With less on its way the speed could not grow, whatever the link can do.
             ++_roundsWithoutGain;
         }
-        // Fewer lost packets do not end it: the link may lose them by itself.
+        // Fewer lost packets do not end it: the link may lose them by itself. The window grows
+        // after a round that filled it, even if there was nothing to send later in the round.
         if (_roundsWithoutGain >= StartupRounds || full) {
             _phase = Phase::Drain;
-        } else if (!_ackedStamp.idle && static_cast<double>(_startupWindow) < StartupGain * GetLinkPackets(ProcessingTime)) {
+        } else if ((!_ackedStamp.idle || _roundInFlight >= _startupWindow) && static_cast<double>(_startupWindow) < StartupGain * GetLinkPackets(ProcessingTime)) {
             _startupWindow += _roundDelivered;
         }
     } else if (_phase == Phase::Cruise && !_ackedStamp.idle && GetSpeed() > StillGrows * _cruiseSpeed) {

@@ -10,6 +10,7 @@
 #include <span>
 #include <utility>
 
+#include "FetchAhead.hpp"
 #include "FileCache/FileCache.hpp"
 #include "FileCache/FuseReplyBufVec.hpp"
 #include "FileCache/PinnedFuseBufVec.hpp"
@@ -24,7 +25,6 @@
 #include "ReadFileCacheJob.hpp"
 #include "ReadPlan.hpp"
 #include "ReadReplyJob.hpp"
-#include "RequestReadFileJob.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[FuseReadFileJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -93,15 +93,6 @@ FuseReadFileJob::~FuseReadFileJob() // NOLINT(bugprone-exception-escape)
     }
 }
 
-// Asks the server for [begin, end) of a block that is InFlight now.
-void FuseReadFileJob::Request(FileSystem::Leaf& leaf, size_t blockIndex, std::pair<off_t, off_t> range, TaskQueue::ITaskScheduler& scheduler) const
-{
-    const auto blockOffset = static_cast<off_t>(blockIndex * static_cast<size_t>(Leaf::BlockSize));
-    const auto [begin, end] = range;
-    scheduler.Schedule(std::make_unique<TaskQueue::RequestReadFileJob>(
-        nullptr, leaf.shared_from_this(), _inode, static_cast<size_t>(end - blockOffset), blockOffset, begin - blockOffset, _remoteFile));
-}
-
 // Requests blockIndex from the network and registers this job as pending so it re-runs
 // when the block arrives. Reads ahead if the read is sequential (TriggerPrefetch).
 // If the block is InCache, it ends before the read does: the file had another size when it
@@ -131,7 +122,7 @@ void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, File
         // that of another read.
         const bool whole = _sequential || _runsAgain;
         const auto range = whole ? blocks.GetMissing(blockIndex) : blocks.GetNeeded(blockIndex, _offset, _size);
-        Request(leaf, blockIndex, range, scheduler);
+        RequestBlock(leaf, blockIndex, range, _remoteFile, scheduler);
         if (range.second <= static_cast<off_t>(blockIndex + 1) * Leaf::BlockSize) {
             RequestRest(leaf, blockIndex, tree, scheduler);
         }
@@ -161,42 +152,16 @@ void FuseReadFileJob::RequestRest(FileSystem::Leaf& leaf, size_t blockIndex, con
         }
         const auto range = blocks.GetNeeded(index, _offset, _size);
         if (range.first != range.second && blocks.SetInFlight(index)) {
-            Request(leaf, index, range, scheduler);
+            RequestBlock(leaf, index, range, _remoteFile, scheduler);
         }
     }
 }
 
-void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex, const FileTree& tree, TaskQueue::ITaskScheduler& scheduler)
+void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex, const FileTree& tree, TaskQueue::ITaskScheduler& scheduler) const
 {
-    ZoneScopedN("FuseReadFileJob::TriggerPrefetch");
-    auto& blocks = leaf.Blocks();
-    // ReadAhead::GetBlocks ahead of a reader that goes through the file in
-    // order, up to ReadAhead::Step less until that many can be asked for together;
-    // nothing for random reads, which would only fetch blocks nobody reads.
-    if (!_sequential) {
-        return;
-    }
-    const int maxFetches = tree.GetCache().GetMaxFetches();
-    const size_t ahead = std::min(blocks.GetReadAhead().GetBlocks(), static_cast<size_t>(maxFetches));
-    bool begun = false;
-    for (size_t i = 1; i <= ahead && tree.GetCache().GetFetches() < maxFetches; i++) {
-        const size_t prefetchBlockIndex = blockIndex + i;
-        const auto prefetchOffset = static_cast<off_t>(prefetchBlockIndex * static_cast<size_t>(Leaf::BlockSize));
-        if (static_cast<size_t>(prefetchOffset) >= leaf.GetSize()) {
-            break;
-        }
-        const auto missing = blocks.GetMissing(prefetchBlockIndex);
-        if (missing.first == missing.second || blocks.GetStatus(prefetchBlockIndex) != FileSystem::PieceStatus::NotFound) {
-            continue;
-        }
-        if (!begun && i + FileSystem::ReadAhead::Step > ahead + 1) {
-            // All before it are there or on their way.
-            break;
-        }
-        begun = true;
-        if (blocks.SetInFlight(prefetchBlockIndex)) {
-            Request(leaf, prefetchBlockIndex, missing, scheduler);
-        }
+    // Nothing for random reads, which would only fetch blocks nobody reads.
+    if (_sequential) {
+        FetchAhead(leaf, blockIndex, _remoteFile, tree, scheduler);
     }
 }
 

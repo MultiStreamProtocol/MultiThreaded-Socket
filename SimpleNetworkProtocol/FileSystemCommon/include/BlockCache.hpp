@@ -202,6 +202,8 @@ public:
     [[nodiscard]] BlockFetches::Finished FinishFetch(std::size_t blockIndex);
     void AddPendingJob(size_t blockIndex, std::unique_ptr<IPendingJob> job) { _fetches.AddRead(blockIndex, std::move(job)); }
     // Those that wait for the block to be stored in the cache file.
+    // The first of them; nullptr: none.
+    [[nodiscard]] const IPendingJob* GetPendingJob(size_t blockIndex) const { return _fetches.GetRead(blockIndex); }
     [[nodiscard]] BlockFetches::Reads TakePendingJobs(size_t blockIndex) { return _fetches.TakeReads(blockIndex); }
     // Drops all cached data. Returns the packets that are free now; the caller
     // must give them back to the receive pool, or the pool shrinks and the
