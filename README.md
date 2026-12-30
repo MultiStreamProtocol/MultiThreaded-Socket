@@ -65,9 +65,11 @@ SimpleNetworkProtocolServer <bind_addr> <bind_port> <dst_addr> <dst_port> <share
 SimpleNetworkProtocolClient <bind_addr> <bind_port> <mount_point> <cache_dir> [fuse_options] [options]
 ```
 
-The server connects to the client, so `<dst_addr>` and `<dst_port>` are the address and port the client binds to. Addresses are IPv4, or names that have an IPv4 address; IPv6 is not supported. Each side uses four consecutive UDP ports, beginning with `<bind_port>`. Run the client without arguments to see its options.
+The server connects to the client, so `<dst_addr>` and `<dst_port>` are the address and port the client binds to. Addresses are IPv4, or names that have an IPv4 address; IPv6 is not supported. Each side uses four consecutive UDP ports, beginning with `<bind_port>`. Run either program without arguments to see its options.
 
 On a network with jumbo frames (an MTU of 9000 on both cards and every switch between them) start both programs with `--packet-size=8K`. The default, 1300 bytes, passes everywhere. The two sides must use the same size. With `--direct-writes` the server then writes large files to the disk at once, past its page cache where that is faster, which pays off with a fast disk.
+
+At start the server takes about 0.7 GB of memory and the client 1.4 GB. `--network-memory` (both), `--cache-memory` and `--max-unsynced` (client) change that. A fast network with a long round trip or loss needs much of it.
 
 The directories may be relative to the directory the program is started in.
 
@@ -143,6 +145,7 @@ It runs a server and a client on this machine and prints a table. How to compare
 | Option | Default | Purpose |
 |--------|---------|---------|
 | `ENABLE_PRECOMPILE_HEADERS` | `ON` | Use precompiled headers to speed up builds |
+| `ENABLE_CCACHE` | `ON` | Compile with ccache if it is installed |
 | `ENABLE_TRACY` | `OFF` | Turn on Tracy profiler instrumentation |
 | `ENABLE_TSAN` | `ON` | Thread Sanitizer (Debug builds only) |
 | `ENABLE_ASAN` | `OFF` | Address Sanitizer (Debug builds only, cannot be combined with TSan) |
@@ -175,6 +178,7 @@ Run the configure and build commands inside the container, with the repository r
 ```bash
 docker run --rm -u $(id -u) \
   -e CCACHE_DISABLE=1 \
+  --security-opt label=disable \
   --mount type=bind,src="$PWD",dst=/build \
   clang-tidy-image -c "
     CC=clang CXX=clang++ cmake -S /build/SimpleNetworkProtocol -B /build/SimpleNetworkProtocol/build -G Ninja -DCMAKE_BUILD_TYPE=Debug &&
@@ -182,13 +186,13 @@ docker run --rm -u $(id -u) \
   "
 ```
 
-To run the tests in the container, give it FUSE access:
+To run the tests in the container, give it FUSE access. They run as root there: some create devices or write as another user.
 
 ```bash
-docker run --rm -u $(id -u) \
+docker run --rm --init \
   --device /dev/fuse --cap-add SYS_ADMIN \
+  --security-opt label=disable --security-opt apparmor=unconfined \
   --mount type=bind,src="$PWD",dst=/build \
-  --mount type=bind,src=/usr/bin/fusermount3,dst=/usr/bin/fusermount3,readonly \
   clang-tidy-image -c "/build/SimpleNetworkProtocol/build/SimpleNetworkProtocolTest"
 ```
 

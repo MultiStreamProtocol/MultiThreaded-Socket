@@ -11,6 +11,7 @@ CONTAINER_FILES=$(echo "$FILES" | tr ' ' '\n' | sed 's|^|/build/|')
 
 docker run --rm \
   -u 1000 \
+  --security-opt label=disable \
   --mount type=bind,src="$HOST_SRC",dst=/build \
   clang-tidy-image -c "
     cd /build/SimpleNetworkProtocol/build &&

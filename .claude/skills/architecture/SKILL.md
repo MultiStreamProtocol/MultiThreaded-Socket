@@ -58,8 +58,8 @@ When a change closes a gap or opens one, update `docs/status.md` in the same cha
 
 **Wire protocol**
 - Does the message carry a process address (`Leaf*`, a handle
-  pointer)? Some existing messages do, and this blocks reconnect, server restart and
-  safe multi-client use. New fields should use IDs that are never reused and are
+  pointer)? Release, releasedir and `fsync` still do, which is not safe with several
+  clients and trusts the other side. New fields should use IDs that are never reused and are
   looked up in a registry, as `RemoteFileId` in `RemoteFileHandleRegistry` is.
 - Does it send a libc or libfuse struct as raw bytes? Its layout then becomes
   the protocol. Send the fields that are needed, with fixed-width types.

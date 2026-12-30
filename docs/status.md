@@ -138,7 +138,7 @@ done in the client's tree, answered at once and sent without waiting
   block fetched again is read after them.
 - The limit of the data in memory is `--cache-memory` (512 MB by default). Reading a file again
   with `O_DIRECT` is about 20 % slower from there than from the kernel's page cache of the cache file. The packets for
-  it are created at start, so the client takes about 1.3 times that also when it is idle.
+  it are created at start, so the client takes about 1.2 times that also when it is idle, besides the packets for the network.
   A file that does not fit still goes through the memory to the disk while it is read.
 - A block that leaves the memory is written to the cache file by a disk thread
   (`StoreBlockJob`), always the same one for a file. Until then reads of it wait, and nothing else writes that block to
@@ -319,9 +319,9 @@ Every exception is logged with the name of the job. What is missing:
   with a second connection was not measured, and after the round trip of the route
   grows a lot it needs up to 10 s to notice.
 - With loss and a long round trip the unsynced data limits a write if `--max-unsynced` is small: 32 MB gave 134 MB/s of
-  10 Gbit/s at a loss of 2 % and 100 ms, the default of 256 MB 430 MB/s ([performance.md](performance.md)). A lost packet
-  holds back all after it for a round trip or two, so two or three times what the link holds must be on its way. With more,
-  the server's `--network-memory` is the limit. `--log-connection` shows who waits for what.
+  10 Gbit/s at a loss of 2 % and 100 ms, the default of 256 MB 736 MB/s with a file of 4 GB ([performance.md](performance.md)). A lost packet
+  holds back all after it for a round trip or two, so two or three times what the link holds must be on its way. For more,
+  the server's `--network-memory` (256 MB) has to grow too. `--log-connection` shows who waits for what.
 - `--max-unsynced` does not depend on the link: at 100 Mbit/s the server may be 20 s behind, and an `fsync` of a large file
   waits for that.
 - The receive queue holds 65536 packets (`RecvQueue::QueueSize`): with 1300 bytes 85 MB, less than `--network-memory`.
@@ -415,10 +415,9 @@ Every exception is logged with the name of the job. What is missing:
 - Metadata of all files shares the server's one main queue, and the writes of
   one file one thread (up to four with `--direct-writes`); reads and `fsync` go to the disk queues. A change of a name waits for the writes
   before it, whatever files they are for.
-- 80,000 packets for one connection on the server, about 130 MB of RSS. The client takes
-  1.4 GB of RSS at start, 1.2 GB with packets of 8 KB, the largest part for `--cache-memory`. 70,000 of the server's are the
-  application's (`PacketPools`). With `--packet-size=8K` there are fewer, for the same
-  amount of data (`ScalePackets`). Each
+- The packets for one connection take most of the memory, also when nothing happens: at start the server has 0.7 GB of RSS,
+  the client 1.4 GB, with packets of 8 KB 0.6 and 1.2 GB. Nearly all are the application's (`PacketPools`): on the server
+  `--network-memory` for each direction, on the client `--cache-memory`, `--network-memory` and those to send. Each
   further connection needs its own, created at start, so the number of clients must
   be known then, or they have to share. Nothing decides that yet.
 - `--direct-writes` of the server is off by default. It needs `--packet-size=8K` and takes
@@ -431,6 +430,5 @@ Every exception is logged with the name of the job. What is missing:
 - The receiver announces its window in the sequence number of a `Sack`, and the
   sender keeps to it (`SendQueue::GetAllowedPackets`). A slow application on one side
   so stops the sender instead of using up the packets for acknowledgements.
-- The server takes `--network-memory` twice, for what it sends and for what it receives: 0.5 GB by default.
-- `--max-unsynced` above 25 MB adds to the client's packets, up to 286 MB: with the default the client takes 1.1 GB at start.
+- `--max-unsynced` above 25 MB adds to the client's packets, up to 286 MB.
 - Compared with NFS on two small machines without delay or loss, and with them only on one computer (`netem`). Always with files in memory.

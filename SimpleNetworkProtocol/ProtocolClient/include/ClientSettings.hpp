@@ -52,7 +52,7 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
                                               "  --cache-lifetime=TIME  drop what was not used for TIME, e.g. 90s, 30m, 2h (default 30m)\n"
                                               "  --cache-size=SIZE      limit of the cache on disk, e.g. 500M, 10G (default 10G)\n"
                                               "  --cache-memory=SIZE    file data kept in memory, at least 13M (default 512M);\n"
-                                              "                         the client takes about 1.3 times that at start\n"
+                                              "                         taken at start, with what belongs to it 1.2 times that\n"
                                               "  --packet-size=SIZE     data in a packet, 1300 to 8872 bytes (default 1300); the server\n"
                                               "                         must use the same. More than 1452 bytes need jumbo frames\n"
                                               "                         on the whole way: 8K an MTU of at least 8240\n"
