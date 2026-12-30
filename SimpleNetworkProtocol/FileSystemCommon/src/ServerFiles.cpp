@@ -35,14 +35,6 @@ ServerFiles::ServerFiles(FileTree& tree)
 {
 }
 
-void ServerFiles::SetTree(FileTree& tree) noexcept
-{
-    _tree = tree;
-    if (_staleLeaf != nullptr) {
-        _staleLeaf->SetTree(&tree);
-    }
-}
-
 void ServerFiles::DropPins()
 {
     if (_staleLeaf != nullptr) {

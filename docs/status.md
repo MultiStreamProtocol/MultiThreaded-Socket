@@ -325,8 +325,6 @@ Every exception is logged with the name of the job. What is missing:
 - The receive queue holds 65536 packets (`RecvQueue::QueueSize`): with 1300 bytes 85 MB, less than `--network-memory`.
 - `SpeedController::CheckLost` waits a quarter of a round trip for a packet that others have overtaken. On links that keep
   the order less would do, but nothing measures that.
-- `TimeRangedStats` and `SampleStats` are left from the control before that; only
-  their tests use them.
 - The size of a packet is a setting of both programs (`--packet-size`, 1300 bytes of data by
   default, 8K for jumbo frames), and nothing agrees on it: with different sizes both sides
   drop the first packet of the other, the connection does not come up, and each socket logs that once. Nothing

@@ -5,8 +5,6 @@
 
 enum class MessageType {
     None = 0,
-    RequestTree = 1,
-    ResponseTree = 2,
     RequestGetAttr = 9,
     ResponseGetAttr = 10,
     RequestLookup = 11,

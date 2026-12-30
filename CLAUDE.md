@@ -66,7 +66,6 @@ SimpleNetworkProtocol/
 ├── FileSystemServer/          # inotify watcher
 ├── Packet/                    # IPacket abstraction — header types, seq numbers, payload
 ├── Logger/                    # Thread-safe logging (LOGGER macro, timestamps, stdout)
-├── Memory/                    # PMR-compatible pool allocators (per-thread + global)
 ├── LockedList/                # Thread-safe MultiList with blocking wait / splice semantics
 ├── Thread/                    # SpinLock
 ├── ui/                        # Electron UI, only a stub

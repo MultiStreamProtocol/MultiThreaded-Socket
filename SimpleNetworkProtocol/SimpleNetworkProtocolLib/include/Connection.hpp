@@ -160,7 +160,6 @@ private:
 
     std::shared_ptr<IPacket::List> _servicePackets;
     LockedList<IPacket::Ptr> _freeRecvPackets;
-    LockedList<std::vector<char>> _recvUserData;
 
     std::atomic<clock::time_point> _lastPacketReceive;
     static_assert(decltype(_lastPacketReceive)::is_always_lock_free);

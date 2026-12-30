@@ -47,9 +47,6 @@ public:
     // packets that were sent, those of now or of before.
     OutgoingPacket::List Send(std::stop_token stop, OutgoingPacket::List&& data);
 
-    [[nodiscard]] size_t GetRecvQueueSizePerThread() const;
-    [[nodiscard]] size_t GetThreadCount() const;
-
     static IPacket::List CreateBuffers(std::size_t count, std::size_t payloadSize);
 
     void Subscribe(UDPQueueEvents& events);

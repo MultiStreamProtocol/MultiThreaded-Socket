@@ -21,26 +21,18 @@ namespace FastTransport::FileSystem {
 
 class Leaf;
 
-class File;
-
 class FileTree { // NOLINT(clang-analyzer-optin.performance.Padding)
-    using FilePtr = std::unique_ptr<File>;
     using LeafPtr = std::shared_ptr<Leaf>;
 
 public:
     explicit FileTree(std::filesystem::path&& name, std::filesystem::path&& cacheFolder);
     FileTree(const FileTree& that) = delete;
-    FileTree(FileTree&& that) noexcept;
+    FileTree(FileTree&& that) = delete;
     FileTree& operator=(const FileTree& that) = delete;
-    FileTree& operator=(FileTree&& that) noexcept;
+    FileTree& operator=(FileTree&& that) = delete;
     ~FileTree();
 
     Leaf& GetRoot();
-    // Replace the root subtree (used by MergeIn after deserialising a remote
-    // tree). Caller is responsible for ensuring the index is consistent: any
-    // live Leaf* references and serverInodeIndex entries from the old root are
-    // about to dangle, so this should only be called during initialisation.
-    void SetRoot(std::shared_ptr<Leaf> root) noexcept;
     // The data of its files on the client.
     [[nodiscard]] CacheIndex& GetCache() noexcept { return *_cache; }
     [[nodiscard]] const CacheIndex& GetCache() const noexcept { return *_cache; }
@@ -49,8 +41,6 @@ public:
     // The client's exchange with the server. Unused on the server.
     [[nodiscard]] ClientSession& GetClientSession() noexcept { return *_session; }
     [[nodiscard]] const ClientSession& GetClientSession() const noexcept { return *_session; }
-
-    void Scan();
 
     // What the cache has of the file in memory. On the inode's shard.
     FileCache::BufferView GetData(std::uint64_t inode, off_t offset, size_t size) const;
@@ -156,8 +146,6 @@ private:
     std::unique_ptr<ClientSession> _session;
     std::atomic<bool> _moreToDrop { false };
     bool _moreUnusedLeaves = false;
-
-    void Scan(const std::filesystem::path& directoryPath, Leaf& root);
 };
 
 } // namespace FastTransport::FileSystem

@@ -104,28 +104,6 @@ TEST(RemoteFileHandleRegistryTest, AcquiredHandleOutlivesTake)
     EXPECT_EQ(inFlight.use_count(), 1); // the in-flight Read keeps it alive
 }
 
-TEST(RemoteFileHandleRegistryTest, FileTreeMoveConstructKeepsHandles)
-{
-    FileTree source("/tmp/test", "/tmp/test/cache");
-    const auto handle = MakeHandle();
-    const auto handleId = source.GetServerFiles().GetRemoteFileHandleRegistry().Register(handle);
-
-    FileTree moved(std::move(source));
-    EXPECT_EQ(moved.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(handleId), handle);
-    EXPECT_EQ(moved.GetServerFiles().GetRemoteFileHandleRegistry().Take(handleId), handle);
-}
-
-TEST(RemoteFileHandleRegistryTest, FileTreeMoveAssignKeepsHandles)
-{
-    FileTree source("/tmp/test", "/tmp/test/cache");
-    const auto handle = MakeHandle();
-    const auto handleId = source.GetServerFiles().GetRemoteFileHandleRegistry().Register(handle);
-
-    FileTree target("/tmp/other", "/tmp/other/cache");
-    target = std::move(source);
-    EXPECT_EQ(target.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(handleId), handle);
-}
-
 // A Read that was queued for file A before A was released must not read file
 // B, even if B was opened afterwards (previously B could reuse A's address,
 // which was also its wire ID).

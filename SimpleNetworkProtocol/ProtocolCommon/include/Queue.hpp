@@ -29,8 +29,6 @@ private:
     using LockedList = FastTransport::Containers::LockedList<Task>;
     using List = FastTransport::Containers::MultiList<Task>;
 
-    static constexpr int MaxTaskQueueSize = 100;
-
 public:
     TaskQueue();
     // Runs after the tasks before it. One that throws does not stop the queue.

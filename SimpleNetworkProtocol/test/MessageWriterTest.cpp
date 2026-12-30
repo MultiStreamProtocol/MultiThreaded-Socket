@@ -16,6 +16,17 @@
 
 namespace FastTransport::Protocol {
 
+namespace {
+    std::vector<std::byte> NumberedBytes(std::size_t size)
+    {
+        std::vector<std::byte> bytes(size);
+        for (std::size_t i = 0; i < size; ++i) {
+            bytes[i] = static_cast<std::byte>(i % 251);
+        }
+        return bytes;
+    }
+} // namespace
+
 TEST(MessageWriter, Payload)
 {
     IPacket::List freePackets;
@@ -209,9 +220,15 @@ TEST(MessageWriter, WriteBigArray)
 
     MessageWriter writer(std::move(freePackets));
 
-    std::vector<std::byte> testData(2000, std::byte { 31 });
+    const auto testData = NumberedBytes(2000);
 
     writer.write(testData.data(), testData.size());
+
+    MessageReader reader(writer.GetWritedPackets());
+    std::vector<std::byte> read(testData.size());
+    reader.read(read.data(), read.size());
+    EXPECT_FALSE(reader.IsBad());
+    EXPECT_EQ(read, testData);
 }
 
 TEST(MessageWriter, WriteBigSpan)
@@ -226,9 +243,18 @@ TEST(MessageWriter, WriteBigSpan)
 
     MessageWriter writer(std::move(freePackets));
 
-    std::vector<std::byte> testData(2000, std::byte { 31 });
+    const auto testData = NumberedBytes(2000);
 
     writer << std::span(testData);
+
+    MessageReader reader(writer.GetWritedPackets());
+    std::size_t size = 0;
+    reader >> size;
+    ASSERT_EQ(size, testData.size());
+    std::vector<std::byte> read(size);
+    reader.read(read.data(), read.size());
+    EXPECT_FALSE(reader.IsBad());
+    EXPECT_EQ(read, testData);
 }
 
 // Regression: when write() crossed a packet boundary, the next chunk was

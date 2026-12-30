@@ -31,7 +31,6 @@ class IPacket;
 
 namespace FastTransport::FileSystem {
 
-class File;
 class NativeFile;
 class FileTree;
 
@@ -53,7 +52,6 @@ class FileTree;
 // ReleaseRef releases _selfPin; whichever shared_ptr is the actual last
 // reference (parent's or the pin) destroys the Leaf.
 class Leaf : public std::enable_shared_from_this<Leaf> {
-    using FilePtr = std::unique_ptr<File>;
     using Data = Containers::MultiList<std::unique_ptr<Protocol::IPacket>>;
 
 public:

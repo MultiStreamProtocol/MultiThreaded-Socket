@@ -36,8 +36,6 @@ public:
     ServerFiles& operator=(ServerFiles&& that) = delete;
     ~ServerFiles() = default;
 
-    // The tree was moved.
-    void SetTree(FileTree& tree) noexcept;
     // Shutdown: see ~FileTree.
     void DropPins();
 

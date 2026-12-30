@@ -52,7 +52,6 @@ public:
     void ScheduleReadNetworkJob(std::unique_ptr<ReadNetworkJob>&& /*job*/) override { }
     void ScheduleDiskJob(std::unique_ptr<FastTransport::TaskQueue::DiskJob>&& /*job*/) override { }
     void ScheduleCacheTreeJob(std::unique_ptr<FastTransport::TaskQueue::CacheTreeJob>&& /*job*/) override { }
-    void ReturnFreeDiskPackets(IPacket::List&& /*packets*/) override { }
     void ReturnFreeRecvPackets(IPacket::List&& /*packets*/) override { }
 
     std::vector<std::unique_ptr<Job>> jobs; // NOLINT(misc-non-private-member-variables-in-classes)
@@ -142,8 +141,8 @@ TEST_P(WrongPacketCountTest, ClosesTheConnection)
 
 INSTANTIATE_TEST_SUITE_P(MessageTypeReadJobTest, WrongPacketCountTest, testing::Values(0U, MessageTypeReadJob::MaxMessagePackets + 1, std::numeric_limits<std::uint32_t>::max()));
 
-// It threw an exception: nobody read the connection any more. The tree messages
-// would replace the root.
+// It threw an exception: nobody read the connection any more. 1 and 2
+// were the messages with the whole tree.
 TEST_P(UnknownTypeTest, IsSkipped)
 {
     // More packets have come than those of the message.
@@ -154,7 +153,7 @@ TEST_P(UnknownTypeTest, IsSkipped)
     EXPECT_EQ(scheduler.jobs.size(), 1U) << "the next one is read";
 }
 
-INSTANTIATE_TEST_SUITE_P(MessageTypeReadJobTest, UnknownTypeTest, testing::Values(0, static_cast<int>(MessageType::RequestTree), static_cast<int>(MessageType::ResponseTree), 1000));
+INSTANTIATE_TEST_SUITE_P(MessageTypeReadJobTest, UnknownTypeTest, testing::Values(0, 1, 2, 1000));
 
 TEST_F(MessageTypeReadJobTest, FirstPacketTooShort)
 {

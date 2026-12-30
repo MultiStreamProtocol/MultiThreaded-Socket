@@ -92,10 +92,8 @@ flowchart TD
     Lib --> Packet
     Lib --> LockedList
     Lib --> Logger
-    Lib --> Memory
+    Lib --> Thread
     Packet --> LockedList
-    Memory --> Logger
-    Memory --> Thread
     LockedList --> Thread
 ```
 
@@ -110,7 +108,7 @@ flowchart TD
 | `SimpleNetworkProtocolLib` | Reliable transport over UDP; knows nothing about files |
 | `Packet` | `IPacket` and the pool of packets to send |
 | `LockedList` | List with constant-time splice, and its variant with a lock |
-| `Memory`, `Logger`, `Thread` | Pool allocators, logging, `SpinLock` |
+| `Logger`, `Thread` | Logging, `SpinLock` |
 
 - `FileSystemCommon`, `Packet` and `SimpleNetworkProtocolLib` also link Tracy, and some
   targets link pthread. Both are left out of the diagram.
@@ -900,9 +898,6 @@ An application that calls `fsync` before it closes the file is not affected.
 | `SendErrors` | Part of `UDPQueue`: when to log that sending fails, and that it works again | `WriteThread` x4, `SendThread` | `SimpleNetworkProtocolLib/include/SendErrors.hpp` |
 | `MessageWriter`, `MessageReader` | `<<` and `>>` over the packets of a message. Reading past the end gives zeros and sets `IsBad` | The job that has it | `SimpleNetworkProtocolLib/include/MessageWriter.hpp`, `MessageReader.hpp` |
 
-`ConnectionWriter` and `ConnectionReader` are blocking streams over a connection. Only
-tests use them.
-
 ### Packets and basics
 
 | Class | Role | Thread | Header |
@@ -916,7 +911,6 @@ tests use them.
 | `MultiList` | List of chunks of 32 elements, for handing over packets: whole chunks change lists, and only at the ends of what is moved up to a chunk is moved one by one. Its chunks come from `NodeAllocator`: each thread keeps those it freed | One holder at a time | `LockedList/include/MultiList.hpp` |
 | `LockedList` | `MultiList` with a mutex and a condition variable | Any | `LockedList/include/LockedList.hpp` |
 | `LOGGER`, `TRACE_LOGGER` | Lines with a timestamp on stdout, written whole (`std::osyncstream`). `TRACE_LOGGER` is on in Debug builds; `SNP_TRACE=0` or `1` overrides that | Any | `Logger/include/Logger.hpp` |
-| `PoolAllocator` | `std::pmr::memory_resource` with a pool per thread over a common one. Only its test uses it | Any | `Memory/include/PoolAllocator.hpp` |
 
 ## Design decisions
 

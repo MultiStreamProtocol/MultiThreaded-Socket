@@ -19,7 +19,6 @@ Packet::Packet(int size)
     , _header(_inRow.data())
     , _payload(std::span(_inRow).subspan(HeaderSize))
     , _receivedSize(GetSize())
-    , _time(0)
 {
     _created.fetch_add(1, std::memory_order_relaxed);
 }
@@ -29,7 +28,6 @@ Packet::Packet(std::shared_ptr<void> memory, std::span<ElementType> payload)
     , _header(_apart.data())
     , _payload(payload)
     , _receivedSize(GetSize())
-    , _time(0)
 {
     _created.fetch_add(1, std::memory_order_relaxed);
 }

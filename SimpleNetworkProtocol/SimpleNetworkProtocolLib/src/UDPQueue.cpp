@@ -183,16 +183,6 @@ void UDPQueue::SendOn(const Socket& socket, std::size_t index, OutgoingPacket::L
 }
 #endif
 
-size_t UDPQueue::GetRecvQueueSizePerThread() const
-{
-    return _recvQueueSizePerThread;
-}
-
-size_t UDPQueue::GetThreadCount() const
-{
-    return _threadCount;
-}
-
 IPacket::List UDPQueue::CreateBuffers(std::size_t count, std::size_t payloadSize)
 {
     IPacket::List buffers;
