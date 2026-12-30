@@ -389,7 +389,8 @@ with the `fsync`. RelWithDebInfo, master `336b23c` with its default `--max-unsyn
 ### 2026-12-30, what holds a large file back with 2 % loss
 
 `netem` on one machine, 10 Gbit/s, packets of 8 KB, a round trip of 100 ms, loss each way. A file of 4 GB, the client's cache on disk limited to
-1 GB, server and cache on a RAM disk, all bytes compared. RelWithDebInfo, before: `9b02576`. MB/s (10^6 bytes), medians of 5 runs with loss, both of 2 without:
+1 GB, server and cache on a RAM disk. One thread reads or writes 1 MB after the other, a read with `O_DIRECT`. A write was compared whole
+with the file on the server, of a read the first 8 bytes and the last 4 KB of each MB. RelWithDebInfo, before: `9b02576`. MB/s (10^6 bytes), medians of 5 runs with loss, both of 2 without:
 
 | | Before | After | After the first 2 s, before | after |
 |---|---|---|---|---|
