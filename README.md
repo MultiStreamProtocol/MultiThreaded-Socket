@@ -174,6 +174,7 @@ Run the configure and build commands inside the container, with the repository r
 
 ```bash
 docker run --rm -u $(id -u) \
+  -e CCACHE_DIR=/build/.ccache \
   --mount type=bind,src="$PWD",dst=/build \
   clang-tidy-image -c "
     CC=clang CXX=clang++ cmake -S /build/SimpleNetworkProtocol -B /build/SimpleNetworkProtocol/build -G Ninja -DCMAKE_BUILD_TYPE=Debug &&

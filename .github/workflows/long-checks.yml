@@ -9,6 +9,9 @@ on:
     schedule:
         - cron: "17 2 * * *"
 
+env:
+    CCACHE_MAXSIZE: 1G
+
 jobs:
     # xfstests on the FUSE filesystem (SimpleNetworkProtocol/xfstests). Fails only on
     # failures missing from expected-failures.list, so known gaps do not break it.
@@ -50,6 +53,15 @@ jobs:
                 username: drlk
                 password: ${{ secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
 
+            # All jobs build the same. What the run at night on the default branch
+            # keeps is there for every branch.
+            - name: Compiled before
+              uses: actions/cache@v4
+              with:
+                path: .ccache
+                key: ccache-long-checks-${{ github.sha }}
+                restore-keys: ccache-long-checks-
+
             # run.sh builds the server and client itself (RelWithDebInfo, no sanitizers).
             - name: Run xfstests (basic.list)
               run: PACKET_SIZE=${{ matrix.packet-size }} SERVER_OPTIONS=${{ matrix.server-options }} BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v19 SimpleNetworkProtocol/xfstests/run.sh
@@ -90,6 +102,13 @@ jobs:
                 registry: ghcr.io
                 username: drlk
                 password: ${{ secrets.DOCKER_CONTAINER_REGISTRY_TOKEN }}
+
+            - name: Compiled before
+              uses: actions/cache@v4
+              with:
+                path: .ccache
+                key: ccache-long-checks-${{ github.sha }}
+                restore-keys: ccache-long-checks-
 
             - name: Run the kill test
               run: BASE_IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image:v19 SimpleNetworkProtocol/killtest/run.sh

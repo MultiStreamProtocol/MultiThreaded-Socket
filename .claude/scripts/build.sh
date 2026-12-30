@@ -14,6 +14,7 @@ case "$COMMAND" in
   generate)
     docker run --rm \
       -u 1000 \
+      -e CCACHE_DIR=/build/.ccache \
       --mount type=bind,src="$HOST_SRC",dst=/build \
       clang-tidy-image -c "
         CC=clang CXX=clang++ cmake -S /build/SimpleNetworkProtocol -B /build/SimpleNetworkProtocol/build -G Ninja -DCMAKE_BUILD_TYPE=Debug
@@ -22,6 +23,7 @@ case "$COMMAND" in
   generate-release)
     docker run --rm \
       -u 1000 \
+      -e CCACHE_DIR=/build/.ccache \
       --mount type=bind,src="$HOST_SRC",dst=/build \
       clang-tidy-image -c "
         CC=clang CXX=clang++ cmake -S /build/SimpleNetworkProtocol -B /build/SimpleNetworkProtocol/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
@@ -30,6 +32,7 @@ case "$COMMAND" in
   build)
     docker run --rm \
       -u 1000 \
+      -e CCACHE_DIR=/build/.ccache \
       --mount type=bind,src="$HOST_SRC",dst=/build \
       clang-tidy-image -c "
         cmake --build /build/SimpleNetworkProtocol/build
