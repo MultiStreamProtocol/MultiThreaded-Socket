@@ -27,7 +27,7 @@ struct ReadPlan {
         // `block` is missing or too short.
         Fetch,
         // The zeros cannot be a part of the reply: make their blocks NotFound
-        // (BlockCache::ForgetZeros) and plan again.
+        // (BlockCache::ForgetZeros, StoreZeros) and plan again.
         ForgetZeros,
     };
 

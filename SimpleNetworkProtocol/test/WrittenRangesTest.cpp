@@ -320,6 +320,18 @@ protected:
         return ReadDisk(offset, size) == right ? testing::AssertionSuccess() : testing::AssertionFailure() << "wrong bytes on disk";
     }
 
+    // What a read may do before it looks for its data; 0: also for a Zero block.
+    void MaybeStoreZeros(std::size_t offset, std::size_t size, std::size_t which)
+    {
+        if (which > 3) {
+            return;
+        }
+        if (which == 0) {
+            leaf->Blocks().ForgetZeros(offset / static_cast<std::size_t>(Block));
+        }
+        leaf->Blocks().StoreZeros(static_cast<off_t>(offset), std::min(expected.size() - offset, size));
+    }
+
     // The cache does not have these bytes, or they are right; counts the latter.
     [[nodiscard]] testing::AssertionResult IsRight(std::size_t offset, std::size_t size, std::size_t& cached) const
     {
@@ -822,6 +834,25 @@ TEST_F(WrittenRangesTest, TruncateKeepsWhatIsBeforeTheEnd)
     EXPECT_TRUE(Has(0, 500));
 }
 
+// What is missing before the zeros is asked for, and the answer does not go over them.
+TEST_F(WrittenRangesTest, FetchedBlockLeavesTheZerosAlone)
+{
+    Start(std::string(static_cast<std::size_t>(Block), 's'));
+    Truncate(500);
+    Truncate(static_cast<std::size_t>(Block));
+    Write(600, "own");
+    EXPECT_EQ(leaf->Blocks().GetMissing(0), (std::pair<off_t, off_t> { 0, 500 }));
+    ASSERT_TRUE(Fetch(0));
+    // Read by the server before the truncates.
+    std::swap(requests.front(), requests.back());
+    Serve();
+    Answer();
+    leaf->Blocks().StoreZeros(0, static_cast<std::size_t>(Block));
+    EXPECT_TRUE(Has(0, static_cast<std::size_t>(Block)));
+    Drain();
+    EXPECT_TRUE(Has(0, static_cast<std::size_t>(Block)));
+}
+
 TEST_F(WrittenRangesTest, TooManyPiecesAreForgotten)
 {
     Start(std::string(static_cast<std::size_t>(Block), 's'));
@@ -983,7 +1014,9 @@ TEST_F(WrittenRangesTest, CachedBytesAreAlwaysRight)
         ASSERT_EQ(leaf->GetSize(), expected.size()) << step;
         for (int check = 0; check < 4 && !expected.empty(); ++check) {
             const std::size_t offset = check == 0 ? std::min(lastWrite, expected.size() - 1) : upTo(expected.size());
-            const auto right = IsRight(offset, 1 + upTo(check == 0 ? 10 : 3000), cached);
+            const std::size_t size = 1 + upTo(check == 0 ? 10 : 3000);
+            MaybeStoreZeros(offset, size, upTo(16));
+            const auto right = IsRight(offset, size, cached);
             ASSERT_TRUE(right) << "step " << step << ": " << right.message();
         }
         ASSERT_TRUE(step % 10 != 0 || SendFromCacheFiles() == expected) << step;

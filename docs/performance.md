@@ -321,6 +321,21 @@ sent twice.
 | Copy 20 KB (`copy_file_range`) | 100 → 100 | 111 → 101 | 261 → 109 |
 | Write 4 KB and `fsync` | 100 → 100 | 120 → 101 | 351 → 108 |
 
+The client knows the zeros its own truncate leaves, so a read of them does not wait for the server. A round trip of 100 ms without
+loss, before (master `89f56e3`) and after this change alone. `fsx` does random operations on one file and compares every read:
+
+| | Before | After |
+|---|---|---|
+| 1000 operations of `fsx` with `O_DIRECT`, without `copy_file_range` (2 seeds) | 6.5 s, 6.6 s | 0.2 s, 0.4 s |
+| generic/075, one run | 199 s | 181 s |
+| generic/112, one run | 207 s | 171 s |
+| generic/263, one run | 361 s | 280 s |
+| generic/760, one run | 322 s | 244 s |
+| generic/091, one run | 645 s | 479 s |
+
+What is left there is mostly `copy_file_range`, which waits for the server, then reads of what was copied, and `msync`. Without delay these
+tests take 2 to 9 s.
+
 The client keeps the attributes a listing brings, so the kernel's `getattr` after a read does not go to the server. A round trip of
 100 ms without loss, one run each, before and after this change alone:
 
