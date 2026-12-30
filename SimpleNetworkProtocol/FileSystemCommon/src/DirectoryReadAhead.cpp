@@ -40,7 +40,7 @@ std::shared_ptr<Leaf> DirectoryReadAhead::TakeNext()
         }
         const auto directory = next->second.lock();
         _candidates.erase(next);
-        if (directory != nullptr && directory->TakeListingTurn()) {
+        if (directory != nullptr && directory->Directory().TakeListingTurn()) {
             _ahead.emplace(directory.get(), 0);
             return directory;
         }
@@ -70,7 +70,7 @@ void DirectoryReadAhead::AddDirectoriesIn(const Leaf& directory)
 {
     const auto path = directory.GetFullPath();
     for (const auto& [name, child] : directory.GetChildren()) {
-        if (child->GetType() == std::filesystem::file_type::directory && !child->ChildrenKnown()) {
+        if (child->GetType() == std::filesystem::file_type::directory && !child->Directory().ChildrenKnown()) {
             _candidates.insert_or_assign(path / name, child);
         }
     }

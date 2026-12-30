@@ -46,7 +46,7 @@ FuseNetworkJob::Message RequestUnlinkJob::ExecuteMain(std::stop_token /*stop*/, 
     auto* const parent = LocalChanges::ToLeaf(GetTree(), _parent);
     const auto known = parent != nullptr ? parent->FindChild(_name) : nullptr;
     const auto leaf = parent != nullptr && LocalChanges::CanChange(GetTree(), parent) ? LocalChanges::FindChangeable(*parent, _name) : nullptr;
-    if (leaf != nullptr && (!_directory || (leaf->ChildrenKnown() && leaf->GetChildren().empty()))) {
+    if (leaf != nullptr && (!_directory || (leaf->Directory().ChildrenKnown() && leaf->GetChildren().empty()))) {
         const auto now = LocalChanges::Now();
         auto attributes = leaf->Client().GetCachedStat(_parent);
         parent->RemoveChild(_name);
@@ -57,7 +57,7 @@ FuseNetworkJob::Message RequestUnlinkJob::ExecuteMain(std::stop_token /*stop*/, 
             leaf->Client().SetAttributesLocally(*attributes);
         }
         leaf->Client().NoteRemoved(_directory);
-        parent->NoteMissing(_name);
+        parent->Directory().NoteMissing(_name);
         parent->Client().NoteOwnChange(now, true, _directory ? -1 : 0);
         auto& change = GetChange();
         change.kind = LocalChange::Kind::Remove;

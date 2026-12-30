@@ -233,7 +233,7 @@ flowchart LR
 |---|---|---|---|---|
 | FUSE threads, up to 100 (`FileSystem::Start`) | Client | Nothing: they make jobs, and answer a few requests themselves. `FileSystem::Start` does not change the working directory of the process | None between threads. It begins at the queue the job goes to | The server. A write may wait here for free packets (`RemoteFileSystem::FuseWriteBuf`) |
 | `FuseNotifier` | Client | Its queue of notifications | As they were queued | May block in the kernel; that is why it exists. No job queue may make these calls itself |
-| Main queue | Client | `Leaf` tree, `ClientMetadata`, `ClientSession`, `SessionRecovery`, `RequestLog`, `PendingRequests` | As scheduled. This is the order in which changes get their request IDs | Kernel notifications, file data on the disk, packets that only a later job of this queue gives back |
+| Main queue | Client | `Leaf` tree, `ClientMetadata`, `ClientDirectory`, `ClientSession`, `SessionRecovery`, `RequestLog`, `PendingRequests` | As scheduled. This is the order in which changes get their request IDs | Kernel notifications, file data on the disk, packets that only a later job of this queue gives back |
 | Main queue | Server | `Leaf` tree, `ServerFiles`, `RequestLane` | As scheduled; the lane keeps the client's order | File data on the disk, packets that only a later job of this queue gives back |
 | `cacheTreeQueue`, 4 shards | Client | `BlockCache` with its parts and the entries of `CacheIndex`, for the inodes of the shard | As scheduled for one inode; none between shards | The server. It does write the client's own bytes to the cache file |
 | Disk queues, 4 | Both | Each its own free disk packets | None: jobs are dealt out in turn. Only those that store blocks in one cache file run in order on one thread (`DiskJob::GetWrittenInode`) | May block on the disk, but must not wait for the main queue |
@@ -475,7 +475,7 @@ The kernel asks for a directory page by page (`RequestReadDirPlusJob`), and
 ### A directory in advance
 
 With the first name the application looks up in a directory the client does not know, the client also asks for
-everything in it (`Leaf::TakeListingTurn`, `RequestDirectoryJob`). It does so once per metadata lifetime.
+everything in it (`ClientDirectory::TakeListingTurn`, `RequestDirectoryJob`). It does so once per metadata lifetime.
 The first `opendir` does the same: this request goes first, then the open.
 
 - The client asks, the server does not send on its own: both messages leave together, so the answers come together too.
@@ -486,7 +486,7 @@ The first `opendir` does the same: this request goes first, then the open.
   It does not touch what is mounted in the directory: that may be the client of this server, and both would wait for
   each other. Then the client does not take the names for all.
 - `ResponseDirectoryInJob` puts them into the tree as a listing does (`TakeListed`) and then knows all names
-  (`Leaf::SetChildrenKnown`): it answers lookups, creates files and renames without waiting. A name the client is
+  (`ClientDirectory::SetChildrenKnown`): it answers lookups, creates files and renames without waiting. A name the client is
   changing stays as the client has it, also if the change was made after the request.
 - The kernel hears nothing of the entries and holds none. The client counts a lookup for each (`NoteServerLookup`) and
   gives it back when the entry was not used for the lifetime.
@@ -525,7 +525,7 @@ come, and the client fetches their data before they are opened.
 
 ### A listing the client answers
 
-If the client knows all names in a directory (`Leaf::ChildrenKnown`), it answers `opendir` and `readdirplus` itself.
+If the client knows all names in a directory (`ClientDirectory::ChildrenKnown`), it answers `opendir` and `readdirplus` itself.
 
 - `RequestOpenDirJob` sends the open with an ID the client chose and does not wait, as for a file. The server's handle is
   for an `fsync`, and for a listing the client cannot answer after all.
@@ -844,6 +844,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `FileTree` | The files one side knows; holds `CacheIndex`, `ServerFiles` and `ClientSession` | Main | `FileSystemCommon/include/FileTree.hpp` |
 | `Leaf` | A file or directory in the tree: names, children, who refers to it | Main | `FileSystemCommon/include/Leaf.hpp` |
 | `ClientMetadata` | Client: a file's attributes and the own changes the server has not confirmed | Main | `FileSystemCommon/include/ClientMetadata.hpp` |
+| `ClientDirectory` | Client: which names a directory has and has not, and when the client asked | Main | `FileSystemCommon/include/ClientDirectory.hpp` |
 | `ClientSession` | Client: requests on their way, open files, unsynced changes | Main | `FileSystemCommon/include/ClientSession.hpp` |
 | `DirectoryReadAhead` | Client: which directories to ask for while an application walks through a tree | Main | `FileSystemCommon/include/DirectoryReadAhead.hpp` |
 | `FileReadAhead` | Client: which small files to fetch while an application reads one after another | Main | `FileSystemCommon/include/FileReadAhead.hpp` |

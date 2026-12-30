@@ -68,7 +68,7 @@ TEST_F(DirectoryReadAheadTest, OnlyAWalkIsFollowed)
     tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 0);
     Open(tree.GetRoot());
     EXPECT_TRUE(Take().empty()) << "ls";
-    (void)first.TakeListingTurn(); // as the open does
+    (void)first.Directory().TakeListingTurn(); // as the open does
     Open(first);
     EXPECT_EQ(Take(), (Names { "inner", "b" })) << "in the order of a walk";
 }
@@ -80,7 +80,7 @@ TEST_F(DirectoryReadAheadTest, GrowsWithEachDirectoryThatIsOpened)
         directories.push_back(&Add(tree.GetRoot(), std::to_string(index)));
     }
     Open(tree.GetRoot());
-    (void)directories.front()->TakeListingTurn();
+    (void)directories.front()->Directory().TakeListingTurn();
     Open(*directories.front());
     EXPECT_EQ(Take().size(), DirectoryReadAhead::FirstWindow);
     Open(*directories.at(1));
@@ -108,7 +108,7 @@ TEST_F(DirectoryReadAheadTest, ManyEntriesStopIt)
         Add(tree.GetRoot(), "c" + std::to_string(index));
     }
     Open(tree.GetRoot());
-    (void)first.TakeListingTurn();
+    (void)first.Directory().TakeListingTurn();
     Open(first);
     const auto asked = Take();
     ASSERT_EQ(asked.front(), "b");
@@ -130,8 +130,8 @@ TEST_F(MetadataCacheTest, OpendirInAWalkAsksForOtherDirectories)
     auto& root = tree.GetRoot();
     auto& first = AddKnown("a", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
     AddKnown("b", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
-    root.SetChildrenKnown(true);
-    first.SetChildrenKnown(true);
+    root.Directory().SetChildrenKnown(true);
+    first.Directory().SetChildrenKnown(true);
     fuse_file_info fileInfo {};
     fileInfo.flags = O_DIRECTORY;
     ASSERT_TRUE(Send(TaskQueue::RequestOpenDirJob(session.NewRequest(), FUSE_ROOT_ID, &fileInfo)));
@@ -152,7 +152,7 @@ TEST_F(MetadataCacheTest, OpendirInAWalkAsksForOtherDirectories)
     WriteAttributes(message, Attributes(DirectoryMode, 0, 1));
     message << true << std::string() << false << true;
     Receive(TaskQueue::ResponseDirectoryInJob {}, message);
-    EXPECT_TRUE(other->ChildrenKnown());
+    EXPECT_TRUE(other->Directory().ChildrenKnown());
     const auto known = other->Client().GetCachedStat(InodeOf(*other));
     ASSERT_TRUE(known.has_value());
     EXPECT_EQ(known->st_mtim.tv_sec, 9) << "the server watches it now";

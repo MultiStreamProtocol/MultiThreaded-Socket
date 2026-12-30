@@ -80,10 +80,10 @@ ResponseInFuseNetworkJob::Message ResponseDirectoryInJob::ExecuteResponse(ITaskS
              << " complete: " << complete;
     // The names the client is changing are in the tree as it wants them.
     if (complete && !reader.IsBad() && !outdated) {
-        directory->SetChildrenKnown(true);
+        directory->Directory().SetChildrenKnown(true);
     }
     if (directory != nullptr) {
-        fileTree.GetClientSession().GetDirectoryReadAhead().NoteAnswered(*directory, directory->ChildrenKnown());
+        fileTree.GetClientSession().GetDirectoryReadAhead().NoteAnswered(*directory, directory->Directory().ChildrenKnown());
         if (auto next = RequestDirectoryJob::CreateAhead(fileTree); next != nullptr) {
             scheduler.Schedule(std::move(next));
         }

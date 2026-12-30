@@ -13,11 +13,11 @@
 #include <string>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "BlockCache.hpp"
+#include "ClientDirectory.hpp"
 #include "ClientMetadata.hpp"
 #include "FileAttributes.hpp"
 #include "FileCache/BufferView.hpp"
@@ -37,7 +37,8 @@ class NativeFile;
 class FileTree;
 
 // A file or directory in the tree: its names, its children and who refers to it. The
-// data is in BlockCache, what the client knows of the attributes in ClientMetadata.
+// data is in BlockCache, what the client knows of the attributes in ClientMetadata,
+// and of the names in a directory in ClientDirectory.
 // A file may have several names (hard links): all of them
 // share the Leaf, and so the data, the attributes and the inode. GetName,
 // GetParent and GetFullPath tell the first one; every name works as well as
@@ -188,28 +189,6 @@ public:
     {
         return _type == std::filesystem::file_type::regular && !_detached && !_client.IsOpenRefused() && HasServerInode() && HasServerLookups();
     }
-    // Client, main queue: the children are every entry the directory has. It
-    // was created by this client, which keeps them current with its own
-    // changes and the server's notifications of the others, so a name that is
-    // not among them is missing without asking the server. Holds for
-    // FileTree::GetMetadataLifetime: a notification may be lost.
-    void SetChildrenKnown(bool known) noexcept;
-    [[nodiscard]] bool ChildrenKnown() const noexcept;
-    // Whether to ask the server for everything in the directory now: the client does not
-    // know it, and has not asked since the metadata became older than its lifetime.
-    [[nodiscard]] bool TakeListingTurn() noexcept;
-    // The same for the attributes of what is in it: not again within the time those of a
-    // directory are good for (ClientMetadata::GetListedStat).
-    [[nodiscard]] bool TakeRefreshTurn() noexcept;
-    // The server said there is no `name`, or the client removed it. Holds as
-    // long as attributes do, or until something gets the name.
-    void NoteMissing(const std::string& name);
-    // Whether a lookup of `name` fails, without asking the server.
-    [[nodiscard]] bool IsKnownMissing(const std::string& name) const;
-    // A page of a listing came: it began at `offset`, ends before `next`, and was
-    // asked for at `changes` (ClientSession::SentRequest). At the end of a whole
-    // listing the children are known.
-    void NoteListed(off_t offset, off_t next, std::uint64_t changes);
     // Client, main queue: a lookup may be answered locally only while the
     // server holds a lookup of the Leaf, so that it cannot free its own.
     [[nodiscard]] bool HasServerLookups() const noexcept { return _serverLookups > 0; }
@@ -245,6 +224,9 @@ public:
     // What the client knows of it besides. Main queue.
     [[nodiscard]] ClientMetadata& Client() noexcept { return _client; }
     [[nodiscard]] const ClientMetadata& Client() const noexcept { return _client; }
+    // And of the names in it, if it is a directory. Main queue.
+    [[nodiscard]] ClientDirectory& Directory() noexcept { return _directory; }
+    [[nodiscard]] const ClientDirectory& Directory() const noexcept { return _directory; }
 
 private:
     // This Leaf and what is in it left the tree, or came into a directory that
@@ -288,14 +270,6 @@ private:
     FileTree* _tree = nullptr;
     mutable std::vector<std::weak_ptr<RemoteFileHandle>> _openHandles;
     mutable int _watch = IDirectoryWatcher::NotWatched;
-    static constexpr std::size_t MaxMissing = 10000;
-    std::unordered_map<std::string, std::chrono::steady_clock::time_point> _missing;
-    // The listing so far: when it began, and where it goes on.
-    std::uint64_t _listedSince = 0;
-    off_t _listedUpTo = -1;
-    bool _childrenKnown = false;
-    std::chrono::steady_clock::time_point _childrenKnownSince;
-    std::chrono::steady_clock::time_point _listingAsked;
     std::uint64_t _serverLookups = 0;
     std::chrono::steady_clock::time_point _lastUse;
     // Server: open listings (NoteListing).
@@ -303,6 +277,7 @@ private:
     std::atomic<std::chrono::steady_clock::time_point> _lastDataUse;
     std::unique_ptr<BlockCache> _blocks;
     ClientMetadata _client;
+    ClientDirectory _directory;
 };
 
 } // namespace FastTransport::FileSystem

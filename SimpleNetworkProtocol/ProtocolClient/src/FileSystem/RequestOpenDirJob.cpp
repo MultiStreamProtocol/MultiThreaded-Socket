@@ -41,7 +41,7 @@ FuseNetworkJob::Message RequestOpenDirJob::ExecuteMain(std::stop_token /*stop*/,
     NoteUsed(_inode);
 
     if (auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode); leaf != nullptr) {
-        if (!_afterContent && leaf->TakeListingTurn()) {
+        if (!_afterContent && leaf->Directory().TakeListingTurn()) {
             // What is in it first, so that the client can answer the listing. Then this again.
             auto open = std::make_unique<RequestOpenDirJob>(_request, _inode, &_fileInfo);
             open->_afterContent = true;
@@ -50,7 +50,7 @@ FuseNetworkJob::Message RequestOpenDirJob::ExecuteMain(std::stop_token /*stop*/,
         }
         GetTree()->GetClientSession().GetDirectoryReadAhead().NoteOpened(*leaf, std::chrono::steady_clock::now());
         SetNext(RequestDirectoryJob::CreateAhead(*GetTree()));
-        if (!leaf->IsDetached() && leaf->ChildrenKnown()) {
+        if (!leaf->IsDetached() && leaf->Directory().ChildrenKnown()) {
             OpenLocally(writer);
             return {};
         }

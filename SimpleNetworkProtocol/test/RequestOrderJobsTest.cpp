@@ -106,7 +106,7 @@ TEST_F(RequestOrderJobsTest, CloseDoesNotOvertakeARead)
 TEST_F(RequestOrderJobsTest, LookupsWaitForChangesOfTheName)
 {
     ReceiveSession(0, DirectoryMode);
-    tree.GetRoot().SetChildrenKnown(true);
+    tree.GetRoot().Directory().SetChildrenKnown(true);
     EXPECT_FALSE(ReadOvertakes(AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 1))));
     AnswerAll();
 
@@ -114,9 +114,9 @@ TEST_F(RequestOrderJobsTest, LookupsWaitForChangesOfTheName)
     EXPECT_FALSE(Overtakes(std::move(make)));
     const auto directory = tree.GetRoot().FindChild("dir");
     ASSERT_NE(directory, nullptr);
-    directory->SetChildrenKnown(false);
+    directory->Directory().SetChildrenKnown(false);
     EXPECT_FALSE(LookupOvertakes(InodeOf(*directory), "name")) << "the server does not have the directory";
-    tree.GetRoot().SetChildrenKnown(false);
+    tree.GetRoot().Directory().SetChildrenKnown(false);
     EXPECT_TRUE(LookupOvertakes(FUSE_ROOT_ID, "unknown"));
     EXPECT_FALSE(Overtakes(RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, nullptr))) << "it would not have the new name";
 }

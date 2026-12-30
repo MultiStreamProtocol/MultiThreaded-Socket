@@ -130,7 +130,7 @@ const std::vector<std::string>* RequestReadDirPlusJob::TakeNames(const FileSyste
         return _handle->names ? &*_handle->names : nullptr;
     }
     _handle->names.reset();
-    if (directory.IsDetached() || !directory.ChildrenKnown()) {
+    if (directory.IsDetached() || !directory.Directory().ChildrenKnown()) {
         return nullptr;
     }
     const auto& children = directory.GetChildren();
@@ -183,7 +183,7 @@ void RequestReadDirPlusJob::ReplyLocally(FileSystem::Leaf& directory, const std:
         incomplete = incomplete || entry.ino == 0;
     }
     FUSE_ASSERT_REPLY(fuse_reply_buf(FUSE_UNTRACK(_request), page.data(), used));
-    if (incomplete && directory.TakeRefreshTurn()) {
+    if (incomplete && directory.Directory().TakeRefreshTurn()) {
         // The application is likely to ask for these attributes next, one by one.
         SetNext(std::make_unique<RequestDirectoryJob>(directory.shared_from_this()));
     }

@@ -46,7 +46,7 @@ using FastTransport::Test::ServerInode;
 TEST_F(MetadataCacheTest, FilesAreCreatedWithoutTheServer)
 {
     ReceiveSession(0, DirectoryMode);
-    tree.GetRoot().SetChildrenKnown(true);
+    tree.GetRoot().Directory().SetChildrenKnown(true);
     auto directory = MakeDirectory(FUSE_ROOT_ID, "dir");
     ASSERT_FALSE(directory.Empty());
     EXPECT_EQ(session.Replies(), 1);
@@ -78,15 +78,15 @@ TEST_F(MetadataCacheTest, FilesAreCreatedWithoutTheServer)
 // Without all the client has to know, the server decides.
 TEST_F(MetadataCacheTest, UnsureCreatesWaitForTheServer)
 {
-    tree.GetRoot().SetChildrenKnown(true);
+    tree.GetRoot().Directory().SetChildrenKnown(true);
     EXPECT_TRUE(MakeDirectory(FUSE_ROOT_ID, "a").Empty()) << "whose files the server makes is not known";
     ReceiveSession(0, DirectoryMode | S_ISGID); // NOLINT(bugprone-signed-bitwise)
     EXPECT_TRUE(MakeDirectory(FUSE_ROOT_ID, "a").Empty()) << "the group of the directory";
     ReceiveSession(0, DirectoryMode);
-    tree.GetRoot().SetChildrenKnown(false);
+    tree.GetRoot().Directory().SetChildrenKnown(false);
     EXPECT_TRUE(MakeDirectory(FUSE_ROOT_ID, "a").Empty()) << "the name may be taken";
     EXPECT_EQ(session.Replies(), 0);
-    tree.GetRoot().NoteMissing("a");
+    tree.GetRoot().Directory().NoteMissing("a");
     EXPECT_TRUE(MakeDirectory(FUSE_ROOT_ID, std::string(300, 'x')).Empty());
     tree.GetClientSession().GetUnsyncedChanges().SetLimit(0);
     EXPECT_TRUE(MakeDirectory(FUSE_ROOT_ID, "a").Empty()) << "synchronous";
@@ -98,7 +98,7 @@ TEST_F(MetadataCacheTest, NewFilesBelongToTheServersUser)
 {
     constexpr uid_t ServerUser = 33;
     ReceiveSession(ServerUser, DirectoryMode);
-    tree.GetRoot().SetChildrenKnown(true);
+    tree.GetRoot().Directory().SetChildrenKnown(true);
     ASSERT_FALSE(MakeDirectory(FUSE_ROOT_ID, "dir").Empty());
     session.Replies();
     EXPECT_EQ(session.LastEntry().attr.uid, ServerUser);
@@ -109,7 +109,7 @@ TEST_F(MetadataCacheTest, NewFilesBelongToTheServersUser)
 TEST_F(MetadataCacheTest, RefusedCreateIsReportedLater)
 {
     ReceiveSession(0, DirectoryMode);
-    tree.GetRoot().SetChildrenKnown(true);
+    tree.GetRoot().Directory().SetChildrenKnown(true);
     auto created = CreateFile(FUSE_ROOT_ID, "file");
     ASSERT_FALSE(created.Empty());
     const auto file = created.leaf;
@@ -125,7 +125,7 @@ TEST_F(MetadataCacheTest, RefusedCreateIsReportedLater)
 TEST_F(MetadataCacheTest, FileCreatedTwiceIsOneFile)
 {
     ReceiveSession(0, DirectoryMode);
-    tree.GetRoot().SetChildrenKnown(true);
+    tree.GetRoot().Directory().SetChildrenKnown(true);
     auto created = CreateFile(FUSE_ROOT_ID, "file");
     ASSERT_FALSE(created.Empty());
     const auto file = created.leaf;
@@ -148,7 +148,7 @@ TEST_F(MetadataCacheTest, RenameWithoutTheServer)
     EXPECT_EQ(session.Replies(), 0);
 
     AddKnown("old", std::filesystem::file_type::regular, Attributes(FileMode, 10, 1));
-    root.SetChildrenKnown(true);
+    root.Directory().SetChildrenKnown(true);
     const auto file = root.FindChild("old");
     auto change = Rename(FUSE_ROOT_ID, "old", FUSE_ROOT_ID, "new", 0);
     ASSERT_FALSE(change.Empty());
@@ -161,7 +161,7 @@ TEST_F(MetadataCacheTest, RenameWithoutTheServer)
 
     AddKnown("other", std::filesystem::file_type::regular, Attributes(FileMode, 20, 1));
     EXPECT_TRUE(Rename(FUSE_ROOT_ID, "new", FUSE_ROOT_ID, "other", RENAME_NOREPLACE).Empty()) << "the server refuses it";
-    root.SetChildrenKnown(true);
+    root.Directory().SetChildrenKnown(true);
     auto over = Rename(FUSE_ROOT_ID, "new", FUSE_ROOT_ID, "other", 0);
     ASSERT_FALSE(over.Empty());
     EXPECT_EQ(over.replaced->GetSize(), 20U);
@@ -176,8 +176,8 @@ TEST_F(MetadataCacheTest, OnlyADirectoryKnownToBeEmptyIsRemovedAtOnce)
     auto& root = tree.GetRoot();
     auto& dir = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
     EXPECT_TRUE(Remove(FUSE_ROOT_ID, "dir", true).Empty()) << "it may have entries";
-    dir.SetChildrenKnown(true);
-    root.SetChildrenKnown(true);
+    dir.Directory().SetChildrenKnown(true);
+    root.Directory().SetChildrenKnown(true);
     const auto change = Remove(FUSE_ROOT_ID, "dir", true);
     ASSERT_FALSE(change.Empty());
     EXPECT_TRUE(IsMissing(FUSE_ROOT_ID, "dir"));
@@ -337,7 +337,7 @@ TEST_F(MetadataCacheTest, NotificationsDoNotUndoOwnChanges)
 {
     ReceiveSession(0, DirectoryMode);
     auto& root = tree.GetRoot();
-    root.SetChildrenKnown(true);
+    root.Directory().SetChildrenKnown(true);
     const auto notify = [&](const std::string& name) {
         MessageWriter message(FastTransport::Test::CreateBuffers(2));
         message << static_cast<std::uint64_t>(FUSE_ROOT_ID) << name << false;

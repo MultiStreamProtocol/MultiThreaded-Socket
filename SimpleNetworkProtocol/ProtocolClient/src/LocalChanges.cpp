@@ -34,7 +34,7 @@ namespace {
     // The kernel asks for the name again.
     void ForgetName(Leaf& directory, const std::string& name)
     {
-        directory.SetChildrenKnown(false);
+        directory.Directory().SetChildrenKnown(false);
         directory.Client().InvalidateAttributes();
         if (auto* const notifier = RemoteFileSystem::notifier.load(); notifier != nullptr) {
             notifier->InvalidateEntry(FuseInode(directory), name);
@@ -84,7 +84,7 @@ bool LocalChanges::CanSetAttributes(const FileTree* tree, const Leaf& leaf, cons
 std::optional<fuse_entry_param> LocalChanges::Create(FileTree* tree, fuse_ino_t parentInode, const NewEntry& entry, const timespec& now, LocalChange& change)
 {
     Leaf* const parent = ToLeaf(tree, parentInode);
-    if (!CanChange(tree, parent) || entry.name.size() > NAME_MAX || !parent->IsKnownMissing(entry.name)) {
+    if (!CanChange(tree, parent) || entry.name.size() > NAME_MAX || !parent->Directory().IsKnownMissing(entry.name)) {
         return std::nullopt;
     }
     const bool directory = S_ISDIR(entry.mode); // NOLINT(bugprone-signed-bitwise)
@@ -130,7 +130,7 @@ std::optional<fuse_entry_param> LocalChanges::Create(FileTree* tree, fuse_ino_t 
         leaf.Client().SetLinkTarget(entry.linkTarget);
     }
     if (directory) {
-        leaf.SetChildrenKnown(true);
+        leaf.Directory().SetChildrenKnown(true);
     }
     parent->Client().NoteOwnChange(now, true, directory ? 1 : 0);
 
@@ -144,7 +144,7 @@ std::optional<fuse_entry_param> LocalChanges::Create(FileTree* tree, fuse_ino_t 
 
 std::optional<fuse_entry_param> LocalChanges::Link(FileTree* tree, Leaf* leaf, Leaf* parent, const std::string& name, const timespec& now, LocalChange& change)
 {
-    if (!CanChange(tree, parent) || name.size() > NAME_MAX || !parent->IsKnownMissing(name)
+    if (!CanChange(tree, parent) || name.size() > NAME_MAX || !parent->Directory().IsKnownMissing(name)
         || leaf == nullptr || leaf->IsDetached() || !leaf->HasServerInode() || !leaf->HasServerLookups()) {
         return std::nullopt;
     }

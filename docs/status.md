@@ -62,7 +62,7 @@ done in the client's tree, answered at once and sent without waiting
   with random reads all over a huge file it holds about 4 times less than it may.
 - A change of names or attributes waits for the server only if the client cannot tell
   the result (`LocalChanges`): the name is not known to be free
-  (`Leaf::IsKnownMissing`), the directory to remove is not known to be empty, the
+  (`ClientDirectory::IsKnownMissing`), the directory to remove is not known to be empty, the
   parent is set-group-ID, a set-user-ID bit is involved, the server's user does not own
   the file, a special file, `RENAME_EXCHANGE`, or a directory that is replaced. The
   same holds past `UnsyncedChanges::MaxOthers` (4096) unanswered changes and with
@@ -144,7 +144,7 @@ done in the client's tree, answered at once and sent without waiting
   (`StoreBlockJob`), always the same one for a file. Until then reads of it wait, and nothing else writes that block to
   the file (`BlockCache::BeginStore`): a write of the client meanwhile drops the block, so it
   is fetched again. Client writes go to the cache file on the shard's thread.
-- Attributes and the full list of names (`ClientMetadata::_attributes`, `Leaf::_childrenKnown`) are
+- Attributes and the full list of names (`ClientMetadata::_attributes`, `ClientDirectory::_childrenKnown`) are
   trusted until a notification, for at most `FileTree::GetMetadataLifetime`
   (`--cache-lifetime`). The kernel adds its own timeout, `GetKernelTimeout`.
 - Metadata leaves the client's tree after the same lifetime (`DropUnusedMetadataJob`,
@@ -384,7 +384,7 @@ Every exception is logged with the name of the job. What is missing:
 
 ## Cache consistency
 
-- Once the client knows a directory (`Leaf::ChildrenKnown`: after a listing or the first
+- Once the client knows a directory (`ClientDirectory::ChildrenKnown`: after a listing or the first
   lookup in it), a file someone else makes there is missing until the notification
   arrives, about half a round trip later.
 - A notification brings the attributes, not the data: the next read of the file is a round trip. While

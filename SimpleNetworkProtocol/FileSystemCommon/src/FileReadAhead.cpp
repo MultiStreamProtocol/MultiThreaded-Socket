@@ -53,7 +53,7 @@ namespace {
                 } else if (next->GetType() == std::filesystem::file_type::regular) {
                     return next;
                 } else if (next->GetType() == std::filesystem::file_type::directory) {
-                    if (certain && next->GetChildren().empty() && !next->ChildrenKnown()) {
+                    if (certain && next->GetChildren().empty() && !next->Directory().ChildrenKnown()) {
                         return nullptr;
                     }
                     // The tree holds it.

@@ -326,7 +326,7 @@ std::vector<std::uint64_t> FileTree::DropUnusedLeaves(std::chrono::steady_clock:
         ++dropped;
         for (const auto& [parent, name] : leaf->GetNames()) {
             // A name that is not there is no longer missing on the server.
-            parent->SetChildrenKnown(false);
+            parent->Directory().SetChildrenKnown(false);
             parent->RemoveChild(name.native());
         }
     }

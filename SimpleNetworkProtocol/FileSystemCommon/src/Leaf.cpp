@@ -25,6 +25,7 @@ Leaf::Leaf(std::filesystem::path&& name, std::filesystem::file_type type, uintma
     , _size(size)
     , _parent(parent)
     , _client(*this)
+    , _directory(*this)
 {
 }
 
@@ -58,7 +59,7 @@ Leaf& Leaf::AddChild(std::filesystem::path&& name, std::filesystem::file_type ty
     const auto leaf = std::make_shared<Leaf>(std::move(name), type, size, this);
     leaf->_tree = _tree;
     auto [insertedLeaf, result] = children.insert({ leaf->GetName().native(), leaf });
-    _missing.erase(insertedLeaf->first);
+    _directory.NoteAdded(insertedLeaf->first);
     const auto& childPtr = insertedLeaf->second;
     Leaf& child = *childPtr;
     if (_tree != nullptr && result) {
@@ -73,7 +74,7 @@ Leaf& Leaf::AddChild(std::filesystem::path&& name, std::filesystem::file_type ty
 Leaf& Leaf::AddChild(std::shared_ptr<Leaf> leaf)
 {
     auto [insertedLeaf, result] = children.insert({ leaf->GetName().native(), std::move(leaf) });
-    _missing.erase(insertedLeaf->first);
+    _directory.NoteAdded(insertedLeaf->first);
     const auto& rootPtr = insertedLeaf->second;
     Leaf& child = *rootPtr;
     if (_tree != nullptr && result) {
@@ -123,7 +124,7 @@ void Leaf::AddLink(const std::string& name, const std::shared_ptr<Leaf>& leaf)
     }
     RemoveChild(name);
     children[name] = leaf;
-    _missing.erase(name);
+    _directory.NoteAdded(name);
     leaf->_otherNames.push_back({ .parent = this, .name = name });
     if (_detached) {
         DetachChild(name);
@@ -232,7 +233,7 @@ std::shared_ptr<Leaf> Leaf::MoveChild(const std::string& name, Leaf& newParent, 
     newParent.RemoveChild(newName);
     leaf->ReplaceName(*this, name, newParent, newName);
     newParent.children[newName] = leaf;
-    newParent._missing.erase(newName);
+    newParent._directory.NoteAdded(newName);
     if (newParent._detached) {
         newParent.DetachChild(newName);
     }
@@ -251,7 +252,7 @@ std::pair<std::shared_ptr<Leaf>, std::shared_ptr<Leaf>> Leaf::ExchangeChildren(c
     if (first != nullptr) {
         first->ReplaceName(*this, name, otherParent, otherName);
         otherParent.children[otherName] = first;
-        otherParent._missing.erase(otherName);
+        otherParent._directory.NoteAdded(otherName);
         if (otherParent._detached) {
             otherParent.DetachChild(otherName);
         }
@@ -259,7 +260,7 @@ std::pair<std::shared_ptr<Leaf>, std::shared_ptr<Leaf>> Leaf::ExchangeChildren(c
     if (second != nullptr) {
         second->ReplaceName(otherParent, otherName, *this, name); // NOLINT(readability-suspicious-call-argument): it goes the other way
         children[name] = second;
-        _missing.erase(name);
+        _directory.NoteAdded(name);
         if (_detached) {
             DetachChild(name);
         }
@@ -490,81 +491,10 @@ std::shared_ptr<RemoteFileHandle> Leaf::GetOpenHandle() const
     return nullptr;
 }
 
-void Leaf::NoteMissing(const std::string& name)
-{
-    if (_missing.size() >= MaxMissing) {
-        _missing.clear();
-    }
-    _missing.insert_or_assign(name, std::chrono::steady_clock::now());
-}
-
-bool Leaf::IsKnownMissing(const std::string& name) const
-{
-    if (children.contains(name)) {
-        return false;
-    }
-    const auto missing = _missing.find(name);
-    return ChildrenKnown() || (missing != _missing.end() && IsFresh(missing->second));
-}
-
-void Leaf::NoteListed(off_t offset, off_t next, std::uint64_t changes)
-{
-    if (offset == 0) {
-        _listedSince = changes;
-    } else if (offset != _listedUpTo) {
-        _listedUpTo = -1;
-        return;
-    }
-    // What changed meanwhile may be missing from the listing, or still be in it.
-    if (_client.ChangedSince(_listedSince)) {
-        _listedUpTo = -1;
-        return;
-    }
-    if (offset != 0 && next == offset) {
-        SetChildrenKnown(true);
-    }
-    _listedUpTo = next;
-}
-
 bool Leaf::IsFresh(std::chrono::steady_clock::time_point received) const noexcept
 {
     return _tree == nullptr
         || (received > _tree->GetClientSession().GetMetadataInvalidatedAt() && std::chrono::steady_clock::now() - received < _tree->GetMetadataLifetime());
-}
-
-void Leaf::SetChildrenKnown(bool known) noexcept
-{
-    _childrenKnown = known;
-    if (!known) {
-        // Nor by the end of a listing that has begun: its pages may have had the
-        // name that is gone from here.
-        _listedUpTo = -1;
-    }
-    _childrenKnownSince = std::chrono::steady_clock::now();
-}
-
-bool Leaf::TakeListingTurn() noexcept
-{
-    if (_detached || ChildrenKnown() || IsFresh(_listingAsked)) {
-        return false;
-    }
-    _listingAsked = std::chrono::steady_clock::now();
-    return true;
-}
-
-bool Leaf::TakeRefreshTurn() noexcept
-{
-    const auto now = std::chrono::steady_clock::now();
-    if (_detached || now - _listingAsked < ClientMetadata::ListedLifetime) {
-        return false;
-    }
-    _listingAsked = now;
-    return true;
-}
-
-bool Leaf::ChildrenKnown() const noexcept
-{
-    return _childrenKnown && IsFresh(_childrenKnownSince);
 }
 
 } // namespace FastTransport::FileSystem

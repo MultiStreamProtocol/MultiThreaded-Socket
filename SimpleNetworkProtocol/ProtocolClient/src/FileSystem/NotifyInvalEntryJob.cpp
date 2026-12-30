@@ -80,7 +80,7 @@ ResponseInFuseNetworkJob::Message NotifyInvalEntryJob::ExecuteResponse(ITaskSche
     }
     const auto leaf = parentLeaf->FindChild(name);
     parentLeaf->RemoveChild(name);
-    parentLeaf->NoteMissing(name);
+    parentLeaf->Directory().NoteMissing(name);
     if (notifier != nullptr) {
         notifier->InvalidateEntry(GetINode(*parentLeaf), name);
         if (leaf != nullptr && !leaf->IsDetached()) {
