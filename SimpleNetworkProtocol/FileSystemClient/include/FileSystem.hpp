@@ -92,9 +92,10 @@ protected:
     std::function<void(fuse_req_t, fuse_ino_t, off_t, fuse_file_info*, fuse_ino_t, off_t, fuse_file_info*, size_t, int)> _copyFileRange;
     // NOLINTEND
 
-private:
+    // What this client asks the kernel for.
     static void FuseInit(void* userdata, struct fuse_conn_info* conn);
 
+private:
     fuse_lowlevel_ops _fuseOperations {};
     std::string _mountpoint;
     std::string _mountOptions;

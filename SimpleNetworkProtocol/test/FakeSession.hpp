@@ -37,14 +37,23 @@ namespace FastTransport::Test {
 // they are replied with goes to a socket the test reads instead of the kernel.
 class FakeSession {
 public:
+    using Init = void (*)(void* userdata, fuse_conn_info* connection);
+
     FakeSession()
+        : FakeSession(nullptr, "fsname=test")
+    {
+    }
+    // `initialize`: what the file system asks the kernel for (LastInit).
+    FakeSession(Init initialize, const std::string& mountOptions)
     {
         fuse_args args = FUSE_ARGS_INIT(0, nullptr);
         fuse_opt_add_arg(&args, "metadata_cache_test");
+        fuse_opt_add_arg(&args, ("-o" + mountOptions).c_str());
         fuse_lowlevel_ops operations {};
         operations.getattr = [](fuse_req_t request, fuse_ino_t /*inode*/, fuse_file_info* /*fileInfo*/) {
             static_cast<FakeSession*>(fuse_req_userdata(request))->_request = request;
         };
+        operations.init = initialize;
         _session = fuse_session_new(&args, &operations, sizeof(operations), this);
         fuse_opt_free_args(&args);
         if (_session == nullptr) {
@@ -132,6 +141,13 @@ public:
         fuse_out_header header {};
         std::memcpy(&header, _lastReply.data(), sizeof(header));
         return header.error;
+    }
+    // The reply to the kernel's first request, before any other.
+    [[nodiscard]] fuse_init_out LastInit() const
+    {
+        fuse_init_out init {};
+        std::memcpy(&init, std::span(_lastReply).subspan(sizeof(fuse_out_header)).data(), sizeof(init));
+        return init;
     }
     // The last reply, to a getattr.
     [[nodiscard]] fuse_attr_out LastAttributes() const
