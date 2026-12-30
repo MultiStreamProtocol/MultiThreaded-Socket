@@ -104,13 +104,12 @@ namespace {
         }
         return parent != nullptr;
     }
-
-    // One block brings the whole file, and the client may open it itself.
-    bool IsWorthFetching(const Leaf& file)
-    {
-        return file.GetSize() > 0 && std::cmp_less_equal(file.GetSize(), Leaf::BlockSize) && file.CanOpenLocally();
-    }
 } // namespace
+
+bool FileReadAhead::IsWorthFetching(const Leaf& file)
+{
+    return file.GetType() == std::filesystem::file_type::regular && file.GetSize() > 0 && std::cmp_less_equal(file.GetSize(), Leaf::BlockSize) && file.CanOpenLocally();
+}
 
 void FileReadAhead::NoteOpened(Leaf& file, Time now)
 {
@@ -119,6 +118,7 @@ void FileReadAhead::NoteOpened(Leaf& file, Time now)
         _window = 0;
         _deep = false;
         DropAhead();
+        _wholeDirectories.NoteOpened(file, now);
     } else if (last.get() == &file) {
         return;
     } else if (TakeAhead(file)) {
@@ -128,7 +128,8 @@ void FileReadAhead::NoteOpened(Leaf& file, Time now)
         DropAhead();
         _cursor = file.weak_from_this();
     } else {
-        // Another application, or several read the files at the same time.
+        // Another application, or several read the files at the same time, or in no order.
+        _wholeDirectories.NoteOpened(file, now);
         _window /= 2;
         if (_window < FirstWindow) {
             _window = 0;
@@ -165,6 +166,14 @@ bool FileReadAhead::Follow(Leaf& file, const Leaf& last, Order order)
 }
 
 std::shared_ptr<Leaf> FileReadAhead::TakeNext()
+{
+    if (auto next = TakeNextOfRun(); next != nullptr) {
+        return next;
+    }
+    return _wholeDirectories.TakeNext();
+}
+
+std::shared_ptr<Leaf> FileReadAhead::TakeNextOfRun()
 {
     while (_ahead.size() < _window && _bytesAhead < MaxBytes) {
         const auto cursor = _cursor.lock();

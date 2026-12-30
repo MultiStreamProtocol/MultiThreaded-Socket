@@ -388,9 +388,12 @@ Every exception is logged with the name of the job. What is missing:
   arrives, about half a round trip later.
 - A notification brings the attributes, not the data: the next read of the file is a round trip. While
   the client's own requests about the file are unanswered it does not keep them and asks (`IsStatusCurrent`).
-- The small files read one after another are guessed too (`FileReadAhead`): at most 4 MB are fetched for nothing. Several
-  processes that read the files of one directory at the same time get less of it, and so do the first two files of
-  a run, files over 128 KB, and an order that is neither that of the names nor of the inodes.
+- The small files read one after another are guessed too (`FileReadAhead`): at most 4 MB are fetched for nothing. The
+  first two files of a run and files over 128 KB are not.
+- If the files of a directory are read in no order (`WholeDirectories`), the first 4 of them, or one of 32, wait for the
+  server. The others are fetched then, 4 MB at a time, also if the application needs no more of them: up to 32 files for each one it
+  opened. The client has to know the names: a directory with more than 1000 entries is not sent ahead, so without
+  a listing each file there takes two round trips.
 - A walk through a tree is guessed (`DirectoryReadAhead`): directories the application skips were read for nothing, at
   most 128 of them. They keep their places, so after so many the client asks for no more until there was no `opendir`
   for 5 s. Directories with more than 1000 entries or 256 KB are not sent ahead.

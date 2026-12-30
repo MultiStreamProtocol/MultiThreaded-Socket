@@ -406,6 +406,22 @@ Small files that are read one after another are fetched in advance. Same conditi
 | read 20 files of 100 KB | 2.5 s | 0.93 s |
 | `cp -r` from the server, 5 directories with 10 small files each | 5.3 s | 0.63 s |
 
+The same for files that are read in no order. 10 directories with 100 files of 1 to 16 KB, each file read once, RTT 100 ms, packets of
+8 KB, `0164728` (master) against the change, one run of each:
+
+| | Before | After |
+|---|---|---|
+| 1000 files, one after another | 101.8 s | 6.5 s |
+| 1000 files, 16 threads | 6.6 s | 1.6 s |
+| 100 files of one directory, one after another | 10.1 s | 0.92 s |
+| 1000 files, 16 threads, 2 % loss each way | 13.1 s | 3.2 s |
+| 2000 files of 16 KB in one directory (after a listing), one after another | 100 ms each | 4.6 s |
+| the same, 16 threads | 12.8 s | 2.2 s |
+| 20 files out of 1000 in a directory (nothing is fetched for them) | 2.1 s | 2.1 s |
+
+Without delay, the 1000 files one after another take 0.20 s instead of 0.26 s. With 16 threads they take 133 ms instead of 98 ms (mean of
+6) on a new connection, which has not found its speed when 1 MB is asked for at once, and 102 instead of 90 ms after 200 MB.
+
 A large file is as fast as before all of this. 3 GB, 10 Gbit/s, packets of 8 KB, 2 % loss each way, `--max-unsynced=256M
 --network-memory=512M`, server and cache on a RAM disk, mean of 3 runs in turn, `9f361de` against `737c28d` (master):
 
