@@ -99,11 +99,11 @@ std::optional<fuse_entry_param> LocalChanges::Create(FileTree* tree, fuse_ino_t 
     }
     const auto& server = *identity;
     const bool isRoot = parent->GetParent() == nullptr;
-    const auto& attributes = parent->Client().GetAttributes();
-    if (!isRoot && !attributes) {
+    const auto mode = parent->Client().GetMode();
+    if (!isRoot && !mode) {
         return std::nullopt;
     }
-    if (((isRoot ? server.rootMode : attributes->mode) & S_ISGID) != 0) { // NOLINT(bugprone-signed-bitwise)
+    if (((isRoot ? server.rootMode : *mode) & S_ISGID) != 0) { // NOLINT(bugprone-signed-bitwise)
         return std::nullopt;
     }
 

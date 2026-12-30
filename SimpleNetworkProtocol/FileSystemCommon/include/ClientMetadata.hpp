@@ -41,6 +41,13 @@ public:
     // The file changed on the server: the kept attributes may be stale, and so
     // are replies to requests sent before now (ChangedSince).
     void InvalidateAttributes() noexcept;
+    // The same if only names in the directory changed: its times and links do, but not its mode.
+    void InvalidateTimes() noexcept;
+    // `mode` came with a reply, `changes` being ClientSession::SentRequest::changes. For a
+    // directory whose times changed meanwhile, so that its attributes are not kept.
+    void NoteMode(mode_t mode, std::uint64_t changes) noexcept;
+    // Whatever is known of the times.
+    [[nodiscard]] std::optional<mode_t> GetMode() const noexcept;
     // The server said whether the file has extended attributes the client may see.
     // Kept as long as the attributes are, and dropped with them. Set on the main
     // queue; HasNoXattrs is for any thread.
@@ -185,6 +192,11 @@ private:
     Leaf& _leaf; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
     std::optional<FileAttributes> _attributes;
     std::chrono::steady_clock::time_point _attributesReceived;
+    // While there are no _attributes (GetMode).
+    std::optional<mode_t> _mode;
+    std::chrono::steady_clock::time_point _modeReceived;
+    // Like _changedAt, but not for changes of names in the directory.
+    std::uint64_t _modeChangedAt = 0;
     // A directory's, while there are no _attributes: for GetRemovedStat
     // only, they may be stale.
     std::unique_ptr<FileAttributes> _lastAttributes;
