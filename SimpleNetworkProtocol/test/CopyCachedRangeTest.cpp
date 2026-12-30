@@ -152,7 +152,7 @@ TEST_F(CopyCachedRangeTest, EndOfTheClientFailsTheCopy)
     MakeCopy(source, 0, target, 0, 1000).reset();
     EXPECT_EQ(session.Replies(), 1);
     EXPECT_EQ(session.LastError(), -EIO);
-    std::stop_source stop;
+    const std::stop_source stop;
     stop.request_stop();
     MakeCopy(source, 0, target, 0, 1000)->ExecuteCachedTree(scheduler, stop.get_token(), tree);
     EXPECT_EQ(session.Replies(), 2);
