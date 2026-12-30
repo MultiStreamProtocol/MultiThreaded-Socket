@@ -55,7 +55,7 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
         GetContext().createdFile = remoteFile;
     } else {
         // A new entry changes the directory's times.
-        InvalidateAttributes(GetTree(), _parent);
+        InvalidateTimes(GetTree(), _parent);
         if (GetTree() != nullptr) {
             newInode = GetTree()->GetClientSession().NewClientInode();
             GetTree()->GetClientSession().NoteOpenFlags(GetRequestId(), _fileInfo.flags);

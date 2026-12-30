@@ -418,6 +418,15 @@ The first `ls -l` comes from these parts since the change after it, one run each
 
 All 15000 names cost about 0.12 s once. That is what the few operations without delay pay for.
 
+A program that only creates files in a directory nobody looked at: a create by the server made the client forget the directory's
+mode, which it needs to create the next one itself. 4 KB files right after the mount, `f1f3e85` against the change, two runs each (one
+for the second row):
+
+| | Before | After | No delay, before | after |
+|---|---|---|---|---|
+| 1000 files, 16 threads | 0.90, 0.90 s | 0.30, 0.30 s | 267, 264 ms | 166, 144 ms |
+| 300 files (1000 without delay), one thread | 0.84 s | 0.24 s | 277, 275 ms | 188, 185 ms |
+
 The client keeps the attributes a listing brings, so the kernel's `getattr` after a read does not go to the server. A round trip of
 100 ms without loss, one run each, before and after this change alone:
 

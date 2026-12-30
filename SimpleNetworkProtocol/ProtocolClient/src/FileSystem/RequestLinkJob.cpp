@@ -54,7 +54,7 @@ FuseNetworkJob::Message RequestLinkJob::ExecuteMain(std::stop_token /*stop*/, Wr
     } else {
         // One link more, and the times of the directory.
         InvalidateAttributes(GetTree(), _inode);
-        InvalidateAttributes(GetTree(), _parent);
+        InvalidateTimes(GetTree(), _parent);
         NoteRequestSent();
     }
 

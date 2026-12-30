@@ -46,6 +46,10 @@ ResponseInFuseNetworkJob::Message ResponseDirectoryInJob::ExecuteResponse(ITaskS
     if (hasStatus) {
         ReadStatus(status);
     }
+    if (hasStatus && !reader.IsBad() && !outdated) {
+        // The client may be creating files in it, and needs the mode to do that alone.
+        directory->Client().NoteMode(status.attr.st_mode, sent.changes);
+    }
     if (hasStatus && !reader.IsBad() && !outdated && !directory->Client().ChangedSince(sent.changes) && IsStatusCurrent(fileTree, *directory, status)) {
         KeepStatus(*directory, status);
     }

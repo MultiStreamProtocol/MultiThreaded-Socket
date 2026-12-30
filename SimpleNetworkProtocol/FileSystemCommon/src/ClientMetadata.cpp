@@ -86,11 +86,40 @@ void ClientMetadata::InvalidateAttributes() noexcept
         _lastAttributes = std::make_unique<FileAttributes>(*_attributes);
     }
     _attributes.reset();
+    _mode.reset();
     SetNoXattrs(false);
     _linkTarget.clear();
     if (_leaf.GetTree() != nullptr) {
         _changedAt = _leaf.GetTree()->GetClientSession().NextChange();
+        _modeChangedAt = _changedAt;
     }
+}
+
+void ClientMetadata::InvalidateTimes() noexcept
+{
+    const auto mode = _attributes ? std::optional(_attributes->mode) : _mode;
+    const auto received = _attributes ? _attributesReceived : _modeReceived;
+    const auto changedAt = _modeChangedAt;
+    InvalidateAttributes();
+    _mode = mode;
+    _modeReceived = received;
+    _modeChangedAt = changedAt;
+}
+
+void ClientMetadata::NoteMode(mode_t mode, std::uint64_t changes) noexcept
+{
+    if (_modeChangedAt <= changes) {
+        _mode = mode;
+        _modeReceived = std::chrono::steady_clock::now();
+    }
+}
+
+std::optional<mode_t> ClientMetadata::GetMode() const noexcept
+{
+    if (_attributes) {
+        return _attributes->mode;
+    }
+    return _leaf.IsFresh(_modeReceived) ? _mode : std::nullopt;
 }
 
 void ClientMetadata::SetNoXattrs(bool none) noexcept
@@ -210,6 +239,7 @@ void ClientMetadata::SetAttributesLocally(struct stat& attr)
     UpdateAttributes(attr);
     if (_leaf.GetTree() != nullptr) {
         _changedAt = _leaf.GetTree()->GetClientSession().NextChange();
+        _modeChangedAt = _changedAt;
     }
 }
 

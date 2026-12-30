@@ -14,9 +14,11 @@
 #include <utility>
 
 #include "FileSystem/NotifyInvalEntryJob.hpp"
+#include "FileSystem/RequestDirectoryJob.hpp"
 #include "FileSystem/RequestGetAttrJob.hpp"
 #include "FileSystem/RequestSetAttrJob.hpp"
 #include "FileSystem/RequestWriteJob.hpp"
+#include "FileSystem/ResponseDirectoryInJob.hpp"
 #include "FileSystem/ResponseGetAttrInJob.hpp"
 #include "FileSystem/ResponseWriteInJob.hpp"
 #include "InodeOf.hpp"
@@ -92,6 +94,53 @@ TEST_F(MetadataCacheTest, UnsureCreatesWaitForTheServer)
     EXPECT_TRUE(MakeDirectory(FUSE_ROOT_ID, "a").Empty()) << "synchronous";
     tree.GetClientSession().GetUnsyncedChanges().SetLimit(1000);
     EXPECT_FALSE(MakeDirectory(FUSE_ROOT_ID, "a").Empty());
+}
+
+// Regression: a create that waited for the server made the client forget the directory's mode,
+// which the next one needs. So they all waited until the kernel asked for the attributes.
+TEST_F(MetadataCacheTest, OneCreateByTheServerDoesNotSlowTheNext)
+{
+    ReceiveSession(Caller, DirectoryMode);
+    auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
+    EXPECT_TRUE(CreateFile(InodeOf(directory), "a").Empty()) << "the name may be taken";
+    EXPECT_FALSE(directory.Client().GetCachedStat(InodeOf(directory))) << "its times change";
+    directory.Directory().SetChildrenKnown(true);
+    EXPECT_FALSE(CreateFile(InodeOf(directory), "b").Empty());
+
+    // Someone else may have changed the mode itself.
+    directory.Client().InvalidateAttributes();
+    EXPECT_TRUE(CreateFile(InodeOf(directory), "c").Empty());
+    AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode | S_ISGID, 0, 1)); // NOLINT(bugprone-signed-bitwise)
+    directory.Client().InvalidateTimes();
+    EXPECT_TRUE(CreateFile(InodeOf(directory), "d").Empty()) << "the group of the directory";
+}
+
+// Regression: the content of a directory brings its mode too. It was thrown away if the client
+// created a file meanwhile.
+TEST_F(MetadataCacheTest, ContentOfADirectoryBringsItsModeDuringCreates)
+{
+    ReceiveSession(Caller, DirectoryMode);
+    auto& directory = AddKnown("dir", std::filesystem::file_type::directory, Attributes(DirectoryMode, 0, 1));
+    const auto receive = [&](std::uint64_t request) {
+        MessageWriter message(FastTransport::Test::CreateBuffers(2));
+        message << request << directory.GetServerInode() << std::string() << true << 0 << directory.GetServerInode();
+        WriteAttributes(message, Attributes(DirectoryMode, 0, 1));
+        message << true << std::string() << false << true << false << std::string();
+        Receive(FastTransport::TaskQueue::ResponseDirectoryInJob {}, message);
+    };
+    directory.Client().InvalidateAttributes();
+    ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestDirectoryJob(directory.shared_from_this())));
+    const auto first = lastRequest;
+    EXPECT_TRUE(CreateFile(InodeOf(directory), "a").Empty());
+    receive(first);
+    EXPECT_FALSE(directory.Client().GetCachedStat(InodeOf(directory))) << "the times may be from before the create";
+    EXPECT_FALSE(CreateFile(InodeOf(directory), "b").Empty());
+
+    ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestDirectoryJob(directory.shared_from_this())));
+    const auto second = lastRequest;
+    directory.Client().InvalidateAttributes();
+    receive(second);
+    EXPECT_TRUE(CreateFile(InodeOf(directory), "c").Empty()) << "the mode may be from before the change";
 }
 
 TEST_F(MetadataCacheTest, NewFilesBelongToTheServersUser)

@@ -45,7 +45,15 @@ inline void InvalidateAttributes(FileSystem::FileTree* tree, fuse_ino_t inode)
     }
 }
 
-// The same for the entry `name` of the directory `parent`, if the client
+// The names in the directory change, and with them its times and links.
+inline void InvalidateTimes(FileSystem::FileTree* tree, fuse_ino_t inode)
+{
+    if (auto* leaf = LocalChanges::ToLeaf(tree, inode); leaf != nullptr) {
+        leaf->Client().InvalidateTimes();
+    }
+}
+
+// InvalidateAttributes for the entry `name` of the directory `parent`, if the client
 // knows it.
 inline void InvalidateChildAttributes(fuse_ino_t parent, const std::string& name)
 {

@@ -501,6 +501,9 @@ The first `opendir` does the same: this request goes first, then the open.
 - `ResponseDirectoryInJob` puts them into the tree as a listing does (`TakeListed`) and then knows all names
   (`ClientDirectory::SetChildrenKnown`): it answers lookups, creates files and renames without waiting. A name the client is
   changing stays as the client has it, also if the change was made after the request.
+- To create a file itself the client needs the directory's mode too: one with the set-group-ID bit gives new files its group.
+  Changes of names drop the directory's times and links, but not the mode (`ClientMetadata::InvalidateTimes`), and the
+  content of a directory brings it also if the client created files meanwhile (`NoteMode`).
 - The kernel hears nothing of the entries and holds none. The client counts a lookup for each (`NoteServerLookup`) and
   gives it back when the entry was not used for the lifetime.
 

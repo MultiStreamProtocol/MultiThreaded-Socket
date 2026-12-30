@@ -53,7 +53,7 @@ ResponseInFuseNetworkJob::Message NotifyInvalEntryJob::ExecuteResponse(ITaskSche
         return GetFreeReadPackets();
     }
     // Its times; and a listing that is being read may lack the name.
-    parentLeaf->Client().InvalidateAttributes();
+    parentLeaf->Client().InvalidateTimes();
     auto* const notifier = RemoteFileSystem::notifier.load();
     if (exists) {
         const auto size = static_cast<std::uintmax_t>(status.attr.st_size);

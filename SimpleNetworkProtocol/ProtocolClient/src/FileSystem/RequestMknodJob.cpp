@@ -52,7 +52,7 @@ FuseNetworkJob::Message RequestMknodJob::ExecuteMain(std::stop_token /*stop*/, W
         GetContext().createdInode = newInode;
     } else {
         // A new entry changes the directory's times (and links, for mkdir).
-        InvalidateAttributes(GetTree(), _parent);
+        InvalidateTimes(GetTree(), _parent);
         newInode = GetTree() != nullptr ? GetTree()->GetClientSession().NewClientInode() : 0;
     }
 
