@@ -870,6 +870,10 @@ An application that calls `fsync` before it closes the file is not affected.
 | `RequestLog` | The requests the server has not answered, to send them again | Main | `ProtocolClient/include/RequestLog.hpp` |
 | `PendingRequests` | The requests of the kernel that wait for the server, by request ID. Those left when the client ends get `EIO` | Main | `FileSystemClient/include/PendingRequests.hpp` |
 | `ChangeJournal` | The confirmed changes the server has not answered, in files that outlive the process | Main adds, own thread writes | `ProtocolClient/include/ChangeJournal.hpp` |
+| `JournalSegments` | Part of `ChangeJournal`: the files it writes and the records in them | Journal's thread | `ProtocolClient/include/JournalSegments.hpp` |
+| `UnfinishedChanges` | Part of `ChangeJournal`: reads what earlier clients left | Main | `ProtocolClient/include/UnfinishedChanges.hpp` |
+| `JournalFormat` | The layout of the journal's files and its version (`Magic`) | - | `ProtocolClient/include/JournalFormat.hpp` |
+| `JournalContext` | What a server that never heard of the client must be told before a change | Main | `ProtocolClient/include/JournalContext.hpp` |
 | `SessionRecovery` | How a session begins: what a server started anew is told, and the changes an earlier client left in the journal | Main | `ProtocolClient/include/SessionRecovery.hpp` |
 
 ### Server

@@ -109,7 +109,7 @@ done in the client's tree, answered at once and sent without waiting
   The data of a write is not in the journal but in the cache file, once
   (`ChangeJournal::Place`; the rules are in `docs/architecture.md`, "Unconfirmed data in
   the cache file").
-- A journal file with another `Magic` (`ChangeJournal.cpp`), e.g. of an earlier version,
+- A journal file with another `Magic` (`JournalFormat.hpp`), e.g. of an earlier version,
   is deleted and logged, not converted: its changes are lost. Raise `Magic` whenever the
   content of a journaled message changes.
 - What the journal does not cover:
