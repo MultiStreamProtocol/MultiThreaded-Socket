@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <stop_token>
 
+#include "DirectoryLimits.hpp"
 #include "ResponseFuseNetworkJob.hpp"
 
 namespace FastTransport::TaskQueue {
@@ -11,7 +12,7 @@ namespace FastTransport::TaskQueue {
 // still have to ask for each name. Without what is mounted there.
 class ResponseDirectoryJob : public ResponseFuseNetworkJob {
 public:
-    static constexpr std::size_t MaxEntries = 1000;
+    static constexpr std::size_t MaxEntries = MaxDirectoryEntries;
     static constexpr std::size_t MaxSize = std::size_t { 256 } * 1024;
 
     Message ExecuteResponse(std::stop_token stop, Writer& writer, FileTree& fileTree) override;

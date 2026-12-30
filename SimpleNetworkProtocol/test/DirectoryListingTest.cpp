@@ -220,7 +220,7 @@ protected:
     RemoteFileId OpenDirectory()
     {
         MessageWriter request(MakeFreePackets(4));
-        request << std::uint64_t { 0 } << static_cast<fuse_ino_t>(RootInode);
+        request << std::uint64_t { 0 } << static_cast<fuse_ino_t>(RootInode) << RemoteFileId::Invalid;
         MessageReader reply(RunJob<ResponseOpenDirJob>(tree, request));
         MessageType type {};
         std::uint64_t requestId = 0;

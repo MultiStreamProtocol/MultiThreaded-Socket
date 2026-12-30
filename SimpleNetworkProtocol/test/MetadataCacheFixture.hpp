@@ -271,7 +271,7 @@ protected:
     }
     void ReceiveReadDirPlus(const std::string& name, const struct stat& attr, std::uint32_t flags)
     {
-        ASSERT_TRUE(Send(TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, FileSystem::RemoteFileId::Invalid)));
+        ASSERT_TRUE(Send(TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, nullptr)));
         ReceiveListed(name, attr, flags, "");
     }
     // The answer to the listing sent last. `target` is that of a link, if it is there.

@@ -199,6 +199,9 @@ public:
     // Whether to ask the server for everything in the directory now: the client does not
     // know it, and has not asked since the metadata became older than its lifetime.
     [[nodiscard]] bool TakeListingTurn() noexcept;
+    // The same for the attributes of what is in it: not again within the time those of a
+    // directory are good for (ClientMetadata::GetListedStat).
+    [[nodiscard]] bool TakeRefreshTurn() noexcept;
     // The server said there is no `name`, or the client removed it. Holds as
     // long as attributes do, or until something gets the name.
     void NoteMissing(const std::string& name);

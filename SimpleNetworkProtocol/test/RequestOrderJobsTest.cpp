@@ -118,7 +118,7 @@ TEST_F(RequestOrderJobsTest, LookupsWaitForChangesOfTheName)
     EXPECT_FALSE(LookupOvertakes(InodeOf(*directory), "name")) << "the server does not have the directory";
     tree.GetRoot().SetChildrenKnown(false);
     EXPECT_TRUE(LookupOvertakes(FUSE_ROOT_ID, "unknown"));
-    EXPECT_FALSE(Overtakes(RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, RemoteFileId::Invalid))) << "it would not have the new name";
+    EXPECT_FALSE(Overtakes(RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, nullptr))) << "it would not have the new name";
 }
 
 // Whether the server can open a file depends on the directories above it.

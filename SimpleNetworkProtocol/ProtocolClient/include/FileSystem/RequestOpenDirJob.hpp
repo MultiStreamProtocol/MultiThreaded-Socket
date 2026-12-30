@@ -13,6 +13,9 @@ public:
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:
+    // The server is told, and the application need not wait.
+    void OpenLocally(Writer& writer);
+
     fuse_req_t _request;
     fuse_ino_t _inode;
     fuse_file_info _fileInfo;

@@ -162,7 +162,7 @@ TEST_F(MetadataCacheTest, ListingBringsTheTargetsOfLinks)
     using FastTransport::TaskQueue::RequestReadDirPlusJob;
     using FastTransport::TaskQueue::RequestReadlinkJob;
     const auto attributes = Attributes(S_IFLNK | 0777, 6, 1); // NOLINT(bugprone-signed-bitwise)
-    const auto list = [&] { ASSERT_TRUE(Send(RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, RemoteFileId::Invalid))); };
+    const auto list = [&] { ASSERT_TRUE(Send(RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, nullptr))); };
     list();
     ReceiveListed("link", attributes, 0, "target");
     auto& link = *tree.GetRoot().FindChild("link");
@@ -180,7 +180,7 @@ TEST_F(MetadataCacheTest, ListingBringsTheTargetsOfLinks)
 // Without a reply the application hangs, and an empty one ends the listing.
 TEST_F(MetadataCacheTest, BadListingIsAnError)
 {
-    ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, RemoteFileId::Invalid)));
+    ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, nullptr)));
     const auto replies = session.Replies();
     MessageWriter message(FastTransport::Test::CreateBuffers(2));
     message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::uint32_t { 1000000 };
@@ -289,15 +289,18 @@ TEST_F(MetadataCacheTest, ListedFileNeedsNoGetAttr)
     EXPECT_EQ(knownDevice->st_rdev, 0x103U); // NOLINT(bugprone-unchecked-optional-access)
 
     ReceiveReadDirPlus("dir", Attributes(DirectoryMode, 0, 5));
-    const auto& directory = *tree.GetRoot().FindChild("dir");
-    EXPECT_TRUE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(directory), RemoteFileId::Invalid))) << "nobody watches it";
+    auto& directory = *tree.GetRoot().FindChild("dir");
+    EXPECT_FALSE(directory.Client().GetCachedStat(InodeOf(directory)).has_value()) << "nobody watches it";
+    EXPECT_FALSE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(directory), RemoteFileId::Invalid))) << "for a second";
+    directory.Client().InvalidateAttributes();
+    EXPECT_TRUE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(directory), RemoteFileId::Invalid)));
 }
 
 // A listing that is older than the client's own change says nothing.
 TEST_F(MetadataCacheTest, OldListingDoesNotReplaceTheAttributes)
 {
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 5));
-    ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, RemoteFileId::Invalid)));
+    ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, nullptr)));
     auto own = Attributes(S_IFREG | 0600, 100, 6); // NOLINT(bugprone-signed-bitwise)
     file.Client().SetAttributesLocally(own);
     ReceiveListed("file", Attributes(FileMode, 100, 5), 0, "");

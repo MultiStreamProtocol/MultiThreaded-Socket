@@ -101,6 +101,8 @@ TEST_F(MetadataCacheTest, OneLookupBringsTheDirectory)
     EXPECT_FALSE(Send(RequestLookupJob(session.NewRequest(), FUSE_ROOT_ID, "link")));
     const auto& link = *tree.GetRoot().FindChild("link");
     EXPECT_FALSE(Send(TaskQueue::RequestReadlinkJob(session.NewRequest(), InodeOf(link))));
+    EXPECT_FALSE(Send(RequestLookupJob(session.NewRequest(), FUSE_ROOT_ID, "dir"))) << "for a second";
+    tree.GetRoot().FindChild("dir")->Client().InvalidateAttributes();
     EXPECT_TRUE(Send(RequestLookupJob(session.NewRequest(), FUSE_ROOT_ID, "dir"))) << "nobody watches it";
 }
 

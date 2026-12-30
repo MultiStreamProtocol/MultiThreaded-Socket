@@ -389,6 +389,9 @@ Every exception is logged with the name of the job. What is missing:
   arrives, about half a round trip later.
 - A notification brings the attributes, not the data: the next read of the file is a round trip. While
   the client's own requests about the file are unanswered it does not keep them and asks (`IsStatusCurrent`).
+- The times of a subdirectory from a listing may be 2 s old: the client and then the kernel keep them for a second.
+- If the server cannot open a directory the client lists itself, only an `fsync` of it gets the error; the server
+  logs it (`ResponseOpenDirJob`).
 - A lost notification is caught by the file's mtime (`ClientMetadata::NoteServerMtime`) when
   the client next asks for attributes, at most `GetMetadataLifetime` plus the
   kernel's timeout later. After `IN_Q_OVERFLOW` the server sends `NotifyInvalAll` and

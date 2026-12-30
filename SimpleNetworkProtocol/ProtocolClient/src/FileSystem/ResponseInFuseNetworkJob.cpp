@@ -240,6 +240,8 @@ void ResponseInFuseNetworkJob::TakeListed(ITaskScheduler& scheduler, Leaf& leaf,
     if (leaf.GetType() != std::filesystem::file_type::directory) {
         struct stat known = attr;
         leaf.Client().UpdateAttributes(known);
+    } else {
+        leaf.Client().NoteListedAttributes(attr);
     }
     if (!linkTarget.empty()) {
         leaf.Client().SetLinkTarget(linkTarget);

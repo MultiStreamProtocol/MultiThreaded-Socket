@@ -1,12 +1,18 @@
 #include "RequestOpenDirJob.hpp"
 #include <Tracy.hpp>
 
+#include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
 
 #include "ClientLeaf.hpp"
+#include "FileTree.hpp"
+#include "FuseRequestTracker.hpp"
+#include "Leaf.hpp"
 #include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
+#include "PendingRequests.hpp"
+#include "RemoteFileHandle.hpp"
 #include "ServerInode.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[RequestOpenDirJob] " // NOLINT(cppcoreguidelines-macro-usage)
@@ -30,6 +36,10 @@ FuseNetworkJob::Message RequestOpenDirJob::ExecuteMain(std::stop_token /*stop*/,
              << " fileInfo: " << &_fileInfo;
     NoteUsed(_inode);
 
+    if (const auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode); leaf != nullptr && !leaf->IsDetached() && leaf->ChildrenKnown()) {
+        OpenLocally(writer);
+        return {};
+    }
     if (GetTree() != nullptr) {
         GetTree()->GetClientSession().NoteOpenSent(GetRequestId(), 0, ToServerInode(_inode));
         GetTree()->GetClientSession().NoteOpenFlags(GetRequestId(), _fileInfo.flags);
@@ -38,8 +48,25 @@ FuseNetworkJob::Message RequestOpenDirJob::ExecuteMain(std::stop_token /*stop*/,
     writer << MessageType::RequestOpenDir;
     writer << WaitForAnswer(_request);
     writer << ToServerInode(_inode);
+    writer << FileSystem::RemoteFileId::Invalid;
 
     return {};
+}
+
+void RequestOpenDirJob::OpenLocally(Writer& writer)
+{
+    auto& session = GetTree()->GetClientSession();
+    const auto serverInode = ToServerInode(_inode);
+    // An fsync or a listing the client cannot answer needs it.
+    const auto remoteFile = session.NewClientFileId();
+    OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
+    writer << MessageType::RequestOpenDir;
+    writer << NoWaitingRequest;
+    writer << serverInode;
+    writer << remoteFile;
+    session.NoteFileOpened(remoteFile, { .serverInode = serverInode, .flags = _fileInfo.flags, .directory = true, .request = GetRequestId() });
+    _fileInfo.fh = reinterpret_cast<std::uint64_t>(session.NewFileHandle(remoteFile, 0)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    FUSE_ASSERT_REPLY(fuse_reply_open(FUSE_UNTRACK(_request), &_fileInfo));
 }
 
 } // namespace FastTransport::TaskQueue

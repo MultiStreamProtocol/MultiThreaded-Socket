@@ -177,7 +177,7 @@ protected:
     RemoteFileId OpenDirectory(std::uint64_t inode)
     {
         MessageWriter request(FastTransport::Test::CreateBuffers(2));
-        request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(inode);
+        request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(inode) << RemoteFileId::Invalid;
         auto reply = Run(ResponseOpenDirJob {}, request);
         MessageType type {};
         fuse_req_t fuseRequest = nullptr;

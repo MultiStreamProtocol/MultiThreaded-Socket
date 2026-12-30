@@ -556,6 +556,16 @@ bool Leaf::TakeListingTurn() noexcept
     return true;
 }
 
+bool Leaf::TakeRefreshTurn() noexcept
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (_detached || now - _listingAsked < ClientMetadata::ListedLifetime) {
+        return false;
+    }
+    _listingAsked = now;
+    return true;
+}
+
 bool Leaf::ChildrenKnown() const noexcept
 {
     return _childrenKnown && IsFresh(_childrenKnownSince);

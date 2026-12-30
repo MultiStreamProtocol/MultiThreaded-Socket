@@ -345,6 +345,19 @@ A notification brings the attributes the file has now. `stat` of 20 files, one a
 server: 2.0 s before, 1 ms after, both for changed files, for a `chmod` and for new files (2.1 s before). Reading them
 still takes a round trip each.
 
+A directory whose names the client knows is listed without the server. Same conditions, the second time and later:
+
+| | Before | After |
+|---|---|---|
+| `ls` of 1000 files | 0.71 s | 3 ms |
+| `ls -l` of them | 0.73 s | 16 ms |
+| `ls` of 200 files and 100 directories | 0.41 s | 2 ms |
+| `ls -l` of them, the attributes of the directories are asked for | 0.41 s | 0.11 s |
+| `ls` of 3000 files | 1.7 s | 6 ms |
+| `ls -l` of 1000 files after a `stat` of one | 0.73 s | 17 ms |
+
+The first `ls` did not change: 0.8 s for 1000 files, 1.9 s for 3000.
+
 A read of more than 32 KB brings its whole block of 128 KB, about 100 packets: too many for copies.
 
 ## What limits it

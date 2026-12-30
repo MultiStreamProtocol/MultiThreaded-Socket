@@ -490,6 +490,20 @@ everything in it (`Leaf::TakeListingTurn`, `RequestDirectoryJob`). It does so on
 - The kernel hears nothing of the entries and holds none. The client counts a lookup for each (`NoteServerLookup`) and
   gives it back when the entry was not used for the lifetime.
 
+### A listing the client answers
+
+If the client knows all names in a directory (`Leaf::ChildrenKnown`), it answers `opendir` and `readdirplus` itself.
+
+- `RequestOpenDirJob` sends the open with an ID the client chose and does not wait, as for a file. The server's handle is
+  for an `fsync`, and for a listing the client cannot answer after all.
+- `RequestReadDirPlusJob` takes the names when a listing begins (`FileHandle::names`), so an offset stays right while
+  the directory changes. They have the order and the offsets of the server. Removed names are left out.
+- An entry has the attributes a lookup would be answered with. Without them the kernel gets the name and the type,
+  and the client asks for the whole directory again at the same time (`RequestDirectoryJob`), at most once a second. A directory
+  with more entries than the server sends at once is then listed by the server.
+- The attributes of a subdirectory from a listing are good for a second (`ClientMetadata::GetListedStat`). What happens in it
+  changes its times, and the server does not watch it until the client uses it.
+
 ### Someone else's change
 
 The server tells of a change in a watched directory together with what the client would ask for next
