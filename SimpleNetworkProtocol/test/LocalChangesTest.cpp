@@ -27,7 +27,6 @@
 #include "SharedData.hpp"
 #include "TestPacketSize.hpp"
 #include "UnsyncedChanges.hpp"
-#include "WatchEventType.hpp"
 
 using FastTransport::FileSystem::RemoteFileId;
 using FastTransport::Protocol::MessageWriter;
@@ -341,7 +340,7 @@ TEST_F(MetadataCacheTest, NotificationsDoNotUndoOwnChanges)
     root.SetChildrenKnown(true);
     const auto notify = [&](const std::string& name) {
         MessageWriter message(FastTransport::Test::CreateBuffers(2));
-        message << static_cast<std::uint32_t>(FastTransport::FileSystem::WatchEventType::Deleted) << static_cast<std::uint64_t>(FUSE_ROOT_ID) << name << std::uint64_t { 0 } << std::uint64_t { 0 } << std::uint8_t { 1 };
+        message << static_cast<std::uint64_t>(FUSE_ROOT_ID) << name << false;
         Receive(FastTransport::TaskQueue::NotifyInvalEntryJob {}, message);
     };
     auto made = MakeDirectory(FUSE_ROOT_ID, "dir");

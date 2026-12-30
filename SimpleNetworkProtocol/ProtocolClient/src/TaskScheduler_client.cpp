@@ -168,6 +168,12 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         }
         AddFreeSendPackets(writer.GetPackets());
         TRACER() << "2freePackets.size(): " << FreeSendPackets().size();
+        if (auto next = job->TakeNext(); next != nullptr) {
+            ScheduleFuseNetworkJob(std::move(next));
+        }
+        for (auto& cacheJob : job->TakeCacheJobs()) {
+            ScheduleCacheTreeJob(std::move(cacheJob));
+        }
     });
 }
 

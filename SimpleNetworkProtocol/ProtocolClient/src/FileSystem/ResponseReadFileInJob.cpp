@@ -15,6 +15,8 @@
 #include "ITaskScheduler.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
+#include "RemoteFileHandle.hpp"
+#include "RequestReleaseAheadJob.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseReadFileInJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -67,6 +69,10 @@ ResponseInFuseNetworkJob::Message ResponseReadFileInJob::ExecuteResponse(ITaskSc
         if (request == nullptr) {
             return {};
         }
+    }
+
+    if (FileSystem::IsAheadFile(remoteFile)) {
+        scheduler.Schedule(std::make_unique<RequestReleaseAheadJob>(remoteFile));
     }
 
     if (error != 0) {

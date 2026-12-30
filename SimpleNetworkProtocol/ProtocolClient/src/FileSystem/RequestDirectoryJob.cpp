@@ -1,0 +1,67 @@
+#include "RequestDirectoryJob.hpp"
+#include <Tracy.hpp>
+
+#include <memory>
+#include <stop_token>
+#include <utility>
+
+#include "FileTree.hpp"
+#include "FuseNetworkJob.hpp"
+#include "Inode.hpp"
+#include "Leaf.hpp"
+#include "Logger.hpp"
+#include "MessageType.hpp"
+
+#define TRACER() TRACE_LOGGER() << "[RequestDirectoryJob] " // NOLINT(cppcoreguidelines-macro-usage)
+
+namespace FastTransport::TaskQueue {
+
+RequestDirectoryJob::RequestDirectoryJob(std::shared_ptr<FileSystem::Leaf> directory)
+    : _directory(std::move(directory))
+{
+}
+
+RequestDirectoryJob::RequestDirectoryJob(std::shared_ptr<FileSystem::Leaf> directory, std::unique_ptr<FuseNetworkJob> then)
+    : _directory(std::move(directory))
+    , _then(std::move(then))
+{
+}
+
+std::unique_ptr<RequestDirectoryJob> RequestDirectoryJob::CreateAhead(FileSystem::FileTree& tree)
+{
+    auto directory = tree.GetClientSession().GetDirectoryReadAhead().TakeNext();
+    if (directory == nullptr) {
+        return nullptr;
+    }
+    auto job = std::make_unique<RequestDirectoryJob>(std::move(directory));
+    job->_ahead = true;
+    return job;
+}
+
+FuseNetworkJob::Message RequestDirectoryJob::ExecuteMain(std::stop_token /*stop*/, Writer& writer)
+{
+    ZoneScopedN("RequestDirectoryJob::ExecuteMain");
+    SetNext(_ahead ? CreateAhead(*GetTree()) : std::move(_then));
+    if (_directory->IsDetached()) {
+        GetTree()->GetClientSession().GetDirectoryReadAhead().NoteAnswered(*_directory, false);
+        return {};
+    }
+    const std::uint64_t serverInode = _directory->GetParent() == nullptr ? FileSystem::RootInode : _directory->GetServerInode();
+    TRACER() << "Execute"
+             << " directory: " << serverInode;
+
+    NoteRequestSent();
+    // As a listing (RequestReadDirPlusJob).
+    OvertakeOthers(_directory.get());
+    if (Overtakes()) {
+        GetTree()->GetClientSession().NoteOvertakes(GetRequestId());
+    }
+    writer << MessageType::RequestDirectory;
+    writer << GetRequestId();
+    writer << serverInode;
+    writer << _ahead;
+
+    return {};
+}
+
+} // namespace FastTransport::TaskQueue

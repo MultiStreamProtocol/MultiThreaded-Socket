@@ -23,6 +23,8 @@ public:
 
 private:
     void WriteRequest(Writer& writer, std::uint64_t requestId, FileSystem::RemoteFileId remoteFile) const;
+    // The files that will probably be opened next (FileReadAhead).
+    void ReadAhead(FileSystem::Leaf& leaf);
     void ReplyLocally(FileSystem::Leaf& leaf, FileSystem::RemoteFileId remoteFile);
 
     fuse_req_t _request;

@@ -28,6 +28,9 @@
 namespace FastTransport::TaskQueue {
 
 namespace {
+    // Of one page. The client asks for the others when it needs them.
+    constexpr std::size_t MaxLinkTargets = std::size_t { 64 } * 1024;
+
     // Sorted, so that an offset the client has from the last run of the server
     // still fits if nothing changed. After an error: what was read so far.
     std::vector<std::string> ReadNames(const FileSystem::Leaf& directory)
@@ -130,6 +133,8 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
     }
     const auto& names = GetNames(*kept, parent, offset);
     const auto directory = parent.GetFullPath();
+    std::vector<std::pair<std::uint64_t, std::string>> linkTargets;
+    std::size_t linkTargetsSize = 0;
 
     // "." has the offset 1, ".." 2, and the first name 3.
     for (auto index = static_cast<std::size_t>(offset <= 2 ? 0 : offset - 2); index < names.size() && writedSize + direcotoryWriter.GetEntryPlusSize(names[index]) < size; ++index) {
@@ -144,10 +149,24 @@ ResponseFuseNetworkJob::Message ResponseReadDirPlusJob::ExecuteResponse(std::sto
         stbuf.st_ino = GetINode(child);
         writedSize += direcotoryWriter.AddDirectoryEntryPlus(name, &stbuf, static_cast<off_t>(index) + 3, HasNoXattrs(path) ? NoXattrsFlag : 0);
         child.AddRef();
+        if (S_ISLNK(stbuf.st_mode) && linkTargetsSize < MaxLinkTargets) { // NOLINT(bugprone-signed-bitwise)
+            std::error_code error;
+            auto target = std::filesystem::read_symlink(path, error).native();
+            if (!error) {
+                linkTargetsSize += target.size();
+                linkTargets.emplace_back(GetINode(child), std::move(target));
+            }
+        }
     }
 
-    writer << direcotoryWriter.GetWritedPackets();
+    auto entries = direcotoryWriter.GetWritedPackets();
     writer.AddFreePackets(direcotoryWriter.GetPackets());
+    // Not in the entries: the kernel gets those as they are.
+    writer << static_cast<std::uint32_t>(linkTargets.size());
+    for (const auto& [link, target] : linkTargets) {
+        writer << link << target;
+    }
+    writer << std::move(entries);
 
     return {};
 }

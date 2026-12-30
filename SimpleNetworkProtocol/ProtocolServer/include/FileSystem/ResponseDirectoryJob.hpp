@@ -1,0 +1,21 @@
+#pragma once
+
+#include <cstddef>
+#include <stop_token>
+
+#include "DirectoryLimits.hpp"
+#include "ResponseFuseNetworkJob.hpp"
+
+namespace FastTransport::TaskQueue {
+
+// Sends everything in a directory, or nothing if that is too much: the client would
+// still have to ask for each name. Without what is mounted there.
+class ResponseDirectoryJob : public ResponseFuseNetworkJob {
+public:
+    static constexpr std::size_t MaxEntries = MaxDirectoryEntries;
+    static constexpr std::size_t MaxSize = std::size_t { 256 } * 1024;
+
+    Message ExecuteResponse(std::stop_token stop, Writer& writer, FileTree& fileTree) override;
+};
+
+} // namespace FastTransport::TaskQueue

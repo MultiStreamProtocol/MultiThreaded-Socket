@@ -306,6 +306,109 @@ The tables above are from before these further changes. Files of 3 GB (read for 
 Without loss and delay nothing changed against master with PR 114 (before the further changes, not measured again), packets of 8 KB: 5 rounds at 10 Gbit/s and 6 at
 full speed, speed and CPU are within the noise.
 
+### Small operations with delay and loss
+
+`netem` on one machine, packets of 1300 bytes, a round trip of 100 ms, 2 % lost each way; 20 to 30 operations in a run, 2 runs with
+loss and 1 without. Mean in ms, and the worst with loss. Before: master `737c28d`. After: all blocks of a read asked for at once, and packets of small messages
+sent twice.
+
+| | No loss | 2 % loss | Worst |
+|---|---|---|---|
+| Read 60 KB over the end of a block | 203 → 103 | 264 → 124 | 583 → 233 |
+| Read 60 KB within a block | 103 → 103 | 128 → 126 | 482 → 249 |
+| Read 32 KB | 100 → 100 | 118 → 101 | 351 → 110 |
+| Read 4 KB | 100 → 100 | 113 → 101 | 351 → 110 |
+| Copy 20 KB (`copy_file_range`) | 100 → 100 | 111 → 101 | 261 → 109 |
+| Write 4 KB and `fsync` | 100 → 100 | 120 → 101 | 351 → 108 |
+
+The client keeps the attributes a listing brings, so the kernel's `getattr` after a read does not go to the server. A round trip of
+100 ms without loss, one run each, before and after this change alone:
+
+| | Before | After |
+|---|---|---|
+| Read 20 small files of a listed directory, one after another | 4.0 s | 2.0 s |
+| `ls -l` of 50 symbolic links | 9.5 s | 5.5 s |
+| `cp -r` of 20 small files, both on the mount | 3.9 s | 2.6 s |
+
+A listing also brings the targets of symbolic links: `ls -l` of 50 links goes from 5.5 s to 0.5 s, same conditions.
+
+The first lookup in a directory brings everything in it (at most 1000 entries). Files of 4 KB, the application's time, same conditions:
+
+| | Before | After |
+|---|---|---|
+| Create 50 files in a directory the client does not know | 5.1 s | 0.21 s |
+| Read 20 small files of such a directory, one after another | 4.1 s | 2.2 s |
+| Append to a file there, change 100 bytes, rename it | 0.1 s each | below 1 ms each |
+| Write a new file, `fsync`, rename it over another | 0.2 s | 0.1 s |
+
+A notification brings the attributes the file has now. `stat` of 20 files, one after another, a second after they changed on the
+server: 2.0 s before, 1 ms after, both for changed files, for a `chmod` and for new files (2.1 s before). Reading them
+still takes a round trip each.
+
+A directory whose names the client knows is listed without the server. Same conditions, the second time and later:
+
+| | Before | After |
+|---|---|---|
+| `ls` of 1000 files | 0.71 s | 3 ms |
+| `ls -l` of them | 0.73 s | 16 ms |
+| `ls` of 200 files and 100 directories | 0.41 s | 2 ms |
+| `ls -l` of them, the attributes of the directories are asked for | 0.41 s | 0.11 s |
+| `ls` of 3000 files | 1.7 s | 6 ms |
+| `ls -l` of 1000 files after a `stat` of one | 0.73 s | 17 ms |
+
+The first listing brings the whole directory with the `opendir`, and a walk through a tree brings the next directories in
+advance. Same conditions, nothing known to the client (one run before, three after, within 2 %):
+
+| | Before | After |
+|---|---|---|
+| `find`, 20 directories with 10 files each | 8.1 s | 0.41 s |
+| `ls -lR` of the same | 8.1 s | 0.21 s |
+| `find`, a tree of 69 directories, 3 levels | 22.9 s | 0.94 s |
+| first `ls` of 300 files | 0.51 s | 0.11 s |
+| first `ls` of 1000 files | 0.82 s | 0.23 s |
+| first `ls` of 3000 files, too many to be sent at once | 1.9 s | 1.9 s |
+
+Small files that are read one after another are fetched in advance. Same conditions, one run each (the last row before all of these changes: 7.4 s):
+
+| | Before | After |
+|---|---|---|
+| read 200 files of 4 KB | 20.3 s | 1.2 s |
+| `grep -r`, 20 directories with 10 files each | 20.4 s | 1.1 s |
+| read 20 files of 100 KB | 2.5 s | 0.93 s |
+| `cp -r` from the server, 5 directories with 10 small files each | 5.3 s | 0.63 s |
+
+A large file is as fast as before all of this. 3 GB, 10 Gbit/s, packets of 8 KB, 2 % loss each way, `--max-unsynced=256M
+--network-memory=512M`, server and cache on a RAM disk, mean of 3 runs in turn, `9f361de` against `737c28d` (master):
+
+| | Before | After |
+|---|---|---|
+| read, RTT 100 ms | 369 MB/s | 390 MB/s |
+| write with `fsync`, RTT 100 ms | 472 MB/s | 475 MB/s |
+| read, RTT 20 ms | 940 MB/s | 973 MB/s |
+| write with `fsync`, RTT 20 ms | 1056 MB/s | 1059 MB/s |
+
+Nor did anything get slower without a network. `bench/run.sh`, 5 rounds, `3bd2bf3` against `737c28d` (master), median:
+
+| | 1300 bytes, before | after | 8 KB, before | after |
+|---|---|---|---|---|
+| Read, `O_DIRECT`, MB/s | 2338 | 2357 | 2805 | 2848 |
+| Read through the page cache, MB/s | 1603 | 1609 | 1674 | 1649 |
+| Write + `fsync`, MB/s | 1558 | 1570 | 1890 | 1877 |
+| Create files of 4 KB, files/s | 5946 | 6096 | 6099 | 6380 |
+| Random reads of 4 KB, reads/s | 19899 | 19755 | 23359 | 23466 |
+
+The same two versions over loopback, median of 3 runs in turn:
+
+| | Before | After |
+|---|---|---|
+| `ls -lR`, 40 directories with 100 files each | 128 ms | 78 ms |
+| the same again | 109 ms | 61 ms |
+| read 2000 files of 4 KB in order | 387 ms | 218 ms |
+| read 2000 other files in random order | 381 ms | 379 ms |
+| read the first 2000 again | 266 ms | 120 ms |
+
+A read of more than 32 KB brings its whole block of 128 KB, about 100 packets: too many for copies.
+
 ## What limits it
 
 On one machine it is mostly the memory: client, server and the "network" share it. Reading 1 GB

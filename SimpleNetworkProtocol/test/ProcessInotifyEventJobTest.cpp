@@ -17,6 +17,8 @@
 #include <utility>
 #include <vector>
 
+#include "FileSystem/ResponseFuseNetworkJob.hpp"
+#include "FileSystem/SendNotifyInvalEntryJob.hpp"
 #include "FileSystem/SendNotifyInvalInodeJob.hpp"
 #include "FileTree.hpp"
 #include "ITaskScheduler.hpp"
@@ -43,6 +45,8 @@ using FastTransport::Protocol::MessageWriter;
 using FastTransport::TaskQueue::ITaskScheduler;
 using FastTransport::TaskQueue::Job;
 using FastTransport::TaskQueue::ProcessInotifyEventJob;
+using FastTransport::TaskQueue::ResponseFuseNetworkJob;
+using FastTransport::TaskQueue::SendNotifyInvalEntryJob;
 using FastTransport::TaskQueue::SendNotifyInvalInodeJob;
 using FastTransport::Test::MakeFreePackets;
 
@@ -217,7 +221,10 @@ TEST_F(ProcessInotifyEventJobTest, RootWithATrailingSlash)
     RecordingScheduler scheduler;
     const WatchEvent created { .path = slashed / "new", .name = "new", .type = WatchEventType::Created, .isDir = false };
     ProcessInotifyEventJob(created, tree).ExecuteMainRead({}, scheduler);
-    EXPECT_EQ(scheduler.jobs.size(), 2U);
+    ASSERT_EQ(scheduler.jobs.size(), 2U);
+    EXPECT_NE(dynamic_cast<SendNotifyInvalEntryJob*>(scheduler.jobs.front().get()), nullptr);
+    MessageWriter writer(MakeFreePackets(4));
+    dynamic_cast<ResponseFuseNetworkJob&>(*scheduler.jobs.front()).ExecuteResponse({}, writer, tree);
     EXPECT_NE(tree.GetRoot().FindChild("new"), nullptr);
 }
 

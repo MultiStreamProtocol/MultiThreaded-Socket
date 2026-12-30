@@ -46,6 +46,7 @@ using FastTransport::Test::RunWithRestartableServer;
 using FastTransport::Test::SameContent;
 using FastTransport::Test::StatusOf;
 using FastTransport::Test::SyncFile;
+using FastTransport::Test::WaitForExists;
 using FastTransport::Test::WaitOnServer;
 using FastTransport::Test::WriteAll;
 
@@ -560,7 +561,7 @@ TEST(NewNodeTest, DeviceKeepsItsNumber)
                                                          [](RestartSetup& setup) {
                                                              const auto& mount = setup.mount;
                                                              const dev_t device = makedev(7, 300);
-                                                             bool result = Check(mknod((mount / "own").c_str(), S_IFBLK | 0600, device) == 0 && mknod((setup.server / "other").c_str(), S_IFCHR | 0600, device) == 0, "mknod"); // NOLINT(bugprone-signed-bitwise)
+                                                             bool result = Check(mknod((mount / "own").c_str(), S_IFBLK | 0600, device) == 0 && mknod((setup.server / "other").c_str(), S_IFCHR | 0600, device) == 0 && WaitForExists(mount / "other", true), "mknod"); // NOLINT(bugprone-signed-bitwise)
                                                              result = Check(StatusOf(setup.server / "own").st_rdev == device, "on the server") && result;
                                                              result = Check(StatusOf(mount / "own").st_rdev == device && StatusOf(mount / "other").st_rdev == device, "in the entry") && result;
                                                              // The server is asked for the attributes, then the client has them.

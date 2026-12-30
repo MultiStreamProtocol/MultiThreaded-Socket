@@ -1,17 +1,22 @@
 #include "RequestLookupJob.hpp"
 #include <Tracy.hpp>
 
+#include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
+#include <memory>
 
 #include "ClientLeaf.hpp"
+#include "ClientMetadata.hpp"
 #include "FileTree.hpp"
 #include "FuseRequestTracker.hpp"
 #include "Leaf.hpp"
 #include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
+#include "RequestDirectoryJob.hpp"
 #include "ServerInode.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[RequestLookupJob] " // NOLINT(cppcoreguidelines-macro-usage)
@@ -54,13 +59,19 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
         known = parent->FindChild(_name);
         if (const auto& child = known; child != nullptr && child->HasServerInode() && child->HasServerLookups()) {
             const auto inode = static_cast<fuse_ino_t>(reinterpret_cast<std::uintptr_t>(child.get())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-            if (const auto attr = child->Client().GetCachedStat(inode); attr) {
+            auto attr = child->Client().GetCachedStat(inode);
+            auto timeout = parent->GetTree()->GetKernelTimeout();
+            if (!attr) {
+                attr = child->Client().GetListedStat(inode);
+                timeout = std::min(timeout, std::chrono::duration<double>(FileSystem::ClientMetadata::ListedLifetime).count());
+            }
+            if (attr) {
                 TRACER() << "found, answered by the client"
                          << " request: " << _request;
                 fuse_entry_param entry {};
                 entry.ino = inode;
                 entry.attr = attr.value();
-                entry.attr_timeout = parent->GetTree()->GetKernelTimeout();
+                entry.attr_timeout = timeout;
                 entry.entry_timeout = entry.attr_timeout;
                 child->AddRef();
                 NoteUsed(inode);
@@ -78,6 +89,10 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
     writer << WaitForAnswer(_request);
     writer << ToServerInode(_parent);
     writer << _name;
+    if (parent != nullptr && parent->TakeListingTurn()) {
+        // Where one name is asked for, others follow.
+        SetNext(std::make_unique<RequestDirectoryJob>(parent->shared_from_this()));
+    }
 
     return {};
 }

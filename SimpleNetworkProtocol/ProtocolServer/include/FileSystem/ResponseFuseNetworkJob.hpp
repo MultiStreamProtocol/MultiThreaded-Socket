@@ -71,6 +71,9 @@ protected:
     Leaf* WriteEntry(Writer& writer, Leaf& parent, const std::string& name, bool replace, std::uint64_t newInode);
     // The same tail for a file the client knows already: no reference is taken.
     static void WriteKnownEntry(Writer& writer, Leaf& leaf);
+    static void WriteAttributes(Writer& writer, std::uint64_t inode, const struct stat& stbuf);
+    // The attributes, whether the client may see extended attributes, and where a link leads.
+    static void WriteStatus(Writer& writer, std::uint64_t inode, const struct stat& status, const std::filesystem::path& path);
     // The path to reach the file by. For an unlinked file that is one of its
     // open handles, a link in /proc: valid until the next job.
     static std::filesystem::path GetFilePath(const Leaf& leaf);
@@ -96,8 +99,6 @@ protected:
     int SetResult(int error) noexcept { return _result = error; }
 
 private:
-    static void WriteAttributes(Writer& writer, std::uint64_t inode, const struct stat& stbuf);
-
     Reader _reader;
     RequestProgress* _progress = nullptr;
     Repeat _repeat = Repeat::No;

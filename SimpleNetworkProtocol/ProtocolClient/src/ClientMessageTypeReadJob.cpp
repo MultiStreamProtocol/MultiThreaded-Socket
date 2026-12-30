@@ -14,6 +14,7 @@
 #include "FileSystem/NotifySessionJob.hpp"
 #include "FileSystem/ResponseCopyRangeInJob.hpp"
 #include "FileSystem/ResponseCreateInJob.hpp"
+#include "FileSystem/ResponseDirectoryInJob.hpp"
 #include "FileSystem/ResponseForgetMultiInJob.hpp"
 #include "FileSystem/ResponseFsyncInJob.hpp"
 #include "FileSystem/ResponseGetAttrInJob.hpp"
@@ -103,6 +104,12 @@ bool ClientMessageTypeReadJob::DispatchSideSpecific(MessageType type, Protocol::
     }
     case MessageType::ResponseReadDir: {
         auto job = std::make_unique<ResponseReadDirInJob>();
+        job->InitReader(std::move(reader));
+        scheduler.Schedule(std::move(job));
+        return true;
+    }
+    case MessageType::ResponseDirectory: {
+        auto job = std::make_unique<ResponseDirectoryInJob>();
         job->InitReader(std::move(reader));
         scheduler.Schedule(std::move(job));
         return true;

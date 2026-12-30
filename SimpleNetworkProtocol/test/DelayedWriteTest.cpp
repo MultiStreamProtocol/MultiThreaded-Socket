@@ -54,6 +54,7 @@ using FastTransport::Test::SlowServer;
 using FastTransport::Test::SyncFile;
 using FastTransport::Test::UnmountAt;
 using FastTransport::Test::WaitFor;
+using FastTransport::Test::WaitForExists;
 using FastTransport::Test::WriteAll;
 using FastTransport::Test::WriteBacklog;
 
@@ -174,7 +175,7 @@ TEST(DelayedWriteTest, WorkCreatesNoPackets)
 {
     RunWithSlowServer("packet_count", 37400, [](SlowServer& setup) {
         const std::string text = Pattern(20UL * 1024 * 1024, 5);
-        bool result = Check(CreateWith(setup.server / "remote", text), "create on the server");
+        bool result = Check(CreateWith(setup.server / "remote", text) && WaitForExists(setup.mount / "remote", true), "create on the server");
         const auto created = FastTransport::Protocol::Packet::GetCreatedCount();
         const auto destroyed = FastTransport::Protocol::Packet::GetDestroyedCount();
 

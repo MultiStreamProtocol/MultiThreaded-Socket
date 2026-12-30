@@ -35,6 +35,13 @@ public:
     // It was sent an odd number of times, more than once: the last time as a repetition
     // of a lost one, and no copy followed.
     [[nodiscard]] bool IsRepeatedOnce() const noexcept { return _repeatedOnce; }
+    // Sent once, while there was no more to send.
+    [[nodiscard]] bool IsOnlyOnceSent() const noexcept { return _sent && !_stamp.repeated && !_copied && _stamp.idle; }
+    // The next time it goes as a copy, though it may have arrived: an ack counts from the
+    // first time.
+    void SetCopied() noexcept { _copied = true; }
+    // It is lost, with its copy if it had one.
+    void SetLost() noexcept { _copied = false; }
     // Remembers that the packet was sent before.
     void SetStamp(const SpeedController::Stamp& stamp) noexcept;
 
@@ -44,6 +51,7 @@ private:
     clock::time_point _sendTime;
     std::uint32_t _sender {};
     bool _sent {};
+    bool _copied {};
     bool _repeatedOnce {};
     bool _needAck {};
 };

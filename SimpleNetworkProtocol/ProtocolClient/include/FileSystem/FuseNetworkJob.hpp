@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "CacheTreeJob.hpp"
 #include "ChangeJournal.hpp"
 #include "FileHandle.hpp"
 #include "IPacket.hpp"
@@ -51,6 +52,10 @@ public:
 
     // The ID of the message ExecuteMain writes (RequestLog).
     void SetRequestId(std::uint64_t requestId) noexcept { _requestId = requestId; }
+    // A request that goes to the server right after this one, or nullptr. After ExecuteMain.
+    [[nodiscard]] std::unique_ptr<FuseNetworkJob> TakeNext() noexcept { return std::move(_next); }
+    // What is left to do on the shards of files. After ExecuteMain.
+    [[nodiscard]] std::vector<std::unique_ptr<CacheTreeJob>> TakeCacheJobs() noexcept { return std::exchange(_cacheJobs, {}); }
     // What ExecuteMain did in the client's tree without waiting for the answer.
     [[nodiscard]] LocalChange TakeChange() { return std::exchange(_change, {}); }
 
@@ -120,6 +125,10 @@ protected:
     [[nodiscard]] bool MayOvertakeSince(std::uint64_t request) const noexcept;
     void Overtake() noexcept { _overtakes = true; }
 
+    void SetNext(std::unique_ptr<FuseNetworkJob> next) noexcept { _next = std::move(next); }
+
+    void AddCacheJob(std::unique_ptr<CacheTreeJob> job) { _cacheJobs.push_back(std::move(job)); }
+
     [[nodiscard]] const std::vector<std::uint64_t>& GetNeededRequests() const noexcept { return _needed; }
     [[nodiscard]] FileSystem::FileTree* GetTree() const noexcept { return _tree; }
 
@@ -142,6 +151,8 @@ private:
     RequestLog* _requests = nullptr;
     FileSystem::PendingRequests* _pendingRequests = nullptr;
     std::vector<std::uint64_t> _needed;
+    std::unique_ptr<FuseNetworkJob> _next;
+    std::vector<std::unique_ptr<CacheTreeJob>> _cacheJobs;
     std::uint64_t _requestId = 0;
     bool _overtakes = false;
     LocalChange _change;

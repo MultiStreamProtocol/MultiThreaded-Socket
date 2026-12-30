@@ -162,7 +162,9 @@ protected:
         fuse_req_t fuseRequest = nullptr;
         fuse_ino_t clientInode = 0;
         IPacket::List data;
-        reply >> type >> fuseRequest >> clientInode >> data;
+        std::uint32_t links = 0;
+        reply >> type >> fuseRequest >> clientInode >> links >> data;
+        EXPECT_EQ(links, 0U);
         std::string bytes;
         for (auto& packet : data) {
             for (const std::byte byte : packet->GetPayload()) {
@@ -175,7 +177,7 @@ protected:
     RemoteFileId OpenDirectory(std::uint64_t inode)
     {
         MessageWriter request(FastTransport::Test::CreateBuffers(2));
-        request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(inode);
+        request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(inode) << RemoteFileId::Invalid;
         auto reply = Run(ResponseOpenDirJob {}, request);
         MessageType type {};
         fuse_req_t fuseRequest = nullptr;

@@ -247,7 +247,7 @@ void RemoteFileSystem::FuseReadDirPlus(fuse_req_t request, fuse_ino_t inode, siz
              << " off: " << offset
              << " fileInfo: " << fileInfo;
 
-    scheduler->Schedule(std::make_unique<RequestReadDirPlusJob>(request, inode, size, offset, GetFileHandle(fileInfo).remoteFile));
+    scheduler->Schedule(std::make_unique<RequestReadDirPlusJob>(request, inode, size, offset, &GetFileHandle(fileInfo)));
 }
 
 ITaskScheduler* RemoteFileSystem::scheduler = nullptr; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -545,6 +546,25 @@ void Leaf::SetChildrenKnown(bool known) noexcept
         _listedUpTo = -1;
     }
     _childrenKnownSince = std::chrono::steady_clock::now();
+}
+
+bool Leaf::TakeListingTurn() noexcept
+{
+    if (_detached || ChildrenKnown() || IsFresh(_listingAsked)) {
+        return false;
+    }
+    _listingAsked = std::chrono::steady_clock::now();
+    return true;
+}
+
+bool Leaf::TakeRefreshTurn() noexcept
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (_detached || now - _listingAsked < ClientMetadata::ListedLifetime) {
+        return false;
+    }
+    _listingAsked = now;
+    return true;
 }
 
 bool Leaf::ChildrenKnown() const noexcept

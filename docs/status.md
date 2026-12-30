@@ -66,7 +66,9 @@ done in the client's tree, answered at once and sent without waiting
   parent is set-group-ID, a set-user-ID bit is involved, the server's user does not own
   the file, a special file, `RENAME_EXCHANGE`, or a directory that is replaced. The
   same holds past `UnsyncedChanges::MaxOthers` (4096) unanswered changes and with
-  `--max-unsynced 0`. The first change in a directory so often costs one lookup.
+  `--max-unsynced 0`. The first change in a directory so often costs one lookup;
+  it brings the whole directory, unless that has more than 1000 entries or 256 KB
+  (`ResponseDirectoryJob`): there each new name costs one.
 - If the server refuses such a change, the client puts its tree right and reports the
   error once from `fsync` or `close` of the file and `fsync` of the directory. An
   application that calls neither does not hear of it: only the log tells.
@@ -154,7 +156,6 @@ done in the client's tree, answered at once and sent without waiting
 - The server drops a `Leaf` nothing refers to (`ServerFiles::ReleaseReferences`), but
   not while its directory is listed (`Leaf::IsListed`). Offsets no longer need that
   rule, so it can be removed.
-  Entries a notification created stay until the directory is closed or forgotten.
   A client that disappears never forgets.
 - The server watches only the directories the client uses, from the first reply
   the client keeps (`ServerFiles::WatchDirectory`) until the client forgets them. Past
@@ -356,8 +357,8 @@ Every exception is logged with the name of the job. What is missing:
   the kernel is told on another thread (`RequestWriteJob`).
 - Symbolic links: the server never follows one (`ResponseFuseNetworkJob::FollowsLinks`),
   the kernel of the client does. The target is kept as long as the attributes
-  (`ClientMetadata::GetLinkTarget`), but a listing does not bring it: `ls -l` waits for a round trip
-  per link it has not seen yet.
+  (`ClientMetadata::GetLinkTarget`), and a listing brings it. A lookup does not: the first
+  `readlink` of a link found by its name waits for a round trip.
 - Hard links: a file is one `Leaf` with several names (`Leaf::GetNames`) on both sides.
   The server finds it by device and inode (`ServerFiles::BindEntry`), the client by the
   server's ID. Not covered: a file whose only known name was removed while it is open,
@@ -383,6 +384,20 @@ Every exception is logged with the name of the job. What is missing:
 
 ## Cache consistency
 
+- Once the client knows a directory (`Leaf::ChildrenKnown`: after a listing or the first
+  lookup in it), a file someone else makes there is missing until the notification
+  arrives, about half a round trip later.
+- A notification brings the attributes, not the data: the next read of the file is a round trip. While
+  the client's own requests about the file are unanswered it does not keep them and asks (`IsStatusCurrent`).
+- The small files read one after another are guessed too (`FileReadAhead`): at most 4 MB are fetched for nothing. Several
+  processes that read the files of one directory at the same time get less of it, and so do the first two files of
+  a run, files over 128 KB, and an order that is neither that of the names nor of the inodes.
+- A walk through a tree is guessed (`DirectoryReadAhead`): directories the application skips were read for nothing, at
+  most 128 of them. They keep their places, so after so many the client asks for no more until there was no `opendir`
+  for 5 s. Directories with more than 1000 entries or 256 KB are not sent ahead.
+- The times of a subdirectory from a listing may be 2 s old: the client and then the kernel keep them for a second.
+- If the server cannot open a directory the client lists itself, only an `fsync` of it gets the error; the server
+  logs it (`ResponseOpenDirJob`).
 - A lost notification is caught by the file's mtime (`ClientMetadata::NoteServerMtime`) when
   the client next asks for attributes, at most `GetMetadataLifetime` plus the
   kernel's timeout later. After `IN_Q_OVERFLOW` the server sends `NotifyInvalAll` and

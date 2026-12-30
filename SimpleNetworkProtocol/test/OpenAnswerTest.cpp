@@ -151,7 +151,12 @@ TEST_F(OpenAnswerTest, OpenDirKeepsItsFlags)
 {
     fuse_file_info fileInfo {};
     fileInfo.flags = O_DIRECTORY;
-    ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestOpenDirJob(session.NewRequest(), FUSE_ROOT_ID, &fileInfo)));
+    // What is in it is asked for first.
+    ASSERT_FALSE(Send(FastTransport::TaskQueue::RequestOpenDirJob(session.NewRequest(), FUSE_ROOT_ID, &fileInfo)));
+    ASSERT_NE(next, nullptr);
+    ASSERT_TRUE(SendAs(lastRequest + 1, *std::exchange(next, nullptr)));
+    ASSERT_NE(next, nullptr);
+    ASSERT_TRUE(SendAs(lastRequest + 1, *std::exchange(next, nullptr)));
 
     MessageWriter answer(FastTransport::Test::CreateBuffers(2));
     answer << lastRequest << 0 << ServerFile;

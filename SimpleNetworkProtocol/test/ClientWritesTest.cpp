@@ -416,7 +416,7 @@ TEST_F(MetadataCacheTest, OpenAfterAForeignChangeDropsTheKernelsPages)
     EXPECT_TRUE(keeps()) << "that open has dropped them";
 
     MessageWriter message(FastTransport::Test::CreateBuffers(2));
-    message << ServerInode;
+    message << ServerInode << false;
     Receive(FastTransport::TaskQueue::NotifyInvalInodeJob {}, message);
     EXPECT_FALSE(keeps()) << "a notification";
 

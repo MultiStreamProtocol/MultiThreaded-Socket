@@ -156,6 +156,38 @@ TEST_F(MetadataCacheTest, TargetOfALinkIsKept)
     EXPECT_TRUE(asks());
 }
 
+// Regression: `ls -l` waited for a round trip per link.
+TEST_F(MetadataCacheTest, ListingBringsTheTargetsOfLinks)
+{
+    using FastTransport::TaskQueue::RequestReadDirPlusJob;
+    using FastTransport::TaskQueue::RequestReadlinkJob;
+    const auto attributes = Attributes(S_IFLNK | 0777, 6, 1); // NOLINT(bugprone-signed-bitwise)
+    const auto list = [&] { ASSERT_TRUE(Send(RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, nullptr))); };
+    list();
+    ReceiveListed("link", attributes, 0, "target");
+    auto& link = *tree.GetRoot().FindChild("link");
+    EXPECT_FALSE(Send(RequestReadlinkJob(session.NewRequest(), InodeOf(link))));
+    ASSERT_NE(link.Client().GetLinkTarget(), nullptr);
+    EXPECT_EQ(*link.Client().GetLinkTarget(), "target");
+
+    // Another link got the name while the answer was on its way.
+    list();
+    link.Client().InvalidateAttributes();
+    ReceiveListed("link", attributes, 0, "target");
+    EXPECT_TRUE(Send(RequestReadlinkJob(session.NewRequest(), InodeOf(link))));
+}
+
+// Without a reply the application hangs, and an empty one ends the listing.
+TEST_F(MetadataCacheTest, BadListingIsAnError)
+{
+    ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, nullptr)));
+    const auto replies = session.Replies();
+    MessageWriter message(FastTransport::Test::CreateBuffers(2));
+    message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::uint32_t { 1000000 };
+    Receive(FastTransport::TaskQueue::ResponseReadDirPlusInJob {}, message);
+    EXPECT_EQ(session.Replies(), replies + 1);
+}
+
 // Regression: the root's were always asked from the server. With default_permissions
 // the kernel needs them for any path, so without the server nothing worked.
 TEST_F(MetadataCacheTest, AttributesOfTheRootAreKept)
@@ -231,6 +263,50 @@ TEST_F(MetadataCacheTest, LookupReplyDoesNotUndoAWriteInFlight)
     ASSERT_TRUE(Send(RequestWriteJob(scheduler, write, InodeOf(file), RemoteFileId::Invalid, 0, FastTransport::Test::MakeWriteData(5000))));
     ReceiveLookup(lookup, "file", ServerInode, Attributes(FileMode, 100, 1));
     EXPECT_EQ(file.GetSize(), 5000U);
+}
+
+TEST_F(MetadataCacheTest, ListedFileNeedsNoGetAttr)
+{
+    const auto attributes = Attributes(FileMode, 100, 5);
+    ReceiveReadDirPlus("file", attributes);
+    auto& file = *tree.GetRoot().FindChild("file");
+    // The kernel asks after a read: it changes the atime.
+    EXPECT_FALSE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(file), RemoteFileId::Invalid)));
+    const auto known = file.Client().GetCachedStat(InodeOf(file));
+    ASSERT_TRUE(known);
+    // NOLINTBEGIN(bugprone-unchecked-optional-access)
+    EXPECT_EQ(known->st_size, 100);
+    EXPECT_EQ(known->st_mtim.tv_sec, 5);
+    EXPECT_EQ(known->st_mode, FileMode);
+    // NOLINTEND(bugprone-unchecked-optional-access)
+
+    auto device = Attributes(S_IFCHR | 0600, 0, 5); // NOLINT(bugprone-signed-bitwise)
+    device.st_rdev = 0x103;
+    ReceiveReadDirPlus("null", device);
+    auto& null = *tree.GetRoot().FindChild("null");
+    const auto knownDevice = null.Client().GetCachedStat(InodeOf(null));
+    ASSERT_TRUE(knownDevice);
+    EXPECT_EQ(knownDevice->st_rdev, 0x103U); // NOLINT(bugprone-unchecked-optional-access)
+
+    ReceiveReadDirPlus("dir", Attributes(DirectoryMode, 0, 5));
+    auto& directory = *tree.GetRoot().FindChild("dir");
+    EXPECT_FALSE(directory.Client().GetCachedStat(InodeOf(directory)).has_value()) << "nobody watches it";
+    EXPECT_FALSE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(directory), RemoteFileId::Invalid))) << "for a second";
+    directory.Client().InvalidateAttributes();
+    EXPECT_TRUE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(directory), RemoteFileId::Invalid)));
+}
+
+// A listing that is older than the client's own change says nothing.
+TEST_F(MetadataCacheTest, OldListingDoesNotReplaceTheAttributes)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 100, 5));
+    ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, nullptr)));
+    auto own = Attributes(S_IFREG | 0600, 100, 6); // NOLINT(bugprone-signed-bitwise)
+    file.Client().SetAttributesLocally(own);
+    ReceiveListed("file", Attributes(FileMode, 100, 5), 0, "");
+    const auto known = file.Client().GetCachedStat(InodeOf(file));
+    ASSERT_TRUE(known);
+    EXPECT_EQ(known->st_mode, own.st_mode); // NOLINT(bugprone-unchecked-optional-access)
 }
 
 // The same through a directory listing.

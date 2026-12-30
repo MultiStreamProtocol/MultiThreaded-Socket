@@ -14,7 +14,9 @@
 #include <utility>
 #include <vector>
 
+#include "DirectoryReadAhead.hpp"
 #include "FileHandle.hpp"
+#include "FileReadAhead.hpp"
 #include "RequestOrder.hpp"
 #include "UnsyncedChanges.hpp"
 
@@ -78,10 +80,14 @@ public:
     [[nodiscard]] const UnsyncedChanges& GetUnsyncedChanges() const noexcept { return _unsyncedChanges; }
 
     [[nodiscard]] RequestOrder& GetRequestOrder() noexcept { return _requestOrder; }
+    [[nodiscard]] DirectoryReadAhead& GetDirectoryReadAhead() noexcept { return _directoryReadAhead; }
 
     // The ID of a file the client opens without waiting for the server
     // (RequestOpenJob).
     [[nodiscard]] RemoteFileId NewClientFileId() noexcept { return static_cast<RemoteFileId>(ClientFileIdBit | ++_lastClientFile); } // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
+
+    [[nodiscard]] RemoteFileId NewAheadFileId() noexcept { return static_cast<RemoteFileId>(ClientFileIdBit | AheadFileIdBit | ++_lastClientFile); } // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
+    [[nodiscard]] FileReadAhead& GetFileReadAhead() noexcept { return _fileReadAhead; }
 
     // Leaves with times set on the client only (ClientMetadata::SetTimesLocally).
     // HasPendingTimes may be asked from any thread.
@@ -162,6 +168,8 @@ private:
     std::vector<std::weak_ptr<Leaf>> _pendingTimes;
     std::atomic<bool> _hasPendingTimes { false };
     RequestOrder _requestOrder;
+    DirectoryReadAhead _directoryReadAhead;
+    FileReadAhead _fileReadAhead;
     UnsyncedChanges _unsyncedChanges;
 };
 

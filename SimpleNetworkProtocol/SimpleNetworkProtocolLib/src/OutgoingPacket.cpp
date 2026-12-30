@@ -34,11 +34,16 @@ OutgoingPacket::clock::time_point OutgoingPacket::GetSendTime() const
 
 void OutgoingPacket::SetSendTime(clock::time_point sendTime)
 {
-    _sendTime = sendTime;
+    if (!_copied) {
+        _sendTime = sendTime;
+    }
 }
 
 void OutgoingPacket::SetStamp(const SpeedController::Stamp& stamp) noexcept
 {
+    if (_copied) {
+        return;
+    }
     _stamp = stamp;
     _stamp.repeated = _sent;
     _repeatedOnce = _sent && !_repeatedOnce;
