@@ -4,11 +4,14 @@
 #include <array>
 #include <cerrno>
 #include <cstddef>
+#include <fcntl.h>
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/xattr.h>
+#include <unistd.h>
 
 #include "Xattr.hpp"
 
@@ -27,15 +30,37 @@ std::string KeepServedXattrs(std::string_view names, bool trusted)
     return served;
 }
 
+namespace {
+    // Called for each entry of a listing. With more names the client asks.
+    using Names = std::array<char, 1024>;
+
+    // `size`: what listxattr returned.
+    bool AreNoneServed(const Names& names, ssize_t size)
+    {
+        if (size < 0) {
+            return errno == EOPNOTSUPP;
+        }
+        return KeepServedXattrs({ names.data(), static_cast<std::size_t>(size) }, true).empty();
+    }
+} // namespace
+
 bool HasNoXattrs(const std::filesystem::path& path)
 {
-    // Called for each entry of a listing. With more names the client asks.
-    std::array<char, 1024> names; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-    const ssize_t size = llistxattr(path.c_str(), names.data(), names.size());
-    if (size < 0) {
-        return errno == EOPNOTSUPP;
+    Names names; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    return AreNoneServed(names, llistxattr(path.c_str(), names.data(), names.size()));
+}
+
+bool HasNoXattrs(int directory, const std::string& name)
+{
+    Names names; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+#ifdef SYS_listxattrat
+    const ssize_t size = syscall(SYS_listxattrat, directory, name.c_str(), AT_SYMLINK_NOFOLLOW, names.data(), names.size()); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    // Linux has it since 6.13; a container may refuse what it does not know.
+    if (size >= 0 || (errno != ENOSYS && errno != EPERM)) {
+        return AreNoneServed(names, size);
     }
-    return KeepServedXattrs({ names.data(), static_cast<std::size_t>(size) }, true).empty();
+#endif
+    return HasNoXattrs(std::filesystem::path("/proc/self/fd") / std::to_string(directory) / name);
 }
 
 } // namespace FastTransport::TaskQueue

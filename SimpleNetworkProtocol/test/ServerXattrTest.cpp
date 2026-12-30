@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <fuse3/fuse_lowlevel.h>
 #include <string>
 #include <sys/xattr.h>
@@ -12,12 +13,14 @@
 
 #include "FileSystem/ResponseGetXattrJob.hpp"
 #include "FileSystem/ResponseSetXattrJob.hpp"
+#include "FileSystem/ServerXattr.hpp"
 #include "FileTree.hpp"
 #include "HeaderTypes.hpp"
 #include "Inode.hpp"
 #include "MessageReader.hpp"
 #include "MessageType.hpp"
 #include "MessageWriter.hpp"
+#include "NativeFile.hpp"
 #include "RequestProgress.hpp"
 #include "ServerJobHelpers.hpp"
 
@@ -82,6 +85,25 @@ TEST(ServerXattrTest, OnlyServedNames)
     EXPECT_EQ(RunSetXattr(tree, progress, Repeat::No, "user.a", 0), 0);
     EXPECT_EQ(RunGetXattr(tree, "user.a"), std::make_pair(0, std::string("value")));
     EXPECT_EQ(RunGetXattr(tree, ""), std::make_pair(0, std::string("user.a\0", 7)));
+}
+
+// The kernel may be too old to be asked by the name in an open directory.
+TEST(ServerXattrTest, EntriesOfAnOpenDirectory)
+{
+    using FastTransport::TaskQueue::HasNoXattrs;
+    const TempDir dir;
+    std::ofstream(dir.Path() / "with").close();
+    std::ofstream(dir.Path() / "without").close();
+    std::filesystem::create_symlink("with", dir.Path() / "link");
+    ASSERT_EQ(setxattr((dir.Path() / "with").c_str(), "user.a", "value", 5, 0), 0);
+    FastTransport::FileSystem::NativeFile directory(dir.Path());
+    directory.Open();
+    ASSERT_TRUE(directory.IsOpened());
+    const int handle = directory.GetHandle();
+    EXPECT_FALSE(HasNoXattrs(handle, "with"));
+    EXPECT_TRUE(HasNoXattrs(handle, "without"));
+    EXPECT_TRUE(HasNoXattrs(handle, "link")) << "not those of its target";
+    EXPECT_FALSE(HasNoXattrs(handle, "gone")) << "not certain";
 }
 
 TEST(ServerXattrTest, RepeatedRequest)
