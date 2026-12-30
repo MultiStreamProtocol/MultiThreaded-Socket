@@ -98,6 +98,9 @@ protected:
     // Once per message.
     [[nodiscard]] std::uint64_t WaitForAnswer(fuse_req_t request) const;
 
+    // No answer will come for the application's request that waits as `requestId`.
+    void FailWaiting(std::uint64_t requestId, int error) const;
+
     // The reply to this request will tell whether the files changed since now
     // (ClientSession::SentRequest).
     void NoteRequestSent();

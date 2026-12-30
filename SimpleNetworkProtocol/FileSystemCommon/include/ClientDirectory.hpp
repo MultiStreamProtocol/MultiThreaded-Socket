@@ -37,6 +37,19 @@ public:
     // to ask the server for: the names after this one; nothing if a part is on its way. In
     // that case the next one is taken when it is here.
     [[nodiscard]] std::optional<std::string> TakeNextPart();
+    // The same for a listing, which needs all of them: `count` parts at once, the first with
+    // the names after `after`. Each time twice as many.
+    struct Parts {
+        std::string after;
+        std::size_t count = 0;
+    } __attribute__((aligned(64)));
+    [[nodiscard]] Parts TakePartsForListing();
+    // A listing may have the names up to this one, and wait for others; nothing if the server
+    // has to list the directory.
+    [[nodiscard]] std::optional<std::string> ListableUpTo() const;
+    [[nodiscard]] bool ArePartsComing() const noexcept { return _partsOnTheirWay > 0; }
+    // The names are known, but not the attributes: the parts are asked for again.
+    void ListAgain();
     // An answer came: the names after `after`, up to `next` if there are `more`. `all`: none
     // was left out. With the last part the children are known.
     struct Part {
@@ -66,6 +79,8 @@ public:
 
 private:
     static constexpr std::size_t MaxMissing = 10000;
+    static constexpr std::size_t MinPartsForListing = 2;
+    static constexpr std::size_t MaxPartsForListing = 8;
 
     const Leaf& _leaf; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> _missing;
@@ -75,7 +90,8 @@ private:
     // The parts so far (NotePart).
     std::optional<std::string> _knownUpTo;
     bool _allNames = true;
-    bool _partOnItsWay = false;
+    std::size_t _partsOnTheirWay = 0;
+    std::size_t _partsForListing = MinPartsForListing;
     bool _partWanted = false;
     bool _childrenKnown = false;
     std::chrono::steady_clock::time_point _childrenKnownSince;

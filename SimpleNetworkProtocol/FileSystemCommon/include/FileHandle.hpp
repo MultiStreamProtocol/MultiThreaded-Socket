@@ -18,6 +18,8 @@ struct FileHandle {
     // Client, main queue, a directory: the names in it when the listing began, if the client
     // answers it (RequestReadDirPlusJob). An offset is a place in them.
     std::optional<std::vector<std::string>> names;
-} __attribute__((aligned(64)));
+    // If they are not all yet: these are the ones up to here.
+    std::optional<std::string> namesUpTo;
+} __attribute__((aligned(128)));
 
 } // namespace FastTransport::FileSystem

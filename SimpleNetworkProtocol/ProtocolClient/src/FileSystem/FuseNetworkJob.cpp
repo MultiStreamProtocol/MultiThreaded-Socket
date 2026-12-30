@@ -29,6 +29,14 @@ void FuseNetworkJob::Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>&& jo
     dynamic_cast<IClientTaskScheduler&>(scheduler).ScheduleFuseNetworkJob(std::move(fuseNetworkJob));
 }
 
+void FuseNetworkJob::FailWaiting(std::uint64_t requestId, int error) const
+{
+    if (auto* const request = _pendingRequests->Take(requestId); request != nullptr) {
+        // The process may be gone by now.
+        FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(request), error));
+    }
+}
+
 std::uint64_t FuseNetworkJob::WaitForAnswer(fuse_req_t request) const
 {
     if (request == nullptr) {

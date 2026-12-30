@@ -142,6 +142,36 @@ Other ways to write to btrfs with checksums, tried with 7 rounds: an `O_DIRECT` 
 copies, 1502; the page cache alone 1602; with `sync_file_range` after each write 1634; that and
 dropping the pages (what `4a152a2` does) 1726; `RWF_DONTCACHE` 1092.
 
+### 2026-12-30, NFS with a delay of 100 ms
+
+One computer, client and server in a container, `lo` with an MTU of 1500 and `netem`, files on tmpfs, 1300-byte packets. NFS 4.2 of the
+kernel, exported `async`, `rsize` and `wsize` of 1 MB, 8 server threads; the better one of 1 and 8 connections. Random order, a new mount for
+each row, one run each. `~`: NFS was stopped after 25 s, the time is that for all. `880e280`; "from parts": the change after it.
+
+| | Ours | NFS | Ours, 2 % loss each way | NFS, 2 % loss |
+|---|---|---|---|---|
+| read 1000 files of 1 to 16 KB | 6.4 s | ~209 s | 8.9 s | ~262 s |
+| the same, 16 threads | 1.6 s | 12.9 s | 2.9 s | 20.9 s |
+| read 2000 files of one directory, 16 threads | 2.5 s | ~26 s | 5.8 s | ~54 s |
+| read the 1000 files again | 0.03 s | ~105 s | 0.03 s | ~123 s |
+| overwrite them | 0.15 s | ~315 s | 0.16 s | ~430 s |
+| `stat` of 300 of 15000 files | 1.7 s | ~30 s | 1.9 s | ~35 s |
+| create 300 files of 4 KB | 2.5 s | ~94 s | 2.6 s | ~106 s |
+| `ls -l` of 2000 files | 1.24 s | 0.92 s | 1.40 s | 2.28 s |
+| the same, from parts | 0.33 s | | 0.38 s | |
+| `ls -l` of 15000 files | 8.2 s | ~680 s | 8.9 s | ~2054 s |
+| the same, from parts | 0.73 s | | 0.85 s | |
+| 1000 random reads of 4 KB in 256 MB, 16 threads | 8.2 s | 6.2 s | 11.1 s | 8.2 s |
+| 1000 random writes of 4 KB, then `fsync` | 1.0 s | 1.7 s | 1.3 s | 4.5 s |
+| 200 `copy_file_range` of 4 KB | 0.01 s | 20.0 s | 0.01 s | 22.5 s |
+| read 256 MB | 2.7 s | 13.5 s | | |
+| write 256 MB and `fsync` | 3.4 s | 11.4 s | | |
+
+After `close` the data of NFS is on its server. Ours may still be on its way: overwriting, creating and copying do not wait for it. With an
+`fsync` they would wait for 0.1 s each. Without a delay NFS is faster for most operations on small files: 1000 files with 16 threads 0.04
+against 0.10 s, `stat` 0.01 against 0.16 s, 1000 random reads 0.02 against 0.09 s; reading with one thread is the same (0.15 s), overwriting slower (0.28
+against 0.20 s).
+
 ### 2026-12-29, two machines in EC2, with NFS
 
 `7ab254e` on two `m7i-flex.large` (eu-central-1), one with the server and one with the client: 2 CPUs
@@ -364,6 +394,13 @@ A directory with more than 1000 entries is sent in parts, as the application loo
 | create 100 files among 15000 | 10.5 s | 2.2 s | 34 ms | 167 ms |
 | first `ls -l` of 2000 files | 1.26 s | 1.25 s | 61 ms | 56 ms |
 | first `ls -l` of 15000 files | 8.0 s | 8.0 s | 0.31 s | 0.31 s |
+
+The first `ls -l` comes from these parts since the change after it, one run each, `880e280` against the change:
+
+| | Before | After | 2 % loss each way, after | No delay, before | after |
+|---|---|---|---|---|---|
+| 2000 files | 1.24 s | 0.33 s | 0.38 s | 57 ms | 43 ms |
+| 15000 files | 8.0 s | 0.73 s | 0.85 s | 308 ms | 156 ms |
 
 All 15000 names cost about 0.12 s once. That is what the few operations without delay pay for.
 

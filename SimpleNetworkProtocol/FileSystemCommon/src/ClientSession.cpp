@@ -1,5 +1,6 @@
 #include "ClientSession.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -78,6 +79,14 @@ FileHandle* ClientSession::NewFileHandle(RemoteFileId remoteFile, std::uint64_t 
     auto* const key = handle.get();
     _fileHandles.emplace(key, std::move(handle));
     return key;
+}
+
+std::vector<ClientSession::ListingWait> ClientSession::TakeListingWaits(const FileHandle* handle)
+{
+    const auto others = std::ranges::partition(_listingWaits, [handle](const ListingWait& wait) { return wait.handle != handle; });
+    std::vector<ListingWait> taken(others.begin(), others.end());
+    _listingWaits.erase(others.begin(), others.end());
+    return taken;
 }
 
 void ClientSession::DeleteFileHandle(const FileHandle* handle)

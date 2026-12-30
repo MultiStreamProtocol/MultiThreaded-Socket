@@ -27,6 +27,17 @@ std::optional<UnsentNames::Names> UnsentNames::Take(const Leaf& directory, const
     return names;
 }
 
+std::optional<UnsentNames::Rest> UnsentNames::TakeRest(const Leaf& directory)
+{
+    const auto found = std::ranges::find(_directories, &directory, &Directory::leaf);
+    if (found == _directories.end()) {
+        return std::nullopt;
+    }
+    Rest rest { .after = std::move(found->after), .names = std::move(found->names) };
+    _directories.erase(found);
+    return rest;
+}
+
 void UnsentNames::Forget(const Leaf& directory)
 {
     std::erase_if(_directories, [&directory](const Directory& known) { return known.leaf == &directory; });

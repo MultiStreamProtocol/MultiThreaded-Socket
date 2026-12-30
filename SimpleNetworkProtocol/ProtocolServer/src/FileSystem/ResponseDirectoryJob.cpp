@@ -109,12 +109,14 @@ namespace {
         return names;
     }
 
-    Content ReadContent(const FileSystem::Leaf& leaf, const std::string& after, bool inParts, UnsentNames& unsent)
+    Content ReadContent(const FileSystem::Leaf& leaf, const std::string& after, bool inParts, std::optional<UnsentNames::Names> names, UnsentNames& unsent)
     {
         const auto path = leaf.GetFullPath();
         FileSystem::NativeFile directory(path);
         directory.Open();
-        auto names = unsent.Take(leaf, after);
+        if (!names) {
+            names = unsent.Take(leaf, after);
+        }
         if (!names && directory.IsOpened()) {
             names = ReadNames(path, after);
         }
@@ -175,18 +177,29 @@ ResponseFuseNetworkJob::Message ResponseDirectoryJob::ExecuteResponse(std::stop_
     reader >> ahead;
     // Whether a part is of use, and the last name the client has.
     bool inParts = false;
+    // Or where the part before ended, which the client does not have yet.
+    bool goesOn = false;
     std::string after;
     reader >> inParts;
+    reader >> goesOn;
     reader >> after;
 
     writer << MessageType::ResponseDirectory;
     writer << requestId;
     writer << inode;
+    Leaf* const directory = reader.IsBad() ? nullptr : &GetLeaf(inode, fileTree);
+    auto& unsent = fileTree.GetServerFiles().GetUnsentNames();
+    std::optional<UnsentNames::Names> names;
+    if (directory != nullptr && goesOn) {
+        if (auto rest = unsent.TakeRest(*directory); rest) {
+            after = std::move(rest->after);
+            names = std::move(rest->names);
+        }
+    }
     writer << after;
 
     Content content;
-    Leaf* const directory = reader.IsBad() ? nullptr : &GetLeaf(inode, fileTree);
-    if (directory == nullptr || (ahead && IsMountPoint(*directory))) {
+    if (directory == nullptr || (goesOn && !names) || (ahead && IsMountPoint(*directory))) {
         writer << false;
     } else {
         // Before it is read: what changes later is told.
@@ -198,7 +211,7 @@ ResponseFuseNetworkJob::Message ResponseDirectoryJob::ExecuteResponse(std::stop_
         if (hasStatus) {
             WriteStatus(writer, inode, own, path);
         }
-        content = ReadContent(*directory, after, inParts, fileTree.GetServerFiles().GetUnsentNames());
+        content = ReadContent(*directory, after, inParts, std::move(names), unsent);
         for (const auto& [name, status, linkTarget] : content.entries) {
             Leaf& leaf = fileTree.GetServerFiles().BindEntry(*directory, name, status, FileTypeFromMode(status.st_mode), false);
             leaf.AddRef();
