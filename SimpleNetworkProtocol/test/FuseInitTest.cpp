@@ -1,9 +1,10 @@
 #ifdef __linux__
 
-#include <fuse3/fuse_lowlevel.h>
 #include <gtest/gtest.h>
-#include <linux/fuse.h>
+#include <string>
 
+#include "BlockCache.hpp"
+#include "FakeSession.hpp"
 #include "FileSystem.hpp"
 
 namespace {
@@ -19,14 +20,13 @@ public:
 // Regression: with the kernel's default of 12 the 13th random read waited for the others.
 TEST(FuseInitTest, ManyReadsMayWaitForTheServerAtOnce)
 {
-    fuse_conn_info connection {};
-    connection.proto_major = FUSE_KERNEL_VERSION;
-    connection.proto_minor = FUSE_KERNEL_MINOR_VERSION;
     const bool before = InitOnly::directWritesSafe;
-    InitOnly::FuseInit(nullptr, &connection);
+    // With a session: libfuse finds it from the fuse_conn_info.
+    const FastTransport::Test::FakeSession session(InitOnly::FuseInit, "max_read=" + std::to_string(FastTransport::FileSystem::BlockCache::MaxKernelRead));
     InitOnly::directWritesSafe = before; // of the tests with a mount
-    EXPECT_GE(connection.max_background, 256U);
-    EXPECT_EQ(connection.congestion_threshold, 0U) << "libfuse derives it";
+    const auto init = session.LastInit();
+    EXPECT_EQ(init.max_background, 256U);
+    EXPECT_GT(init.congestion_threshold, 12U) << "libfuse derives it";
 }
 
 #endif // __linux__
