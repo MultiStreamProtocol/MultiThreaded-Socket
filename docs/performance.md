@@ -377,6 +377,16 @@ Small files that are read one after another are fetched in advance. Same conditi
 | read 20 files of 100 KB | 2.5 s | 0.93 s |
 | `cp -r` from the server, 5 directories with 10 small files each | 5.3 s | 0.63 s |
 
+A large file is as fast as before all of this. 3 GB, 10 Gbit/s, packets of 8 KB, 2 % loss each way, `--max-unsynced=256M
+--network-memory=512M`, server and cache on a RAM disk, mean of 3 runs in turn, `9f361de` against `737c28d` (master):
+
+| | Before | After |
+|---|---|---|
+| read, RTT 100 ms | 369 MB/s | 390 MB/s |
+| write with `fsync`, RTT 100 ms | 472 MB/s | 475 MB/s |
+| read, RTT 20 ms | 940 MB/s | 973 MB/s |
+| write with `fsync`, RTT 20 ms | 1056 MB/s | 1059 MB/s |
+
 A read of more than 32 KB brings its whole block of 128 KB, about 100 packets: too many for copies.
 
 ## What limits it
