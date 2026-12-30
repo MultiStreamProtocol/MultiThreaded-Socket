@@ -42,6 +42,7 @@ if [ -z "${BUILD_DIR:-}" ]; then
     echo "Building server and client (RelWithDebInfo, no sanitizers) in $BUILD_DIR"
     docker run --rm \
         -u "$(id -u):$(id -g)" \
+        -e CCACHE_DIR=/build/.ccache \
         --mount type=bind,src="$HOST_SRC",dst=/build \
         --entrypoint bash \
         "$BASE_IMAGE" -c "
