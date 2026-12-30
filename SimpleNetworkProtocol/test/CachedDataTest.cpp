@@ -464,6 +464,24 @@ TEST_F(MetadataCacheTest, DeletedFileLivesUntilItsBlocksArrive)
     EXPECT_TRUE(alive.expired());
 }
 
+// The reader waits for the first block, which got lost, and the ones after it come: more were asked for only when the
+// reader went on.
+TEST_F(MetadataCacheTest, ArrivingBlocksAskForMoreWhileTheReaderWaits)
+{
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 1000 * Leaf::BlockSize, 1));
+    constexpr std::size_t Waits = ReadAhead::Min;
+    for (std::size_t block = 0; block <= Waits; ++block) {
+        FuseReadFileJob(session.NewRequest(), InodeOf(file), 4096, static_cast<off_t>(block) * Leaf::BlockSize, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+    }
+    const auto blocks = ReadAhead::Min;
+    EXPECT_EQ(file.Blocks().GetStatus(Waits + blocks + 1), FastTransport::FileSystem::PieceStatus::NotFound);
+    for (std::size_t block = 1; block <= blocks / ReadAhead::WidenAfter; ++block) {
+        ReceiveBlock(file, block, false);
+    }
+    EXPECT_EQ(file.Blocks().GetStatus(Waits + (2 * blocks)), FastTransport::FileSystem::PieceStatus::InFlight);
+    file.CancelAllPendingJobs();
+}
+
 // The fetches of all readers together must leave packets for other replies.
 TEST_F(MetadataCacheTest, ReadAheadStopsAtTheLimitOfFetches)
 {
@@ -473,10 +491,9 @@ TEST_F(MetadataCacheTest, ReadAheadStopsAtTheLimitOfFetches)
     };
     read(0);
     EXPECT_EQ(tree.GetCache().GetFetches(), 1 + static_cast<int>(ReadAhead::Min));
-    for (std::size_t block = 1; block < 150; ++block) {
+    for (std::size_t block = 1; block < 190; ++block) {
         read(block);
     }
-    EXPECT_EQ(file.Blocks().GetReadAhead().GetBlocks(), 4 * ReadAhead::Min);
     EXPECT_EQ(tree.GetCache().GetFetches(), CacheIndex::MaxFetches);
 
     ReceiveBlock(file, 0, false);

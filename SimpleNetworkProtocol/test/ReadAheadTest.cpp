@@ -5,11 +5,13 @@
 #include <chrono>
 #include <cstddef>
 #include <deque>
+#include <optional>
 #include <sys/types.h>
 #include <utility>
 
 #include "BlockSize.hpp"
 
+using namespace std::chrono_literals;
 using FastTransport::FileSystem::CacheBlockSize;
 using FastTransport::FileSystem::ReadAhead;
 
@@ -48,7 +50,7 @@ TEST(ReadAheadTest, SmallReadsNearEachOtherAreNotInOrder)
     }
 }
 
-// The window grows only for a reader that has to wait, once per window, and
+// The window grows only for a reader that has to wait, with the blocks that come, and
 // starts again when the reader jumps.
 TEST(ReadAheadTest, FollowsTheReader)
 {
@@ -56,18 +58,26 @@ TEST(ReadAheadTest, FollowsTheReader)
     constexpr auto Block = static_cast<std::size_t>(CacheBlockSize);
     EXPECT_TRUE(readAhead.NoteRead(0, Block));
     EXPECT_EQ(readAhead.GetBlocks(), ReadAhead::Min);
-    // Reads the kernel sent together at the start of the file.
+    const auto arrive = [&](std::size_t from, std::size_t count) {
+        for (std::size_t block = from; block < from + count; ++block) {
+            readAhead.NoteArrival(block, ReadAhead::clock::time_point { 1h });
+        }
+    };
+    // Reads the kernel sent together at the start of the file: nothing came yet.
     readAhead.NoteReaderWaits(1);
     readAhead.NoteReaderWaits(ReadAhead::Min - 1);
     EXPECT_EQ(readAhead.GetBlocks(), ReadAhead::Min);
-
-    readAhead.NoteReaderWaits(ReadAhead::Min);
-    readAhead.NoteReaderWaits(ReadAhead::Min + 1);
-    EXPECT_EQ(readAhead.GetBlocks(), 2 * ReadAhead::Min);
+    // It does not wait any more.
+    arrive(0, ReadAhead::Min);
+    EXPECT_LE(readAhead.GetBlocks(), 4 * ReadAhead::Min);
     for (std::size_t block = ReadAhead::Min; block < 5000; ++block) {
         readAhead.NoteReaderWaits(block);
+        arrive(block, 1);
     }
     EXPECT_EQ(readAhead.GetBlocks(), ReadAhead::MaxUnmeasured);
+    const auto before = readAhead.GetBlocks();
+    arrive(5000, 1000);
+    EXPECT_EQ(readAhead.GetBlocks(), before);
 
     // Out of order, but not a jump.
     (void)readAhead.NoteRead(5002 * CacheBlockSize, Block);
@@ -81,9 +91,41 @@ TEST(ReadAheadTest, FollowsTheReader)
     EXPECT_EQ(readAhead.GetBlocks(), ReadAhead::Min);
 }
 
-namespace {
+// It grew only when the reader came to the end of the window. A lost packet holds the reader
+// for several round trips: nothing was asked for meanwhile, and the link was idle.
+TEST(ReadAheadTest, GrowsWhileTheReaderWaitsForALostBlock)
+{
+    ReadAhead readAhead;
+    constexpr std::size_t Lost = ReadAhead::Min;
+    const ReadAhead::clock::time_point now { 1h };
+    EXPECT_TRUE(readAhead.NoteRead(0, Lost * static_cast<std::size_t>(CacheBlockSize)));
+    readAhead.NoteReaderWaits(Lost);
+    EXPECT_EQ(readAhead.TakeWidened(), std::nullopt);
+    std::size_t block = Lost + 1;
+    for (std::size_t blocks = ReadAhead::Min; blocks < 4 * ReadAhead::Min; blocks *= 2) {
+        EXPECT_EQ(readAhead.GetBlocks(), blocks);
+        for (std::size_t i = 0; i < blocks / ReadAhead::WidenAfter; ++i) {
+            readAhead.NoteArrival(block++, now);
+        }
+        EXPECT_EQ(readAhead.GetBlocks(), 2 * blocks);
+        EXPECT_EQ(readAhead.TakeWidened(), Lost) << "more are asked for from there";
+        EXPECT_EQ(readAhead.TakeWidened(), std::nullopt) << "once";
+    }
+}
 
-using namespace std::chrono_literals;
+// One that needs the first bytes of a large file may wait there for a lost packet too.
+TEST(ReadAheadTest, DoesNotGrowAtTheStartOfTheFile)
+{
+    ReadAhead readAhead;
+    EXPECT_TRUE(readAhead.NoteRead(0, 4096));
+    readAhead.NoteReaderWaits(1);
+    for (std::size_t block = 2; block < 1000; ++block) {
+        readAhead.NoteArrival(block, ReadAhead::clock::time_point { 1h });
+    }
+    EXPECT_EQ(readAhead.GetBlocks(), ReadAhead::Min);
+}
+
+namespace {
 
 // A reader faster than the network: blocks come one after another, `perBlock` apart, the
 // first after `roundTrip`. Returns how far ahead it fetches after a while.
@@ -134,9 +176,11 @@ TEST(ReadAheadTest, OneSlowBlockDoesNotNarrowIt)
         readAhead.NoteArrival(0, now);
     };
     fetch(1000, 100ms);
-    for (std::size_t block = 0; readAhead.GetBlocks() < 1500; ++block) {
+    for (std::size_t block = 0; block < 5000; ++block) {
         readAhead.NoteReaderWaits(block);
+        readAhead.NoteArrival(block, now);
     }
+    ASSERT_GT(readAhead.GetBlocks(), 1500U);
     const auto before = readAhead.GetBlocks();
     fetch(300, 600ms);
     EXPECT_EQ(readAhead.GetBlocks(), before);

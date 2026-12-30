@@ -233,6 +233,15 @@ TEST(SpeedControllerTest, SmallRequestsDoNotEndTheStart)
     }
 }
 
+// The window stopped at 1166 packets: it did not grow in a round that filled it if the application had nothing to
+// send for a moment in the same round, as at the start of a file.
+TEST(SpeedControllerTest, StartGoesOnInRoundsWithBreaks)
+{
+    Link link({ .speed = 90000, .roundTrip = 450ms, .queue = 9000, .burst = 600 });
+    link.Run(3600ms);
+    EXPECT_GT(link.GetController().GetWindow(), 1500U);
+}
+
 // Losses of the queue still count when the link loses packets by itself, too.
 TEST(SpeedControllerTest, ShortQueueWithRandomLoss)
 {

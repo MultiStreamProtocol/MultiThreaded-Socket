@@ -60,6 +60,8 @@ public:
     // The read goes on when the block is here: fetched, or stored in the cache file.
     void AddRead(std::size_t index, std::unique_ptr<IPendingJob> read) { _reads[index].push_back(std::move(read)); }
     [[nodiscard]] std::size_t CountReads(std::size_t index) const;
+    // The first read that waits for the block; nullptr: none.
+    [[nodiscard]] const IPendingJob* GetRead(std::size_t index) const;
     [[nodiscard]] Reads TakeReads(std::size_t index);
     // The waiting reads get EIO.
     void CancelReads();
