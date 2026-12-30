@@ -40,9 +40,15 @@ if [ -z "${BUILD_DIR:-}" ]; then
     mkdir -p "$REPO/$BUILD_DIR"
     echo '*' >"$REPO/$BUILD_DIR/.gitignore"
     echo "Building server and client (RelWithDebInfo, no sanitizers) in $BUILD_DIR"
+    # ccache only in the CI, which keeps .ccache. The user has no home directory in the
+    # image, so ccache needs to be told where to write.
+    CCACHE_ARGS=(-e CCACHE_DISABLE=1)
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        CCACHE_ARGS=(-e CCACHE_DIR=/build/.ccache -e CCACHE_MAXSIZE)
+    fi
     docker run --rm \
         -u "$(id -u):$(id -g)" \
-        -e CCACHE_DIR=/build/.ccache -e CCACHE_MAXSIZE \
+        "${CCACHE_ARGS[@]}" \
         --mount type=bind,src="$HOST_SRC",dst=/build \
         --entrypoint bash \
         "$BASE_IMAGE" -c "

@@ -9,9 +9,14 @@ REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 mkdir -p "$REPO/$BUILD_DIR"
 echo '*' >"$REPO/$BUILD_DIR/.gitignore"
 echo "Building server and client (RelWithDebInfo, no sanitizers) in $BUILD_DIR" >&2
-# The user has no home directory in the image, so ccache needs to be told where to write.
+# ccache only in the CI, which keeps .ccache. The user has no home directory in the
+# image, so ccache needs to be told where to write.
+CCACHE_ARGS=(-e CCACHE_DISABLE=1)
+if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    CCACHE_ARGS=(-e CCACHE_DIR=/build/.ccache -e CCACHE_MAXSIZE)
+fi
 docker run --rm -u "$(id -u):$(id -g)" --security-opt label=disable \
-    -e CCACHE_DIR=/build/.ccache -e CCACHE_MAXSIZE \
+    "${CCACHE_ARGS[@]}" \
     --mount type=bind,src="$REPO",dst=/build --entrypoint bash "${BASE_IMAGE:-clang-tidy-image}" -c "
         set -e
         CC=clang CXX=clang++ cmake -S /build/SimpleNetworkProtocol -B /build/$BUILD_DIR -G Ninja \
