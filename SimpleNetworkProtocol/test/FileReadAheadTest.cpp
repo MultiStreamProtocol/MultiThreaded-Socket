@@ -66,6 +66,25 @@ namespace {
             }
             return files;
         }
+        // One of `files`, the entries of a directory, that is not the one after `last` in any
+        // order. The addresses, by which one of the orders goes, are random. The first of a
+        // directory may come after a file of another one.
+        static std::size_t Unrelated(const std::vector<Leaf*>& files, const Leaf& last)
+        {
+            auto byInode = files;
+            std::ranges::sort(byInode, {}, [](const Leaf* file) { return InodeOf(*file); });
+            const auto comesFirst = [&last](const std::vector<Leaf*>& order, const Leaf* file) {
+                const auto place = std::ranges::find(order, file);
+                return place == order.begin() || *std::prev(place) == &last;
+            };
+            for (std::size_t index = 10; index < files.size(); ++index) {
+                if (files.at(index) != &last && !comesFirst(files, files.at(index)) && !comesFirst(byInode, files.at(index))) {
+                    return index;
+                }
+            }
+            ADD_FAILURE() << "too few files";
+            return 0;
+        }
         void Open(Leaf& file) { ahead.NoteOpened(file, now); }
         // All that may be fetched now.
         Names Take()
@@ -91,22 +110,24 @@ namespace {
 TEST_F(FileReadAheadTest, OnlyFilesReadInOrder)
 {
     auto& directory = AddDirectory(tree.GetRoot(), "d");
-    const auto files = AddFiles(directory, 30, 10);
+    const auto files = AddFiles(directory, 60, 10);
     Open(*files.at(0));
     EXPECT_TRUE(Take().empty()) << "one file";
     Open(*files.at(0));
-    Open(*files.at(5));
-    Open(*files.at(3));
+    const auto second = Unrelated(files, *files.at(0));
+    Open(*files.at(second));
+    const auto third = Unrelated(files, *files.at(second));
+    Open(*files.at(third));
     EXPECT_TRUE(Take().empty()) << "in no order";
-    Open(*files.at(4));
+    Open(*files.at(third + 1));
     const auto first = Take();
     ASSERT_EQ(first.size(), FileReadAhead::FirstWindow);
-    EXPECT_EQ(first.front(), "d105");
-    Open(*files.at(5));
+    EXPECT_EQ(first.front(), files.at(third + 2)->GetName().native());
+    Open(*files.at(third + 2));
     EXPECT_EQ(Take().size(), FileReadAhead::FirstWindow + 1) << "twice as many are ahead";
 
     now += FileReadAhead::Pause + std::chrono::seconds(1);
-    Open(*files.at(6));
+    Open(*files.at(third + 3));
     EXPECT_TRUE(Take().empty()) << "the run is over";
 }
 
@@ -132,12 +153,15 @@ TEST_F(FileReadAheadTest, OtherFilesEndIt)
     (void)Take();
     Open(*files.at(2));
     (void)Take();
-    Open(*others.at(20));
+    Open(*others.at(Unrelated(others, *files.at(2))));
     Open(*files.at(3));
     EXPECT_FALSE(Take().empty()) << "one of another application does not";
-    Open(*others.at(10));
-    Open(*others.at(20));
-    Open(*others.at(5));
+    const auto* last = files.at(3);
+    for (int count = 0; count < 3; ++count) {
+        const auto other = Unrelated(others, *last);
+        Open(*others.at(other));
+        last = others.at(other);
+    }
     EXPECT_TRUE(Take().empty());
 }
 
