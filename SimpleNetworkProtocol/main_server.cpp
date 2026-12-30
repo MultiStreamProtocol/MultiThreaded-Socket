@@ -44,8 +44,9 @@ void RunFileServer(std::stop_token stop, std::string_view srcAddress, uint16_t s
     std::filesystem::path shareP = std::filesystem::absolute(shareDir);
     std::filesystem::path cacheP = std::filesystem::absolute(cacheDir);
 
-    // What is read goes out of `networkMemory`; the clients write less at once.
-    PacketPools packets(networkMemory / payloadSize / 2, networkMemory / payloadSize, payloadSize);
+    // `networkMemory` for each direction: with loss a client writes two or three times what
+    // the link holds before a lost packet comes.
+    PacketPools packets(networkMemory / payloadSize, networkMemory / payloadSize, payloadSize);
     FastTransportContext src(ConnectionAddr(srcAddress, srcPort), payloadSize);
     const ConnectionAddr dstAddr(dstAddress, dstPort);
 
@@ -132,8 +133,9 @@ try {
                   << "  --packet-size=SIZE  data in a packet, 1300 to 8872 bytes (default 1300); the client must\n"
                   << "                      use the same. More than 1452 bytes need jumbo frames on the whole\n"
                   << "                      way: 8K an MTU of at least 8240\n"
-                  << "  --network-memory=SIZE  for data on its way to the client, at least 32M (default 256M);\n"
-                  << "                      the server takes 1.5 times that at start\n"
+                  << "  --network-memory=SIZE  for data on its way to the client, and as much for what comes\n"
+                  << "                      from it, at least 32M (default 256M), taken at start: a fast link\n"
+                  << "                      with a long round trip or loss needs much\n"
                   << "  --direct-writes     large writes go to the disk at once, past the page cache where the\n"
                   << "                      file system gains from it (O_DIRECT). For --packet-size=8K and a\n"
                   << "                      fast disk; a file just written is read from the disk then\n"

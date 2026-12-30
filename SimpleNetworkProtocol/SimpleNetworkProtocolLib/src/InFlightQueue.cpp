@@ -150,7 +150,7 @@ IInFlightQueue::Repeated InFlightQueue::CheckTimeouts()
             packet.SetLost();
             result.lost.push_back(std::move(packet));
             --_count;
-        } else if (few && packet.IsOnlyOnceSent() && _speedController.CheckCopy(packet.GetSendTime(), now)) {
+        } else if (packet.IsOnlyOnceSent() && (few || packet.GetPacket()->GetPayload().size() <= SmallPayload) && _speedController.CheckCopy(packet.GetSendTime(), now)) {
             packet.SetCopied();
             result.copies.push_back(std::move(packet));
             --_count;

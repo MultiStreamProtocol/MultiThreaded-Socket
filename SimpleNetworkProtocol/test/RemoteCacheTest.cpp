@@ -34,6 +34,7 @@ using FastTransport::Test::RunClientWithNotify;
 using FastTransport::Test::RunServerWithInotify;
 using FastTransport::Test::SameContent;
 using FastTransport::Test::SyncFile;
+using FastTransport::Test::WaitFor;
 using FastTransport::Test::WaitForExists;
 using FastTransport::Test::WaitOnServer;
 using FastTransport::Test::WriteAll;
@@ -224,7 +225,8 @@ bool KnownDirBody(const char* mountPoint) // NOLINT(readability-function-cogniti
     // Created on the server: the notification adds it to the known entries.
     std::ofstream(server / "d" / "z") << "remote";
     result = result && Check(WaitForExists(mount / "d" / "z", true), "a file created on the server appears");
-    result = result && SameContent(ReadWhole(mount / "d" / "z"), "remote", "mount reads d/z");
+    // The name and the content come with separate notifications.
+    result = result && Check(WaitFor([&] { return ReadWhole(mount / "d" / "z") == "remote"; }), "mount reads d/z");
 
     // Deleted on the server first: the client's unlink still succeeds for the
     // kernel, and the name is gone everywhere.
