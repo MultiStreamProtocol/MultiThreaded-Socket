@@ -418,6 +418,18 @@ The first `ls -l` comes from these parts since the change after it, one run each
 
 All 15000 names cost about 0.12 s once. That is what the few operations without delay pay for.
 
+Then the server asked for the entries by their names in the open directory instead of by the whole path (`1202616` against the change,
+no delay, 3 runs each, medians, Linux 7.3):
+
+| | Before | After |
+|---|---|---|
+| `stat` of 300 of 15000 files | 155 ms | 126 ms |
+| first `ls -l` of 2000 files | 42 ms | 36 ms |
+| first `ls -l` of 15000 files | 154 ms | 144 ms |
+| CPU time of the server's main queue for 180000 entries, 2 runs | 989, 998 ms | 739, 746 ms |
+
+With a round trip of 100 ms the difference is within the noise.
+
 A program that only creates files in a directory nobody looked at: a create by the server made the client forget the directory's
 mode, which it needs to create the next one itself. 4 KB files right after the mount, `f1f3e85` against the change, two runs each (one
 for the second row):

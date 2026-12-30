@@ -2,7 +2,9 @@
 #include <Tracy.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <dirent.h>
@@ -17,7 +19,7 @@
 #include <string_view>
 #include <sys/stat.h>
 #include <sys/syscall.h>
-#include <system_error>
+#include <sys/types.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -42,6 +44,7 @@ namespace {
         std::string name;
         struct stat status;
         std::string linkTarget;
+        bool noXattrs = false;
     } __attribute__((aligned(128)));
 
     struct Content {
@@ -117,7 +120,12 @@ namespace {
         if (!names) {
             names = unsent.Take(leaf, after);
         }
-        if (!names && directory.IsOpened()) {
+        if (!directory.IsOpened()) {
+            return {};
+        }
+        // By their names in the open directory: with a path the kernel walks all of it for each call.
+        const int handle = directory.GetHandle();
+        if (!names) {
             names = ReadNames(path, after);
         }
         if (!names) {
@@ -136,17 +144,17 @@ namespace {
                 content.all = false;
                 continue;
             }
-            Entry entry { .name = name, .status = {}, .linkTarget = {} };
-            const auto file = path / entry.name;
-            if (lstat(file.c_str(), &entry.status) != 0) {
+            Entry entry { .name = name, .status = {}, .linkTarget = {}, .noXattrs = false };
+            if (fstatat(handle, name.c_str(), &entry.status, AT_SYMLINK_NOFOLLOW) != 0) {
                 if (errno != ENOENT) {
                     content.all = false;
                 }
                 continue;
             }
             if (S_ISLNK(entry.status.st_mode)) { // NOLINT(bugprone-signed-bitwise)
-                std::error_code ignored;
-                entry.linkTarget = std::filesystem::read_symlink(file, ignored).native();
+                std::array<char, PATH_MAX> target; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+                const ssize_t length = readlinkat(handle, name.c_str(), target.data(), target.size());
+                entry.linkTarget.assign(target.data(), static_cast<std::size_t>(std::max<ssize_t>(length, 0)));
             }
             size += sizeof(entry.status) + entry.name.size() + entry.linkTarget.size();
             if (content.entries.size() == ResponseDirectoryJob::MaxEntries || size > ResponseDirectoryJob::MaxSize) {
@@ -158,6 +166,7 @@ namespace {
                 unsent.Keep(leaf, content.entries.back().name, std::move(*names));
                 break;
             }
+            entry.noXattrs = HasNoXattrs(handle, name);
             content.entries.push_back(std::move(entry));
         }
         return content;
@@ -212,13 +221,13 @@ ResponseFuseNetworkJob::Message ResponseDirectoryJob::ExecuteResponse(std::stop_
             WriteStatus(writer, inode, own, path);
         }
         content = ReadContent(*directory, after, inParts, std::move(names), unsent);
-        for (const auto& [name, status, linkTarget] : content.entries) {
+        for (const auto& [name, status, linkTarget, noXattrs] : content.entries) {
             Leaf& leaf = fileTree.GetServerFiles().BindEntry(*directory, name, status, FileTypeFromMode(status.st_mode), false);
             leaf.AddRef();
             writer << true;
             writer << name;
             WriteAttributes(writer, GetINode(leaf), status);
-            writer << HasNoXattrs(path / name);
+            writer << noXattrs;
             writer << linkTarget;
         }
     }

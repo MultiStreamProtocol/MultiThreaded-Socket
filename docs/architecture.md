@@ -496,6 +496,8 @@ The first `opendir` does the same: this request goes first, then the open.
   The request is repeated after a lost connection like any other.
 - `ResponseDirectoryJob` watches the directory, then reads it: from then on the server tells the client of every change in
   it (`ProcessInotifyEventJob`) until the client forgets it. It sends names, attributes and targets of links.
+  It asks for them by the names in the open directory, for extended attributes with `listxattrat` (Linux 6.13; before that
+  through `/proc/self/fd`): with a path the kernel walks all of it for each call.
   It does not touch what is mounted in the directory: that may be the client of this server, and both would wait for
   each other. Then the client does not take the names for all.
 - `ResponseDirectoryInJob` puts them into the tree as a listing does (`TakeListed`) and then knows all names
