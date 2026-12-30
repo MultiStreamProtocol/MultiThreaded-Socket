@@ -97,7 +97,8 @@ namespace {
         struct stat attr {};
         if (hasStatus) {
             int error = -1;
-            reader >> error >> attr.st_ino >> attr.st_mode >> attr.st_nlink >> attr.st_size;
+            std::uint64_t links = 0;
+            reader >> error >> attr.st_ino >> attr.st_mode >> links >> attr.st_size;
             EXPECT_EQ(error, 0);
             EXPECT_EQ(attr.st_ino, inode);
         }

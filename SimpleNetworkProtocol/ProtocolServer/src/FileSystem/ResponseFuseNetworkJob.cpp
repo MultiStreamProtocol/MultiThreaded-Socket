@@ -146,7 +146,8 @@ void ResponseFuseNetworkJob::WriteAttributes(Writer& writer, std::uint64_t inode
     writer << 0; // No error
     writer << inode;
     writer << stbuf.st_mode;
-    writer << stbuf.st_nlink;
+    // Of a fixed width: nlink_t has 8 bytes on x86-64 and 4 on arm64.
+    writer << static_cast<std::uint64_t>(stbuf.st_nlink);
     // The size on disk: the Leaf keeps the size it was created with.
     writer << (S_ISREG(stbuf.st_mode) || S_ISLNK(stbuf.st_mode) ? static_cast<std::uintmax_t>(stbuf.st_size) : 0); // NOLINT(bugprone-signed-bitwise)
     writer << stbuf.st_uid;

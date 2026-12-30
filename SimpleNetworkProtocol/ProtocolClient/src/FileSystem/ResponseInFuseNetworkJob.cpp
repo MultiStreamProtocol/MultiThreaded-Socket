@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <utility>
 
 #include "ClientLeaf.hpp"
@@ -82,9 +83,11 @@ std::uint64_t ResponseInFuseNetworkJob::GetINode(const Leaf& leaf)
 
 void ResponseInFuseNetworkJob::ReadAttributes(struct stat& attr)
 {
+    std::uint64_t links = 0; // nlink_t is not as wide everywhere
     _reader >> attr.st_ino;
     _reader >> attr.st_mode;
-    _reader >> attr.st_nlink;
+    _reader >> links;
+    attr.st_nlink = static_cast<nlink_t>(links);
     _reader >> attr.st_size;
     _reader >> attr.st_uid;
     _reader >> attr.st_gid;

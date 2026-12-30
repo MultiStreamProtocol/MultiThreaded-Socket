@@ -62,8 +62,9 @@ std::pair<int, std::uint64_t> RunCreate(FileTree& tree, FastTransport::TaskQueue
     reader >> type >> ignored >> parent >> answered >> error;
     if (error == 0) {
         struct stat attr {};
+        std::uint64_t links = 0;
         auto remoteFile = FastTransport::FileSystem::RemoteFileId::Invalid;
-        reader >> inode >> attr.st_mode >> attr.st_nlink >> attr.st_size >> attr.st_uid >> attr.st_gid >> attr.st_mtim >> attr.st_atim >> attr.st_ctim >> attr.st_rdev;
+        reader >> inode >> attr.st_mode >> links >> attr.st_size >> attr.st_uid >> attr.st_gid >> attr.st_mtim >> attr.st_atim >> attr.st_ctim >> attr.st_rdev;
         reader >> remoteFile;
         EXPECT_EQ(remoteFile, ClientFile);
     }
