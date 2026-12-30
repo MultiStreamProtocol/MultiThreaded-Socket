@@ -72,8 +72,9 @@ namespace {
         const auto readStatus = [&reply](std::string& linkTarget) {
             int error = 0;
             struct stat attr {};
+            std::uint64_t links = 0;
             bool noXattrs = false;
-            reply >> error >> attr.st_ino >> attr.st_mode >> attr.st_nlink >> attr.st_size >> attr.st_uid >> attr.st_gid >> attr.st_mtim >> attr.st_atim >> attr.st_ctim >> attr.st_rdev;
+            reply >> error >> attr.st_ino >> attr.st_mode >> links >> attr.st_size >> attr.st_uid >> attr.st_gid >> attr.st_mtim >> attr.st_atim >> attr.st_ctim >> attr.st_rdev;
             reply >> noXattrs >> linkTarget;
         };
         if (sent.hasStatus) {

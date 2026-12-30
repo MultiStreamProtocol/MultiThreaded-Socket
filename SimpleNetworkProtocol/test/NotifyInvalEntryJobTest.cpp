@@ -64,7 +64,7 @@ FastTransport::Protocol::MessageReader EncodeEntry(std::uint64_t parentServerIno
     writer << parentServerInode << name << (serverInode != 0);
     if (serverInode != 0) {
         const auto attr = FastTransport::Test::Attributes(isDir ? FastTransport::Test::DirectoryMode : FastTransport::Test::FileMode, size, 1);
-        writer << 0 << serverInode << attr.st_mode << attr.st_nlink << attr.st_size << attr.st_uid << attr.st_gid << attr.st_mtim << attr.st_atim << attr.st_ctim << attr.st_rdev;
+        writer << 0 << serverInode << attr.st_mode << static_cast<std::uint64_t>(attr.st_nlink) << attr.st_size << attr.st_uid << attr.st_gid << attr.st_mtim << attr.st_atim << attr.st_ctim << attr.st_rdev;
         writer << true << std::string();
     }
     return FastTransport::Protocol::MessageReader(writer.GetWritedPackets());

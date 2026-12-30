@@ -222,7 +222,7 @@ protected:
     // The attribute part common to the server's replies.
     static void WriteAttributes(Protocol::MessageWriter& message, const struct stat& attr)
     {
-        message << attr.st_mode << attr.st_nlink << attr.st_size << attr.st_uid << attr.st_gid << attr.st_mtim << attr.st_atim << attr.st_ctim << attr.st_rdev;
+        message << attr.st_mode << static_cast<std::uint64_t>(attr.st_nlink) << attr.st_size << attr.st_uid << attr.st_gid << attr.st_mtim << attr.st_atim << attr.st_ctim << attr.st_rdev;
     }
 
     void ReceiveGetAttr(std::uint64_t requestId, const FileSystem::Leaf& leaf, const struct stat& attr)

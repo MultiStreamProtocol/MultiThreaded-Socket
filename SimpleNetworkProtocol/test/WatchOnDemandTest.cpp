@@ -96,7 +96,7 @@ protected:
     struct Entry {
         std::uint64_t inode = 0;
         std::uintmax_t size = 0;
-        nlink_t nlink = 0;
+        std::uint64_t nlink = 0;
         int error = 0;
         mode_t mode = 0;
     } __attribute__((aligned(32)));

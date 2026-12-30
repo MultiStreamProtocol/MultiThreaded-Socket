@@ -123,7 +123,7 @@ ResponseFuseNetworkJob::Message ResponseSetAttrJob::ExecuteResponse(std::stop_to
     if (error == 0) {
         writer << clientInode;
         writer << stbuf.st_mode;
-        writer << stbuf.st_nlink;
+        writer << static_cast<std::uint64_t>(stbuf.st_nlink); // as WriteAttributes
         writer << stbuf.st_size;
         writer << stbuf.st_uid;
         writer << stbuf.st_gid;

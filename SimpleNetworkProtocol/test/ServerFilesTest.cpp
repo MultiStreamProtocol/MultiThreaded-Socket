@@ -4,6 +4,7 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <ctime>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
@@ -22,6 +23,7 @@
 #include "FileSystem/ResponseReclaimLeavesJob.hpp"
 #include "FileSystem/ResponseReleaseDirJob.hpp"
 #include "FileSystem/ResponseReleaseJob.hpp"
+#include "FileSystem/ResponseSetAttrJob.hpp"
 #include "FileTree.hpp"
 #include "HeaderTypes.hpp"
 #include "Inode.hpp"
@@ -219,14 +221,84 @@ TEST(RemoteFileHandleRegistryTest, RootHasTheAttributesOfTheDirectory)
     int error = -1;
     fuse_ino_t inode = 0;
     struct stat attr {};
+    std::uint64_t links = 0;
     reader >> type >> request >> error >> inode;
-    reader >> attr.st_mode >> attr.st_nlink >> attr.st_size >> attr.st_uid >> attr.st_gid >> attr.st_mtim;
+    reader >> attr.st_mode >> links >> attr.st_size >> attr.st_uid >> attr.st_gid >> attr.st_mtim;
     EXPECT_EQ(error, 0);
     EXPECT_EQ(inode, static_cast<fuse_ino_t>(FUSE_ROOT_ID));
     EXPECT_EQ(attr.st_mode, static_cast<mode_t>(S_IFDIR) | Mode); // NOLINT(bugprone-signed-bitwise)
     EXPECT_EQ(attr.st_uid, expected.st_uid);
     EXPECT_EQ(attr.st_gid, expected.st_gid);
     EXPECT_EQ(attr.st_mtim.tv_sec, expected.st_mtim.tv_sec);
+}
+
+// Regression: the number of links was sent as nlink_t, which has 8 bytes on x86-64
+// and 4 on arm64, so between the two all that follows it was read wrong. Without the
+// fix this fails on arm64 only.
+TEST(RemoteFileHandleRegistryTest, AttributesHaveTheSameLayoutOnEachArchitecture)
+{
+    const TempDir dir;
+    const auto path = dir.WriteFile("file", "12345");
+    std::filesystem::create_hard_link(path, dir.Path() / "other");
+    struct stat expected {};
+    ASSERT_EQ(stat(path.c_str(), &expected), 0);
+    FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
+
+    const auto expectAttributes = [&expected](MessageReader& reader) {
+        std::uint64_t inode = 0;
+        std::uint32_t mode = 0;
+        std::uint64_t links = 0;
+        std::uint64_t size = 0;
+        std::uint32_t user = 0;
+        std::uint32_t group = 0;
+        std::int64_t seconds = 0;
+        std::int64_t nanoseconds = 0;
+        reader >> inode >> mode >> links >> size >> user >> group >> seconds >> nanoseconds;
+        EXPECT_FALSE(reader.IsBad());
+        EXPECT_EQ(mode, expected.st_mode);
+        EXPECT_EQ(links, 2U);
+        EXPECT_EQ(size, 5U);
+        EXPECT_EQ(user, expected.st_uid);
+        EXPECT_EQ(group, expected.st_gid);
+        EXPECT_EQ(seconds, expected.st_mtim.tv_sec);
+        EXPECT_EQ(nanoseconds, expected.st_mtim.tv_nsec);
+        return inode;
+    };
+    constexpr std::uint64_t ClientInode = 2;
+    MessageType type {};
+    std::uint64_t requestId = 0;
+    std::uint64_t parent = 0;
+    std::string name;
+    int error = -1;
+    std::uint64_t file = 0;
+    {
+        SCOPED_TRACE("lookup");
+        MessageWriter message(MakeFreePackets(4));
+        message << std::uint64_t { 1 } << static_cast<std::uint64_t>(FastTransport::FileSystem::RootInode) << std::string("file");
+        MessageReader reader(RunJob<FastTransport::TaskQueue::ResponseLookupJob>(tree, message));
+        reader >> type >> requestId >> parent >> name >> error;
+        ASSERT_EQ(error, 0);
+        file = expectAttributes(reader);
+    }
+    {
+        SCOPED_TRACE("getattr");
+        MessageWriter message(MakeFreePackets(4));
+        message << std::uint64_t { 1 } << ClientInode << file << RemoteFileId::Invalid;
+        MessageReader reader(RunJob<FastTransport::TaskQueue::ResponseGetAttrJob>(tree, message));
+        reader >> type >> requestId >> error;
+        ASSERT_EQ(error, 0);
+        EXPECT_EQ(expectAttributes(reader), ClientInode);
+    }
+    {
+        SCOPED_TRACE("setattr");
+        MessageWriter message(MakeFreePackets(4));
+        message << std::uint64_t { 1 } << ClientInode << file << RemoteFileId::Invalid
+                << 0 << mode_t {} << uid_t {} << gid_t {} << off_t {} << timespec {} << timespec {}; // changes nothing
+        MessageReader reader(RunJob<FastTransport::TaskQueue::ResponseSetAttrJob>(tree, message));
+        reader >> type >> requestId >> error;
+        ASSERT_EQ(error, 0);
+        EXPECT_EQ(expectAttributes(reader), ClientInode);
+    }
 }
 
 // The open failed after the application was told it succeeded: the client hears
