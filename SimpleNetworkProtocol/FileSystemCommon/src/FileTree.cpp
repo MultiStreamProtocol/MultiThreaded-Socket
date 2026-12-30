@@ -162,22 +162,6 @@ Leaf& FileTree::GetRoot()
     return *_root;
 }
 
-FileTree FileTree::GetTestFileTree()
-{
-    FileTree tree("/tmp/test", "/tmp/test/cache");
-
-    auto& root = tree.GetRoot();
-
-    auto& folder1 = root.AddChild("folder1", std::filesystem::file_type::directory, 0);
-
-    folder1.AddChild("file1", std::filesystem::file_type::regular, 100);
-
-    auto& folder2 = root.AddChild("folder2", std::filesystem::file_type::directory, 0);
-
-    folder2.AddChild("file2", std::filesystem::file_type::regular, 200);
-    return tree;
-}
-
 void FileTree::Scan()
 {
     Scan(_root->GetFullPath(), *_root);

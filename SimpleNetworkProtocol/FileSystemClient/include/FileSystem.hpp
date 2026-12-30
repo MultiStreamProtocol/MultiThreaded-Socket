@@ -1,27 +1,23 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <fuse3/fuse_lowlevel.h>
+#include <memory>
 #include <stop_token>
+#include <string>
+#include <string_view>
+#include <sys/types.h>
 #include <thread>
 
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <fcntl.h>
-#include <fuse3/fuse_lowlevel.h>
-
-#include "File.hpp"
-#include "FileTree.hpp"
 #include "FuseNotifier.hpp"
 
 struct stat;
 
 namespace FastTransport::FileSystem {
 class FileSystem { // NOLINT(clang-analyzer-optin.performance.Padding): the operations stay together
-    using FilePtr = std::unique_ptr<File>;
-
 public:
     // mountOptions: optional comma-separated FUSE mount options (as for
     // `-o`), e.g. "fsname=snp". See GetMountOptions for those that are added.
@@ -62,6 +58,7 @@ public:
     void WaitUntilUnmounted();
 
 protected:
+    // Set by the derived class. Left empty, the operation is not offered to the kernel (ENOSYS).
     // NOLINTBEGIN
     std::function<void(fuse_req_t, fuse_ino_t, fuse_file_info*)> _getattr;
     std::function<void(fuse_req_t, fuse_ino_t, const char*)> _lookup;
@@ -74,8 +71,7 @@ protected:
     std::function<void(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)> _read;
     std::function<void(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)> _readDir;
     std::function<void(fuse_req_t, fuse_ino_t, size_t, off_t, fuse_file_info*)> _readDirPlus;
-    std::function<void(fuse_req_t, fuse_ino_t, fuse_bufvec*, off_t, fuse_file_info*)> _writeBuf = &FileSystem::FuseWriteBuf;
-    // Optional: left empty, the operation is not offered to the kernel (ENOSYS).
+    std::function<void(fuse_req_t, fuse_ino_t, fuse_bufvec*, off_t, fuse_file_info*)> _writeBuf;
     std::function<void(fuse_req_t, fuse_ino_t, struct stat*, int, fuse_file_info*)> _setattr;
     std::function<void(fuse_req_t, fuse_ino_t, const char*, mode_t, dev_t)> _mknod;
     std::function<void(fuse_req_t, fuse_ino_t, const char*, mode_t)> _mkdir;
@@ -93,39 +89,13 @@ protected:
     std::function<void(fuse_req_t, fuse_ino_t, const char*, size_t)> _getxattr;
     std::function<void(fuse_req_t, fuse_ino_t, size_t)> _listxattr;
     std::function<void(fuse_req_t, fuse_ino_t, const char*)> _removexattr;
-    std::function<void(fuse_req_t, fuse_ino_t, off_t, fuse_file_info*, fuse_ino_t, off_t, fuse_file_info*, size_t, int)> _copyFileRange = &FileSystem::FuseCopyFileRange;
+    std::function<void(fuse_req_t, fuse_ino_t, off_t, fuse_file_info*, fuse_ino_t, off_t, fuse_file_info*, size_t, int)> _copyFileRange;
     // NOLINTEND
 
 private:
-    struct dirbuf {
-        char* p;
-        size_t size;
-    } __attribute__((aligned(16)));
-
     static void FuseInit(void* userdata, struct fuse_conn_info* conn);
-    static void BufferAddFile(fuse_req_t req, struct dirbuf* buffer, const char* name, fuse_ino_t ino);
-    static int ReplyBufferLimited(fuse_req_t req, const char* buffer, size_t bufferSize, off_t off, size_t maxSize);
-    static void Stat(fuse_ino_t ino, struct stat* stbuf, const Leaf& file);
 
-    static void FuseLookup(fuse_req_t req, fuse_ino_t parentId, const char* name);
-    static void FuseForget(fuse_req_t req, fuse_ino_t inode, uint64_t nlookup);
-    static void FuseGetattr(fuse_req_t req, fuse_ino_t inode, fuse_file_info* fileInfo);
-    static void FuseReaddir(fuse_req_t req, fuse_ino_t inode, size_t size, off_t off, struct fuse_file_info* fileInfo);
-    static void FuseOpen(fuse_req_t req, fuse_ino_t inode, fuse_file_info* fileInfo);
-    static void FuseRead(fuse_req_t req, fuse_ino_t inode, size_t size, off_t off, struct fuse_file_info* fileInfo);
-    static void FuseWriteBuf(fuse_req_t req, fuse_ino_t ino, struct fuse_bufvec* bufv, off_t off, struct fuse_file_info* fileInfo);
-    static void FuseOpendir(fuse_req_t req, fuse_ino_t inode, fuse_file_info* fileInfo);
-    static void FuseForgetmulti(fuse_req_t req, size_t count, fuse_forget_data* forgets);
-    static void FuseRelease(fuse_req_t req, fuse_ino_t inode, struct fuse_file_info* fileInfo);
-    static void FuseReleasedir(fuse_req_t req, fuse_ino_t inode, struct fuse_file_info* fileInfo);
-    static void FuseCopyFileRange(fuse_req_t req, fuse_ino_t ino_in,
-        off_t off_in, struct fuse_file_info* fi_in,
-        fuse_ino_t ino_out, off_t off_out,
-        struct fuse_file_info* fi_out, size_t len,
-        int flags);
-
-    fuse_lowlevel_ops _fuseOperations;
-    FileTree _tree;
+    fuse_lowlevel_ops _fuseOperations {};
     std::string _mountpoint;
     std::string _mountOptions;
     fuse_session* _session = nullptr;

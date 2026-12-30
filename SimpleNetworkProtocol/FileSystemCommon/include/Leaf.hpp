@@ -66,7 +66,6 @@ public:
     const std::filesystem::path& GetName() const;
     std::filesystem::file_type GetType() const;
     std::uintmax_t GetSize() const;
-    bool IsDeleted() const;
     Leaf& AddChild(std::filesystem::path&& name, std::filesystem::file_type type, uintmax_t size);
     Leaf& AddChild(std::shared_ptr<Leaf> leaf);
     // Takes the name away. The Leaf leaves the tree with its last one.

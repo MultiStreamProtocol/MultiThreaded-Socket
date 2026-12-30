@@ -50,8 +50,6 @@ public:
     [[nodiscard]] ClientSession& GetClientSession() noexcept { return *_session; }
     [[nodiscard]] const ClientSession& GetClientSession() const noexcept { return *_session; }
 
-    static FileTree GetTestFileTree();
-
     void Scan();
 
     // What the cache has of the file in memory. On the inode's shard.

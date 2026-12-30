@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -351,11 +352,6 @@ Leaf::Data Leaf::ReplaceRange(off_t offset, std::size_t length, std::uintmax_t s
 std::uintmax_t Leaf::GetSize() const
 {
     return _size;
-}
-
-bool Leaf::IsDeleted() const
-{
-    return _type == std::filesystem::file_type::not_found;
 }
 
 void Leaf::AddRef() const
