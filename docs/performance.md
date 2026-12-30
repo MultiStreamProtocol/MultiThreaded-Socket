@@ -369,6 +369,23 @@ with `O_DIRECT`, default settings. RelWithDebInfo, before: master `b8722da`. MB/
   change of the send window, but it would fetch that much for a reader of the first kilobytes.
 - Loopback did not change (5 rounds, all within the noise).
 
+### 2026-12-30, more unsynced data for writes with a long round trip
+
+`netem` on one machine, packets of 8 KB, a round trip of 100 ms, loss each way. One file of up to 2 GB, written for at most 12 s, then `fsync`; MB/s
+with the `fsync`. RelWithDebInfo, master `336b23c` with its default `--max-unsynced` of 32 MB against 256 MB, 3 runs (1 at 100 Mbit/s):
+
+| | 32 MB | 256 MB |
+|---|---|---|
+| 10 Gbit/s, 2 % | 132 (131-132) | 412 (396-426) |
+| 10 Gbit/s, no loss | 291 (291-291) | 748 (748-748) |
+| 100 Mbit/s, no loss | 11.6 | 11.6 |
+| The `fsync` alone, 100 Mbit/s | 2.7 s | 22 s |
+
+- With 32 MB the client waited for data 100 % of the time after the first 0.7 s, with half of the send window empty: the application waited for answers.
+- 64 MB gave 242 and 499 (2 % and no loss, 1 run each), 128 MB 351 and 748, 512 MB no more than 256: then the server's receive window
+  is the limit (`--network-memory`).
+- The client takes 1134 MB at start instead of 918. Loopback did not change (5 rounds, all within the noise).
+
 ### Small operations with delay and loss
 
 `netem` on one machine, packets of 1300 bytes, a round trip of 100 ms, 2 % lost each way; 20 to 30 operations in a run, 2 runs with

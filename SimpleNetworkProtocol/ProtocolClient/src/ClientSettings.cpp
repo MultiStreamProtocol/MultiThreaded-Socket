@@ -148,7 +148,7 @@ std::size_t ClientSettings::GetSendPackets() const
     // More than --max-unsynced: the application waits for the server then, with
     // the data here. A few of the largest writes, of 1 MB.
     constexpr std::size_t ForWaitingWrites = 6000;
-    constexpr std::size_t Most = 200000; // 260 MB
+    constexpr std::size_t Most = 220000; // 286 MB
     const std::size_t most = Protocol::ScalePackets(Most, payloadSize);
     const auto forWrites = std::min<std::uint64_t>(maxUnsynced / payloadSize, most);
     return std::clamp<std::size_t>(forWrites + Protocol::ScalePackets(PacketsForOtherRequests + ForWaitingWrites, payloadSize), Protocol::ScalePackets(Protocol::PacketPools::DefaultSend, payloadSize), most);
