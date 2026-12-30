@@ -2,10 +2,15 @@
 #include "WrittenPlace.hpp"
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <stop_token>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -96,6 +101,59 @@ TEST_F(RequestLaneTest, AnswersAnFsyncNeedsDoNotWait)
     EXPECT_EQ(log, "w2 w3 a2 ");
     RunThread(0);
     EXPECT_EQ(log, "w2 w3 a2 w1 d1 a1 d2 d3 ") << "each is answered once";
+}
+
+// Regression guard: while an fsync took the first of two writes out, the thread ran the
+// second. Where both wrote, the old bytes stayed.
+TEST_F(RequestLaneTest, NoWriteRunsBeforeOneThatIsTakenOut)
+{
+    constexpr std::uint64_t Rounds = 3000;
+    constexpr std::uint64_t Writes = 6;
+    std::mutex mutex;
+    std::vector<std::uint64_t> order;
+    RequestLane both { 1, [](std::size_t) { }, [](std::uint64_t) { } };
+    const auto run = [&](std::uint64_t request) {
+        const std::scoped_lock lock(mutex);
+        order.push_back(request);
+    };
+    std::uint64_t next = 1;
+    for (std::uint64_t round = 0; round < Rounds; ++round) {
+        std::vector<std::uint64_t> requests;
+        for (std::uint64_t index = 0; index < Writes; ++index, ++next) {
+            requests.push_back(next);
+            RequestLane::Request write { .id = next, .task = {}, .write = {}, .place = [] { return WrittenPlace { .file = 10 }; } };
+            write.write = [&, request = next](const std::stop_token&) -> RequestLane::Task {
+                return [&, request](const std::stop_token&, RequestLane::Mode) {
+                    run(request);
+                    both.Answer(request, {}, true);
+                };
+            };
+            both.Run({}, std::move(write));
+        }
+        std::vector<std::uint64_t> written;
+        std::atomic<bool> begun = false;
+        std::jthread thread([&] {
+            begun = true;
+            while (const auto request = both.RunNextWrite({}, 0)) {
+                written.push_back(*request);
+            }
+        });
+        while (!begun) {
+        }
+        auto taken = both.TakeAll({}, requests);
+        thread.join();
+        for (const std::uint64_t request : written) {
+            both.OnWritten({}, request);
+        }
+        for (std::size_t index = 0; index < requests.size(); ++index) {
+            if (auto& write = taken.at(index); write) {
+                write->task({}, RequestLane::Mode::Early);
+                both.OnEarly({}, requests.at(index));
+            }
+        }
+    }
+    EXPECT_EQ(order.size(), Rounds * Writes);
+    EXPECT_TRUE(std::ranges::is_sorted(order));
 }
 
 // A copy reads one file and writes another.

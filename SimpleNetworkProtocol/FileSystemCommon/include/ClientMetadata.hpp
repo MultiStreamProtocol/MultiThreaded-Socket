@@ -78,16 +78,32 @@ public:
     // on, on the server too. Replies to requests sent before now are out of
     // date. Requests sent later reach the server after the write.
     void NoteWriteSent(std::uintmax_t end, const timespec& now);
-    // The oldest one was answered. `mtime`: the file's after the write; nullptr
+    // The number of the last one (UnsyncedChanges), for GetSizeAfter.
+    void NoteNewestWrite(std::uint64_t writeId) noexcept { _newestWrite = writeId; }
+    // After NoteWriteAnswered: the size of the file, if the server found `size`
+    // after this write. An fsync has later changes done and answered ahead of
+    // earlier answers, so only the answer to the newest change tells the size.
+    [[nodiscard]] std::uintmax_t GetSizeAfter(std::uint64_t writeId, std::uintmax_t size) const noexcept;
+    // One was answered. `mtime`: the file's after the write; nullptr
     // if the write failed.
     void NoteWriteAnswered(const timespec* mtime) noexcept;
     [[nodiscard]] bool HasWritesInFlight() const noexcept { return _writesInFlight > 0; }
     // The same for a truncate the application need not wait for.
     void NoteTruncateSent(std::uintmax_t size);
     void NoteTruncateAnswered() noexcept { NoteSizeAnswered(); }
+    // A truncate the application does wait for was sent, and later done.
+    void NoteTruncateAsked() noexcept { _newestWrite = 0; }
+    void NoteTruncated(std::uintmax_t size) noexcept;
     // The size the file has with the writes and truncates on their way; nullopt
     // if there are none: then the server's size counts.
     [[nodiscard]] const std::optional<std::uintmax_t>& GetLocalSize() const noexcept { return _localSize; }
+    // The size the file has for the client. The Leaf's is that of the shard, which
+    // may still have resizes to do.
+    [[nodiscard]] std::uintmax_t GetSize() const noexcept;
+    // The shard is told to make this the size.
+    void NoteSize(std::uintmax_t size) noexcept { _size = size; }
+    // A write failed: whatever the shard has, until the server tells.
+    void ForgetSize() noexcept { _size.reset(); }
     // The client changed the file, or the entries of the directory, itself: the
     // kept attributes follow it, and older replies are not kept.
     void NoteOwnChange(const timespec& now, bool data, int links);
@@ -182,6 +198,10 @@ private:
     // Writes and truncates on their way, and the size after them.
     std::uint64_t _sizeChanges = 0;
     std::optional<std::uintmax_t> _localSize;
+    // The last size sent to the server or given to the shard.
+    std::optional<std::uintmax_t> _size;
+    // 0: the last change of the size was no write.
+    std::uint64_t _newestWrite = 0;
     std::uint64_t _failedWrites = 0;
     std::uint64_t _writesDone = 0; // answered
     std::uint64_t _writesSynced = 0;

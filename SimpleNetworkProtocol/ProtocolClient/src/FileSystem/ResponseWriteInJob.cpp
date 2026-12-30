@@ -52,7 +52,7 @@ ResponseInFuseNetworkJob::Message ResponseWriteInJob::ExecuteResponse(ITaskSched
         // The server was started anew, and could not open the file again: it was
         // unlinked. There is nobody to miss the data.
         error = 0;
-        size = static_cast<off_t>(leaf.GetSize());
+        size = static_cast<off_t>(leaf.Client().GetSize());
         mtime = {};
     }
     leaf.Client().NoteWriteAnswered(error == 0 ? &mtime : nullptr);
@@ -75,7 +75,12 @@ ResponseInFuseNetworkJob::Message ResponseWriteInJob::ExecuteResponse(ITaskSched
     // it put into the cache are dropped. Later writes and truncates may have
     // changed the size the server knew.
     const ResizeLeafCacheJob::Written finished { .offset = write->offset, .length = write->length, .failed = error != 0, .notifier = RemoteFileSystem::notifier.load() };
-    const auto newSize = leaf.Client().GetLocalSize().value_or(static_cast<std::uintmax_t>(size));
+    const auto newSize = leaf.Client().GetSizeAfter(writeId, static_cast<std::uintmax_t>(size));
+    if (error == 0) {
+        leaf.Client().NoteSize(newSize);
+    } else if (!leaf.Client().GetLocalSize()) {
+        leaf.Client().ForgetSize();
+    }
     scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(write->leaf, GetINode(leaf), newSize, finished, nullptr,
         [reply = write->reply, error](fuse_req_t) {
             if (reply) {
