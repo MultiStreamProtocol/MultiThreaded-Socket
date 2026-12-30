@@ -336,6 +336,20 @@ loss, before (master `89f56e3`) and after this change alone. `fsx` does random o
 What is left there is mostly `copy_file_range`, which waits for the server, then reads of what was copied, and `msync`. Without delay these
 tests take 2 to 9 s.
 
+Copies of up to 128 KB the client has the bytes of are ordinary writes. Same conditions, before (the change above) and after:
+
+| | Before | After |
+|---|---|---|
+| 1000 operations of `fsx` with `O_DIRECT` (2 seeds) | 10.2 s, 9.6 s | 0.5 s, 0.3 s |
+| generic/075, one run | 181 s | 70 s |
+| generic/112, one run | 171 s | 72 s |
+| generic/263, one run | 280 s | 119 s |
+| generic/760, one run | 244 s | 4 s |
+| generic/091, one run | 479 s | 6 s |
+
+075, 112 and 263 write through `mmap` too and call `msync`, which has to wait for the server: that is what is left. Without delay a
+copy of up to 20 KB takes 0.1 ms, before and after.
+
 A directory with more than 1000 entries is sent in parts, as the application looks up names in it. No listing before, files of 16 KB (read) and
 100 bytes, random order, one run each, `b17ac3c` against the change:
 

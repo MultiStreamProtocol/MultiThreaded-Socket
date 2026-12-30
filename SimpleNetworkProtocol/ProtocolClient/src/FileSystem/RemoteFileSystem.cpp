@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "ClientSettings.hpp"
+#include "CopyCachedRangeJob.hpp"
 #include "FuseReadFileJob.hpp"
 #include "FuseRequestTracker.hpp"
 #include "IClientTaskScheduler.hpp"
@@ -385,6 +386,25 @@ void RemoteFileSystem::FuseCreate(fuse_req_t request, fuse_ino_t parent, const c
         RequestCreateJob::Params { .mode = mode, .uid = context->uid, .gid = context->gid }));
 }
 
+Protocol::IPacket::List RemoteFileSystem::TakePacketsForWrite(Protocol::SendPool& pool, fuse_req_t request, std::size_t size)
+{
+    Protocol::IPacket::List packets;
+    while (packets.empty()) {
+        // The other requests must find some: those of the writes come back only
+        // after the main queue has sent them.
+        const std::size_t forOtherRequests = Protocol::ScalePackets(ClientSettings::PacketsForOtherRequests, pool.GetPayloadSize());
+        constexpr auto Patience = std::chrono::milliseconds(50);
+        const std::size_t count = RequestWriteJob::PacketsFor(size, pool.GetPayloadSize());
+        packets = pool.Take({}, count, count, forOtherRequests, Patience);
+        const auto* const kernel = notifier.load();
+        if (packets.empty() && (fuse_req_interrupted(request) != 0 || (kernel != nullptr && kernel->IsSessionOver()))) {
+            FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EINTR));
+            break;
+        }
+    }
+    return packets;
+}
+
 void RemoteFileSystem::FuseWriteBuf(fuse_req_t request, fuse_ino_t inode, fuse_bufvec* bufv, off_t offset, fuse_file_info* fileInfo)
 {
     FUSE_TRACK(request, "write_buf");
@@ -396,19 +416,9 @@ void RemoteFileSystem::FuseWriteBuf(fuse_req_t request, fuse_ino_t inode, fuse_b
              << " off: " << offset;
 
     const auto pool = dynamic_cast<IClientTaskScheduler&>(*scheduler).GetSendPool();
-    Protocol::IPacket::List packets;
-    while (packets.empty()) {
-        // The other requests must find some: those of the writes come back only
-        // after the main queue has sent them.
-        const std::size_t forOtherRequests = Protocol::ScalePackets(ClientSettings::PacketsForOtherRequests, pool->GetPayloadSize());
-        constexpr auto Patience = std::chrono::milliseconds(50);
-        const std::size_t count = RequestWriteJob::PacketsFor(size, pool->GetPayloadSize());
-        packets = pool->Take({}, count, count, forOtherRequests, Patience);
-        const auto* const kernel = notifier.load();
-        if (packets.empty() && (fuse_req_interrupted(request) != 0 || (kernel != nullptr && kernel->IsSessionOver()))) {
-            FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EINTR));
-            return;
-        }
+    auto packets = TakePacketsForWrite(*pool, request, size);
+    if (packets.empty()) {
+        return;
     }
     RequestWriteJob::LayOut(packets, size);
     const ssize_t count = ReadFuseBuffer(*bufv, packets, RequestWriteJob::DataOffset);
@@ -544,9 +554,18 @@ void RemoteFileSystem::FuseCopyFileRange(fuse_req_t request, fuse_ino_t inodeIn,
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EINVAL));
         return;
     }
-    scheduler->Schedule(std::make_unique<RequestCopyRangeJob>(request,
-        RequestCopyRangeJob::Place { .inode = inodeIn, .file = GetFileHandle(fileInfoIn).remoteFile, .offset = offsetIn },
-        RequestCopyRangeJob::Place { .inode = inodeOut, .file = GetFileHandle(fileInfoOut).remoteFile, .offset = offsetOut }, length));
+    const RequestCopyRangeJob::Place from { .inode = inodeIn, .file = GetFileHandle(fileInfoIn).remoteFile, .offset = offsetIn };
+    const RequestCopyRangeJob::Place destination { .inode = inodeOut, .file = GetFileHandle(fileInfoOut).remoteFile, .offset = offsetOut };
+    if (length == 0 || length > CopyCachedRangeJob::MaxLength) {
+        scheduler->Schedule(std::make_unique<RequestCopyRangeJob>(request, from, destination, length));
+        return;
+    }
+    // Here, not in a job: no queue may wait for packets.
+    auto pool = dynamic_cast<IClientTaskScheduler&>(*scheduler).GetSendPool();
+    auto packets = TakePacketsForWrite(*pool, request, length);
+    if (!packets.empty()) {
+        scheduler->Schedule(std::make_unique<CopyCachedRangeJob>(std::make_unique<RangeCopy>(request, from, destination, length, std::move(pool), std::move(packets))));
+    }
 }
 
 } // namespace FastTransport::TaskQueue

@@ -35,6 +35,13 @@ ssize_t CopyRange(int from, off_t fromOffset, int target, off_t targetOffset, st
     return copy_file_range(from, &fromOffset, target, &targetOffset, length, 0);
 }
 
+// On the server. The client does not read files of this size ahead.
+void MakeUncachedSource(const std::filesystem::path& path)
+{
+    std::ofstream(path) << "0123456789";
+    std::filesystem::resize_file(path, 300'000);
+}
+
 int OpenRead(const std::filesystem::path& path)
 {
     return open(path.c_str(), O_RDONLY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,bugprone-signed-bitwise)
@@ -70,7 +77,7 @@ TEST(CopyRangeTest, TheServerCopies)
 }
 
 // Both files have writes the server does not know of, and the client has read
-// the bytes that are replaced.
+// the bytes that are replaced. The client has all it copies.
 TEST(CopyRangeTest, KeepsTheOrderWithWrites)
 {
     RunWithRestartableServer("copy_range_order", 52000, {
@@ -99,14 +106,44 @@ TEST(CopyRangeTest, KeepsTheOrderWithWrites)
                                                         });
 }
 
+// The same when the client does not have the bytes: the server copies.
+TEST(CopyRangeTest, KeepsTheOrderWhenTheServerCopies)
+{
+    RunWithRestartableServer("copy_range_order2", 52600, {
+                                                             [](RestartSetup& setup) {
+                                                                 constexpr int Files = 20;
+                                                                 // Before the client knows the directory.
+                                                                 for (int i = 0; i < Files; ++i) {
+                                                                     MakeUncachedSource(setup.server / ("source" + std::to_string(i)));
+                                                                 }
+                                                                 bool result = true;
+                                                                 for (int i = 0; i < Files; ++i) {
+                                                                     const std::string name = std::to_string(i);
+                                                                     const int source = OpenRead(setup.mount / ("source" + name));
+                                                                     const int target = OpenNew(setup.mount / ("target" + name));
+                                                                     result = Check(source >= 0 && WriteAll(target, "abcdefghij", 0), "write") && result;
+                                                                     result = Check(CopyRange(source, 2, target, 4, 3) == 3, "copy") && result;
+                                                                     std::string text(10, ' ');
+                                                                     result = Check(pread(target, text.data(), 10, 0) == 10, "read after") && SameContent(text, "abcd234hij", "the client") && result;
+                                                                     result = Check(WriteAll(target, "Z", 5) && fsync(target) == 0, "write again") && result;
+                                                                     result = SameContent(ReadWhole(setup.server / ("target" + name)), "abcd2Z4hij", "the server") && result;
+                                                                     close(source);
+                                                                     close(target);
+                                                                 }
+                                                                 return result;
+                                                             },
+                                                         });
+}
+
 // The server copied, but the answer with the number of bytes was lost.
 TEST(CopyRangeTest, AnswerLostInARestart)
 {
     RunWithRestartableServer("copy_range_lost", 52300, {
                                                            [](RestartSetup& setup) {
-                                                               const int source = OpenNew(setup.mount / "source");
+                                                               MakeUncachedSource(setup.server / "source");
+                                                               const int source = OpenRead(setup.mount / "source");
                                                                const int target = OpenNew(setup.mount / "target");
-                                                               bool result = Check(source >= 0 && target >= 0 && WriteAll(source, "0123456789", 0) && fsync(source) == 0 && fsync(target) == 0, "before");
+                                                               bool result = Check(source >= 0 && target >= 0 && fsync(target) == 0, "before");
                                                                setup.link.DropAnswers(true);
                                                                auto copy = std::async(std::launch::async, [&] { return CopyRange(source, 0, target, 0, 10); });
                                                                result = Check(WaitFor([&] { return StatusOf(setup.server / "target").st_size == 10; }), "the server did it") && result;

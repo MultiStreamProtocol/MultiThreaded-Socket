@@ -1,11 +1,14 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <string_view>
 
 #include "FileSystem.hpp"
 #include "FuseNotifier.hpp"
+#include "IPacket.hpp"
 #include "ITaskScheduler.hpp"
+#include "SendPool.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -43,6 +46,9 @@ private:
     static void FuseRmdir(fuse_req_t request, fuse_ino_t parent, const char* name);
     static void FuseRename(fuse_req_t request, fuse_ino_t parent, const char* name, fuse_ino_t newParent, const char* newName, unsigned int flags);
     static void FuseCreate(fuse_req_t request, fuse_ino_t parent, const char* name, mode_t mode, fuse_file_info* fileInfo);
+    // Free ones for a write of `size` bytes, which may take a while. Empty if the request was
+    // interrupted: it is answered then.
+    static Protocol::IPacket::List TakePacketsForWrite(Protocol::SendPool& pool, fuse_req_t request, std::size_t size);
     static void FuseWriteBuf(fuse_req_t request, fuse_ino_t inode, fuse_bufvec* bufv, off_t offset, fuse_file_info* fileInfo);
     static void FuseFlush(fuse_req_t request, fuse_ino_t inode, fuse_file_info* fileInfo);
     static void FuseFsync(fuse_req_t request, fuse_ino_t inode, int dataOnly, fuse_file_info* fileInfo);
