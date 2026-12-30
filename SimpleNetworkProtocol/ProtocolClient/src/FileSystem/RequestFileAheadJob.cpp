@@ -16,6 +16,7 @@
 #include "Logger.hpp"
 #include "MessageType.hpp"
 #include "RequestReadFileJob.hpp"
+#include "RequestReleaseAheadJob.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[RequestFileAheadJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
@@ -38,6 +39,7 @@ FuseNetworkJob::Message RequestFileAheadJob::ExecuteMain(std::stop_token /*stop*
     if (!_leaf->CanOpenLocally()) {
         // Removed meanwhile. The reads that wait for the block ask themselves.
         AddCacheJob(std::make_unique<FailBlockCacheJob>(inode, 0, ESTALE, remoteFile));
+        SetNext(std::make_unique<RequestReleaseAheadJob>(_leaf));
         return {};
     }
 

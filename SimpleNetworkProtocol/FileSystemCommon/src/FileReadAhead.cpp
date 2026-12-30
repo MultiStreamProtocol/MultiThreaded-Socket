@@ -205,7 +205,6 @@ FileReadAhead::Handle FileReadAhead::TakeHandle(RemoteFileId remoteFile)
     }
     auto handle = std::move(found->second);
     _handles.erase(found);
-    _wholeDirectories.NoteArrived();
     return handle;
 }
 

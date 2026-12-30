@@ -152,6 +152,7 @@ public:
     [[nodiscard]] std::chrono::steady_clock::duration GetServerTimeout() const noexcept { return _serverTimeout; }
 
 private:
+    std::optional<ServerIdentity> _serverIdentity;
     std::atomic<std::chrono::steady_clock::duration> _serverTimeout { std::chrono::seconds(30) };
     std::uint64_t _changes = 0;
     std::uint64_t _lastClientFile = 0;
@@ -160,17 +161,16 @@ private:
     std::unordered_map<std::uint64_t, SentRequest> _sentRequests;
     std::unordered_map<RemoteFileId, OpenFile> _openFiles;
     std::string _serverBoot;
-    std::optional<ServerIdentity> _serverIdentity;
     std::uint64_t _nextClientInode = FirstClientInode();
     static std::uint64_t FirstClientInode();
     std::map<std::pair<const Leaf*, std::string>, int> _changingNames;
     std::unordered_map<const FileHandle*, std::unique_ptr<FileHandle>> _fileHandles;
     std::vector<std::weak_ptr<Leaf>> _pendingTimes;
-    std::atomic<bool> _hasPendingTimes { false };
     RequestOrder _requestOrder;
     DirectoryReadAhead _directoryReadAhead;
     FileReadAhead _fileReadAhead;
     UnsyncedChanges _unsyncedChanges;
+    std::atomic<bool> _hasPendingTimes { false };
 };
 
 } // namespace FastTransport::FileSystem

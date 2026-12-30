@@ -47,8 +47,9 @@ public:
         std::shared_ptr<Leaf> leaf;
     } __attribute__((aligned(32)));
     void NoteHandle(RemoteFileId remoteFile, Handle handle) { _handles.insert_or_assign(remoteFile, std::move(handle)); }
-    // The data came: another file may be fetched.
     [[nodiscard]] Handle TakeHandle(RemoteFileId remoteFile);
+    // A file from TakeNext is here, or will not come: another one may be fetched.
+    void NoteArrived(const Leaf& file, Time now) { _wholeDirectories.NoteArrived(file, now); }
 
     enum class Order : std::uint8_t {
         Name,

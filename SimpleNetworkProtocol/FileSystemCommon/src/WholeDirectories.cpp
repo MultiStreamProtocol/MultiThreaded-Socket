@@ -4,7 +4,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "FileReadAhead.hpp"
 #include "Leaf.hpp"
@@ -13,38 +15,48 @@ namespace FastTransport::FileSystem {
 
 void WholeDirectories::NoteOpened(const Leaf& file, Time now)
 {
-    _free = now - std::exchange(_lastOpened, now) > FileReadAhead::Pause ? MaxOnTheWay : std::min(_free + 1, MaxOnTheWay);
+    if (_bytes == 0) {
+        _lastArrived = now;
+    } else if (now - _lastArrived > FileReadAhead::Pause) {
+        // They went with a connection.
+        _files.clear();
+        _onTheWay.clear();
+        _bytes = 0;
+        _lastArrived = now;
+    }
     const auto* const parent = file.GetParent();
-    if (parent == nullptr || file.IsDetached() || !FileReadAhead::IsWorthFetching(file) || parent->GetChildren().size() > MaxEntries) {
+    if (parent == nullptr || file.IsDetached() || !FileReadAhead::IsWorthFetching(file)) {
         return;
     }
     auto& directory = Find(*parent, now);
-    if (directory.done) {
-        return;
-    }
     directory.opened.insert(&file);
-    // One directory after another. This one has its turn when another file of it is opened.
-    if (_files.empty() && directory.opened.size() >= std::max(MinOpened, parent->GetChildren().size() / FilesPerOpened)) {
+    if (directory.opened.size() >= directory.needed && file.GetName().native() > directory.last) {
         AddFilesOf(*parent, directory);
     }
 }
 
 std::shared_ptr<Leaf> WholeDirectories::TakeNext()
 {
-    while (_free > 0 && !_files.empty()) {
-        auto file = _files.front().lock();
+    while (_onTheWay.size() < MaxOnTheWay && !_files.empty()) {
+        const auto next = std::move(_files.front());
         _files.pop_front();
-        if (file != nullptr) {
-            --_free;
+        auto file = next.leaf.lock();
+        if (file != nullptr && _onTheWay.emplace(file.get(), next.size).second) {
             return file;
         }
+        _bytes -= next.size;
     }
     return nullptr;
 }
 
-void WholeDirectories::NoteArrived()
+void WholeDirectories::NoteArrived(const Leaf& file, Time now)
 {
-    _free = std::min(_free + 1, MaxOnTheWay);
+    const auto found = _onTheWay.find(&file);
+    if (found != _onTheWay.end()) {
+        _bytes -= found->second;
+        _onTheWay.erase(found);
+        _lastArrived = now;
+    }
 }
 
 WholeDirectories::Directory& WholeDirectories::Find(const Leaf& directory, Time now)
@@ -57,7 +69,7 @@ WholeDirectories::Directory& WholeDirectories::Find(const Leaf& directory, Time 
         if (_directories.size() == MaxDirectories) {
             _directories.erase(_directories.begin());
         }
-        _directories.push_back({ .leaf = directory.weak_from_this(), .lastOpened = now, .opened = {} });
+        _directories.push_back({ .leaf = directory.weak_from_this(), .lastOpened = now, .opened = {}, .last = {} });
     }
     _directories.back().lastOpened = now;
     return _directories.back();
@@ -65,19 +77,32 @@ WholeDirectories::Directory& WholeDirectories::Find(const Leaf& directory, Time 
 
 void WholeDirectories::AddFilesOf(const Leaf& leaf, Directory& directory)
 {
-    directory.done = true;
+    const auto& children = leaf.GetChildren();
+    std::vector<File> files;
     std::uintmax_t bytes = 0;
-    for (const auto& [name, child] : leaf.GetChildren()) {
-        if (!FileReadAhead::IsWorthFetching(*child) || directory.opened.contains(child.get())) {
-            continue;
+    std::size_t entries = 0;
+    const std::string* last = nullptr;
+    for (auto child = children.upper_bound(directory.last); child != children.end() && entries < MaxPortion; ++child) {
+        const auto& file = child->second;
+        if (FileReadAhead::IsWorthFetching(*file) && !directory.opened.contains(file.get())) {
+            const std::uintmax_t size = file->GetSize();
+            if (_bytes + bytes + size > MaxBytes) {
+                break;
+            }
+            bytes += size;
+            files.push_back({ .leaf = file, .size = size });
         }
-        bytes += child->GetSize();
-        if (bytes > FileReadAhead::MaxBytes) {
-            _files.clear();
-            return;
-        }
-        _files.push_back(child);
+        ++entries;
+        last = &file->GetName().native();
     }
+    directory.needed = std::max(MinOpened, (directory.passed + entries) / FilesPerOpened);
+    if (last == nullptr || directory.opened.size() < directory.needed) {
+        return;
+    }
+    directory.last = *last;
+    directory.passed += entries;
+    _bytes += bytes;
+    _files.insert(_files.end(), files.begin(), files.end());
 }
 
 } // namespace FastTransport::FileSystem

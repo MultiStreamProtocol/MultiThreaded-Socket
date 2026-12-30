@@ -12,6 +12,7 @@
 #include "Leaf.hpp"
 #include "PieceStatus.hpp"
 #include "RequestFileAheadJob.hpp"
+#include "RequestReleaseAheadJob.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -33,6 +34,7 @@ void ReadFileAheadJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_to
     if (stop.stop_requested() || tree.GetCache().GetFetches() >= tree.GetCache().GetMaxFetches()
         || blocks.GetStatus(0) != FileSystem::PieceStatus::NotFound || blocks.HasWrittenRanges(0) || blocks.HasPendingWrite(0)
         || !blocks.SetInFlight(0)) {
+        scheduler.Schedule(std::make_unique<RequestReleaseAheadJob>(_leaf));
         return;
     }
     scheduler.Schedule(std::make_unique<RequestFileAheadJob>(_leaf));

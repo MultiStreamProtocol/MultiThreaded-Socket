@@ -390,8 +390,9 @@ Every exception is logged with the name of the job. What is missing:
 - The small files read one after another are guessed too (`FileReadAhead`): at most 4 MB are fetched for nothing. The
   first two files of a run and files over 128 KB are not.
 - If the files of a directory are read in no order (`WholeDirectories`), the first 4 of them, or one of 32, wait for the
-  server. All others are fetched then, also if the application needs no more of them: at most 4 MB for each directory. If they are
-  more than that together, or the directory has more than 10000 entries, each file waits.
+  server. The others are fetched then, 4 MB at a time, also if the application needs no more of them: up to 32 files for each one it
+  opened. The client has to know the names: a directory with more than 1000 entries is not sent ahead, so without
+  a listing each file there takes two round trips.
 - A walk through a tree is guessed (`DirectoryReadAhead`): directories the application skips were read for nothing, at
   most 128 of them. They keep their places, so after so many the client asks for no more until there was no `opendir`
   for 5 s. Directories with more than 1000 entries or 256 KB are not sent ahead.
