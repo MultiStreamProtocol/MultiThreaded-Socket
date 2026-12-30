@@ -43,21 +43,25 @@ namespace {
     // What the server sends of a directory: the names with the targets of links.
     struct Sent {
         std::map<std::string, std::string> names;
-        bool complete = false;
+        bool all = false;
+        bool more = false;
+        std::string next;
         // Of the directory itself.
         bool hasStatus = false;
-    } __attribute__((aligned(64)));
-    Sent AskServer(FileSystem::FileTree& tree, std::uint64_t inode, bool ahead)
+    } __attribute__((aligned(128)));
+    Sent AskServer(FileSystem::FileTree& tree, std::uint64_t inode, bool ahead, bool inParts, const std::string& after)
     {
         Protocol::MessageWriter request(MakeFreePackets(4));
-        request << std::uint64_t { 1 } << inode << ahead;
+        request << std::uint64_t { 1 } << inode << ahead << inParts << after;
         Protocol::MessageReader reply(RunJob<ResponseDirectoryJob>(tree, request, 400));
         MessageType type {};
         std::uint64_t requestId = 0;
         std::uint64_t directory = 0;
+        std::string sentAfter;
         bool more = false;
         Sent sent;
-        reply >> type >> requestId >> directory >> sent.hasStatus;
+        reply >> type >> requestId >> directory >> sentAfter >> sent.hasStatus;
+        EXPECT_EQ(sentAfter, after);
         EXPECT_EQ(type, MessageType::ResponseDirectory);
         EXPECT_EQ(directory, inode);
         const auto readStatus = [&reply](std::string& linkTarget) {
@@ -78,7 +82,7 @@ namespace {
             readStatus(sent.names[name]);
             reply >> more;
         }
-        reply >> sent.complete;
+        reply >> sent.all >> sent.more >> sent.next;
         EXPECT_FALSE(reply.IsBad());
         return sent;
     }
@@ -171,6 +175,60 @@ TEST_F(MetadataCacheTest, OutdatedOrIncompleteDirectoryIsNotTrusted)
     EXPECT_FALSE(IsMissing(FUSE_ROOT_ID, "other"));
 }
 
+// Regression: the client knew no names of a directory with more than 1000 entries, so each
+// lookup in it took a round trip.
+TEST_F(MetadataCacheTest, LookupsBringTheNextParts)
+{
+    ReceiveSession(Caller, DirectoryMode);
+    ASSERT_TRUE(Send(RequestLookupJob(session.NewRequest(), FUSE_ROOT_ID, "x")));
+    auto part = std::move(next);
+    ASSERT_NE(part, nullptr);
+    ASSERT_TRUE(SendAs(lastRequest + 100, *part));
+    ReceivePart({ { "a", Listed(20, FileMode, 1) }, { "b", Listed(21, FileMode, 1) } }, { .after = "", .next = "b", .more = true, .all = true });
+    EXPECT_TRUE(scheduler.TakeRequests().empty()) << "nobody has asked for another name";
+    EXPECT_FALSE(Send(RequestLookupJob(session.NewRequest(), FUSE_ROOT_ID, "a")));
+    EXPECT_FALSE(IsMissing(FUSE_ROOT_ID, "a1")) << "not known before the last part";
+
+    part = std::move(next);
+    ASSERT_NE(part, nullptr) << "for a1";
+    ASSERT_TRUE(SendAs(lastRequest + 100, *part));
+    const auto asked = lastRequest;
+    ASSERT_TRUE(Send(RequestLookupJob(session.NewRequest(), FUSE_ROOT_ID, "z")));
+    EXPECT_EQ(next, nullptr) << "one is on its way";
+    lastRequest = asked;
+    ReceivePart({ { "c", Listed(22, FileMode, 1) } }, { .after = "b", .next = "c", .more = true, .all = true });
+    const auto requests = scheduler.TakeRequests();
+    ASSERT_EQ(requests.size(), 1U) << "z was not in it";
+    ASSERT_TRUE(SendAs(lastRequest + 100, *requests.front()));
+    ReceivePart({ { "d", Listed(23, FileMode, 1) } }, { .after = "c", .next = "c", .more = false, .all = true });
+    EXPECT_TRUE(tree.GetRoot().Directory().ChildrenKnown());
+    EXPECT_TRUE(IsMissing(FUSE_ROOT_ID, "none"));
+    EXPECT_FALSE(Send(RequestLookupJob(session.NewRequest(), FUSE_ROOT_ID, "d")));
+}
+
+TEST_F(MetadataCacheTest, PartsWithAGapDoNotMakeTheNamesKnown)
+{
+    auto& directory = tree.GetRoot().Directory();
+    const auto receive = [&](const std::string& after, bool more, bool all) {
+        (void)directory.NotePart({ .after = after, .next = after + "x", .more = more, .all = all }, false);
+        return directory.ChildrenKnown();
+    };
+    EXPECT_FALSE(receive("", true, true));
+    // A leaf was dropped, or the server refused a change.
+    directory.SetChildrenKnown(false);
+    EXPECT_FALSE(receive("x", false, true));
+
+    EXPECT_FALSE(receive("", true, false)) << "something is mounted there";
+    EXPECT_FALSE(receive("x", false, true));
+
+    EXPECT_FALSE(receive("", true, true));
+    (void)directory.NotePart({ .after = "x", .next = "", .more = false, .all = true }, true);
+    EXPECT_FALSE(directory.ChildrenKnown()) << "outdated";
+
+    EXPECT_FALSE(receive("", true, true));
+    EXPECT_TRUE(receive("x", false, true));
+}
+
 // The kernel does not hold it, so it goes when it has not been used for the lifetime.
 TEST_F(MetadataCacheTest, UnusedEntriesSentInAdvanceAreForgotten)
 {
@@ -196,17 +254,66 @@ TEST(DirectoryInAdvanceTest, ServerSendsAllOrNothing)
     std::filesystem::create_directory(share / "dir");
     FileSystem::FileTree tree(std::filesystem::path(share), dir.Path() / "cache");
 
-    auto sent = AskServer(tree, FileSystem::RootInode, false);
-    EXPECT_TRUE(sent.complete);
+    auto sent = AskServer(tree, FileSystem::RootInode, false, false, "");
+    EXPECT_TRUE(sent.all);
+    EXPECT_FALSE(sent.more);
     EXPECT_EQ(sent.names, (std::map<std::string, std::string> { { "0", "" }, { "1", "" }, { "2", "" }, { "dir", "" }, { "link", "nowhere" } }));
 
     CreateFiles(share, ResponseDirectoryJob::MaxEntries);
-    sent = AskServer(tree, FileSystem::RootInode, false);
-    EXPECT_FALSE(sent.complete) << "too many";
+    sent = AskServer(tree, FileSystem::RootInode, false, false, "");
+    EXPECT_TRUE(sent.more) << "too many";
+    EXPECT_EQ(sent.next, "") << "from the beginning";
     EXPECT_TRUE(sent.names.empty());
 
-    sent = AskServer(tree, 12345, false);
-    EXPECT_FALSE(sent.complete) << "there is none";
+    sent = AskServer(tree, 12345, false, false, "");
+    EXPECT_FALSE(sent.all) << "there is none";
+    EXPECT_FALSE(sent.more);
+    tree.GetServerFiles().ForgetClient();
+}
+
+TEST(DirectoryInAdvanceTest, ServerSendsParts)
+{
+    const TempDir dir;
+    const auto share = dir.Path() / "share";
+    CreateFiles(share, (2 * ResponseDirectoryJob::MaxEntries) + 10);
+    FileSystem::FileTree tree(std::filesystem::path(share), dir.Path() / "cache");
+
+    std::map<std::string, std::string> names;
+    std::string after;
+    int parts = 0;
+    for (bool more = true; more && parts < 10; ++parts) {
+        const auto sent = AskServer(tree, FileSystem::RootInode, false, true, after);
+        EXPECT_TRUE(sent.all);
+        ASSERT_FALSE(sent.names.empty());
+        EXPECT_GT(sent.names.begin()->first, after);
+        EXPECT_EQ(sent.next, sent.more ? sent.names.rbegin()->first : after);
+        names.insert(sent.names.begin(), sent.names.end());
+        after = sent.next;
+        more = sent.more;
+        // The parts do not depend on the names before them.
+        std::filesystem::remove(share / sent.names.begin()->first);
+    }
+    EXPECT_EQ(parts, 3);
+    EXPECT_EQ(names.size(), (2 * ResponseDirectoryJob::MaxEntries) + 10);
+    tree.GetServerFiles().ForgetClient();
+}
+
+// One lookup in a directory with a million files must not make the server read them all.
+TEST(DirectoryInAdvanceTest, NothingOfAHugeDirectory)
+{
+    const TempDir dir;
+    const auto share = dir.Path() / "share";
+    std::filesystem::create_directories(share);
+    std::ofstream(share / "file") << "data";
+    std::filesystem::create_directory(share / "links");
+    for (std::size_t index = 0; index <= ResponseDirectoryJob::MaxNames; ++index) {
+        std::filesystem::create_hard_link(share / "file", share / "links" / std::to_string(index));
+    }
+    FileSystem::FileTree tree(share / "links", dir.Path() / "cache");
+    const auto sent = AskServer(tree, FileSystem::RootInode, false, true, "");
+    EXPECT_FALSE(sent.all);
+    EXPECT_FALSE(sent.more);
+    EXPECT_TRUE(sent.names.empty());
     tree.GetServerFiles().ForgetClient();
 }
 
@@ -216,8 +323,8 @@ TEST(DirectoryInAdvanceTest, MountPointsAreNotReadAhead)
     const TempDir dir;
     FileSystem::FileTree tree(std::filesystem::path("/"), dir.Path() / "cache");
     const auto inode = tree.GetServerFiles().IssueServerInode(tree.GetRoot().AddChild("proc", std::filesystem::file_type::directory, 0));
-    const auto sent = AskServer(tree, inode, true);
-    EXPECT_FALSE(sent.complete);
+    const auto sent = AskServer(tree, inode, true, false, "");
+    EXPECT_FALSE(sent.all);
     EXPECT_FALSE(sent.hasStatus);
     EXPECT_TRUE(sent.names.empty());
 }

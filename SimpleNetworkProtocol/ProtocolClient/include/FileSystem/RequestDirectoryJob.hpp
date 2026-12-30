@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <stop_token>
+#include <string>
 
 #include "FuseNetworkJob.hpp"
 
@@ -20,6 +21,10 @@ public:
     explicit RequestDirectoryJob(std::shared_ptr<FileSystem::Leaf> directory);
     // `then` goes to the server after it.
     RequestDirectoryJob(std::shared_ptr<FileSystem::Leaf> directory, std::unique_ptr<FuseNetworkJob> then);
+    // The next part of it, however large it is, because the application asks for names in it;
+    // nullptr if there is none to ask for. The others want a directory only as a whole: a
+    // listing brings the names of a large one.
+    static std::unique_ptr<RequestDirectoryJob> CreatePart(FileSystem::Leaf& directory);
     // For the next directory nobody has opened yet (DirectoryReadAhead), and then for the ones
     // after it; nullptr if there is none.
     static std::unique_ptr<RequestDirectoryJob> CreateAhead(FileSystem::FileTree& tree);
@@ -28,6 +33,8 @@ public:
 private:
     std::shared_ptr<FileSystem::Leaf> _directory;
     std::unique_ptr<FuseNetworkJob> _then;
+    std::string _after;
+    bool _inParts = false;
     bool _ahead = false;
 };
 

@@ -89,9 +89,9 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
     writer << WaitForAnswer(_request);
     writer << ToServerInode(_parent);
     writer << _name;
-    if (parent != nullptr && parent->Directory().TakeListingTurn()) {
+    if (parent != nullptr) {
         // Where one name is asked for, others follow.
-        SetNext(std::make_unique<RequestDirectoryJob>(parent->shared_from_this()));
+        SetNext(RequestDirectoryJob::CreatePart(*parent));
     }
 
     return {};

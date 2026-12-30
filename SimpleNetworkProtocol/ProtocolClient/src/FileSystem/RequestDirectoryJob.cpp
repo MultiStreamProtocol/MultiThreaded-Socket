@@ -27,6 +27,18 @@ RequestDirectoryJob::RequestDirectoryJob(std::shared_ptr<FileSystem::Leaf> direc
 {
 }
 
+std::unique_ptr<RequestDirectoryJob> RequestDirectoryJob::CreatePart(FileSystem::Leaf& directory)
+{
+    auto after = directory.Directory().TakeNextPart();
+    if (!after) {
+        return nullptr;
+    }
+    auto job = std::make_unique<RequestDirectoryJob>(directory.shared_from_this());
+    job->_after = std::move(*after);
+    job->_inParts = true;
+    return job;
+}
+
 std::unique_ptr<RequestDirectoryJob> RequestDirectoryJob::CreateAhead(FileSystem::FileTree& tree)
 {
     auto directory = tree.GetClientSession().GetDirectoryReadAhead().TakeNext();
@@ -48,7 +60,8 @@ FuseNetworkJob::Message RequestDirectoryJob::ExecuteMain(std::stop_token /*stop*
     }
     const std::uint64_t serverInode = _directory->GetParent() == nullptr ? FileSystem::RootInode : _directory->GetServerInode();
     TRACER() << "Execute"
-             << " directory: " << serverInode;
+             << " directory: " << serverInode
+             << " after: " << _after;
 
     NoteRequestSent();
     // As a listing (RequestReadDirPlusJob).
@@ -60,6 +73,8 @@ FuseNetworkJob::Message RequestDirectoryJob::ExecuteMain(std::stop_token /*stop*
     writer << GetRequestId();
     writer << serverInode;
     writer << _ahead;
+    writer << _inParts;
+    writer << _after;
 
     return {};
 }

@@ -477,14 +477,22 @@ The kernel asks for a directory page by page (`RequestReadDirPlusJob`), and
 ### A directory in advance
 
 With the first name the application looks up in a directory the client does not know, the client also asks for
-everything in it (`ClientDirectory::TakeListingTurn`, `RequestDirectoryJob`). It does so once per metadata lifetime.
+everything in it (`ClientDirectory::TakeNextPart`, `RequestDirectoryJob`). It does so once per metadata lifetime.
 The first `opendir` does the same: this request goes first, then the open.
+
+- A directory with more than 1000 entries or 256 KB comes in parts, in the order of the names. A lookup of a name the client
+  does not know brings the next one, if none is on its way; otherwise the client asks for it when that one is here. So a
+  program that needs one file gets 1000 names, not all. The request has the last name the client got, and with the last part
+  the client knows all names. The parts begin anew if a name went from the client's tree meanwhile (`ClientDirectory::NotePart`).
+- The server reads the names once and keeps those it has not sent (`UnsentNames`, for 8 directories). They may be old: it has
+  watched the directory since before it read them, so the client hears of each change. Without them (another run of the server) it reads the
+  directory again. Of more than 20000 entries it sends nothing: the names are read on its main queue.
+- An `opendir`, and the walk below, want no parts: the listing that follows brings the names of a large directory.
 
 - The client asks, the server does not send on its own: both messages leave together, so the answers come together too.
   The request is repeated after a lost connection like any other.
 - `ResponseDirectoryJob` watches the directory, then reads it: from then on the server tells the client of every change in
-  it (`ProcessInotifyEventJob`) until the client forgets it. It sends names, attributes and targets of links, or
-  nothing if there are more than 1000 entries or 256 KB: with some of the names the client would still have to ask for each.
+  it (`ProcessInotifyEventJob`) until the client forgets it. It sends names, attributes and targets of links.
   It does not touch what is mounted in the directory: that may be the client of this server, and both would wait for
   each other. Then the client does not take the names for all.
 - `ResponseDirectoryInJob` puts them into the tree as a listing does (`TakeListed`) and then knows all names
@@ -525,7 +533,7 @@ come, and the client fetches their data before they are opened.
   thread, which would not find the handle.
 - The data is kept, dropped and written to the cache file like any other.
 - Files opened in no order, or by several threads: `WholeDirectories`. After 4 different small files of a directory its
-  others of 128 KB or less are fetched in the order of the names, until 4 MB are on the way. An open of one that was not asked for
+  others of 128 KB or less are fetched in the order of the names (no further than the parts of the directory that are here), until 4 MB are on the way. An open of one that was not asked for
   brings the next ones, up to 4 MB again. No more than 32 are fetched for each file that was opened. At most 128 are asked for at
   once. `RequestReleaseAheadJob` notes that a file is here, or was in the cache already, and asks for the next.
   After 5 s without an open in the directory it starts anew.
@@ -861,6 +869,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `ClientSession` | Client: requests on their way, open files, unsynced changes | Main | `FileSystemCommon/include/ClientSession.hpp` |
 | `DirectoryReadAhead` | Client: which directories to ask for while an application walks through a tree | Main | `FileSystemCommon/include/DirectoryReadAhead.hpp` |
 | `FileReadAhead` | Client: which small files to fetch while an application reads one after another | Main | `FileSystemCommon/include/FileReadAhead.hpp` |
+| `UnsentNames` | Server: names in large directories the client got only the first parts of | Main | `FileSystemCommon/include/UnsentNames.hpp` |
 | `WholeDirectories` | Part of it: directories whose files are read in no order | Main | `FileSystemCommon/include/WholeDirectories.hpp` |
 | `ServerFiles` | Server: which file a `Leaf` is, the IDs given to the client, what the client holds. The open handles hold the names of directories being listed | Main | `FileSystemCommon/include/ServerFiles.hpp` |
 | `ServerFileState` | Server: the device and inode of one file, its open handles and listings, its watch | Main | `FileSystemCommon/include/ServerFileState.hpp` |

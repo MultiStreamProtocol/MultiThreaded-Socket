@@ -158,6 +158,7 @@ bool ServerFiles::WatchDirectory(const Leaf& leaf)
 
 void ServerFiles::UnwatchDirectory(const Leaf& leaf)
 {
+    _unsentNames.Forget(leaf);
     if (_directoryWatcher != nullptr && leaf.Server().GetWatch() != IDirectoryWatcher::NotWatched) {
         _directoryWatcher->Unwatch(leaf.Server().GetWatch());
         leaf.Server().SetWatch(IDirectoryWatcher::NotWatched);

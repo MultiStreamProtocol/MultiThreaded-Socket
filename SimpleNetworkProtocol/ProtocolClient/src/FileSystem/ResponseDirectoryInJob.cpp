@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <utility>
 
+#include "ClientDirectory.hpp"
 #include "FileKind.hpp"
 #include "FileTree.hpp"
 #include "ITaskScheduler.hpp"
@@ -28,6 +29,8 @@ ResponseInFuseNetworkJob::Message ResponseDirectoryInJob::ExecuteResponse(ITaskS
     std::uint64_t serverInode = 0;
     reader >> requestId;
     reader >> serverInode;
+    FileSystem::ClientDirectory::Part part;
+    reader >> part.after;
     const auto& session = fileTree.GetClientSession();
     const auto sent = fileTree.GetClientSession().TakeSentRequest(requestId);
     const auto directory = serverInode == FileSystem::RootInode ? fileTree.GetRoot().shared_from_this() : fileTree.FindLeafByServerInode(serverInode);
@@ -72,17 +75,22 @@ ResponseInFuseNetworkJob::Message ResponseDirectoryInJob::ExecuteResponse(ITaskS
         leaf.NoteServerLookup();
         TakeListed(scheduler, leaf, GetINode(leaf), attr, noXattrs, linkTarget, sent);
     }
-    bool complete = false;
-    reader >> complete;
+    reader >> part.all;
+    reader >> part.more;
+    reader >> part.next;
     TRACER() << "Execute"
              << " request: " << requestId
              << " directory: " << serverInode
-             << " complete: " << complete;
+             << " after: " << part.after
+             << " all: " << part.all
+             << " more: " << part.more;
     // The names the client is changing are in the tree as it wants them.
-    if (complete && !reader.IsBad() && !outdated) {
-        directory->Directory().SetChildrenKnown(true);
-    }
     if (directory != nullptr) {
+        if (directory->Directory().NotePart(std::move(part), outdated || reader.IsBad())) {
+            if (auto next = RequestDirectoryJob::CreatePart(*directory); next != nullptr) {
+                scheduler.Schedule(std::move(next));
+            }
+        }
         fileTree.GetClientSession().GetDirectoryReadAhead().NoteAnswered(*directory, directory->Directory().ChildrenKnown());
         if (auto next = RequestDirectoryJob::CreateAhead(fileTree); next != nullptr) {
             scheduler.Schedule(std::move(next));

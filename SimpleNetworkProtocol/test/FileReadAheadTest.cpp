@@ -321,6 +321,26 @@ TEST_F(FileReadAheadTest, LargeDirectoryReadInNoOrder)
     EXPECT_EQ(Take().size(), Portion - 1);
 }
 
+// The files opened first may be the last ones in the order of the names.
+TEST_F(FileReadAheadTest, NoFilesAfterTheKnownNames)
+{
+    auto& directory = AddDirectory(tree.GetRoot(), "d");
+    directory.Directory().SetChildrenKnown(false);
+    (void)directory.Directory().TakeNextPart();
+    const auto late = AddFiles(directory, 60, 10);
+    OpenInNoOrder(late, 10);
+    EXPECT_TRUE(Take().empty()) << "nothing is known for sure";
+
+    AddFile(directory, "a", 10);
+    AddFile(directory, "b", 10);
+    (void)directory.Directory().NotePart({ .after = "", .next = "b", .more = true, .all = true }, false);
+    Open(*late.at(50));
+    EXPECT_EQ(Take(), (Names { "a", "b" }));
+    directory.Directory().SetChildrenKnown(true);
+    Open(*late.at(30));
+    EXPECT_FALSE(Take().empty());
+}
+
 TEST_F(FileReadAheadTest, FewFilesOfManyBringNoOthers)
 {
     auto& directory = AddDirectory(tree.GetRoot(), "d");

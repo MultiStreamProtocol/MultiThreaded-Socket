@@ -145,12 +145,12 @@ TEST_F(MetadataCacheTest, OpendirInAWalkAsksForOtherDirectories)
     tree.GetClientSession().GetRequestOrder().NoteDone(lastRequest);
     const auto other = root.FindChild("b");
     Protocol::MessageWriter message(CreateBuffers(4));
-    message << lastRequest << other->GetServerInode() << true << 0 << other->GetServerInode();
+    message << lastRequest << other->GetServerInode() << std::string() << true << 0 << other->GetServerInode();
     WriteAttributes(message, Attributes(DirectoryMode, 0, 9));
     message << true << std::string();
     message << true << std::string("inner") << 0 << std::uint64_t { 30 };
     WriteAttributes(message, Attributes(DirectoryMode, 0, 1));
-    message << true << std::string() << false << true;
+    message << true << std::string() << false << true << false << std::string();
     Receive(TaskQueue::ResponseDirectoryInJob {}, message);
     EXPECT_TRUE(other->Directory().ChildrenKnown());
     const auto known = other->Client().GetCachedStat(InodeOf(*other));

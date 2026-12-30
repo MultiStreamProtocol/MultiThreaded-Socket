@@ -350,6 +350,23 @@ Copies of up to 128 KB the client has the bytes of are ordinary writes. Same con
 075, 112 and 263 write through `mmap` too and call `msync`, which has to wait for the server: that is what is left. Without delay a
 copy of up to 20 KB takes 0.1 ms, before and after.
 
+A directory with more than 1000 entries is sent in parts, as the application looks up names in it. No listing before, files of 16 KB (read) and
+100 bytes, random order, one run each, `b17ac3c` against the change:
+
+| | Before | After | No delay, before | after |
+|---|---|---|---|---|
+| read 300 of 2000 files | 60.2 s | 4.5 s | | |
+| read 2000 of 2000 files | 200 ms each | 4.4 s | 0.69 s | 0.33 s |
+| the same, 16 threads | more than 150 s | 2.5 s | 0.39 s | 0.31 s |
+| the same, 16 threads, 2 % loss each way | more than 150 s | 5.7 s | | |
+| `stat` of 300 of 15000 files | 30.1 s | 1.7 s | 39 ms | 153 ms |
+| `stat` of 3000 of 15000 files, 16 threads | more than 150 s | 1.8 s | 0.37 s | 0.24 s |
+| create 100 files among 15000 | 10.5 s | 2.2 s | 34 ms | 167 ms |
+| first `ls -l` of 2000 files | 1.26 s | 1.25 s | 61 ms | 56 ms |
+| first `ls -l` of 15000 files | 8.0 s | 8.0 s | 0.31 s | 0.31 s |
+
+All 15000 names cost about 0.12 s once. That is what the few operations without delay pay for.
+
 The client keeps the attributes a listing brings, so the kernel's `getattr` after a read does not go to the server. A round trip of
 100 ms without loss, one run each, before and after this change alone:
 

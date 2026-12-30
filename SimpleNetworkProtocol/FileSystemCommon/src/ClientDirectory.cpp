@@ -2,8 +2,10 @@
 
 #include <chrono>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <sys/types.h>
+#include <utility>
 
 #include "ClientMetadata.hpp"
 #include "Leaf.hpp"
@@ -25,6 +27,7 @@ void ClientDirectory::SetChildrenKnown(bool known) noexcept
         // name that is gone from here.
         _listedUpTo = -1;
     }
+    _knownUpTo.reset();
     _childrenKnownSince = std::chrono::steady_clock::now();
 }
 
@@ -39,7 +42,58 @@ bool ClientDirectory::TakeListingTurn() noexcept
         return false;
     }
     _listingAsked = std::chrono::steady_clock::now();
+    _knownUpTo.reset();
+    _partOnItsWay = true;
+    _partWanted = false;
     return true;
+}
+
+std::optional<std::string> ClientDirectory::TakeNextPart()
+{
+    if (TakeListingTurn()) {
+        return std::string();
+    }
+    if (_leaf.IsDetached() || ChildrenKnown()) {
+        return std::nullopt;
+    }
+    if (_partOnItsWay) {
+        _partWanted = true;
+        return std::nullopt;
+    }
+    _partOnItsWay = _knownUpTo.has_value();
+    return _knownUpTo;
+}
+
+bool ClientDirectory::NotePart(Part part, bool outdated)
+{
+    _partOnItsWay = false;
+    const bool wanted = std::exchange(_partWanted, false);
+    // A name may have gone from here since the parts before.
+    if (outdated || (!part.after.empty() && _knownUpTo != part.after)) {
+        _knownUpTo.reset();
+        return false;
+    }
+    _allNames = part.all && (part.after.empty() || _allNames);
+    if (part.more) {
+        if (ChildrenKnown()) {
+            return false; // a listing was faster
+        }
+        _knownUpTo = std::move(part.next);
+        return wanted;
+    }
+    _knownUpTo.reset();
+    if (_allNames) {
+        SetChildrenKnown(true);
+    }
+    return false;
+}
+
+std::optional<std::string> ClientDirectory::KnownUpTo() const
+{
+    if (ChildrenKnown()) {
+        return std::nullopt;
+    }
+    return _partOnItsWay && !_knownUpTo ? std::string() : _knownUpTo;
 }
 
 bool ClientDirectory::TakeRefreshTurn() noexcept

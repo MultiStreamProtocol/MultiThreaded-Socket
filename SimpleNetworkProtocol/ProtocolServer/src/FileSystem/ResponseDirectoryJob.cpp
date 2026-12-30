@@ -1,14 +1,20 @@
 #include "ResponseDirectoryJob.hpp"
 #include <Tracy.hpp>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <dirent.h>
 #include <fcntl.h>
 #include <filesystem>
+#include <iterator>
 #include <linux/openat2.h>
+#include <memory>
+#include <optional>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <system_error>
@@ -23,10 +29,13 @@
 #include "MessageType.hpp"
 #include "NativeFile.hpp"
 #include "ServerXattr.hpp"
+#include "UnsentNames.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[ResponseDirectoryJob] " // NOLINT(cppcoreguidelines-macro-usage)
 
 namespace FastTransport::TaskQueue {
+
+using FileSystem::UnsentNames;
 
 namespace {
     struct Entry {
@@ -37,8 +46,10 @@ namespace {
 
     struct Content {
         std::vector<Entry> entries;
-        // Whether these are all.
-        bool complete = false;
+        // Whether none was left out.
+        bool all = false;
+        // Whether there are others after them.
+        bool more = false;
     } __attribute__((aligned(32)));
 
     // Something else is mounted on the entry. It may be the client of this very server: then
@@ -68,41 +79,86 @@ namespace {
         return !parent.IsOpened() || IsMountPoint(parent, path.filename().native());
     }
 
-    // Nothing if the directory cannot be read or has too much in it.
-    Content ReadContent(const std::filesystem::path& path)
+    // All after `after`, sorted. Nothing if the directory cannot be read or has too many.
+    // Not with std::filesystem: that makes a path of each name, and this is the main queue.
+    std::optional<UnsentNames::Names> ReadNames(const std::filesystem::path& path, const std::string& after)
     {
-        FileSystem::NativeFile directory(path);
-        directory.Open();
-        if (!directory.IsOpened()) {
-            return {};
+        const std::unique_ptr<DIR, decltype([](DIR* open) { closedir(open); })> directory(opendir(path.c_str()));
+        if (directory == nullptr) {
+            return std::nullopt;
         }
-        Content content { .entries = {}, .complete = true };
-        std::size_t size = 0;
-        std::error_code error;
-        for (std::filesystem::directory_iterator item(path, error); !error && item != std::filesystem::directory_iterator(); item.increment(error)) {
-            Entry entry { .name = item->path().filename().native(), .status = {}, .linkTarget = {} };
-            std::error_code ignored;
-            // The type comes with the name.
-            if (item->symlink_status(ignored).type() == std::filesystem::file_type::directory && IsMountPoint(directory, entry.name)) {
-                content.complete = false;
+        UnsentNames::Names names;
+        std::size_t count = 0;
+        errno = 0;
+        while (const auto* const item = readdir(directory.get())) { // NOLINT(concurrency-mt-unsafe)
+            const std::string_view name(std::data(item->d_name));
+            if (name == "." || name == "..") {
                 continue;
             }
-            if (lstat(item->path().c_str(), &entry.status) != 0) {
+            if (++count > ResponseDirectoryJob::MaxNames) {
+                return std::nullopt;
+            }
+            if (name > after) {
+                names.push_back({ .name = std::string(name), .mayBeDirectory = item->d_type == DT_DIR || item->d_type == DT_UNKNOWN });
+            }
+        }
+        if (errno != 0) {
+            return std::nullopt;
+        }
+        std::ranges::sort(names, {}, &UnsentNames::Name::name);
+        return names;
+    }
+
+    Content ReadContent(const FileSystem::Leaf& leaf, const std::string& after, bool inParts, UnsentNames& unsent)
+    {
+        const auto path = leaf.GetFullPath();
+        FileSystem::NativeFile directory(path);
+        directory.Open();
+        auto names = unsent.Take(leaf, after);
+        if (!names && directory.IsOpened()) {
+            names = ReadNames(path, after);
+        }
+        if (!names) {
+            return {};
+        }
+        // The client may ask again, for parts.
+        Content tooMuch { .entries = {}, .all = true, .more = true };
+        if (!inParts && names->size() > ResponseDirectoryJob::MaxEntries) {
+            return tooMuch;
+        }
+        Content content { .entries = {}, .all = true, .more = false };
+        std::size_t size = 0;
+        for (auto item = names->begin(); item != names->end(); ++item) {
+            const auto& name = item->name;
+            if (item->mayBeDirectory && IsMountPoint(directory, name)) {
+                content.all = false;
+                continue;
+            }
+            Entry entry { .name = name, .status = {}, .linkTarget = {} };
+            const auto file = path / entry.name;
+            if (lstat(file.c_str(), &entry.status) != 0) {
                 if (errno != ENOENT) {
-                    content.complete = false;
+                    content.all = false;
                 }
                 continue;
             }
             if (S_ISLNK(entry.status.st_mode)) { // NOLINT(bugprone-signed-bitwise)
-                entry.linkTarget = std::filesystem::read_symlink(item->path(), ignored).native();
+                std::error_code ignored;
+                entry.linkTarget = std::filesystem::read_symlink(file, ignored).native();
             }
             size += sizeof(entry.status) + entry.name.size() + entry.linkTarget.size();
             if (content.entries.size() == ResponseDirectoryJob::MaxEntries || size > ResponseDirectoryJob::MaxSize) {
-                return {};
+                if (!inParts) {
+                    return tooMuch;
+                }
+                content.more = true;
+                names->erase(names->begin(), item);
+                unsent.Keep(leaf, content.entries.back().name, std::move(*names));
+                break;
             }
             content.entries.push_back(std::move(entry));
         }
-        return error ? Content {} : content;
+        return content;
     }
 } // namespace
 
@@ -117,10 +173,16 @@ ResponseFuseNetworkJob::Message ResponseDirectoryJob::ExecuteResponse(std::stop_
     // The application has not asked for anything in it.
     bool ahead = false;
     reader >> ahead;
+    // Whether a part is of use, and the last name the client has.
+    bool inParts = false;
+    std::string after;
+    reader >> inParts;
+    reader >> after;
 
     writer << MessageType::ResponseDirectory;
     writer << requestId;
     writer << inode;
+    writer << after;
 
     Content content;
     Leaf* const directory = reader.IsBad() ? nullptr : &GetLeaf(inode, fileTree);
@@ -136,7 +198,7 @@ ResponseFuseNetworkJob::Message ResponseDirectoryJob::ExecuteResponse(std::stop_
         if (hasStatus) {
             WriteStatus(writer, inode, own, path);
         }
-        content = ReadContent(path);
+        content = ReadContent(*directory, after, inParts, fileTree.GetServerFiles().GetUnsentNames());
         for (const auto& [name, status, linkTarget] : content.entries) {
             Leaf& leaf = fileTree.GetServerFiles().BindEntry(*directory, name, status, FileTypeFromMode(status.st_mode), false);
             leaf.AddRef();
@@ -148,10 +210,13 @@ ResponseFuseNetworkJob::Message ResponseDirectoryJob::ExecuteResponse(std::stop_
         }
     }
     writer << false;
-    writer << content.complete;
+    writer << content.all;
+    writer << content.more;
+    writer << (content.more && !content.entries.empty() ? content.entries.back().name : after);
     TRACER() << "Execute"
              << " request: " << requestId
              << " inode: " << inode
+             << " after: " << after
              << " entries: " << content.entries.size();
     return {};
 }
