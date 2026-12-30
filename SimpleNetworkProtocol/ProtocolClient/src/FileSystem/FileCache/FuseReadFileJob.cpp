@@ -246,11 +246,13 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
     tree.GetCache().NoteDataUsed(leaf, std::chrono::steady_clock::now());
 
     const size_t blockIndex = static_cast<size_t>(_offset) / static_cast<size_t>(Leaf::BlockSize);
+    blocks.StoreZeros(_offset, _size);
     auto plan = PlanRead(blocks, _offset, _size);
     if (plan.kind == ReadPlan::Kind::ForgetZeros) {
         for (size_t index = blockIndex; index <= (static_cast<size_t>(_offset) + _size - 1) / static_cast<size_t>(Leaf::BlockSize); ++index) {
             blocks.ForgetZeros(index);
         }
+        blocks.StoreZeros(_offset, _size);
         plan = PlanRead(blocks, _offset, _size);
     }
 

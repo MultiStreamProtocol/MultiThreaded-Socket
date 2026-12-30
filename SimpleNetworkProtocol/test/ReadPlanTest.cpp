@@ -198,14 +198,19 @@ TEST_F(ReadPlanTest, ReadWithinABlock)
     EXPECT_EQ(plan(Block::Disk), Kind::Disk);
 }
 
-// Longer than the kernel's reads: such zeros are not kept ready for a reply.
-TEST_F(ReadPlanTest, LongReadOfZerosIsFetched)
+// Longer than the kernel's reads: such zeros are not kept ready for a reply. They are
+// read from the cache file, once they are there.
+TEST_F(ReadPlanTest, LongReadOfZerosIsFromTheCacheFile)
 {
     EXPECT_EQ(PlanRead(file.Blocks(), 0, FileBlocks * BlockSize).kind, Kind::ForgetZeros);
     for (std::size_t index = 0; index < FileBlocks; ++index) {
         file.Blocks().ForgetZeros(index);
     }
     EXPECT_EQ(PlanRead(file.Blocks(), 0, FileBlocks * BlockSize).kind, Kind::Fetch);
+    std::filesystem::create_directories(tree.GetCache().GetCacheFolder());
+    file.Blocks().StoreZeros(0, FileBlocks * BlockSize);
+    EXPECT_EQ(PlanRead(file.Blocks(), 0, FileBlocks * BlockSize).kind, Kind::Disk);
+    std::filesystem::remove_all(tree.GetCache().GetCacheFolder());
 }
 
 // Regression: the client kept a status per block, and went over all of them. A
@@ -236,7 +241,11 @@ TEST_F(ReadPlanTest, HugeFile)
     EXPECT_EQ(plan.kind, Kind::Fetch);
     EXPECT_EQ(plan.block, Last);
     const auto [begin, end] = blocks.GetMissing(Last);
-    EXPECT_LT(begin, end);
+    if (blocks.HasWrittenRanges(Last)) {
+        EXPECT_EQ(begin, end) << "the rest is zeros";
+    } else {
+        EXPECT_LT(begin, end);
+    }
     EXPECT_LE(end, Size);
 
     EXPECT_TRUE(cache.FinishWrite(file, Size - 2, Written.size(), false, static_cast<std::uintmax_t>(Size)).empty());

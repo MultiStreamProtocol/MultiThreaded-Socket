@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <gtest/gtest.h>
 
 #ifdef __linux__
@@ -11,6 +12,7 @@
 #include <fuse3/fuse_lowlevel.h>
 #include <ios>
 #include <memory>
+#include <span>
 #include <string>
 #include <sys/types.h>
 #include <unistd.h>
@@ -398,6 +400,50 @@ TEST_F(MetadataCacheTest, ReadFromDiskEndsWhereTheServersFileDoes)
     EXPECT_EQ(scheduler.RunDiskJobs(), 1U);
     EXPECT_EQ(session.Replies(), before + 1);
     EXPECT_EQ(session.LastReplyText(), std::string(Part, 'a') + std::string(Packet, static_cast<char>(FetchedByte)));
+    std::filesystem::remove_all(tree.GetCache().GetCacheFolder());
+}
+
+// The client knows what a truncate leaves: its own bytes before the end, and zeros
+// after it. It asked the server for them if a write was not answered yet, if
+// something was written there since, or if the read went over to a block with data.
+TEST_F(MetadataCacheTest, ReadAfterAnOwnTruncateDoesNotWaitForTheServer)
+{
+    constexpr off_t Size = 4 * Leaf::BlockSize;
+    auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, 0, 1));
+    std::filesystem::create_directories(tree.GetCache().GetCacheFolder());
+    std::string expected;
+    const auto truncate = [&](off_t size) {
+        EXPECT_TRUE(tree.GetCache().TruncateData(leaf, static_cast<std::uintmax_t>(size)).empty());
+        expected.resize(static_cast<std::size_t>(size));
+    };
+    const auto write = [&](off_t offset, const std::string& data) {
+        FastTransport::Protocol::PayloadParts parts;
+        parts.Add(std::as_bytes(std::span(data)));
+        EXPECT_TRUE(tree.GetCache().ApplyWriteToCache(leaf, offset, parts).freePackets.empty());
+        expected.resize(std::max(expected.size(), static_cast<std::size_t>(offset) + data.size()));
+        expected.replace(static_cast<std::size_t>(offset), data.size(), data);
+    };
+    const auto read = [&](off_t offset, std::size_t size) {
+        const int before = session.Replies();
+        FuseReadFileJob(session.NewRequest(), InodeOf(leaf), size, offset, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
+        (void)scheduler.RunDiskJobs();
+        ASSERT_EQ(session.Replies(), before + 1) << "it waits for the server";
+        EXPECT_TRUE(session.LastReplyText() == expected.substr(static_cast<std::size_t>(offset), size));
+    };
+
+    write(0, std::string(static_cast<std::size_t>(Leaf::BlockSize) + 5000, 'a')); // not answered
+    truncate(1000);
+    truncate(Size);
+    read(0, 4096);
+    read(900, 200);
+    read(Leaf::BlockSize, 4096); // had a write too
+    write((2 * Leaf::BlockSize) + 3000, "own");
+    read(2 * Leaf::BlockSize, 8192);
+    read((2 * Leaf::BlockSize) - 100, 200);
+    read((3 * Leaf::BlockSize) - 100, 200);
+    for (off_t offset = 0; offset < Size; offset += 60000) {
+        read(offset, static_cast<std::size_t>(std::min<off_t>(60000, Size - offset)));
+    }
     std::filesystem::remove_all(tree.GetCache().GetCacheFolder());
 }
 

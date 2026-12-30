@@ -1,12 +1,15 @@
 #include "BlockCache.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <sys/types.h>
 #include <utility>
 #include <vector>
@@ -30,6 +33,18 @@ namespace {
     {
         constexpr auto Largest = static_cast<std::uint64_t>(std::numeric_limits<off_t>::max());
         return static_cast<off_t>(std::min((static_cast<std::uint64_t>(index) + 1) * static_cast<std::uint64_t>(CacheBlockSize), Largest));
+    }
+
+    Protocol::PayloadParts MakeZeros(std::size_t size)
+    {
+        static constexpr std::array<std::byte, 4096> Zeros {};
+        Protocol::PayloadParts parts;
+        while (size != 0) {
+            const std::size_t part = std::min(size, Zeros.size());
+            parts.Add(std::span(Zeros).first(part));
+            size -= part;
+        }
+        return parts;
     }
 } // namespace
 
@@ -200,6 +215,40 @@ void BlockCache::ForgetZeros(std::size_t index)
 {
     if (GetStatus(index) == PieceStatus::Zero) {
         _piecesStatus.SetStatus(index, PieceStatus::NotFound);
+        NoteZeros(index, static_cast<off_t>(index) * BlockSize);
+    }
+}
+
+void BlockCache::NoteZeros(std::size_t index, off_t begin)
+{
+    auto& zerosFrom = _written[index].zerosFrom;
+    zerosFrom = std::min(zerosFrom, begin);
+}
+
+off_t BlockCache::GetZerosFrom(std::size_t index) const
+{
+    const auto written = _written.find(index);
+    return written == _written.end() ? EndOfBlock(index) : std::min(written->second.zerosFrom, EndOfBlock(index));
+}
+
+void BlockCache::StoreZeros(off_t offset, std::size_t size)
+{
+    if (size == 0) {
+        return;
+    }
+    const off_t end = offset + static_cast<off_t>(size);
+    const auto last = static_cast<std::size_t>((end - 1) / BlockSize);
+    for (auto next = _written.lower_bound(static_cast<std::size_t>(offset / BlockSize)); next != _written.end() && next->first <= last;) {
+        const std::size_t index = next->first;
+        const auto& written = next->second;
+        ++next; // AddWritten and DropBlocks may remove the entry
+        for (const auto& [begin, gapEnd] : written.ranges.GetGaps(std::max(offset, written.zerosFrom), std::min(end, EndOfBlock(index)))) {
+            const auto zeros = static_cast<std::size_t>(gapEnd - begin);
+            if (!WriteToDisk(index, begin, MakeZeros(zeros)) || !AddWritten(index, begin, gapEnd)) {
+                (void)DropBlocks(index, index); // nothing of it is in memory
+                break;
+            }
+        }
     }
 }
 
@@ -265,10 +314,11 @@ BlockCache::Data BlockCache::Truncate(std::uintmax_t size)
     const std::size_t first = block(low);
     const bool keepsFirst = low % BlockSize != 0;
     if (keepsFirst) {
-        if (GetStatus(first) == PieceStatus::InFlight || HasPendingWrite(first)) {
+        if (GetStatus(first) == PieceStatus::InFlight) {
             freePackets.splice(DropBlocks(first, first));
         } else if (GetStatus(first) != PieceStatus::Zero) {
             freePackets.splice(KeepOnDisk(first, low));
+            NoteZeros(first, static_cast<off_t>(low));
         }
     }
     const std::size_t firstZero = keepsFirst ? first + 1 : first;
@@ -283,10 +333,6 @@ BlockCache::Data BlockCache::ZeroBlocks(std::size_t first, std::size_t last)
     auto freePackets = DropBlocks(first, last);
     const auto inFlight = _piecesStatus.GetInFlight(first, last);
     _piecesStatus.SetRange(first, last, PieceStatus::Zero);
-    for (auto pending = _pendingWrites.lower_bound(first); pending != _pendingWrites.end() && pending->first <= last; ++pending) {
-        _piecesStatus.SetStatus(pending->first, PieceStatus::NotFound);
-    }
-    // Last: a block can be both.
     for (const auto index : inFlight) {
         _piecesStatus.SetStatus(index, PieceStatus::InFlight);
     }
@@ -350,7 +396,7 @@ BlockCache::Data BlockCache::KeepOnDisk(std::size_t index, std::uintmax_t end)
     }
     if (const auto written = _written.find(index); written != _written.end()) {
         written->second.ranges.Cut(static_cast<off_t>(end));
-        if (written->second.ranges.Empty()) {
+        if (written->second.ranges.Empty() && GetZerosFrom(index) == EndOfBlock(index)) {
             _written.erase(written);
         }
     }
@@ -415,9 +461,7 @@ bool BlockCache::NoteWritten(std::size_t index, off_t offset, std::size_t size)
     if (GetStatus(index) == PieceStatus::OnDisk) {
         return true;
     }
-    if (GetStatus(index) == PieceStatus::Zero) {
-        _piecesStatus.SetStatus(index, PieceStatus::NotFound);
-    }
+    ForgetZeros(index);
     return AddWritten(index, offset, offset + static_cast<off_t>(size));
 }
 
@@ -485,7 +529,7 @@ std::pair<off_t, off_t> BlockCache::GetMissing(std::size_t blockIndex) const
     if (written == _written.end()) {
         return { begin, EndOfBlock(blockIndex) };
     }
-    const auto gaps = written->second.ranges.GetGaps(begin, std::min(EndOfBlock(blockIndex), static_cast<off_t>(_size.load())));
+    const auto gaps = written->second.ranges.GetGaps(begin, std::min(GetZerosFrom(blockIndex), static_cast<off_t>(_size.load())));
     return gaps.empty() ? std::pair { begin, begin } : std::pair { gaps.front().first, gaps.back().second };
 }
 
@@ -494,6 +538,9 @@ bool BlockCache::HasMoreThanATail(std::size_t blockIndex) const
     const auto written = _written.find(blockIndex);
     if (written == _written.end()) {
         return false;
+    }
+    if (GetZerosFrom(blockIndex) != EndOfBlock(blockIndex)) {
+        return true;
     }
     const auto begin = static_cast<off_t>(blockIndex) * BlockSize;
     const auto gaps = written->second.ranges.GetGaps(begin, EndOfBlock(blockIndex));
@@ -521,8 +568,10 @@ std::pair<BlockCache::Merge, off_t> BlockCache::MergeBlock(std::size_t blockInde
         (void)DropBlocks(blockIndex, blockIndex);
         return { Merge::FetchAgain, 0 };
     }
-    // The next block can have newer bytes in the cache file.
-    const off_t end = std::min(offset + static_cast<off_t>(size), EndOfBlock(blockIndex));
+    // The next block can have newer bytes in the cache file. Those a truncate made zero
+    // were not asked for.
+    const off_t zerosFrom = std::max(offset, GetZerosFrom(blockIndex));
+    const off_t end = std::min(offset + static_cast<off_t>(size), zerosFrom);
     const Protocol::PayloadParts fetched(data, 0, size);
     const auto gaps = (known == _written.end() ? ByteRanges() : known->second.ranges).GetGaps(offset, end);
     for (const auto& [gapBegin, gapEnd] : gaps) {
@@ -533,7 +582,7 @@ std::pair<BlockCache::Merge, off_t> BlockCache::MergeBlock(std::size_t blockInde
     }
     _leaf.GetTree()->GetCache().NoteBlockOnDisk(_leaf, blockIndex);
     (void)AddWritten(blockIndex, offset, end);
-    wanted = std::min({ wanted, EndOfBlock(blockIndex), static_cast<off_t>(_size.load()) });
+    wanted = std::min({ wanted, zerosFrom, static_cast<off_t>(_size.load()) });
     if (IsOnDisk(offset, static_cast<std::size_t>(std::max<off_t>(wanted - offset, 0)))) {
         return { Merge::Done, 0 };
     }
@@ -557,7 +606,7 @@ void BlockCache::KeepTail(std::size_t blockIndex, off_t offset, std::size_t size
 {
     const std::size_t next = blockIndex + 1;
     const off_t begin = EndOfBlock(blockIndex);
-    const off_t end = std::min(offset + static_cast<off_t>(size), static_cast<off_t>(_size.load()));
+    const off_t end = std::min({ offset + static_cast<off_t>(size), static_cast<off_t>(_size.load()), GetZerosFrom(next) });
     // Otherwise the block is here, or its own answer or copy is on its way.
     if (begin >= end || GetStatus(next) != PieceStatus::NotFound || _evicting.contains(next) || _disk.IsStoring(next) || !MayStoreFetched(next)) {
         return;
