@@ -97,10 +97,22 @@ FuseNetworkJob::Message RequestReadDirPlusJob::ExecuteMain(std::stop_token /*sto
     NoteUsed(_inode);
 
     if (auto* const directory = LocalChanges::ToLeaf(GetTree(), _inode); directory != nullptr && _handle != nullptr) {
-        if (const auto* const names = TakeNames(*directory); names != nullptr) {
-            ReplyLocally(*directory, *names);
+        const auto* const names = TakeNames(*directory);
+        const bool whole = !_handle->namesUpTo;
+        if (names != nullptr && !whole) {
+            // While the application reads those that are here.
+            SetNext(RequestDirectoryJob::CreatePartsForListing(*directory));
+        }
+        if (names != nullptr && ReplyLocally(*directory, *names, whole)) {
             return {};
         }
+        if (names != nullptr && directory->Directory().ArePartsComing()) {
+            GetTree()->GetClientSession().AddListingWait({ .request = WaitForAnswer(_request), .inode = _inode, .size = _size, .offset = _off, .handle = _handle });
+            return {};
+        }
+        // The names so far are in the server's order.
+        _handle->names.reset();
+        _handle->namesUpTo.reset();
     }
 
     NoteRequestSent();
@@ -124,29 +136,41 @@ FuseNetworkJob::Message RequestReadDirPlusJob::ExecuteMain(std::stop_token /*sto
     return {};
 }
 
-const std::vector<std::string>* RequestReadDirPlusJob::TakeNames(const FileSystem::Leaf& directory)
+const std::vector<std::string>* RequestReadDirPlusJob::TakeNames(FileSystem::Leaf& directory)
 {
-    if (_off > 0) {
-        return _handle->names ? &*_handle->names : nullptr;
+    auto& names = _handle->names;
+    auto& upTo = _handle->namesUpTo;
+    if (_off <= 0) {
+        names.emplace();
+        upTo.emplace();
+        const auto& children = directory.GetChildren();
+        // Of a small one they come again with one answer (ReplyLocally).
+        if (directory.Directory().ChildrenKnown() && children.size() > MaxDirectoryEntries && !std::ranges::all_of(children, [](const auto& child) { return GetEntry(*child.second).ino != 0; })) {
+            directory.Directory().ListAgain();
+        }
     }
-    _handle->names.reset();
-    if (directory.IsDetached() || !directory.Directory().ChildrenKnown()) {
-        return nullptr;
+    if (!names || !upTo) {
+        return names ? &*names : nullptr;
     }
     const auto& children = directory.GetChildren();
-    // The server would not send the attributes that are missing at once.
-    if (children.size() > MaxDirectoryEntries && !std::ranges::all_of(children, [](const auto& child) { return GetEntry(*child.second).ino != 0; })) {
+    const bool whole = !directory.IsDetached() && directory.Directory().ChildrenKnown();
+    const auto known = directory.Directory().ListableUpTo();
+    if (!whole && !known) {
         return nullptr;
     }
-    auto& names = _handle->names.emplace();
-    names.reserve(children.size());
-    for (const auto& [name, child] : children) {
-        names.push_back(name);
+    const auto end = whole ? children.end() : children.upper_bound(*known);
+    for (auto child = children.upper_bound(*upTo); child != end && (whole || child->first <= *known); ++child) {
+        names->push_back(child->first);
     }
-    return &names;
+    if (whole) {
+        upTo.reset();
+    } else if (*known > *upTo) {
+        upTo = known;
+    }
+    return &*names;
 }
 
-void RequestReadDirPlusJob::ReplyLocally(FileSystem::Leaf& directory, const std::vector<std::string>& names)
+bool RequestReadDirPlusJob::ReplyLocally(FileSystem::Leaf& directory, const std::vector<std::string>& names, bool whole)
 {
     std::vector<char> page(_size);
     std::size_t used = 0;
@@ -182,11 +206,15 @@ void RequestReadDirPlusJob::ReplyLocally(FileSystem::Leaf& directory, const std:
         }
         incomplete = incomplete || entry.ino == 0;
     }
+    if (used == 0 && !whole) {
+        return false; // that would mean the end
+    }
     FUSE_ASSERT_REPLY(fuse_reply_buf(FUSE_UNTRACK(_request), page.data(), used));
-    if (incomplete && directory.Directory().TakeRefreshTurn()) {
+    if (incomplete && whole && directory.Directory().TakeRefreshTurn()) {
         // The application is likely to ask for these attributes next, one by one.
         SetNext(std::make_unique<RequestDirectoryJob>(directory.shared_from_this()));
     }
+    return true;
 }
 
 } // namespace FastTransport::TaskQueue

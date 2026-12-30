@@ -25,6 +25,7 @@
 #include "FileSystem/RequestLookupJob.hpp"
 #include "FileSystem/RequestOpenDirJob.hpp"
 #include "FileSystem/RequestReadDirPlusJob.hpp"
+#include "FileSystem/RequestReleaseDirJob.hpp"
 #include "FileSystem/ResponseOpenDirJob.hpp"
 #include "FileSystem/ResponseReleaseDirJob.hpp"
 #include "FileTree.hpp"
@@ -83,6 +84,13 @@ namespace {
                 position += FUSE_DIRENTPLUS_SIZE(&entry);
             }
             return false;
+        }
+        // The pages that waited for a part.
+        void RunWoken()
+        {
+            const auto woken = scheduler.TakeRequests();
+            ASSERT_EQ(woken.size(), 1U);
+            EXPECT_FALSE(SendAs(lastRequest + 1000, *woken.front()));
         }
         [[nodiscard]] std::vector<std::string> Names() const
         {
@@ -178,8 +186,84 @@ TEST_F(LocalListingTest, MissingAttributesAreAskedForAtOnce)
     EXPECT_FALSE(Send(TaskQueue::RequestLookupJob(session.NewRequest(), FUSE_ROOT_ID, "dir2")));
 }
 
-// The server does not send as many at once, so the client leaves the listing to it.
-TEST_F(LocalListingTest, ManyEntriesWithoutAttributesAreListedByTheServer)
+// Regression: each page of a directory with more than 1000 entries took a round trip.
+TEST_F(LocalListingTest, PagesComeFromTheParts)
+{
+    ReceiveSession(Caller, DirectoryMode);
+    fuse_file_info fileInfo {};
+    fileInfo.flags = O_DIRECTORY;
+    ASSERT_FALSE(Send(TaskQueue::RequestOpenDirJob(session.NewRequest(), FUSE_ROOT_ID, &fileInfo)));
+    auto part = std::move(next);
+    ASSERT_NE(part, nullptr);
+    ASSERT_TRUE(SendAs(lastRequest + 100, *part));
+    ASSERT_NE(next, nullptr) << "the open goes after it";
+    ReceivePart({ { "a", Known(20, FileMode, 1) }, { "b", Known(21, FileMode, 1) } }, { .after = "", .next = "b", .more = true, .all = true });
+    // Looked up before, so it is in the tree.
+    AddKnown("z", std::filesystem::file_type::regular, Attributes(FileMode, 1, 1));
+
+    FileHandle handle;
+    ASSERT_FALSE(Asks(handle, 0, WholePage));
+    EXPECT_EQ(Names(), (NameList { ".", "..", "a", "b" })) << "there may be others before z";
+    auto second = std::move(next);
+    ASSERT_NE(second, nullptr) << "more are asked for at once";
+    ASSERT_TRUE(SendAs(lastRequest + 100, *second));
+    auto third = std::move(next);
+    ASSERT_NE(third, nullptr);
+    ASSERT_TRUE(SendAs(lastRequest + 100, *third));
+    EXPECT_EQ(next, nullptr);
+
+    const int replies = session.Replies();
+    EXPECT_FALSE(Send(TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, WholePage, entries.back().next, &handle)));
+    EXPECT_EQ(session.Replies(), replies) << "it waits: empty would mean the end";
+    EXPECT_EQ(next, nullptr);
+    ReceivePart({ { "c", Known(22, FileMode, 1) } }, { .after = "b", .next = "c", .more = true, .all = true });
+    RunWoken();
+    EXPECT_EQ(session.Replies(), replies + 1);
+    ReceivePart({ { "d", Known(23, FileMode, 1) } }, { .after = "c", .next = "c", .more = false, .all = true });
+    EXPECT_TRUE(scheduler.TakeRequests().empty());
+    ASSERT_FALSE(Asks(handle, 5, WholePage));
+    EXPECT_EQ(Names(), (NameList { "d", "z" }));
+    ASSERT_FALSE(Asks(handle, entries.back().next, WholePage));
+    EXPECT_TRUE(entries.empty()) << "the end";
+}
+
+// Something is mounted in the next part, or the client's tree lost a name.
+TEST_F(LocalListingTest, TheServerGoesOnIfAPartIsNotComplete)
+{
+    ReceiveSession(Caller, DirectoryMode);
+    auto& directory = tree.GetRoot().Directory();
+    ASSERT_TRUE(directory.TakeNextPart().has_value());
+    ReceivePart({ { "a", Known(20, FileMode, 1) } }, { .after = "", .next = "a", .more = true, .all = true });
+    FileHandle handle;
+    ASSERT_FALSE(Asks(handle, 0, WholePage));
+    const auto offset = entries.back().next;
+    const int replies = session.Replies();
+    EXPECT_FALSE(Send(TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, WholePage, offset, &handle)));
+    ReceivePart({ { "c", Known(22, FileMode, 1) } }, { .after = "a", .next = "c", .more = true, .all = false });
+    auto woken = scheduler.TakeRequests();
+    ASSERT_EQ(woken.size(), 1U);
+    EXPECT_TRUE(SendAs(++lastRequest + 100, *woken.front())) << "the server has the same offsets";
+    EXPECT_EQ(session.Replies(), replies);
+}
+
+TEST_F(LocalListingTest, AListingThatEndsWhileItWaits)
+{
+    ReceiveSession(Caller, DirectoryMode);
+    ASSERT_TRUE(tree.GetRoot().Directory().TakeNextPart().has_value());
+    FileHandle handle;
+    ASSERT_FALSE(Asks(handle, 0, WholePage));
+    EXPECT_EQ(Names(), (NameList { ".", ".." }));
+    const int replies = session.Replies();
+    EXPECT_FALSE(Send(TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, WholePage, 2, &handle)));
+    EXPECT_EQ(session.Replies(), replies);
+    Send(TaskQueue::RequestReleaseDirJob(session.NewRequest(), FUSE_ROOT_ID, &handle));
+    EXPECT_EQ(session.Replies(), replies + 2) << "the page and the release";
+    ReceivePart({}, { .after = "", .next = "", .more = false, .all = true });
+    EXPECT_TRUE(scheduler.TakeRequests().empty());
+}
+
+// Those of a large directory do not come with one answer.
+TEST_F(LocalListingTest, MissingAttributesOfManyEntriesComeInParts)
 {
     ReceiveSession(Caller, DirectoryMode);
     auto& root = tree.GetRoot();
@@ -189,8 +273,11 @@ TEST_F(LocalListingTest, ManyEntriesWithoutAttributesAreListedByTheServer)
     root.Directory().SetChildrenKnown(true);
     FileHandle handle;
     EXPECT_FALSE(Asks(handle, 0, 4096));
+    EXPECT_EQ(next, nullptr);
     root.FindChild("7")->Client().InvalidateAttributes();
-    EXPECT_TRUE(Asks(handle, 0, 4096));
+    EXPECT_FALSE(Asks(handle, 0, 4096));
+    EXPECT_NE(next, nullptr);
+    EXPECT_FALSE(root.Directory().ChildrenKnown());
 }
 
 TEST_F(LocalListingTest, OpendirDoesNotWait)

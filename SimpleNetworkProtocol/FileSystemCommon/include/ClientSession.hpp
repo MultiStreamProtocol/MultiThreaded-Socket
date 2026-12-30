@@ -144,6 +144,20 @@ public:
 
     // The handles the kernel holds (its file handle). The session owns them:
     // the answer to a release, which deletes one, may never come.
+    // A page of a listing that waits for the next part of its directory (RequestReadDirPlusJob).
+    // The application's request is in PendingRequests.
+    struct ListingWait {
+        std::uint64_t request;
+        std::uint64_t inode;
+        std::size_t size;
+        off_t offset;
+        FileHandle* handle;
+    } __attribute__((aligned(64)));
+    void AddListingWait(const ListingWait& wait) { _listingWaits.push_back(wait); }
+    [[nodiscard]] std::vector<ListingWait> TakeListingWaits() noexcept { return std::exchange(_listingWaits, {}); }
+    // Of this listing only.
+    [[nodiscard]] std::vector<ListingWait> TakeListingWaits(const FileHandle* handle);
+
     [[nodiscard]] FileHandle* NewFileHandle(RemoteFileId remoteFile, std::uint64_t failedWritesSeen);
     void DeleteFileHandle(const FileHandle* handle);
 
@@ -166,6 +180,7 @@ private:
     std::map<std::pair<const Leaf*, std::string>, int> _changingNames;
     std::unordered_map<const FileHandle*, std::unique_ptr<FileHandle>> _fileHandles;
     std::vector<std::weak_ptr<Leaf>> _pendingTimes;
+    std::vector<ListingWait> _listingWaits;
     RequestOrder _requestOrder;
     DirectoryReadAhead _directoryReadAhead;
     FileReadAhead _fileReadAhead;

@@ -23,6 +23,12 @@ TEST(UnsentNamesTest, OnlyForThePartThatFollows)
     EXPECT_TRUE(names.Take(root, "b").has_value());
     EXPECT_FALSE(names.Take(root, "b").has_value());
     names.Keep(root, "b", { { .name = "c" } });
+    const auto rest = names.TakeRest(root);
+    ASSERT_TRUE(rest.has_value());
+    EXPECT_EQ(rest->after, "b");
+    EXPECT_EQ(rest->names.size(), 1U);
+    EXPECT_FALSE(names.TakeRest(root).has_value());
+    names.Keep(root, "b", { { .name = "c" } });
     names.Forget(root);
     EXPECT_FALSE(names.Take(root, "b").has_value());
 }

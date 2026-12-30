@@ -41,12 +41,14 @@ FuseNetworkJob::Message RequestOpenDirJob::ExecuteMain(std::stop_token /*stop*/,
     NoteUsed(_inode);
 
     if (auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode); leaf != nullptr) {
-        if (!_afterContent && leaf->Directory().TakeListingTurn()) {
+        if (!_afterContent) {
             // What is in it first, so that the client can answer the listing. Then this again.
             auto open = std::make_unique<RequestOpenDirJob>(_request, _inode, &_fileInfo);
             open->_afterContent = true;
-            SetNext(std::make_unique<RequestDirectoryJob>(leaf->shared_from_this(), std::move(open)));
-            return {};
+            if (auto content = RequestDirectoryJob::CreatePart(*leaf, std::move(open)); content != nullptr) {
+                SetNext(std::move(content));
+                return {};
+            }
         }
         GetTree()->GetClientSession().GetDirectoryReadAhead().NoteOpened(*leaf, std::chrono::steady_clock::now());
         SetNext(RequestDirectoryJob::CreateAhead(*GetTree()));

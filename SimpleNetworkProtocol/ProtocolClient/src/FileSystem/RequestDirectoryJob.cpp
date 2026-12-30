@@ -27,15 +27,31 @@ RequestDirectoryJob::RequestDirectoryJob(std::shared_ptr<FileSystem::Leaf> direc
 {
 }
 
-std::unique_ptr<RequestDirectoryJob> RequestDirectoryJob::CreatePart(FileSystem::Leaf& directory)
+std::unique_ptr<RequestDirectoryJob> RequestDirectoryJob::CreatePart(FileSystem::Leaf& directory, std::unique_ptr<FuseNetworkJob> then)
 {
     auto after = directory.Directory().TakeNextPart();
     if (!after) {
         return nullptr;
     }
-    auto job = std::make_unique<RequestDirectoryJob>(directory.shared_from_this());
+    auto job = std::make_unique<RequestDirectoryJob>(directory.shared_from_this(), std::move(then));
     job->_after = std::move(*after);
     job->_inParts = true;
+    return job;
+}
+
+std::unique_ptr<RequestDirectoryJob> RequestDirectoryJob::CreatePartsForListing(FileSystem::Leaf& directory)
+{
+    auto parts = directory.Directory().TakePartsForListing();
+    std::unique_ptr<RequestDirectoryJob> job;
+    for (; parts.count > 0; --parts.count) {
+        job = std::make_unique<RequestDirectoryJob>(directory.shared_from_this(), std::move(job));
+        job->_inParts = true;
+        job->_goesOn = true;
+    }
+    if (job != nullptr) {
+        job->_after = std::move(parts.after);
+        job->_goesOn = false;
+    }
     return job;
 }
 
@@ -54,14 +70,16 @@ FuseNetworkJob::Message RequestDirectoryJob::ExecuteMain(std::stop_token /*stop*
 {
     ZoneScopedN("RequestDirectoryJob::ExecuteMain");
     SetNext(_ahead ? CreateAhead(*GetTree()) : std::move(_then));
-    if (_directory->IsDetached()) {
+    // A listing may wait for a part.
+    if (_directory->IsDetached() && !_inParts) {
         GetTree()->GetClientSession().GetDirectoryReadAhead().NoteAnswered(*_directory, false);
         return {};
     }
-    const std::uint64_t serverInode = _directory->GetParent() == nullptr ? FileSystem::RootInode : _directory->GetServerInode();
+    const std::uint64_t serverInode = _directory->GetParent() == nullptr && !_directory->IsDetached() ? FileSystem::RootInode : _directory->GetServerInode();
     TRACER() << "Execute"
              << " directory: " << serverInode
-             << " after: " << _after;
+             << " after: " << _after
+             << " goes on: " << _goesOn;
 
     NoteRequestSent();
     // As a listing (RequestReadDirPlusJob).
@@ -74,6 +92,7 @@ FuseNetworkJob::Message RequestDirectoryJob::ExecuteMain(std::stop_token /*stop*
     writer << serverInode;
     writer << _ahead;
     writer << _inParts;
+    writer << _goesOn;
     writer << _after;
 
     return {};

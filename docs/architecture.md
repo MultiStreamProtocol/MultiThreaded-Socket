@@ -487,7 +487,8 @@ The first `opendir` does the same: this request goes first, then the open.
 - The server reads the names once and keeps those it has not sent (`UnsentNames`, for 8 directories). They may be old: it has
   watched the directory since before it read them, so the client hears of each change. Without them (another run of the server) it reads the
   directory again. Of more than 20000 entries it sends nothing: the names are read on its main queue.
-- An `opendir`, and the walk below, want no parts: the listing that follows brings the names of a large directory.
+- An `opendir` asks for the first part too, and the listing for the others (below). A walk through a tree wants a directory
+  only as a whole.
 
 - The client asks, the server does not send on its own: both messages leave together, so the answers come together too.
   The request is repeated after a lost connection like any other.
@@ -541,6 +542,14 @@ come, and the client fetches their data before they are opened.
 ### A listing the client answers
 
 If the client knows all names in a directory (`ClientDirectory::ChildrenKnown`), it answers `opendir` and `readdirplus` itself.
+A large one it lists as the parts come (`ClientDirectory::ListableUpTo`): the names up to the last part are all there.
+
+- While the application reads them the client asks for the next parts, 2 at once, then 4, then 8
+  (`TakePartsForListing`). Only the first request says after which name; the others go on where the server's last part ended
+  (`UnsentNames::TakeRest`). The client checks that each part follows the one before.
+- A page without a name to send waits (`ClientSession::ListingWait`, the request itself in `PendingRequests`). Each answer
+  about a directory wakes the pages that wait, and they look again. If the directory is closed first they fail with `EINTR`.
+- If a part does not follow, or something is mounted in it, the server goes on with the listing: its offsets are the same.
 
 - `RequestOpenDirJob` sends the open with an ID the client chose and does not wait, as for a file. The server's handle is
   for an `fsync`, and for a listing the client cannot answer after all.
@@ -548,7 +557,7 @@ If the client knows all names in a directory (`ClientDirectory::ChildrenKnown`),
   the directory changes. They have the order and the offsets of the server. Removed names are left out.
 - An entry has the attributes a lookup would be answered with. Without them the kernel gets the name and the type,
   and the client asks for the whole directory again at the same time (`RequestDirectoryJob`), at most once a second. A directory
-  with more entries than the server sends at once is then listed by the server.
+  with more entries than the server sends at once is then listed from new parts (`ClientDirectory::ListAgain`).
 - The attributes of a subdirectory from a listing are good for a second (`ClientMetadata::GetListedStat`). What happens in it
   changes its times, and the server does not watch it until the client uses it.
 

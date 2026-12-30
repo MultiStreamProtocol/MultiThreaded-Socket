@@ -91,7 +91,7 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
     writer << _name;
     if (parent != nullptr) {
         // Where one name is asked for, others follow.
-        SetNext(RequestDirectoryJob::CreatePart(*parent));
+        SetNext(RequestDirectoryJob::CreatePart(*parent, nullptr));
     }
 
     return {};

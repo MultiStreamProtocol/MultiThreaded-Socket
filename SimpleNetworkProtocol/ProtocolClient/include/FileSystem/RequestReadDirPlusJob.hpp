@@ -17,8 +17,9 @@ public:
 
 private:
     // The names, taken when a listing begins; nullptr if the server answers this page.
-    const std::vector<std::string>* TakeNames(const FileSystem::Leaf& directory);
-    void ReplyLocally(FileSystem::Leaf& directory, const std::vector<std::string>& names);
+    const std::vector<std::string>* TakeNames(FileSystem::Leaf& directory);
+    // `whole`: no others are to come. Returns false, without a reply, if there is nothing to say yet.
+    bool ReplyLocally(FileSystem::Leaf& directory, const std::vector<std::string>& names, bool whole);
 
     fuse_req_t _request;
     fuse_ino_t _inode;

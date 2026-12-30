@@ -30,6 +30,12 @@ FuseNetworkJob::Message RequestReleaseDirJob::ExecuteMain(std::stop_token /*stop
     TRACER() << "Execute"
              << " request: " << _request;
     NoteUsed(_inode);
+    if (GetTree() != nullptr) {
+        // The process was killed while it waited for a page.
+        for (const auto& wait : GetTree()->GetClientSession().TakeListingWaits(_handle)) {
+            FailWaiting(wait.request, EINTR);
+        }
+    }
 
     OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
     writer << MessageType::RequestReleaseDir;

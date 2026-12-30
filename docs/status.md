@@ -430,4 +430,4 @@ Every exception is logged with the name of the job. What is missing:
   sender keeps to it (`SendQueue::GetAllowedPackets`). A slow application on one side
   so stops the sender instead of using up the packets for acknowledgements.
 - `--max-unsynced` above 25 MB adds to the client's packets, up to 260 MB.
-- Compared with NFS only on two small machines, with files in memory and without delay or loss (TCP alone was measured with them).
+- Compared with NFS on two small machines without delay or loss, and with them only on one computer (`netem`). Always with files in memory.

@@ -28,6 +28,12 @@ public:
     void Keep(const Leaf& directory, std::string after, Names names);
     // Nothing if they are not kept: then the directory is read again.
     [[nodiscard]] std::optional<Names> Take(const Leaf& directory, const std::string& after);
+    // The same, wherever the client is.
+    struct Rest {
+        std::string after;
+        Names names;
+    } __attribute__((aligned(64)));
+    [[nodiscard]] std::optional<Rest> TakeRest(const Leaf& directory);
     void Forget(const Leaf& directory);
     void Clear() noexcept { _directories.clear(); }
 
