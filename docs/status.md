@@ -250,6 +250,15 @@ and no packets are created while running.
 - Compression lets the length of a message tell something of what is in it. Who can write
   files of their own to the export and watch the network may guess at others from it;
   `--compression=never` prevents that.
+- All keys of a session come from one secret, which stays in memory until the session ends. Who gets it reads
+  the whole session, also what was sent before. TLS 1.3 makes each secret from the one before and forgets the old one
+  (`KeyUpdate`); the same is possible here, with the last key kept a while for frames that come late. It changes the
+  protocol. Neither protects what is sent after the leak: that needs a new X25519 exchange within the session.
+- The protocol for the keys is our own, of standard parts (X25519, HKDF, AES-GCM of OpenSSL), and no
+  specialist has reviewed it. That should come before it is used over the internet.
+- Compression without encryption is not possible: `Sealer` does both in one pass.
+- `SealedConnection` is a part of the transport library, which therefore always links OpenSSL and LZ4. It could be a library
+  above both, with `CompressionRule`, `WorkerPool` and `OrderedLane`. `Connection` still needs `PacketSealer` for the handshake.
 - `--key-file` takes the memory for the network twice, sealed and plain. It has not been
   tried how much less would do.
 - What stays unprotected with keys: the headers of packets, the acknowledgements, the

@@ -467,6 +467,10 @@ flowchart LR
   `ends`): `MessageReader` hands over whole packets, and the client's cache keeps them.
 - A message that was changed, or comes twice (`ReplayWindow`), closes the connection, as any
   message does that cannot be taken apart.
+- The keys change by themselves (`SessionKeys`): each direction has its own, and a new one every 2^22 frames, which is
+  about 32 GB with packets of 8 KB and 128 GB with 1300 bytes. The number of a frame tells which key it needs, so nothing
+  is sent for that. The key of `--key-file` encrypts no data, it only proves who the other side is: who steals it later
+  cannot read what was recorded before.
 - Each session has its own secret, and `SealedConnection::Restart` returns when the new one is there.
   What was made for an earlier session, or came in it and was not delivered, is dropped.
 

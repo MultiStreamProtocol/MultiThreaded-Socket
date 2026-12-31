@@ -182,8 +182,7 @@ adds this. Median (lowest-highest) of 5 rounds in turn on tmpfs, 3 on the disk (
 
 - With packets of 8 KB 4 to 7 % faster, with 1300 bytes only reads through the page cache (3 %). Small files and random reads
   did not change (3 rounds, tmpfs, 8 KB).
-- What falls is what is read from RAM. An `O_DIRECT` read now moves less than the memory can: about 30 GB/s, where two readers
-  at once reach 34. The CPUs are 80 % busy, mostly waiting for data (0.6 instructions per cycle).
+- What falls is what is read from RAM. The speed grows less than the traffic falls, see "What limits it".
 - Only on x86. On ARM the data is encrypted straight into the packets as before, and nothing was measured.
 
 ### 2026-12-31, encryption, all files on a disk
@@ -745,9 +744,54 @@ with `O_DIRECT` and packets of 8 KB, files on tmpfs, with stages left out one af
 - Client and application on one half of the CPU and the server on the other: writes are about 18 %
   faster than with everything shared, since each half has an L3 cache of its own.
 
+### How many bytes of RAM a byte of the file takes
+
+`22385f4` without a key, 2026-12-31, read + written by the whole machine; how many rounds was not noted. On the disk
+(NVMe, btrfs with checksums) also both caches:
+
+| Test | tmpfs, 8 KB | tmpfs, 1300 | Disk, 8 KB | Disk, 1300 |
+|---|---|---|---|---|
+| Read, `O_DIRECT` | 11.2 | 13.1 | 14.4 | 17.2 |
+| Read through the page cache | 16.1 | 18.4 | 19.4 | 22.1 |
+| Write + `fsync` | 14.6 | 17.1 | 15.9 | 18.0 |
+
+- Encryption added 2.3 to 4.6 to reads and 3.8 to 6.5 to writes, before data was written past the cache.
+- 1.6 bytes of a write are `dd` itself, which reads the source file. From a buffer in the CPU's cache a write takes 13.0 (8 KB,
+  2318 MB/s) and 15.6 (1300 bytes, 1786 MB/s).
+- Checksums of btrfs cost some speed. Without them (`chattr +C`) and with, 8 KB: read `O_DIRECT` 2372 and 2063 MB/s, page cache
+  1615 and 1529, write 1728 and 1625. All other entries with btrfs have them.
+
+### With a key it is no longer only the memory
+
+`O_DIRECT` reads on tmpfs, 8 KB packets, `--compression=never`, 2 runs that differ by less than 2 %. "After" is a
+trial build: past the cache, and with the packets taken late (see "What did not help"), so the committed code is a
+little slower:
+
+| | MB/s | RAM, GB/s | RAM bytes per byte | CPU cycles per byte | Instructions per cycle |
+|---|---|---|---|---|---|
+| No key | 2760 | 33.8 | 11.7 | 13.5 | 0.29 |
+| Key, before | 2140 | 32.4 | 14.4 | 18.1 | 0.56 |
+| Key, after | 2290 | 29.9 | 12.4 | 16.9 | 0.63 |
+| Key, after, two readers together | 2230 | 34.5 | 14.7 | | 0.57 |
+
+- 14 % less traffic gave 7 % more speed. One reader no longer uses all the memory gives (33 to 35 GB/s).
+- The speed now follows the cycles per byte. The 12 hardware threads (6 cores) are about 80 % busy in all three cases,
+  and few instructions per cycle suggest that they mostly wait for the memory: its delay remains when there is less traffic.
+- No single thread is the limit: the busiest takes 64 % of a core, and a second reader does not add speed.
+- So the next gain has to save cycles too. A key adds 3.4 per byte: AES on both sides, the copy out of the buffer, passing work
+  between threads. How they share it was not measured.
+- With server and client on two machines each has a CPU and memory of its own, so none of this need hold there.
+
+### Mistakes when measuring
+
+- `tc tbf` with a `burst` of 1 MB lets `SpeedController` see 20 times the real speed, and most of what is sent twice comes
+  from that. With 128 KB it does not.
+- A comparison after a failed build measures the old program twice. Compare the binaries (`cmp`) first.
+- The same program measured against itself differed by up to 2 %.
+
 ## What did not help
 
-Trials that are not in the code, measured on the machine above between 2026-12-24 and 2026-12-29 with
+Trials that are not in the code, measured on the machine above between 2026-12-24 and 2026-12-31 with
 the code of that day. Compare only the numbers within one line.
 
 | Trial | Result |
@@ -772,6 +816,8 @@ the code of that day. Compare only the numbers within one line.
 
 ## Not measured
 
+- Writes past the CPU's cache on ARM (`STNP`, `DC ZVA`), and with compression.
+- Which stage of a write takes how much of its 17 to 18 bytes of RAM with a key.
 - Two machines with more than 12 Gbit/s and more than 2 CPUs.
 - A real network with delay or loss: all of that was `netem` on one computer.
 - NFS with files on a disk.
