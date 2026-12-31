@@ -21,10 +21,10 @@ ResponseInFuseNetworkJob::Message ResponseReleaseInJob::ExecuteResponse(ITaskSch
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
     int error = 0;
-    FileHandle* handle = nullptr; // NOLINT(misc-const-correctness)
+    auto remoteFile = FileSystem::RemoteFileId::Invalid;
     reader >> requestId;
     reader >> error;
-    reader >> handle;
+    reader >> remoteFile;
 
     TRACER() << "Execute"
              << " request: " << requestId;
@@ -32,10 +32,7 @@ ResponseInFuseNetworkJob::Message ResponseReleaseInJob::ExecuteResponse(ITaskSch
     // Release is final from the kernel's point of view: it never retries,
     // so the client-side handle is freed even when the server reports an
     // error (e.g. EBADF for an unknown remote handle).
-    if (handle != nullptr) {
-        fileTree.GetClientSession().NoteFileReleased(handle->remoteFile);
-        fileTree.GetClientSession().DeleteFileHandle(handle);
-    }
+    fileTree.GetClientSession().NoteFileReleased(remoteFile);
 
     // The kernel has its reply already (RequestReleaseJob).
     if (requestId != NoWaitingRequest) {

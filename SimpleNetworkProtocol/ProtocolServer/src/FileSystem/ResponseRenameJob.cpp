@@ -22,18 +22,14 @@ ResponseFuseNetworkJob::Message ResponseRenameJob::ExecuteResponse(std::stop_tok
     ZoneScopedN("ResponseRenameJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    std::uint64_t clientParent = 0;
     std::uint64_t parentId = 0;
     std::string name;
-    std::uint64_t clientNewParent = 0;
     std::uint64_t newParentId = 0;
     std::string newName;
     std::uint32_t flags = 0;
     reader >> requestId;
-    reader >> clientParent;
     reader >> parentId;
     reader >> name;
-    reader >> clientNewParent;
     reader >> newParentId;
     reader >> newName;
     reader >> flags;
@@ -92,9 +88,7 @@ ResponseFuseNetworkJob::Message ResponseRenameJob::ExecuteResponse(std::stop_tok
 
     writer << MessageType::ResponseRename;
     writer << requestId;
-    writer << clientParent;
     writer << name;
-    writer << clientNewParent;
     writer << newName;
     writer << flags;
     writer << error;

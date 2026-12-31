@@ -54,6 +54,13 @@ void FuseNetworkJob::NoteRequestSent()
     }
 }
 
+void FuseNetworkJob::NoteInodeSent(fuse_ino_t inode)
+{
+    if (_tree != nullptr) {
+        _tree->GetClientSession().NoteInodeSent(_requestId, inode);
+    }
+}
+
 void FuseNetworkJob::NoteSetAttrSent(std::optional<std::uintmax_t> truncate, bool setsMtime)
 {
     if (_tree != nullptr) {

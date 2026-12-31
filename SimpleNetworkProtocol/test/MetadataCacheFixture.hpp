@@ -228,7 +228,7 @@ protected:
     void ReceiveGetAttr(std::uint64_t requestId, const FileSystem::Leaf& leaf, const struct stat& attr)
     {
         Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
-        message << requestId << 0 << InodeOf(leaf);
+        message << requestId << 0 << leaf.GetServerInode();
         WriteAttributes(message, attr);
         Receive(TaskQueue::ResponseGetAttrInJob {}, message);
     }
@@ -292,7 +292,7 @@ protected:
         Protocol::IPacket::List data = FastTransport::Test::CreateBuffers(1);
         data.front()->SetPayload(payload);
         Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
-        message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::uint32_t { target.empty() ? 0U : 1U };
+        message << lastRequest << std::uint32_t { target.empty() ? 0U : 1U };
         if (!target.empty()) {
             message << std::uint64_t { ServerInode } << target;
         }
@@ -331,18 +331,18 @@ protected:
     static std::size_t BlockPackets() { return Protocol::CountPackets(static_cast<std::size_t>(FileSystem::Leaf::BlockSize), FastTransport::Test::PayloadSize()); }
 
     // The block fetched from the server; empty: the server is at EOF there.
-    void ReceiveBlock(const FileSystem::Leaf& leaf, std::size_t index, bool empty)
+    void ReceiveBlock(FileSystem::Leaf& leaf, std::size_t index, bool empty)
     {
         ReceivePackets(leaf, index, empty ? 0 : BlockPackets());
     }
 
     static constexpr std::byte FetchedByte { 'f' };
     // The block fetched from the server, whose file ends `packets` packets in.
-    void ReceivePackets(const FileSystem::Leaf& leaf, std::size_t index, std::size_t packets)
+    void ReceivePackets(FileSystem::Leaf& leaf, std::size_t index, std::size_t packets)
     {
         Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
-        message << static_cast<fuse_req_t>(nullptr) << InodeOf(leaf) << static_cast<std::size_t>(FileSystem::Leaf::BlockSize)
-                << static_cast<off_t>(index * static_cast<std::size_t>(FileSystem::Leaf::BlockSize)) << static_cast<off_t>(0) << FileSystem::RemoteFileId::Invalid << 0;
+        constexpr auto Size = static_cast<std::size_t>(FileSystem::Leaf::BlockSize);
+        message << tree.GetCache().AddFetch(leaf, Size, static_cast<off_t>(index * Size), 0) << FileSystem::RemoteFileId::Invalid << 0;
         Protocol::IPacket::List data;
         if (packets > 0) {
             data = FastTransport::Test::CreateBuffers(packets);
@@ -409,7 +409,7 @@ protected:
     void ReceiveMade(TaskQueue::LocalChange&& change, int error, std::uint64_t serverInode, const struct stat& attr)
     {
         Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
-        message << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << change.name << error;
+        message << NoWaitingRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << change.name << error;
         if (error == 0) {
             message << static_cast<fuse_ino_t>(serverInode);
             WriteAttributes(message, attr);
@@ -419,7 +419,7 @@ protected:
     void ReceiveRenamed(TaskQueue::LocalChange&& change, int error)
     {
         Protocol::MessageWriter message(FastTransport::Test::CreateBuffers(2));
-        message << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << change.name << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << change.newName << std::uint32_t { 0 } << error;
+        message << NoWaitingRequest << change.name << change.newName << std::uint32_t { 0 } << error;
         ReceiveAnswer(TaskQueue::ResponseRenameInJob {}, std::move(change), message);
     }
     // Whether a lookup is answered without the server, with an error.

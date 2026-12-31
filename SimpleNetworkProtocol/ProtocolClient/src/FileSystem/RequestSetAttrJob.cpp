@@ -86,6 +86,7 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     if (!_localReply) {
         NoteSetAttrSent(truncates ? std::optional(static_cast<std::uintmax_t>(_attr.st_size)) : std::nullopt,
             truncates || (_toSet & (FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_MTIME_NOW)) != 0); // NOLINT(bugprone-signed-bitwise)
+        NoteInodeSent(_inode);
     }
     auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode);
     if (leaf != nullptr && leaf->GetType() == std::filesystem::file_type::regular) {
@@ -106,7 +107,6 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     }
     writer << MessageType::RequestSetAttr;
     writer << WaitForAnswer(_localReply ? nullptr : _request);
-    writer << _inode;
     writer << ToServerInode(_inode);
     writer << _remoteFile;
     writer << _toSet;

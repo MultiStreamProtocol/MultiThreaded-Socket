@@ -7,7 +7,6 @@
 #include <sys/types.h>
 #include <utility>
 
-#include "ClientLeaf.hpp"
 #include "FileTree.hpp"
 #include "ITaskScheduler.hpp"
 #include "Leaf.hpp"
@@ -22,8 +21,10 @@ void RequestBlock(FileSystem::Leaf& leaf, std::size_t blockIndex, std::pair<off_
 {
     const auto blockOffset = static_cast<off_t>(blockIndex * static_cast<std::size_t>(FileSystem::Leaf::BlockSize));
     const auto [begin, end] = range;
-    scheduler.Schedule(std::make_unique<TaskQueue::RequestReadFileJob>(
-        nullptr, leaf.shared_from_this(), TaskQueue::FileInodeOf(leaf), static_cast<std::size_t>(end - blockOffset), blockOffset, begin - blockOffset, remoteFile));
+    const auto size = static_cast<std::size_t>(end - blockOffset);
+    const off_t skipped = begin - blockOffset;
+    const auto fetchId = leaf.GetTree()->GetCache().AddFetch(leaf, size, blockOffset, skipped);
+    scheduler.Schedule(std::make_unique<TaskQueue::RequestReadFileJob>(fetchId, leaf.shared_from_this(), size, blockOffset, skipped, remoteFile));
 }
 
 void FetchAhead(FileSystem::Leaf& leaf, std::size_t blockIndex, FileSystem::RemoteFileId remoteFile, const FileSystem::FileTree& tree, TaskQueue::ITaskScheduler& scheduler)

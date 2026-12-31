@@ -59,19 +59,19 @@ private:
     std::filesystem::path _path;
 };
 
-Protocol::MessageReader EncodeRelease(std::uint64_t inode, FileSystem::RemoteFileId remoteFile, const FileSystem::FileHandle* handle);
+Protocol::MessageReader EncodeRelease(std::uint64_t inode, FileSystem::RemoteFileId remoteFile);
 
 struct ReleaseReply {
     MessageType type { MessageType::None };
     int error { -1 };
-    const FileSystem::FileHandle* handle { nullptr };
+    FileSystem::RemoteFileId remoteFile { FileSystem::RemoteFileId::Invalid };
 } __attribute__((aligned(16)));
 
 template <class Job>
-ReleaseReply RunRelease(FileSystem::FileTree& tree, std::uint64_t inode, FileSystem::RemoteFileId remoteFile, const FileSystem::FileHandle* handle)
+ReleaseReply RunRelease(FileSystem::FileTree& tree, std::uint64_t inode, FileSystem::RemoteFileId remoteFile)
 {
     Job job;
-    job.InitReader(EncodeRelease(inode, remoteFile, handle));
+    job.InitReader(EncodeRelease(inode, remoteFile));
 
     Protocol::MessageWriter writer(MakeFreePackets(4));
     const std::stop_source stopSource;
@@ -79,11 +79,11 @@ ReleaseReply RunRelease(FileSystem::FileTree& tree, std::uint64_t inode, FileSys
 
     Protocol::MessageReader reader(writer.GetWritedPackets());
     ReleaseReply reply;
-    fuse_req_t request = nullptr;
+    std::uint64_t request = 0;
     reader >> reply.type;
     reader >> request;
     reader >> reply.error;
-    reader >> reply.handle;
+    reader >> reply.remoteFile;
     return reply;
 }
 

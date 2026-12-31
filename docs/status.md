@@ -236,8 +236,12 @@ and no packets are created while running.
   know stands for a file that does not exist (`GetStaleLeaf`).
 - Requests carry their ID instead of the client's `fuse_req_t`, or `NoWaitingRequest` if
   no application waits. The client looks the ID of an answer up in `PendingRequests`; an
-  unknown one is logged and ignored. Release, releasedir and `fsync` still carry the
-  client's `FileHandle*`.
+  unknown one is logged and ignored.
+- No message carries an address: `MessageWriter` and `MessageReader` refuse pointers
+  (`Concepts.hpp`). What the client has to know when the answer comes stays with it and is
+  found by an ID: a read by its fetch ID (`CacheIndex::AddFetch`), an `fsync` in
+  `PendingSyncs`, a closed file by its `RemoteFileId` (`ClientSession::NoteFileClosing`), the
+  others by the request ID (`ClientSession::SentRequest`).
 - A message carries the ID of its request (`MessageWriter::HeaderSize`), and
   `RepeatedBit` if the request is sent again.
 - No protocol version, no authentication, no encryption.
@@ -246,8 +250,8 @@ and no packets are created while running.
   links on the way to a file are followed, and neither the type of the parent nor the
   kind in `RequestReclaimLeaves` is checked, so it can make a link and use that as a
   directory. `openat2` with `RESOLVE_BENEATH` would close that.
-- The client does not ask `MessageReader::IsBad`: a cut answer is read as zeros, and an
-  error of 0 means success. Neither side recovers from a connection that was closed
+- The client asks `MessageReader::IsBad` only for the answer to a read. Any other cut answer is
+  read as zeros, and an error of 0 means success. Neither side recovers from a connection that was closed
   because of a wrong message: the server stays up but serves nothing until it is started
   again, and requests on the client may wait until the unmount.
 - The last packet of a message is sent untrimmed (`MessageWriter::GetWritedPackets`). If

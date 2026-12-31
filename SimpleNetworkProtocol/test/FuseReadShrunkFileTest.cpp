@@ -137,11 +137,7 @@ IPacket::List MakePackets(size_t count)
 void ReplyEof(Context& context, off_t offset)
 {
     MessageWriter writer(MakePackets(2));
-    writer << static_cast<fuse_req_t>(nullptr);
-    writer << LeafInode(*context.leaf);
-    writer << static_cast<size_t>(Leaf::BlockSize);
-    writer << offset;
-    writer << static_cast<off_t>(0);
+    writer << context.tree.GetCache().AddFetch(*context.leaf, static_cast<size_t>(Leaf::BlockSize), offset, 0);
     writer << Handle;
     writer << 0;
     writer << IPacket::List {};

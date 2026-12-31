@@ -98,9 +98,15 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
 
     struct stat stbuf {};
     ReadAttributes(stbuf);
+    if (sent.inode == 0 || reader.IsBad()) {
+        // The server answers what it was not asked.
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EIO));
+        return {};
+    }
 
-    // st_ino is the client inode; the kernel holds a reference to it.
-    Leaf& leaf = GetLeaf(stbuf.st_ino, fileTree);
+    // The kernel holds a reference to it.
+    Leaf& leaf = GetLeaf(sent.inode, fileTree);
+    stbuf.st_ino = sent.inode;
     // The file changed after the request was sent: the reply may be older.
     // It answers the request, but neither side keeps it.
     const bool stale = leaf.Client().ChangedSince(sent.changes);

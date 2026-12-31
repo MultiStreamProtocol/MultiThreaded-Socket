@@ -42,6 +42,21 @@ CacheIndex::Shard& CacheIndex::ShardOf(const Leaf& leaf)
     return _shards.at(ShardForInode(InodeOf(leaf)));
 }
 
+std::uint64_t CacheIndex::AddFetch(Leaf& leaf, std::size_t size, off_t offset, off_t skipped)
+{
+    const auto shardIdx = ShardForInode(InodeOf(leaf));
+    auto& shard = _shards.at(shardIdx);
+    const std::uint64_t fetchId = (++shard.lastFetch * ShardCount) + shardIdx;
+    shard.fetches.emplace(fetchId, Fetch { .leaf = leaf.weak_from_this(), .size = size, .offset = offset, .skipped = skipped });
+    return fetchId;
+}
+
+std::optional<CacheIndex::Fetch> CacheIndex::TakeFetch(std::uint64_t fetchId)
+{
+    const auto node = _shards.at(ShardOfFetch(fetchId)).fetches.extract(fetchId);
+    return node.empty() ? std::nullopt : std::optional(std::move(node.mapped()));
+}
+
 CacheIndex::Data CacheIndex::AddData(Leaf& leaf, off_t offset, size_t size, Data&& data)
 {
     const int packetsNumber = static_cast<int>(data.size());

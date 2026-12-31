@@ -89,9 +89,17 @@ std::vector<ClientSession::ListingWait> ClientSession::TakeListingWaits(const Fi
     return taken;
 }
 
-void ClientSession::DeleteFileHandle(const FileHandle* handle)
+void ClientSession::NoteFileClosing(const FileHandle& handle)
 {
-    _fileHandles.erase(handle);
+    const auto node = _fileHandles.extract(&handle);
+    _closingFiles.insert_or_assign(handle.remoteFile, node.empty() ? nullptr : std::move(node.mapped()));
+}
+
+void ClientSession::NoteFileReleased(RemoteFileId remoteFile)
+{
+    if (_closingFiles.erase(remoteFile) != 0) {
+        _openFiles.erase(remoteFile);
+    }
 }
 
 void ClientSession::AddPendingTimes(const std::shared_ptr<Leaf>& leaf)

@@ -128,11 +128,9 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
     ZoneScopedN("ResponseReadDirPlusInJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = 0;
-    fuse_ino_t clientInode = 0;
     Message data;
 
     reader >> requestId;
-    reader >> clientInode;
 
     TRACER() << "Execute"
              << " request: " << requestId;
@@ -154,7 +152,7 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
         linkTargets.insert_or_assign(link, std::move(target));
     }
     reader >> data;
-    if (reader.IsBad()) {
+    if (reader.IsBad() || sent.inode == 0) {
         // Empty would mean the end of the directory.
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EIO));
         return data;
@@ -165,7 +163,7 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
     buffVector->idx = 0;
     buffVector->count = data.size();
 
-    Leaf& parentLeaf = GetLeaf(clientInode, fileTree);
+    Leaf& parentLeaf = GetLeaf(sent.inode, fileTree);
 
     const auto checkData = [&scheduler, &sent, &linkTargets](Leaf& leaf, fuse_ino_t inode, const struct stat& attr, bool noXattrs) {
         const auto target = linkTargets.find(leaf.GetServerInode());
@@ -193,7 +191,7 @@ ResponseInFuseNetworkJob::Message ResponseReadDirPlusInJob::ExecuteResponse(ITas
         buffer.flags = std::bit_cast<fuse_buf_flags>(0);
         buffer.pos = 0;
 
-        next = PopulateTreeAndPatchInodes(next, clientInode, parentLeaf, payload, skip, checkData);
+        next = PopulateTreeAndPatchInodes(next, sent.inode, parentLeaf, payload, skip, checkData);
     }
 
     if (sent.offset >= 0) {

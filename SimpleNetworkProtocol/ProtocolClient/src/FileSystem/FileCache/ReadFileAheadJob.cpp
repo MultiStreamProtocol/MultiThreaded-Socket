@@ -1,6 +1,7 @@
 #include "ReadFileAheadJob.hpp"
 #include <Tracy.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <stop_token>
@@ -37,7 +38,8 @@ void ReadFileAheadJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_to
         scheduler.Schedule(std::make_unique<RequestReleaseAheadJob>(_leaf));
         return;
     }
-    scheduler.Schedule(std::make_unique<RequestFileAheadJob>(_leaf));
+    const auto fetchId = tree.GetCache().AddFetch(*_leaf, static_cast<std::size_t>(Leaf::BlockSize), 0, 0);
+    scheduler.Schedule(std::make_unique<RequestFileAheadJob>(_leaf, fetchId));
 }
 
 } // namespace FastTransport::TaskQueue

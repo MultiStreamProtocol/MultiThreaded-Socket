@@ -24,14 +24,12 @@ ResponseFuseNetworkJob::Message ResponseSetXattrJob::ExecuteResponse(std::stop_t
     ZoneScopedN("ResponseSetXattrJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    std::uint64_t clientInode = 0;
     std::uint64_t inode = 0;
     std::string name;
     std::uint8_t sets = 0;
     int flags = 0;
     std::string value;
     reader >> requestId;
-    reader >> clientInode;
     reader >> inode;
     reader >> name;
     reader >> sets;
@@ -45,7 +43,6 @@ ResponseFuseNetworkJob::Message ResponseSetXattrJob::ExecuteResponse(std::stop_t
 
     writer << MessageType::ResponseSetXattr;
     writer << requestId;
-    writer << clientInode;
 
     if (reader.IsBad()) {
         writer << SetResult(EIO);

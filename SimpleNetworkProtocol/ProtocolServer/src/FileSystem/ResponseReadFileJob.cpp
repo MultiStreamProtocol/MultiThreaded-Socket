@@ -23,8 +23,7 @@ namespace FastTransport::TaskQueue {
 void ResponseReadFileJob::ReadRequest()
 {
     auto& reader = GetReader();
-    reader >> _requestId;
-    reader >> _inode;
+    reader >> _fetchId;
     reader >> _size;
     reader >> _offset;
     reader >> _skipped;
@@ -44,27 +43,20 @@ std::size_t ResponseReadFileJob::GetReadSize() const
 ResponseFuseNetworkJob::Message ResponseReadFileJob::ExecuteResponse(std::stop_token /*stop*/, Writer& writer, FileTree& fileTree)
 {
     ZoneScopedN("ResponseReadFileJob::ExecuteResponse");
-    const std::uint64_t requestId = _requestId;
-    const std::uint64_t inode = _inode;
     const std::size_t size = _size;
     const off_t offset = _offset;
     const off_t skipped = _skipped;
     const FileSystem::RemoteFileId remoteFile = _remoteFile;
 
     TRACER() << "Execute"
-             << " request=" << requestId
-             << " inode=" << inode
+             << " fetch=" << _fetchId
              << " size=" << size
              << " offset=" << offset
              << " skipped=" << skipped
              << " remoteFile=" << remoteFile;
 
     writer << MessageType::ResponseRead;
-    writer << requestId;
-    writer << inode;
-    writer << size;
-    writer << offset;
-    writer << skipped;
+    writer << _fetchId;
     // Lets the client tell, on EBADF, which waiting reads used this handle.
     writer << remoteFile;
     if (GetReader().IsBad()) {

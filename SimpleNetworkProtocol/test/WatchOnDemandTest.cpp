@@ -123,14 +123,14 @@ protected:
     Entry Lookup(std::uint64_t parent, const std::string& name)
     {
         MessageWriter request(FastTransport::Test::CreateBuffers(2));
-        request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(parent) << name;
+        request << NoWaitingRequest << static_cast<fuse_ino_t>(parent) << name;
         return ReadEntry(Run(ResponseLookupJob {}, request));
     }
 
     Entry MakeDirectory(std::uint64_t parent, const std::string& name)
     {
         MessageWriter request(FastTransport::Test::CreateBuffers(2));
-        request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(parent) << name
+        request << NoWaitingRequest << static_cast<fuse_ino_t>(parent) << name
                 << static_cast<mode_t>(S_IFDIR | 0755) << dev_t {} << uid_t {} << gid_t {} // NOLINT(bugprone-signed-bitwise)
                 << std::uint64_t {} << timespec {} << std::string();
         return ReadEntry(Run(ResponseMknodJob {}, request));
@@ -139,14 +139,14 @@ protected:
     void GetAttr(std::uint64_t inode)
     {
         MessageWriter request(FastTransport::Test::CreateBuffers(2));
-        request << static_cast<fuse_req_t>(nullptr) << fuse_ino_t {} << static_cast<fuse_ino_t>(inode) << RemoteFileId::Invalid;
+        request << NoWaitingRequest << static_cast<fuse_ino_t>(inode) << RemoteFileId::Invalid;
         Run(ResponseGetAttrJob {}, request);
     }
 
     void SetMode(std::uint64_t inode, mode_t mode)
     {
         MessageWriter request(FastTransport::Test::CreateBuffers(2));
-        request << static_cast<fuse_req_t>(nullptr) << fuse_ino_t {} << static_cast<fuse_ino_t>(inode) << RemoteFileId::Invalid
+        request << NoWaitingRequest << static_cast<fuse_ino_t>(inode) << RemoteFileId::Invalid
                 << FUSE_SET_ATTR_MODE << mode << uid_t {} << gid_t {} << off_t {} << timespec {} << timespec {};
         Run(ResponseSetAttrJob {}, request);
     }
@@ -155,15 +155,14 @@ protected:
     std::string List(std::uint64_t inode)
     {
         MessageWriter request(FastTransport::Test::CreateBuffers(2));
-        request << static_cast<fuse_req_t>(nullptr) << fuse_ino_t {} << static_cast<fuse_ino_t>(inode)
+        request << NoWaitingRequest << static_cast<fuse_ino_t>(inode)
                 << std::size_t { 4096 } << off_t {} << RemoteFileId::Invalid;
         auto reply = Run(ResponseReadDirPlusJob {}, request);
         MessageType type {};
-        fuse_req_t fuseRequest = nullptr;
-        fuse_ino_t clientInode = 0;
+        std::uint64_t fuseRequest = 0;
         IPacket::List data;
         std::uint32_t links = 0;
-        reply >> type >> fuseRequest >> clientInode >> links >> data;
+        reply >> type >> fuseRequest >> links >> data;
         EXPECT_EQ(links, 0U);
         std::string bytes;
         for (auto& packet : data) {
@@ -177,10 +176,10 @@ protected:
     RemoteFileId OpenDirectory(std::uint64_t inode)
     {
         MessageWriter request(FastTransport::Test::CreateBuffers(2));
-        request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(inode) << RemoteFileId::Invalid;
+        request << NoWaitingRequest << static_cast<fuse_ino_t>(inode) << RemoteFileId::Invalid;
         auto reply = Run(ResponseOpenDirJob {}, request);
         MessageType type {};
-        fuse_req_t fuseRequest = nullptr;
+        std::uint64_t fuseRequest = 0;
         int error = 0;
         RemoteFileId file = RemoteFileId::Invalid;
         reply >> type >> fuseRequest >> error;
@@ -192,8 +191,7 @@ protected:
     void CloseDirectory(std::uint64_t inode, RemoteFileId file)
     {
         MessageWriter request(FastTransport::Test::CreateBuffers(2));
-        const FastTransport::FileSystem::FileHandle* const handle = nullptr;
-        request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(inode) << file << handle;
+        request << NoWaitingRequest << static_cast<fuse_ino_t>(inode) << file;
         Run(ResponseReleaseDirJob {}, request);
     }
 
@@ -201,7 +199,7 @@ protected:
     {
         MessageWriter request(FastTransport::Test::CreateBuffers(2));
         const std::vector<FileTree::ServerForget> forgets { { .serverInode = inode, .nlookup = nlookup } };
-        request << static_cast<fuse_req_t>(nullptr) << std::span(forgets);
+        request << NoWaitingRequest << std::span(forgets);
         Run(ResponseForgetMultiJob {}, request);
     }
 
@@ -215,7 +213,7 @@ private:
     static Entry ReadEntry(MessageReader reply)
     {
         MessageType type {};
-        fuse_req_t request = nullptr;
+        std::uint64_t request = 0;
         fuse_ino_t parent = 0;
         std::string name;
         Entry entry;

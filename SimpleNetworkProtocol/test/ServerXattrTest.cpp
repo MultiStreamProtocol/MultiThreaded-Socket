@@ -37,7 +37,7 @@ namespace {
 int RunSetXattr(FileTree& tree, FastTransport::TaskQueue::RequestProgress& progress, Repeat repeat, const std::string& name, int flags)
 {
     MessageWriter request(MakeFreePackets(4));
-    request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << static_cast<fuse_ino_t>(FastTransport::FileSystem::RootInode) << name << std::uint8_t { 1 } << flags << std::string("value");
+    request << NoWaitingRequest << static_cast<fuse_ino_t>(FastTransport::FileSystem::RootInode) << name << std::uint8_t { 1 } << flags << std::string("value");
     FastTransport::TaskQueue::ResponseSetXattrJob job;
     job.InitReader(MessageReader(request.GetWritedPackets()));
     job.SetProgress(progress, repeat);
@@ -45,10 +45,9 @@ int RunSetXattr(FileTree& tree, FastTransport::TaskQueue::RequestProgress& progr
     job.ExecuteResponse({}, writer, tree);
     MessageReader reader(writer.GetWritedPackets());
     MessageType type {};
-    fuse_req_t ignored = nullptr;
-    fuse_ino_t inode = 0;
+    std::uint64_t ignored = 0;
     int error = -1;
-    reader >> type >> ignored >> inode >> error;
+    reader >> type >> ignored >> error;
     EXPECT_EQ(type, MessageType::ResponseSetXattr);
     return error;
 }
@@ -56,10 +55,10 @@ int RunSetXattr(FileTree& tree, FastTransport::TaskQueue::RequestProgress& progr
 std::pair<int, std::string> RunGetXattr(FileTree& tree, const std::string& name)
 {
     MessageWriter request(MakeFreePackets(4));
-    request << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(FastTransport::FileSystem::RootInode) << name << std::uint64_t { 100 } << std::uint8_t { 0 };
+    request << NoWaitingRequest << static_cast<fuse_ino_t>(FastTransport::FileSystem::RootInode) << name << std::uint64_t { 100 } << std::uint8_t { 0 };
     MessageReader reader(RunJob<FastTransport::TaskQueue::ResponseGetXattrJob>(tree, request));
     MessageType type {};
-    fuse_req_t ignored = nullptr;
+    std::uint64_t ignored = 0;
     int error = -1;
     std::string value;
     reader >> type >> ignored >> error;

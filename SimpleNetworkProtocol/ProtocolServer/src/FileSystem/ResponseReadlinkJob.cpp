@@ -19,10 +19,8 @@ ResponseFuseNetworkJob::Message ResponseReadlinkJob::ExecuteResponse(std::stop_t
     ZoneScopedN("ResponseReadlinkJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    std::uint64_t clientInode = 0;
     std::uint64_t inode = 0;
     reader >> requestId;
-    reader >> clientInode;
     reader >> inode;
 
     TRACER() << "Execute"
@@ -30,7 +28,6 @@ ResponseFuseNetworkJob::Message ResponseReadlinkJob::ExecuteResponse(std::stop_t
 
     writer << MessageType::ResponseReadlink;
     writer << requestId;
-    writer << clientInode;
     if (reader.IsBad()) {
         writer << EIO;
         return {};

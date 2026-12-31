@@ -117,7 +117,7 @@ TEST_F(MetadataCacheTest, EveryHandleReportsAFailedWriteOnce)
         const auto syncId = scheduler.GetPendingSyncs().Add(request);
         EXPECT_TRUE(Send(RequestFsyncJob(scheduler.GetPendingSyncs(), syncId, InodeOf(file), &handle, false)));
         MessageWriter message(FastTransport::Test::CreateBuffers(2));
-        message << syncId << InodeOf(file) << &handle << 0;
+        message << syncId << 0;
         Receive(ResponseFsyncInJob {}, message);
         session.Replies();
         return session.LastError();
@@ -199,7 +199,7 @@ TEST_F(MetadataCacheTest, FsyncIsAnsweredOnce)
 
     EXPECT_FALSE(Send(RequestFsyncJob(pending, queued, InodeOf(file), nullptr, false))) << "nobody waits for it any more";
     MessageWriter message(FastTransport::Test::CreateBuffers(2));
-    message << sent << InodeOf(file) << static_cast<FileHandle*>(nullptr) << 0;
+    message << sent << 0;
     Receive(ResponseFsyncInJob {}, message);
     EXPECT_EQ(session.Replies(), 2);
 }
@@ -221,9 +221,9 @@ TEST_F(MetadataCacheTest, UnsyncedWritesAreLostWithTheServersSystem)
         EXPECT_TRUE(Send(RequestWriteJob(scheduler, session.NewRequest(), InodeOf(leaf), RemoteFileId::Invalid, 0, FastTransport::Test::MakeWriteData(10))));
         ReceiveWritten(writeId, 0, 100, 2);
     };
-    const auto answerSync = [&](Leaf& leaf, std::uint64_t syncId) {
+    const auto answerSync = [&](std::uint64_t syncId) {
         MessageWriter message(FastTransport::Test::CreateBuffers(2));
-        message << syncId << InodeOf(leaf) << &handle << 0;
+        message << syncId << 0;
         Receive(ResponseFsyncInJob {}, message);
     };
     boot("first");
@@ -231,11 +231,11 @@ TEST_F(MetadataCacheTest, UnsyncedWritesAreLostWithTheServersSystem)
     write(synced, 2);
     auto syncId = pending.Add(session.NewRequest());
     EXPECT_TRUE(Send(RequestFsyncJob(pending, syncId, InodeOf(synced), &handle, false)));
-    answerSync(synced, syncId);
+    answerSync(syncId);
     syncId = pending.Add(session.NewRequest());
     EXPECT_TRUE(Send(RequestFsyncJob(pending, syncId, InodeOf(file), &handle, false)));
     write(file, 3); // after the fsync was sent: not covered
-    answerSync(file, syncId);
+    answerSync(syncId);
 
     boot("first");
     EXPECT_EQ(file.Client().GetFailedWrites(), 0U);
@@ -275,7 +275,7 @@ TEST_F(MetadataCacheTest, UnansweredWritesAreLostWithTheServersSystem)
     };
     const auto answerSync = [&](std::uint64_t syncId) {
         MessageWriter message(FastTransport::Test::CreateBuffers(2));
-        message << syncId << InodeOf(lost) << &handle << 0;
+        message << syncId << 0;
         Receive(ResponseFsyncInJob {}, message);
         session.Replies();
         return session.LastError();
@@ -436,7 +436,7 @@ TEST_F(MetadataCacheTest, RefusedOpenMakesLaterOnesWait)
     ASSERT_TRUE(Open(file, O_RDONLY).answered);
     const int replies = session.Replies();
     MessageWriter refused(FastTransport::Test::CreateBuffers(2));
-    refused << static_cast<fuse_req_t>(nullptr) << EACCES << ServerInode;
+    refused << NoWaitingRequest << EACCES << ServerInode;
     Receive(FastTransport::TaskQueue::ResponseOpenInJob {}, refused);
     EXPECT_EQ(session.Replies(), replies) << "nobody waits for this answer";
 
@@ -462,7 +462,7 @@ TEST_F(MetadataCacheTest, CloseDoesNotWaitForTheServer)
     EXPECT_EQ(session.Replies(), 2);
 
     MessageWriter message(FastTransport::Test::CreateBuffers(2));
-    message << static_cast<fuse_req_t>(nullptr) << 0 << tree.GetClientSession().NewFileHandle(RemoteFileId::Invalid, 0);
+    message << NoWaitingRequest << 0 << handle.remoteFile;
     Receive(FastTransport::TaskQueue::ResponseReleaseInJob {}, message);
     EXPECT_EQ(session.Replies(), 2);
 }
