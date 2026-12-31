@@ -22,6 +22,7 @@ public:
     RequestFsyncJob(FileSystem::PendingSyncs& pending, std::uint64_t syncId, fuse_ino_t inode, FileHandle* handle, bool dataOnly);
     [[nodiscard]] std::size_t GetWriterPacketsNeeded() const override { return (MaxHurriedRequests * sizeof(std::uint64_t) / Protocol::DefaultPayloadSize) + 2; }
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
+    void OnFailed() override;
 
 private:
     std::reference_wrapper<FileSystem::PendingSyncs> _pending;

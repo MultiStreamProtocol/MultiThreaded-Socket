@@ -6,6 +6,7 @@
 #include "BlockFetches.hpp"
 #include "CacheTreeJob.hpp"
 #include "IPacket.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -16,7 +17,7 @@ class ApplyBlockCacheJob : public CacheTreeJob {
     using Message = Protocol::IPacket::List;
 
 public:
-    ApplyBlockCacheJob(fuse_req_t request, fuse_ino_t inode, size_t size,
+    ApplyBlockCacheJob(FileSystem::WaitingRequest request, fuse_ino_t inode, size_t size,
         off_t offset, off_t skipped, Message&& data);
 
     void ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_token stop, FileTree& tree) override;
@@ -28,7 +29,7 @@ private:
     // The client wrote parts of the block that are not in memory.
     void MergePart(FileSystem::Leaf& leaf, std::size_t blockIndex, std::size_t size, const FileSystem::BlockFetches::Reads& reads);
 
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
     fuse_ino_t _inode;
     size_t _size;
     off_t _offset;

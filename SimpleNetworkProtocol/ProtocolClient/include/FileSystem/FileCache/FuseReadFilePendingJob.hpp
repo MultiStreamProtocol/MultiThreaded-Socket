@@ -7,6 +7,7 @@
 
 #include "IPendingJob.hpp"
 #include "RemoteFileHandle.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::FileSystem {
 class FileTree;
@@ -23,7 +24,7 @@ namespace FastTransport::FileCache {
 // arrives, FuseReadFileJob looks at the whole read again.
 class FuseReadFilePendingJob final : public FileSystem::IPendingJob {
 public:
-    FuseReadFilePendingJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset,
+    FuseReadFilePendingJob(FileSystem::WaitingRequest request, fuse_ino_t inode, size_t size, off_t offset,
         FileSystem::RemoteFileId remoteFile, size_t arrivedBlockIndex, FileSystem::Leaf& leaf, TaskQueue::ITaskScheduler& scheduler);
 
     void Execute() override;
@@ -34,7 +35,7 @@ public:
     [[nodiscard]] FileSystem::RemoteFileId GetRemoteFile() const override { return _remoteFile; }
 
 private:
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
     fuse_ino_t _inode;
     size_t _size;
     off_t _offset;

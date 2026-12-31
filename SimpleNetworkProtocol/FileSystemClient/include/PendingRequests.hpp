@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "FuseRequestTracker.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::FileSystem {
 
@@ -20,31 +21,32 @@ namespace FastTransport::FileSystem {
 // destructor uses it elsewhere, when its queues have ended.
 class PendingRequests {
 public:
-    void Add(std::uint64_t requestId, fuse_req_t request)
+    void Add(std::uint64_t requestId, WaitingRequest request)
     {
         assert(requestId != 0);
-        [[maybe_unused]] const bool added = _requests.emplace(requestId, request).second;
+        [[maybe_unused]] const bool added = _requests.emplace(requestId, std::move(request)).second;
         assert(added);
     }
 
     // nullptr if nobody waits for this answer.
-    [[nodiscard]] fuse_req_t Take(std::uint64_t requestId)
+    [[nodiscard]] WaitingRequest Take(std::uint64_t requestId)
     {
         const auto node = _requests.extract(requestId);
-        return node.empty() ? nullptr : node.mapped();
+        return node.empty() ? WaitingRequest() : std::move(node.mapped());
     }
 
     // No answer will come: replies to all with `error`.
     void FailAll(int error)
     {
-        for (const auto& [requestId, request] : std::exchange(_requests, {})) {
+        auto requests = std::exchange(_requests, {});
+        for (auto& [requestId, request] : requests) {
             // The process may be gone by now.
             FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(request), error));
         }
     }
 
 private:
-    std::unordered_map<std::uint64_t, fuse_req_t> _requests;
+    std::unordered_map<std::uint64_t, WaitingRequest> _requests;
 };
 
 } // namespace FastTransport::FileSystem

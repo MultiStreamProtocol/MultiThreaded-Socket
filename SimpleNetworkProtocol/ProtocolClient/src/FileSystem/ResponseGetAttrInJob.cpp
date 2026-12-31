@@ -73,7 +73,7 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
         TakeLocalAnswer(scheduler, fileTree, error);
         return GetFreeReadPackets();
     }
-    auto* const request = TakeRequest(scheduler, requestId);
+    auto request = TakeRequest(scheduler, requestId);
     if (request == nullptr) {
         return {};
     }
@@ -138,9 +138,9 @@ ResponseInFuseNetworkJob::Message ResponseGetAttrInJob::ExecuteResponse(ITaskSch
     if (ownTruncate || change != DataChange::None) {
         auto reply = [stbuf, timeout](fuse_req_t req) { return fuse_reply_attr(req, &stbuf, timeout); };
         if (ownTruncate && !stale) {
-            scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), stbuf.st_ino, size, ResizeLeafCacheJob::OwnTruncate {}, request, std::move(reply)));
+            scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), stbuf.st_ino, size, ResizeLeafCacheJob::OwnTruncate {}, std::move(request), std::move(reply)));
         } else {
-            UpdateData(scheduler, leaf, stbuf.st_ino, size, ownTruncate ? DataChange::Resized : change, request, std::move(reply));
+            UpdateData(scheduler, leaf, stbuf.st_ino, size, ownTruncate ? DataChange::Resized : change, std::move(request), std::move(reply));
         }
         return reader.GetPackets();
     }

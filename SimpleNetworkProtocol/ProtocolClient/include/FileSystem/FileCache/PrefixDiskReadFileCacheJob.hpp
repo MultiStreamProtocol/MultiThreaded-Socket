@@ -4,6 +4,7 @@
 
 #include "DiskJob.hpp"
 #include "FileCache/PinnedFuseBufVec.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::FileSystem {
 class NativeFile;
@@ -15,12 +16,12 @@ namespace FastTransport::FileCache {
 // Assembles a combined fuse_bufvec: memory entries for B followed by a disk fd entry for B+1.
 class PrefixDiskReadFileCacheJob : public TaskQueue::DiskJob {
 public:
-    PrefixDiskReadFileCacheJob(fuse_req_t request, FileSystem::FileCache::PinnedFuseBufVec prefixData,
+    PrefixDiskReadFileCacheJob(FileSystem::WaitingRequest request, FileSystem::FileCache::PinnedFuseBufVec prefixData,
         std::shared_ptr<FileSystem::NativeFile> file, off_t diskOffset, size_t diskSize, std::shared_ptr<const void> diskPin);
     Data ExecuteDisk(TaskQueue::ITaskScheduler& scheduler, Data&& free) override;
 
 private:
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
     FileSystem::FileCache::PinnedFuseBufVec _prefixData;
     std::shared_ptr<FileSystem::NativeFile> _file;
     off_t _diskOffset;

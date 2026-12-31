@@ -93,13 +93,13 @@ ResponseInFuseNetworkJob::Message ResponseDirectoryInJob::ExecuteResponse(ITaskS
     // The names the client is changing are in the tree as it wants them.
     for (const auto& wait : fileTree.GetClientSession().TakeListingWaits()) {
         // It looks again whether it can go on.
-        if (auto* const request = TakeRequest(scheduler, wait.request); request != nullptr) {
-            scheduler.Schedule(std::make_unique<RequestReadDirPlusJob>(request, wait.inode, wait.size, wait.offset, wait.handle));
+        if (auto request = TakeRequest(scheduler, wait.request); request != nullptr) {
+            scheduler.Schedule(std::make_unique<RequestReadDirPlusJob>(std::move(request), wait.inode, wait.size, wait.offset, wait.handle));
         }
     }
     if (directory != nullptr) {
         if (directory->Directory().NotePart(std::move(part), outdated || reader.IsBad())) {
-            if (auto next = RequestDirectoryJob::CreatePart(*directory, nullptr); next != nullptr) {
+            if (auto next = RequestDirectoryJob::CreatePart(*directory); next != nullptr) {
                 scheduler.Schedule(std::move(next));
             }
         }

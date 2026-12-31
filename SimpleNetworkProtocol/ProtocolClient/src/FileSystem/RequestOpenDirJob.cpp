@@ -23,8 +23,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestOpenDirJob::RequestOpenDirJob(fuse_req_t request, fuse_ino_t inode, fuse_file_info* fileInfo)
-    : _request(request)
+RequestOpenDirJob::RequestOpenDirJob(FileSystem::WaitingRequest request, fuse_ino_t inode, fuse_file_info* fileInfo)
+    : _request(std::move(request))
     , _inode(inode)
     , _fileInfo(*fileInfo)
 {
@@ -43,9 +43,10 @@ FuseNetworkJob::Message RequestOpenDirJob::ExecuteMain(std::stop_token /*stop*/,
     if (auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode); leaf != nullptr) {
         if (!_afterContent) {
             // What is in it first, so that the client can answer the listing. Then this again.
-            auto open = std::make_unique<RequestOpenDirJob>(_request, _inode, &_fileInfo);
-            open->_afterContent = true;
-            if (auto content = RequestDirectoryJob::CreatePart(*leaf, std::move(open)); content != nullptr) {
+            if (auto content = RequestDirectoryJob::CreatePart(*leaf); content != nullptr) {
+                auto open = std::make_unique<RequestOpenDirJob>(std::move(_request), _inode, &_fileInfo);
+                open->_afterContent = true;
+                content->SetThen(std::move(open));
                 SetNext(std::move(content));
                 return {};
             }
@@ -63,7 +64,7 @@ FuseNetworkJob::Message RequestOpenDirJob::ExecuteMain(std::stop_token /*stop*/,
     }
     OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
     writer << MessageType::RequestOpenDir;
-    writer << WaitForAnswer(_request);
+    writer << WaitForAnswer(std::move(_request));
     writer << ToServerInode(_inode);
     writer << FileSystem::RemoteFileId::Invalid;
 

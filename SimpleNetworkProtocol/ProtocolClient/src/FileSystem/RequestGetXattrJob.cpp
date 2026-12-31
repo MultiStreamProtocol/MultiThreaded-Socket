@@ -21,8 +21,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestGetXattrJob::RequestGetXattrJob(fuse_req_t request, fuse_ino_t inode, std::string name, std::size_t size, bool listTrusted)
-    : _request(request)
+RequestGetXattrJob::RequestGetXattrJob(FileSystem::WaitingRequest request, fuse_ino_t inode, std::string name, std::size_t size, bool listTrusted)
+    : _request(std::move(request))
     , _inode(inode)
     , _name(std::move(name))
     , _size(size)
@@ -31,7 +31,7 @@ RequestGetXattrJob::RequestGetXattrJob(fuse_req_t request, fuse_ino_t inode, std
     TRACER() << "Create";
 }
 
-bool RequestGetXattrJob::ReplyIfNone(fuse_req_t request, fuse_ino_t inode, const std::string& name, std::size_t size)
+bool RequestGetXattrJob::ReplyIfNone(FileSystem::WaitingRequest& request, fuse_ino_t inode, const std::string& name, std::size_t size)
 {
     // The kernel holds the inode for the whole request.
     const auto* const leaf = ToClientLeaf(inode);
@@ -63,7 +63,7 @@ FuseNetworkJob::Message RequestGetXattrJob::ExecuteMain(std::stop_token /*stop*/
     OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
 
     writer << MessageType::RequestGetXattr;
-    writer << WaitForAnswer(_request);
+    writer << WaitForAnswer(std::move(_request));
     writer << ToServerInode(_inode);
     writer << _name;
     writer << static_cast<std::uint64_t>(_size);

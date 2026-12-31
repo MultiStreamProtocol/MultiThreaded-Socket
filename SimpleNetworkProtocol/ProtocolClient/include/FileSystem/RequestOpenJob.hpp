@@ -5,6 +5,7 @@
 
 #include "FuseNetworkJob.hpp"
 #include "RemoteFileHandle.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::FileSystem {
 class Leaf;
@@ -18,7 +19,7 @@ using Writer = Protocol::MessageWriter;
 // only if it could not open the file (ResponseOpenInJob).
 class RequestOpenJob : public FuseNetworkJob {
 public:
-    RequestOpenJob(fuse_req_t request, fuse_ino_t inode, struct fuse_file_info* fileInfo);
+    RequestOpenJob(FileSystem::WaitingRequest request, fuse_ino_t inode, struct fuse_file_info* fileInfo);
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:
@@ -27,7 +28,7 @@ private:
     void ReadAhead(FileSystem::Leaf& leaf);
     void ReplyLocally(FileSystem::Leaf& leaf, FileSystem::RemoteFileId remoteFile);
 
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
     fuse_ino_t _inode;
     fuse_file_info _fileInfo;
 };

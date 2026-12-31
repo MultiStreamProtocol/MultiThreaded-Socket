@@ -44,6 +44,10 @@ public:
     // Something was read that is not in the message.
     [[nodiscard]] bool IsBad() const noexcept { return _bad; }
 
+    // Back to the first field, `offset` bytes after the header. The fields can be read again, up
+    // to packets that were taken out, but the message is bad: a job that runs again refuses it.
+    void Refuse(std::size_t offset) noexcept;
+
     // See MessageWriter::HeaderSize. 0 without a message.
     [[nodiscard]] std::uint64_t GetId() const noexcept { return _id & ~MessageWriter::FlagBits; }
     [[nodiscard]] bool Overtakes() const noexcept { return (_id & MessageWriter::OvertakesBit) != 0; }

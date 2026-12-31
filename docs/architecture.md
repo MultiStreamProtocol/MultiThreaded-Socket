@@ -135,10 +135,24 @@ class in front of the message, and the queue logs it and goes on with the next j
 - **A message of an unknown type** is no exception: it is logged and skipped, its packets go
   back, and the next message is read. On the client the request it answers fails with `EIO`
   (`IClientTaskScheduler::FailRequest`). It stays in the `RequestLog`: a change is not dropped.
-- **The client's job for an answer:** if it throws before it has taken its request from
-  `PendingRequests`, the scheduler replies `EIO` and gives the packets back.
+- **A request of the kernel** belongs to a `WaitingRequest`: in the job that has it, in
+  `PendingRequests`, or in the reply of a write or copy in `UnsyncedChanges`. One that is
+  destroyed without a reply gets `EIO`, so a job that throws needs no code for it. Only an
+  `fsync` is kept in `PendingSyncs`, because it may fail while its job waits.
+- **The client's job for a request** (`ClientTaskScheduler::DropRequest`): what it wrote is
+  not sent, a change it made in the tree is undone, and `FuseNetworkJob::OnFailed` ends what
+  waits elsewhere (a block that is fetched, an `fsync`, a write, a copy). If the request is
+  in the `RequestLog` already, it is sent: the application may know of the change.
+- **The client's job for an answer:** the scheduler fails the request it answers, if it still
+  waits, and gives the packets back. Answers to reads, writes, copies and `fsync` find what
+  waits for them elsewhere: these jobs run again with a message marked as bad
+  (`ResponseInFuseNetworkJob::OnFailed`), so what waits gets `EIO`.
+- **The server's job for a request** (`ServerTaskScheduler::AnswerOrRefuse`): it runs again
+  with a message marked as bad (`MessageReader::Refuse`), so it answers `EIO` in its own
+  format, as it does for a request that is too short. `RequestLane` and `RequestProgress` are
+  told as always. What it had done before it threw stays done.
 
-What other jobs leave behind when they throw is listed in [status.md](status.md).
+What is missing is listed in [status.md](status.md).
 
 ### Client
 
@@ -915,6 +929,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `FuseNotifier` | Tells the kernel what to drop from its caches | Own thread; any may queue | `FileSystemClient/include/FuseNotifier.hpp` |
 | `LocalChanges` | Changes of names and attributes made in the client's tree, without waiting | Main | `ProtocolClient/include/LocalChanges.hpp` |
 | `RequestLog` | The requests the server has not answered, to send them again | Main | `ProtocolClient/include/RequestLog.hpp` |
+| `WaitingRequest` | A request of the kernel without a reply yet. Destroyed with it, it replies `EIO` | That of its owner | `FileSystemClient/include/WaitingRequest.hpp` |
 | `PendingRequests` | The requests of the kernel that wait for the server, by request ID. Those left when the client ends get `EIO` | Main | `FileSystemClient/include/PendingRequests.hpp` |
 | `ChangeJournal` | The confirmed changes the server has not answered, in files that outlive the process | Main adds, own thread writes | `ProtocolClient/include/ChangeJournal.hpp` |
 | `JournalSegments` | Part of `ChangeJournal`: the files it writes and the records in them | Journal's thread | `ProtocolClient/include/JournalSegments.hpp` |

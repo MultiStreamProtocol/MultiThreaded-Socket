@@ -17,41 +17,32 @@
 
 namespace FastTransport::TaskQueue {
 
-ResizeLeafCacheJob::ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, Written written, fuse_req_t request, Reply reply)
+ResizeLeafCacheJob::ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, Written written, FileSystem::WaitingRequest request, Reply reply)
     : _leaf(std::move(leaf))
     , _clientInode(clientInode)
     , _size(size)
     , _written(written)
-    , _request(request)
+    , _request(std::move(request))
     , _reply(std::move(reply))
 {
 }
 
-ResizeLeafCacheJob::ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, OwnTruncate /*truncate*/, fuse_req_t request, Reply reply)
-    : ResizeLeafCacheJob(std::move(leaf), clientInode, size, Written {}, request, std::move(reply))
+ResizeLeafCacheJob::ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, OwnTruncate /*truncate*/, FileSystem::WaitingRequest request, Reply reply)
+    : ResizeLeafCacheJob(std::move(leaf), clientInode, size, Written {}, std::move(request), std::move(reply))
 {
     _ownTruncate = true;
 }
 
-ResizeLeafCacheJob::ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, ForeignChange change, fuse_req_t request, Reply reply)
-    : ResizeLeafCacheJob(std::move(leaf), clientInode, size, Written {}, request, std::move(reply))
+ResizeLeafCacheJob::ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, ForeignChange change, FileSystem::WaitingRequest request, Reply reply)
+    : ResizeLeafCacheJob(std::move(leaf), clientInode, size, Written {}, std::move(request), std::move(reply))
 {
     _foreignChange = change;
 }
 
-ResizeLeafCacheJob::ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, Replaced replaced, fuse_req_t request, Reply reply)
-    : ResizeLeafCacheJob(std::move(leaf), clientInode, size, Written {}, request, std::move(reply))
+ResizeLeafCacheJob::ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, Replaced replaced, FileSystem::WaitingRequest request, Reply reply)
+    : ResizeLeafCacheJob(std::move(leaf), clientInode, size, Written {}, std::move(request), std::move(reply))
 {
     _replaced = replaced;
-}
-
-ResizeLeafCacheJob::~ResizeLeafCacheJob() // NOLINT(bugprone-exception-escape)
-{
-    // Destroyed without running (scheduler shut down): do not leave the
-    // kernel waiting.
-    if (_request != nullptr) {
-        FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(_request), EIO));
-    }
 }
 
 void ResizeLeafCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_token /*stop*/, FileTree& tree)
@@ -86,7 +77,7 @@ void ResizeLeafCacheJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_
     if (_written.failed && _written.notifier != nullptr) {
         _written.notifier->InvalidateInode(_clientInode);
     }
-    FUSE_ASSERT_REPLY(_reply(FUSE_UNTRACK(std::exchange(_request, nullptr))));
+    FUSE_ASSERT_REPLY(_reply(FUSE_UNTRACK(_request)));
 }
 
 } // namespace FastTransport::TaskQueue

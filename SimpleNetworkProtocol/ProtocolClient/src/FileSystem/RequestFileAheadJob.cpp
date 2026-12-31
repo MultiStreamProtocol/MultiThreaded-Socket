@@ -36,9 +36,8 @@ FuseNetworkJob::Message RequestFileAheadJob::ExecuteMain(std::stop_token /*stop*
              << " fetch: " << _fetchId
              << " remoteFile: " << remoteFile;
     if (!_leaf->CanOpenLocally()) {
-        // Removed meanwhile. The reads that wait for the block ask themselves.
-        AddCacheJob(std::make_unique<FinishFetchJob>(_fetchId, remoteFile, ESTALE, Message()));
-        SetNext(std::make_unique<RequestReleaseAheadJob>(_leaf));
+        // Removed meanwhile.
+        Drop(remoteFile);
         return {};
     }
 
@@ -52,6 +51,12 @@ FuseNetworkJob::Message RequestFileAheadJob::ExecuteMain(std::stop_token /*stop*
     session.GetFileReadAhead().NoteHandle(remoteFile, { .handle = session.NewFileHandle(remoteFile, 0), .leaf = _leaf });
     SetNext(std::make_unique<RequestReadFileJob>(_fetchId, _leaf, static_cast<std::size_t>(FileSystem::Leaf::BlockSize), 0, 0, remoteFile));
     return {};
+}
+
+void RequestFileAheadJob::Drop(FileSystem::RemoteFileId remoteFile)
+{
+    AddCacheJob(std::make_unique<FinishFetchJob>(_fetchId, remoteFile, ESTALE, Message()));
+    SetNext(std::make_unique<RequestReleaseAheadJob>(_leaf));
 }
 
 } // namespace FastTransport::TaskQueue

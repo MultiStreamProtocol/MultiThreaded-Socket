@@ -28,7 +28,7 @@ ResponseInFuseNetworkJob::Message ResponseCreateInJob::ExecuteResponse(ITaskSche
     if (TakeLocalAnswer(scheduler, fileTree, requestId)) {
         return GetFreeReadPackets();
     }
-    auto* const request = TakeRequest(scheduler, requestId);
+    auto request = TakeRequest(scheduler, requestId);
     if (request == nullptr) {
         return {};
     }
@@ -49,7 +49,7 @@ ResponseInFuseNetworkJob::Message ResponseCreateInJob::ExecuteResponse(ITaskSche
         fileTree.GetClientSession().NoteFileOpened(GetFileHandle(&fileInfo).remoteFile, { .serverInode = leaf->GetServerInode(), .flags = fileInfo.flags, .directory = false });
     }
     SetDirectWrites(fileInfo);
-    ReplyEntry(scheduler, request, entry, [entry, fileInfo](fuse_req_t req) { return fuse_reply_create(req, &entry, &fileInfo); });
+    ReplyEntry(scheduler, std::move(request), entry, [entry, fileInfo](fuse_req_t req) { return fuse_reply_create(req, &entry, &fileInfo); });
 
     return GetFreeReadPackets();
 }

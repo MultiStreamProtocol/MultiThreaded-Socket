@@ -1,6 +1,7 @@
 #include "FinishFetchJob.hpp"
 
 #include <Tracy.hpp>
+#include <cerrno>
 #include <cstdint>
 #include <memory>
 #include <stop_token>
@@ -39,16 +40,27 @@ void FinishFetchJob::ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_toke
         return;
     }
     const auto inode = FileInodeOf(*leaf);
+    const auto fail = [&](int error) {
+        FailBlockCacheJob(inode, fetch.offset + fetch.skipped, error, _remoteFile).ExecuteCachedTree(scheduler, stop, tree);
+    };
     if (_error != 0) {
-        FailBlockCacheJob(inode, fetch.offset + fetch.skipped, _error, _remoteFile).ExecuteCachedTree(scheduler, std::move(stop), tree);
+        fail(_error);
         if (!_data.empty()) {
             scheduler.ReturnFreeRecvPackets(std::move(_data));
         }
-    } else if (_data.empty()) {
-        // The server read 0 bytes: offset + skipped is at or past its EOF.
-        EofBlockCacheJob(nullptr, inode, fetch.offset, fetch.skipped).ExecuteCachedTree(scheduler, std::move(stop), tree);
-    } else {
-        ApplyBlockCacheJob(nullptr, inode, fetch.size, fetch.offset, fetch.skipped, std::move(_data)).ExecuteCachedTree(scheduler, std::move(stop), tree);
+        return;
+    }
+    try {
+        if (_data.empty()) {
+            // The server read 0 bytes: offset + skipped is at or past its EOF.
+            EofBlockCacheJob(nullptr, inode, fetch.offset, fetch.skipped).ExecuteCachedTree(scheduler, stop, tree);
+        } else {
+            ApplyBlockCacheJob(nullptr, inode, fetch.size, fetch.offset, fetch.skipped, std::move(_data)).ExecuteCachedTree(scheduler, stop, tree);
+        }
+    } catch (...) {
+        // Or the reads would wait for the block forever.
+        fail(EIO);
+        throw;
     }
 }
 

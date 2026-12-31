@@ -24,8 +24,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestOpenJob::RequestOpenJob(fuse_req_t request, fuse_ino_t inode, fuse_file_info* fileInfo)
-    : _request(request)
+RequestOpenJob::RequestOpenJob(FileSystem::WaitingRequest request, fuse_ino_t inode, fuse_file_info* fileInfo)
+    : _request(std::move(request))
     , _inode(inode)
     , _fileInfo(*fileInfo)
 {
@@ -63,7 +63,7 @@ FuseNetworkJob::Message RequestOpenJob::ExecuteMain(std::stop_token /*stop*/, Wr
     if (GetTree() != nullptr) {
         GetTree()->GetClientSession().NoteOpenFlags(GetRequestId(), _fileInfo.flags);
     }
-    WriteRequest(writer, WaitForAnswer(_request), FileSystem::RemoteFileId::Invalid);
+    WriteRequest(writer, WaitForAnswer(std::move(_request)), FileSystem::RemoteFileId::Invalid);
     return {};
 }
 

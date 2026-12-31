@@ -52,6 +52,10 @@ public:
     // How it ended, for RequestProgress.
     [[nodiscard]] int GetResult() const noexcept { return _result; }
 
+    // ExecuteResponse threw. Called again, it answers as if the request were cut: with EIO, and
+    // changes nothing more.
+    void Refuse() noexcept;
+
     void InitReader(Reader&& reader);
     Reader& GetReader();
     Message GetFreeReadPackets();

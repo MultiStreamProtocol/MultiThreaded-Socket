@@ -14,5 +14,6 @@ class ResponseFsyncInJob : public ResponseInFuseNetworkJob {
 
 public:
     Message ExecuteResponse(ITaskScheduler& scheduler, std::stop_token stop, FileTree& fileTree) override;
+    Message OnFailed(ITaskScheduler& scheduler, FileTree& fileTree) override { return ExecuteAsBad(scheduler, fileTree); }
 };
 } // namespace FastTransport::TaskQueue

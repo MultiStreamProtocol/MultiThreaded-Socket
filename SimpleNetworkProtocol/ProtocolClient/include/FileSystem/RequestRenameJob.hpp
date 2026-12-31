@@ -5,6 +5,7 @@
 #include <string>
 
 #include "FuseNetworkJob.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::TaskQueue {
 using Writer = Protocol::MessageWriter;
@@ -19,7 +20,7 @@ public:
         std::string newName;
     } __attribute__((aligned(128)));
 
-    RequestRenameJob(fuse_req_t request, Names&& names, std::uint32_t flags);
+    RequestRenameJob(FileSystem::WaitingRequest request, Names&& names, std::uint32_t flags);
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:
@@ -28,7 +29,7 @@ private:
     void NoteContext();
     void WriteRequest(Writer& writer, std::uint64_t requestId) const;
 
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
     Names _names;
     std::uint32_t _flags;
 };

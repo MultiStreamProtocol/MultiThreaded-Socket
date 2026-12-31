@@ -19,8 +19,12 @@ public:
     // `fetchId`: CacheIndex::AddFetch of the block.
     RequestFileAheadJob(std::shared_ptr<FileSystem::Leaf> leaf, std::uint64_t fetchId);
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
+    void OnFailed() override { Drop(FileSystem::RemoteFileId::Invalid); }
 
 private:
+    // The reads that wait for the block ask themselves.
+    void Drop(FileSystem::RemoteFileId remoteFile);
+
     std::shared_ptr<FileSystem::Leaf> _leaf;
     std::uint64_t _fetchId;
 };

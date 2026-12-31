@@ -46,6 +46,7 @@
 #include "RequestUnlinkJob.hpp"
 #include "RequestWriteJob.hpp"
 #include "SendPool.hpp"
+#include "WaitingRequest.hpp"
 #include "Xattr.hpp"
 
 #define TRACER() TRACE_LOGGER() << "[RemoteFileSystem] " // NOLINT(cppcoreguidelines-macro-usage)
@@ -494,8 +495,9 @@ void RemoteFileSystem::FuseGetxattr(fuse_req_t request, fuse_ino_t inode, const 
         FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EOPNOTSUPP));
         return;
     }
-    if (!RequestGetXattrJob::ReplyIfNone(request, inode, name, size)) {
-        scheduler->Schedule(std::make_unique<RequestGetXattrJob>(request, inode, name, size, false));
+    FastTransport::FileSystem::WaitingRequest waiting(request);
+    if (!RequestGetXattrJob::ReplyIfNone(waiting, inode, name, size)) {
+        scheduler->Schedule(std::make_unique<RequestGetXattrJob>(std::move(waiting), inode, name, size, false));
     }
 }
 
@@ -507,11 +509,12 @@ void RemoteFileSystem::FuseListxattr(fuse_req_t request, fuse_ino_t inode, size_
              << " inode: " << inode
              << " size: " << size;
 
-    if (RequestGetXattrJob::ReplyIfNone(request, inode, std::string(), size)) {
+    const bool isRoot = fuse_req_ctx(request)->uid == 0;
+    FastTransport::FileSystem::WaitingRequest waiting(request);
+    if (RequestGetXattrJob::ReplyIfNone(waiting, inode, std::string(), size)) {
         return;
     }
-    const bool isRoot = fuse_req_ctx(request)->uid == 0;
-    scheduler->Schedule(std::make_unique<RequestGetXattrJob>(request, inode, std::string(), size, isRoot));
+    scheduler->Schedule(std::make_unique<RequestGetXattrJob>(std::move(waiting), inode, std::string(), size, isRoot));
 }
 
 void RemoteFileSystem::FuseRemovexattr(fuse_req_t request, fuse_ino_t inode, const char* name)

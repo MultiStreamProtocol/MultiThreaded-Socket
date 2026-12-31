@@ -6,6 +6,7 @@
 
 #include "FileCache/PinnedFuseBufVec.hpp"
 #include "Job.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::FileCache {
 
@@ -17,19 +18,13 @@ public:
     // A smaller read is answered sooner than it is handed over.
     static constexpr std::size_t MinSize = 64UL * 1024;
 
-    ReadReplyJob(fuse_req_t request, FileSystem::FileCache::PinnedFuseBufVec data);
-    ReadReplyJob(const ReadReplyJob&) = delete;
-    ReadReplyJob(ReadReplyJob&&) = delete;
-    ReadReplyJob& operator=(const ReadReplyJob&) = delete;
-    ReadReplyJob& operator=(ReadReplyJob&&) = delete;
-    // Replies with EIO if Reply was not called.
-    ~ReadReplyJob() override;
+    ReadReplyJob(FileSystem::WaitingRequest request, FileSystem::FileCache::PinnedFuseBufVec data);
 
     void Accept(TaskQueue::ITaskScheduler& scheduler, std::unique_ptr<Job>&& job) override;
     void Reply();
 
 private:
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
     FileSystem::FileCache::PinnedFuseBufVec _data;
 };
 

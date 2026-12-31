@@ -1,5 +1,7 @@
 #pragma once
 
+#include "WaitingRequest.hpp"
+
 #ifndef NDEBUG
 
 #include <cassert>
@@ -85,7 +87,7 @@ inline int FuseReplyShutdown(int result)
 
 // NOLINTBEGIN(cppcoreguidelines-macro-usage)
 #define FUSE_TRACK(req, op) FastTransport::FileSystem::FuseRequestTracker::Instance().Track((req), (op))
-#define FUSE_UNTRACK(req) FastTransport::FileSystem::FuseRequestTracker::Instance().Untrack(req)
+#define FUSE_UNTRACK(req) FastTransport::FileSystem::FuseRequestTracker::Instance().Untrack(FastTransport::FileSystem::TakeForReply(req))
 #define FUSE_DUMP_PENDING() FastTransport::FileSystem::FuseRequestTracker::Instance().DumpPending()
 #define FUSE_ASSERT_REPLY(call) FastTransport::FileSystem::FuseReplyAssert(call)
 #define FUSE_REPLY_SHUTDOWN(call) FastTransport::FileSystem::FuseReplyShutdown(call)
@@ -95,7 +97,7 @@ inline int FuseReplyShutdown(int result)
 
 // NOLINTBEGIN(cppcoreguidelines-macro-usage)
 #define FUSE_TRACK(req, op) ((void)0)
-#define FUSE_UNTRACK(req) (req)
+#define FUSE_UNTRACK(req) FastTransport::FileSystem::TakeForReply(req)
 #define FUSE_DUMP_PENDING() ((void)0)
 #define FUSE_ASSERT_REPLY(call) (call)
 #define FUSE_REPLY_SHUTDOWN(call) (call)

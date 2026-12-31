@@ -8,6 +8,7 @@
 #include <optional>
 
 #include "CacheTreeJob.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::FileSystem {
 class Leaf;
@@ -23,7 +24,7 @@ namespace FastTransport::TaskQueue {
 // sees the old data or the old size.
 class ResizeLeafCacheJob : public CacheTreeJob {
 public:
-    using Reply = std::function<int(fuse_req_t)>;
+    using Reply = std::move_only_function<int(fuse_req_t)>;
     // The write this reply ends (BlockCache::FinishWrite); length 0 for a plain
     // size change (getattr, setattr).
     struct Written {
@@ -49,15 +50,10 @@ public:
         FileSystem::FuseNotifier* notifier = nullptr;
     };
 
-    ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, Written written, fuse_req_t request, Reply reply);
-    ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, OwnTruncate truncate, fuse_req_t request, Reply reply);
-    ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, ForeignChange change, fuse_req_t request, Reply reply);
-    ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, Replaced replaced, fuse_req_t request, Reply reply);
-    ResizeLeafCacheJob(const ResizeLeafCacheJob&) = delete;
-    ResizeLeafCacheJob(ResizeLeafCacheJob&&) = delete;
-    ResizeLeafCacheJob& operator=(const ResizeLeafCacheJob&) = delete;
-    ResizeLeafCacheJob& operator=(ResizeLeafCacheJob&&) = delete;
-    ~ResizeLeafCacheJob() override;
+    ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, Written written, FileSystem::WaitingRequest request, Reply reply);
+    ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, OwnTruncate truncate, FileSystem::WaitingRequest request, Reply reply);
+    ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, ForeignChange change, FileSystem::WaitingRequest request, Reply reply);
+    ResizeLeafCacheJob(std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t clientInode, std::uintmax_t size, Replaced replaced, FileSystem::WaitingRequest request, Reply reply);
 
     void ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_token stop, FileTree& tree) override;
     [[nodiscard]] std::uint64_t GetInode() const noexcept override { return _clientInode; }
@@ -70,7 +66,7 @@ private:
     bool _ownTruncate = false;
     std::optional<ForeignChange> _foreignChange;
     std::optional<Replaced> _replaced;
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
     Reply _reply;
 };
 

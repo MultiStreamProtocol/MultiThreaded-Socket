@@ -125,6 +125,9 @@ void FileTree::CancelAllPendingJobs()
     if (_root != nullptr) {
         _root->CancelAllPendingJobs();
     }
+    for (const auto& [key, leaf] : _detachedLeaves) {
+        leaf->CancelAllPendingJobs();
+    }
 }
 
 double FileTree::GetKernelTimeout() const noexcept

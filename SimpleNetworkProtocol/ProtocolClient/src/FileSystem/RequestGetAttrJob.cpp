@@ -2,6 +2,7 @@
 #include <Tracy.hpp>
 
 #include <fuse3/fuse_lowlevel.h>
+#include <utility>
 
 #include "ClientLeaf.hpp"
 #include "FuseNetworkJob.hpp"
@@ -16,8 +17,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestGetAttrJob::RequestGetAttrJob(fuse_req_t request, fuse_ino_t inode, FileSystem::RemoteFileId remoteFile)
-    : _request(request)
+RequestGetAttrJob::RequestGetAttrJob(FileSystem::WaitingRequest request, fuse_ino_t inode, FileSystem::RemoteFileId remoteFile)
+    : _request(std::move(request))
     , _inode(inode)
     , _remoteFile(remoteFile)
 {
@@ -64,7 +65,7 @@ FuseNetworkJob::Message RequestGetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     NoteRequestSent();
     NoteInodeSent(_inode);
     writer << MessageType::RequestGetAttr;
-    writer << WaitForAnswer(_request);
+    writer << WaitForAnswer(std::move(_request));
     writer << ToServerInode(_inode);
     writer << _remoteFile;
 

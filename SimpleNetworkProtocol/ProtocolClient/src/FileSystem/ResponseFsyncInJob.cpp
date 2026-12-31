@@ -23,6 +23,9 @@ ResponseInFuseNetworkJob::Message ResponseFsyncInJob::ExecuteResponse(ITaskSched
     int error = 0;
     reader >> syncId;
     reader >> error;
+    if (reader.IsBad()) {
+        error = EIO;
+    }
 
     TRACER() << "Execute"
              << " sync: " << syncId

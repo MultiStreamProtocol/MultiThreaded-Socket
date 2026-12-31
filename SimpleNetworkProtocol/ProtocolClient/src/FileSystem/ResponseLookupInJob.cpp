@@ -33,7 +33,7 @@ ResponseInFuseNetworkJob::Message ResponseLookupInJob::ExecuteResponse(ITaskSche
     if (_notFound == NotFound::Error && TakeLocalAnswer(scheduler, fileTree, requestId)) {
         return {};
     }
-    auto* const request = TakeRequest(scheduler, requestId);
+    auto request = TakeRequest(scheduler, requestId);
     if (request == nullptr) {
         return {};
     }
@@ -59,7 +59,7 @@ ResponseInFuseNetworkJob::Message ResponseLookupInJob::ExecuteResponse(ITaskSche
             leaf->Directory().SetChildrenKnown(true);
         }
     }
-    ReplyEntry(scheduler, request, entry, [entry](fuse_req_t req) { return fuse_reply_entry(req, &entry); });
+    ReplyEntry(scheduler, std::move(request), entry, [entry](fuse_req_t req) { return fuse_reply_entry(req, &entry); });
 
     return {};
 }

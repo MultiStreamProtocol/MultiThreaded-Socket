@@ -214,13 +214,24 @@ protected:
 
     // Runs it as the scheduler does. Returns the answer.
     template <class Job>
-    Packets Run(Packets&& message, Repeat repeat)
+    Packets Run(Packets&& message, Repeat repeat, bool refuse = false) // NOLINT(fuchsia-default-arguments-declarations)
     {
         Job job;
         job.InitReader(MessageReader(std::move(message)));
         job.SetProgress(progress, repeat);
+        if (refuse) {
+            MessageType type {};
+            job.GetReader() >> type;
+        }
         if constexpr (std::derived_from<Job, ResponseDiskJob>) {
             job.ReadRequest();
+        } else if (refuse) {
+            // As after an exception in the middle.
+            std::uint64_t field = 0;
+            job.GetReader() >> field;
+        }
+        if (refuse) {
+            job.Refuse();
         }
         MessageWriter writer(MakeFreePackets(4));
         job.ExecuteResponse({}, writer, tree);
@@ -254,6 +265,12 @@ protected:
                 }
                 ExpectUnchanged();
             }
+        }
+        // It is whole, but the job threw.
+        for (const Repeat repeat : { Repeat::No, Repeat::Done }) {
+            MessageReader answer(Run<Job>(MakeCutMessage(0, MessageType::None, fields...), repeat, true));
+            EXPECT_EQ(readError(answer), EIO);
+            ExpectUnchanged();
         }
     }
 

@@ -61,8 +61,8 @@ namespace {
     }
 } // namespace
 
-FuseReadFileJob::FuseReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileId remoteFile)
-    : _request(request)
+FuseReadFileJob::FuseReadFileJob(FileSystem::WaitingRequest request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileId remoteFile)
+    : _request(std::move(request))
     , _inode(inode)
     , _size(size)
     , _offset(offset)
@@ -70,9 +70,9 @@ FuseReadFileJob::FuseReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t si
 {
 }
 
-FuseReadFileJob::FuseReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileId remoteFile,
+FuseReadFileJob::FuseReadFileJob(FileSystem::WaitingRequest request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileId remoteFile,
     FileSystem::FileCache::RangePin arrivedBlockPin, FileSystem::FileCache::RangePin requestBlockPin)
-    : _request(request)
+    : _request(std::move(request))
     , _inode(inode)
     , _size(size)
     , _offset(offset)
@@ -80,17 +80,6 @@ FuseReadFileJob::FuseReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t si
     , _arrivedBlockPin(std::move(arrivedBlockPin))
     , _requestBlockPin(std::move(requestBlockPin))
 {
-}
-
-FuseReadFileJob::~FuseReadFileJob() // NOLINT(bugprone-exception-escape)
-{
-    // Reply with EIO if this job is destroyed without executing (e.g. scheduler shut down
-    // while the job was queued). Prevents the FUSE client from blocking indefinitely.
-    // -ENOENT is expected: the requesting process may have died before we could reply.
-    if (_request != nullptr) {
-        LOGGER() << "FuseReadFileJob destroyed without executing, replying EIO to unblock client";
-        FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(_request), EIO));
-    }
 }
 
 // Requests blockIndex from the network and registers this job as pending so it re-runs
@@ -105,7 +94,7 @@ void FuseReadFileJob::FetchBlock(FileSystem::Leaf& leaf, size_t blockIndex, File
     auto& blocks = leaf.Blocks();
     const auto makePendingJob = [&] {
         return std::make_unique<FuseReadFilePendingJob>(
-            std::exchange(_request, nullptr), _inode, _size, _offset, _remoteFile, blockIndex, leaf, scheduler);
+            std::move(_request), _inode, _size, _offset, _remoteFile, blockIndex, leaf, scheduler);
     };
 
     if (blocks.GetStatus(blockIndex) == FileSystem::PieceStatus::InCache) {
@@ -182,7 +171,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
     ZoneScopedN("FuseReadFileJob::ExecuteCachedTree");
     if (stop.stop_requested()) {
         TRACER() << "Job cancelled";
-        FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), EIO));
+        FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(_request), EIO));
         return;
     }
     TRACER() << "[read]"
@@ -198,7 +187,7 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
         // At or past EOF: 0 bytes, not an error. Reachable when the kernel's
         // size is ahead of the Leaf's (e.g. the file shrank on the server).
         TRACER() << "offset at or past EOF";
-        FUSE_REPLY_SHUTDOWN(fuse_reply_buf(FUSE_UNTRACK(std::exchange(_request, nullptr)), nullptr, 0));
+        FUSE_REPLY_SHUTDOWN(fuse_reply_buf(FUSE_UNTRACK(_request), nullptr, 0));
         return;
     }
 
@@ -226,20 +215,20 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
         TriggerPrefetch(leaf, blockIndex, tree, scheduler);
         auto pinned = buildPinnedBufVec(std::move(plan.memory));
         if (_size >= ReadReplyJob::MinSize) {
-            scheduler.Schedule(std::make_unique<ReadReplyJob>(std::exchange(_request, nullptr), std::move(pinned)));
+            scheduler.Schedule(std::make_unique<ReadReplyJob>(std::move(_request), std::move(pinned)));
             break;
         }
-        FUSE_REPLY_SHUTDOWN(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), pinned.get()));
+        FUSE_REPLY_SHUTDOWN(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(_request), pinned.get()));
         break;
     }
     case ReadPlan::Kind::Zeros:
-        FUSE_REPLY_SHUTDOWN(fuse_reply_buf(FUSE_UNTRACK(std::exchange(_request, nullptr)), ZeroBytes.data(), _size));
+        FUSE_REPLY_SHUTDOWN(fuse_reply_buf(FUSE_UNTRACK(_request), ZeroBytes.data(), _size));
         break;
     case ReadPlan::Kind::ZerosThenMemory:
     case ReadPlan::Kind::MemoryThenZeros: {
         const size_t zeros = _size - plan.memory.TotalSize();
         const auto reply = WithZeros(std::move(plan.memory), zeros, plan.kind == ReadPlan::Kind::ZerosThenMemory);
-        FUSE_REPLY_SHUTDOWN(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), reply.get()));
+        FUSE_REPLY_SHUTDOWN(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(_request), reply.get()));
         break;
     }
     case ReadPlan::Kind::Disk:
@@ -268,16 +257,16 @@ void FuseReadFileJob::ReadFromDisk(FileSystem::Leaf& leaf, ReadPlan& plan, FileT
     if (plan.kind == ReadPlan::Kind::MemoryThenDisk) {
         const size_t diskSize = _size - plan.memory.TotalSize();
         const off_t diskOffset = _offset + static_cast<off_t>(plan.memory.TotalSize());
-        scheduler.Schedule(std::make_unique<PrefixDiskReadFileCacheJob>(std::exchange(_request, nullptr), buildPinnedBufVec(std::move(plan.memory)), std::move(file), diskOffset, diskSize, blocks.PinDisk(diskOffset, diskSize)));
+        scheduler.Schedule(std::make_unique<PrefixDiskReadFileCacheJob>(std::move(_request), buildPinnedBufVec(std::move(plan.memory)), std::move(file), diskOffset, diskSize, blocks.PinDisk(diskOffset, diskSize)));
         return;
     }
     // The blocks after those on disk may be missing.
     TriggerPrefetch(leaf, plan.block, tree, scheduler);
     auto pin = blocks.PinDisk(_offset, _size);
     if (plan.kind == ReadPlan::Kind::DiskThenMemory) {
-        scheduler.Schedule(std::make_unique<ReadFileCacheJob>(std::exchange(_request, nullptr), std::move(file), _size, _offset, std::move(pin), buildPinnedBufVec(std::move(plan.memory))));
+        scheduler.Schedule(std::make_unique<ReadFileCacheJob>(std::move(_request), std::move(file), _size, _offset, std::move(pin), buildPinnedBufVec(std::move(plan.memory))));
     } else {
-        scheduler.Schedule(std::make_unique<ReadFileCacheJob>(std::exchange(_request, nullptr), std::move(file), _size, _offset, std::move(pin)));
+        scheduler.Schedule(std::make_unique<ReadFileCacheJob>(std::move(_request), std::move(file), _size, _offset, std::move(pin)));
     }
 }
 

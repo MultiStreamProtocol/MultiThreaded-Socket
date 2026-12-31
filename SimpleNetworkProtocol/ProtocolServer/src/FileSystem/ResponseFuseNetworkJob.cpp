@@ -18,6 +18,7 @@
 #include "Inode.hpp"
 #include "Job.hpp"
 #include "Logger.hpp"
+#include "MessageType.hpp"
 #include "NativeFile.hpp"
 #include "RemoteFileHandle.hpp"
 #include "ServerXattr.hpp"
@@ -54,6 +55,12 @@ void ResponseFuseNetworkJob::Accept(ITaskScheduler& scheduler, std::unique_ptr<J
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
     std::unique_ptr<ResponseFuseNetworkJob> fuseNetworkJob(static_cast<ResponseFuseNetworkJob*>(job.release()));
     dynamic_cast<IServerTaskScheduler&>(scheduler).ScheduleResponseFuseNetworkJob(std::move(fuseNetworkJob));
+}
+
+void ResponseFuseNetworkJob::Refuse() noexcept
+{
+    _reader.Refuse(sizeof(MessageType));
+    _result = EIO;
 }
 
 void ResponseFuseNetworkJob::InitReader(Reader&& reader)

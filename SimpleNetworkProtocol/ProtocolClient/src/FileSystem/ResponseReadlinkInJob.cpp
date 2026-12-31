@@ -28,7 +28,7 @@ ResponseInFuseNetworkJob::Message ResponseReadlinkInJob::ExecuteResponse(ITaskSc
              << " request: " << requestId
              << " error: " << error;
 
-    auto* const request = TakeRequest(scheduler, requestId);
+    auto request = TakeRequest(scheduler, requestId);
     if (request == nullptr) {
         return {};
     }

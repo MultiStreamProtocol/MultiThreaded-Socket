@@ -1,5 +1,6 @@
 #include "ResponseWriteInJob.hpp"
 #include <Tracy.hpp>
+#include <cerrno>
 
 #include <algorithm>
 #include <cstdint>
@@ -39,9 +40,12 @@ ResponseInFuseNetworkJob::Message ResponseWriteInJob::ExecuteResponse(ITaskSched
         reader >> size;
         reader >> mtime;
     }
+    if (reader.IsBad()) {
+        error = EIO;
+    }
 
     auto& unsynced = fileTree.GetClientSession().GetUnsyncedChanges();
-    const auto write = unsynced.TakeWrite(writeId);
+    auto write = unsynced.TakeWrite(writeId);
     if (!write) {
         LOGGER() << "[ResponseWriteInJob] " << "answer to an unknown write: " << writeId;
         return GetFreeReadPackets();
@@ -82,7 +86,7 @@ ResponseInFuseNetworkJob::Message ResponseWriteInJob::ExecuteResponse(ITaskSched
         leaf.Client().ForgetSize();
     }
     scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(write->leaf, GetINode(leaf), newSize, finished, nullptr,
-        [reply = write->reply, error](fuse_req_t) {
+        [reply = std::move(write->reply), error](fuse_req_t) mutable {
             if (reply) {
                 reply(error);
             }

@@ -5,6 +5,7 @@
 #include <memory>
 
 #include <fuse3/fuse_lowlevel.h>
+#include <utility>
 
 #include "FuseRequestTracker.hpp"
 #include "IPacket.hpp"
@@ -13,8 +14,8 @@
 
 namespace FastTransport::FileCache {
 
-ReadFileCacheJob::ReadFileCacheJob(fuse_req_t request, FileSystem::NativeFile::Ptr file, size_t size, off_t offset, std::shared_ptr<const void> diskPin)
-    : _request(request)
+ReadFileCacheJob::ReadFileCacheJob(FileSystem::WaitingRequest request, FileSystem::NativeFile::Ptr file, size_t size, off_t offset, std::shared_ptr<const void> diskPin)
+    : _request(std::move(request))
     , _file(std::move(file))
     , _size(size)
     , _offset(offset)
@@ -22,9 +23,9 @@ ReadFileCacheJob::ReadFileCacheJob(fuse_req_t request, FileSystem::NativeFile::P
 {
 }
 
-ReadFileCacheJob::ReadFileCacheJob(fuse_req_t request, FileSystem::NativeFile::Ptr file, size_t size, off_t offset,
+ReadFileCacheJob::ReadFileCacheJob(FileSystem::WaitingRequest request, FileSystem::NativeFile::Ptr file, size_t size, off_t offset,
     std::shared_ptr<const void> diskPin, FileSystem::FileCache::PinnedFuseBufVec appendData)
-    : _request(request)
+    : _request(std::move(request))
     , _file(std::move(file))
     , _size(size)
     , _offset(offset)

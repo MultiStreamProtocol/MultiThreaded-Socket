@@ -5,6 +5,7 @@
 #include <sys/types.h>
 
 #include "FuseNetworkJob.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::TaskQueue {
 using Writer = Protocol::MessageWriter;
@@ -21,12 +22,12 @@ public:
     } __attribute__((aligned(32)));
 
     // `linkTarget`: of a symbolic link, else empty.
-    RequestMknodJob(fuse_req_t request, fuse_ino_t parent, std::string&& name, const Params& params, std::string linkTarget);
+    RequestMknodJob(FileSystem::WaitingRequest request, fuse_ino_t parent, std::string&& name, const Params& params, std::string linkTarget);
     [[nodiscard]] std::size_t GetWriterPacketsNeeded() const override;
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
     fuse_ino_t _parent;
     std::string _name;
     Params _params;

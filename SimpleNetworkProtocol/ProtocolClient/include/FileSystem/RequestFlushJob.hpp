@@ -3,6 +3,7 @@
 #include <fuse3/fuse_lowlevel.h>
 
 #include "FuseNetworkJob.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -11,11 +12,11 @@ namespace FastTransport::TaskQueue {
 // fsync does.
 class RequestFlushJob : public FuseNetworkJob {
 public:
-    RequestFlushJob(fuse_req_t request, fuse_ino_t inode, FileHandle* handle);
+    RequestFlushJob(FileSystem::WaitingRequest request, fuse_ino_t inode, FileHandle* handle);
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
     fuse_ino_t _inode;
     FileHandle* _handle;
 };
