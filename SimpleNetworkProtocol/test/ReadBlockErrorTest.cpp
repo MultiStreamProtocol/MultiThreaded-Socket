@@ -119,14 +119,10 @@ IPacket::List MakeFreePackets(int count)
 // Same layout ResponseReadFileJob writes after the message type. An error
 // reply ends with the error; a successful one carries the data after it, and
 // at EOF that data is empty.
-MessageReader EncodeReadReply(const Leaf& leaf, off_t offset, int error, bool withEmptyData)
+MessageReader EncodeReadReply(FileTree& tree, Leaf& leaf, off_t offset, int error, bool withEmptyData)
 {
     MessageWriter writer(MakeFreePackets(2));
-    writer << static_cast<fuse_req_t>(nullptr); // block fetch / prefetch: no FUSE request attached
-    writer << static_cast<fuse_ino_t>(reinterpret_cast<std::uintptr_t>(&leaf)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    writer << static_cast<size_t>(Leaf::BlockSize);
-    writer << offset;
-    writer << static_cast<off_t>(0);
+    writer << tree.GetCache().AddFetch(leaf, static_cast<size_t>(Leaf::BlockSize), offset, 0);
     writer << FetchHandle;
     writer << error;
     if (withEmptyData) {
@@ -138,7 +134,7 @@ MessageReader EncodeReadReply(const Leaf& leaf, off_t offset, int error, bool wi
 void RunReadReply(FileTree& tree, Leaf& leaf, size_t blockIndex, int error, RecordingClientScheduler& scheduler)
 {
     auto job = std::make_unique<ResponseReadFileInJob>();
-    job->InitReader(EncodeReadReply(leaf, static_cast<off_t>(blockIndex * Leaf::BlockSize), error, error == 0));
+    job->InitReader(EncodeReadReply(tree, leaf, static_cast<off_t>(blockIndex * Leaf::BlockSize), error, error == 0));
     const std::stop_source stopSource;
     job->ExecuteResponse(scheduler, stopSource.get_token(), tree);
     scheduler.RunCacheTreeJobs(tree);

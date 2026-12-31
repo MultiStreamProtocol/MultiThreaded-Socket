@@ -29,7 +29,6 @@
 #include "ServerJobHelpers.hpp"
 #include "TestPacketSize.hpp"
 
-using FastTransport::FileSystem::FileHandle;
 using FastTransport::FileSystem::FileTree;
 using FastTransport::FileSystem::Leaf;
 using FastTransport::FileSystem::NativeFile;
@@ -123,8 +122,7 @@ TEST(RemoteFileHandleRegistryTest, StaleReadAfterReleaseGetsEbadf)
 
     constexpr std::size_t ReadSize = 4096;
     MessageWriter request(MakeFreePackets(4));
-    request << static_cast<fuse_req_t>(nullptr);
-    request << static_cast<fuse_ino_t>(2);
+    request << NoWaitingRequest;
     request << ReadSize;
     request << static_cast<off_t>(0);
     request << static_cast<off_t>(0);
@@ -140,14 +138,10 @@ TEST(RemoteFileHandleRegistryTest, StaleReadAfterReleaseGetsEbadf)
 
     MessageReader reader(writer.GetWritedPackets());
     MessageType type = MessageType::None;
-    fuse_req_t replyRequest = nullptr;
-    fuse_ino_t inode = 0;
-    std::size_t size = 0;
-    off_t offset = 0;
-    off_t skipped = 0;
+    std::uint64_t replyRequest = 0;
     RemoteFileId replyFile = RemoteFileId::Invalid;
     int error = 0;
-    reader >> type >> replyRequest >> inode >> size >> offset >> skipped >> replyFile >> error;
+    reader >> type >> replyRequest >> replyFile >> error;
     EXPECT_EQ(type, MessageType::ResponseRead);
     EXPECT_EQ(replyFile, idA);
     EXPECT_EQ(error, EBADF);
@@ -166,16 +160,15 @@ TEST(RemoteFileHandleRegistryTest, DuplicateReleaseRepliesEbadf)
     leaf.AddRef();
 
     const auto handleId = tree.GetServerFiles().GetRemoteFileHandleRegistry().Register(OpenHandle(path));
-    const auto* clientHandle = reinterpret_cast<const FileHandle*>(0x1234); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
-    const auto first = RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), handleId, clientHandle);
+    const auto first = RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), handleId);
     EXPECT_EQ(first.type, MessageType::ResponseRelease);
     EXPECT_EQ(first.error, 0);
-    EXPECT_EQ(first.handle, clientHandle);
+    EXPECT_EQ(first.remoteFile, handleId);
 
-    const auto second = RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), handleId, clientHandle);
+    const auto second = RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), handleId);
     EXPECT_EQ(second.error, EBADF);
-    EXPECT_EQ(second.handle, clientHandle); // client still gets its handle back to free it
+    EXPECT_EQ(second.remoteFile, handleId) << "the client frees its handle";
 }
 
 TEST(RemoteFileHandleRegistryTest, DuplicateReleaseDirRepliesEbadf)
@@ -189,16 +182,15 @@ TEST(RemoteFileHandleRegistryTest, DuplicateReleaseDirRepliesEbadf)
     leaf.AddRef();
 
     const auto handleId = tree.GetServerFiles().GetRemoteFileHandleRegistry().Register(OpenHandle(dir.Path() / "sub"));
-    const auto* clientHandle = reinterpret_cast<const FileHandle*>(0x5678); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast, performance-no-int-to-ptr)
 
-    const auto first = RunRelease<FastTransport::TaskQueue::ResponseReleaseDirJob>(tree, InodeOf(leaf), handleId, clientHandle);
+    const auto first = RunRelease<FastTransport::TaskQueue::ResponseReleaseDirJob>(tree, InodeOf(leaf), handleId);
     EXPECT_EQ(first.type, MessageType::ResponseReleaseDir);
     EXPECT_EQ(first.error, 0);
 
     // Previously this dereferenced the freed handle through the raw wire pointer.
-    const auto second = RunRelease<FastTransport::TaskQueue::ResponseReleaseDirJob>(tree, InodeOf(leaf), handleId, clientHandle);
+    const auto second = RunRelease<FastTransport::TaskQueue::ResponseReleaseDirJob>(tree, InodeOf(leaf), handleId);
     EXPECT_EQ(second.error, EBADF);
-    EXPECT_EQ(second.handle, clientHandle);
+    EXPECT_EQ(second.remoteFile, handleId);
 }
 
 namespace {
@@ -221,8 +213,7 @@ ReadReply RunBlockRead(const std::filesystem::path& root, const std::filesystem:
     const auto handleId = registry.Register(OpenHandle(path));
 
     MessageWriter request(MakeFreePackets(4));
-    request << static_cast<fuse_req_t>(nullptr);
-    request << static_cast<fuse_ino_t>(2);
+    request << NoWaitingRequest;
     request << static_cast<std::size_t>(Leaf::BlockSize);
     request << static_cast<off_t>(0);
     request << skippedBytes;
@@ -242,12 +233,8 @@ ReadReply RunBlockRead(const std::filesystem::path& root, const std::filesystem:
     reply.packetCount = unused.size();
     MessageReader reader(writer.GetWritedPackets());
     MessageType type = MessageType::None;
-    fuse_req_t replyRequest = nullptr;
-    fuse_ino_t inode = 0;
-    std::size_t size = 0;
-    off_t offset = 0;
-    off_t skipped = 0;
-    reader >> type >> replyRequest >> inode >> size >> offset >> skipped >> reply.remoteFile >> reply.error;
+    std::uint64_t replyRequest = 0;
+    reader >> type >> replyRequest >> reply.remoteFile >> reply.error;
     if (reply.error == 0) {
         IPacket::List data;
         reader >> data;

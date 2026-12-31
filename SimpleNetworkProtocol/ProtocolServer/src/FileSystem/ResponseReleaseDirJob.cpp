@@ -24,17 +24,15 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
     std::uint64_t requestId = NoWaitingRequest;
     std::uint64_t inode = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
-    const FileSystem::FileHandle* fileHandle = nullptr;
     reader >> requestId;
     reader >> inode;
     reader >> remoteFile;
-    reader >> fileHandle;
 
     writer << MessageType::ResponseReleaseDir;
     writer << requestId;
     if (reader.IsBad()) {
         writer << EIO;
-        writer << fileHandle;
+        writer << remoteFile;
         return {};
     }
 
@@ -54,7 +52,7 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
 
     if (inode == FileSystem::RootInode) {
         writer << error;
-        writer << fileHandle;
+        writer << remoteFile;
         return {};
     }
 
@@ -62,19 +60,19 @@ ResponseFuseNetworkJob::Message ResponseReleaseDirJob::ExecuteResponse(std::stop
         TRACER() << "unknown handle " << remoteFile << ", replying EBADF";
         error = EBADF;
         writer << error;
-        writer << fileHandle;
+        writer << remoteFile;
         return {};
     }
 
     if (owner->openError == 0 && owner->file2->Close() == -1) {
         error = errno;
         writer << error;
-        writer << fileHandle;
+        writer << remoteFile;
         return {};
     }
 
     writer << error;
-    writer << fileHandle;
+    writer << remoteFile;
 
     return {};
 }

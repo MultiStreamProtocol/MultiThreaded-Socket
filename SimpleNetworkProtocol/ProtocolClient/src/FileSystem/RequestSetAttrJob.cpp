@@ -7,6 +7,7 @@
 #include <ctime>
 #include <fuse3/fuse_lowlevel.h>
 #include <sys/stat.h>
+#include <utility>
 
 #include "ClientLeaf.hpp"
 #include "FileAttributes.hpp"
@@ -43,8 +44,8 @@ namespace {
     static_assert(SetAttr::MtimeNow == FUSE_SET_ATTR_MTIME_NOW);
 } // namespace
 
-RequestSetAttrJob::RequestSetAttrJob(fuse_req_t request, fuse_ino_t inode, const struct stat& attr, int toSet, FileSystem::RemoteFileId remoteFile, ITaskScheduler* scheduler)
-    : _request(request)
+RequestSetAttrJob::RequestSetAttrJob(FileSystem::WaitingRequest request, fuse_ino_t inode, const struct stat& attr, int toSet, FileSystem::RemoteFileId remoteFile, ITaskScheduler* scheduler)
+    : _request(std::move(request))
     , _inode(inode)
     , _attr(attr)
     , _toSet(toSet)
@@ -86,6 +87,7 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
     if (!_localReply) {
         NoteSetAttrSent(truncates ? std::optional(static_cast<std::uintmax_t>(_attr.st_size)) : std::nullopt,
             truncates || (_toSet & (FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_MTIME_NOW)) != 0); // NOLINT(bugprone-signed-bitwise)
+        NoteInodeSent(_inode);
     }
     auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode);
     if (leaf != nullptr && leaf->GetType() == std::filesystem::file_type::regular) {
@@ -105,8 +107,7 @@ FuseNetworkJob::Message RequestSetAttrJob::ExecuteMain(std::stop_token /*stop*/,
         GetTree()->GetClientSession().GetRequestOrder().NoteBarrier(GetRequestId());
     }
     writer << MessageType::RequestSetAttr;
-    writer << WaitForAnswer(_localReply ? nullptr : _request);
-    writer << _inode;
+    writer << (_localReply ? NoWaitingRequest : WaitForAnswer(std::move(_request)));
     writer << ToServerInode(_inode);
     writer << _remoteFile;
     writer << _toSet;
@@ -192,10 +193,9 @@ void RequestSetAttrJob::ReplyLocally(const LocalReply& local)
     const auto reply = [stbuf = local.attr, timeout = GetTree()->GetKernelTimeout()](fuse_req_t request) { return fuse_reply_attr(request, &stbuf, timeout); };
     if (local.leaf != nullptr) {
         // The kernel must not read the old data after the reply.
-        _scheduler->Schedule(std::make_unique<ResizeLeafCacheJob>(local.leaf, _inode, static_cast<std::uintmax_t>(_attr.st_size), ResizeLeafCacheJob::OwnTruncate {}, std::exchange(_request, nullptr), reply));
+        _scheduler->Schedule(std::make_unique<ResizeLeafCacheJob>(local.leaf, _inode, static_cast<std::uintmax_t>(_attr.st_size), ResizeLeafCacheJob::OwnTruncate {}, std::move(_request), reply));
     } else {
-        auto* const waiting = std::exchange(_request, nullptr);
-        FUSE_ASSERT_REPLY(reply(FUSE_UNTRACK(waiting)));
+        FUSE_ASSERT_REPLY(reply(FUSE_UNTRACK(_request)));
     }
 }
 

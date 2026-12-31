@@ -19,8 +19,6 @@ void ResponseFsyncJob::ReadRequest()
 {
     auto& reader = GetReader();
     reader >> _request;
-    reader >> _clientInode;
-    reader >> _clientHandle;
     reader >> _remoteFile;
     reader >> _dataOnly;
     reader >> _needed;
@@ -45,8 +43,6 @@ ResponseFuseNetworkJob::Message ResponseFsyncJob::ExecuteResponse(std::stop_toke
 
     writer << MessageType::ResponseFsync;
     writer << _request;
-    writer << _clientInode;
-    writer << _clientHandle;
     writer << error;
     return {};
 }

@@ -4,6 +4,7 @@
 #include <sys/types.h>
 
 #include "CacheTreeJob.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -14,19 +15,14 @@ namespace FastTransport::TaskQueue {
 // empty block again, forever.
 class EofBlockCacheJob : public CacheTreeJob {
 public:
-    EofBlockCacheJob(fuse_req_t request, fuse_ino_t inode, off_t offset, off_t skipped);
-    ~EofBlockCacheJob() override;
-    EofBlockCacheJob(const EofBlockCacheJob&) = delete;
-    EofBlockCacheJob(EofBlockCacheJob&&) = delete;
-    EofBlockCacheJob& operator=(const EofBlockCacheJob&) = delete;
-    EofBlockCacheJob& operator=(EofBlockCacheJob&&) = delete;
+    EofBlockCacheJob(FileSystem::WaitingRequest request, fuse_ino_t inode, off_t offset, off_t skipped);
 
     void ExecuteCachedTree(ITaskScheduler& scheduler, std::stop_token stop, FileTree& tree) override;
 
     [[nodiscard]] fuse_ino_t GetInode() const noexcept override { return _inode; }
 
 private:
-    fuse_req_t _request; // the read that asked for the data, if any
+    FileSystem::WaitingRequest _request; // the read that asked for the data, if any
     fuse_ino_t _inode;
     off_t _offset;
     off_t _skipped;

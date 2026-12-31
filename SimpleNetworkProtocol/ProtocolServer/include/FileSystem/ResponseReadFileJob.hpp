@@ -24,8 +24,8 @@ public:
 private:
     // What is asked for from _offset + _skipped on.
     [[nodiscard]] std::size_t GetReadSize() const;
-    std::uint64_t _requestId = NoWaitingRequest;
-    std::uint64_t _inode = 0;
+    // The client's, sent back as it is.
+    std::uint64_t _fetchId = 0;
     std::size_t _size = 0;
     off_t _offset = 0;
     off_t _skipped = 0;

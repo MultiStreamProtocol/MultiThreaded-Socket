@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <fuse3/fuse_lowlevel.h>
 #include <memory>
@@ -26,6 +27,7 @@
 #include "FileTree.hpp"
 #include "FuseNetworkJob.hpp"
 #include "FuseRequestTracker.hpp"
+#include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageWriter.hpp"
 #include "ResponseInFuseNetworkJob.hpp"
@@ -96,6 +98,9 @@ ClientTaskScheduler::~ClientTaskScheduler() // NOLINT(bugprone-exception-escape)
     }
     // No answer will come now, and the FUSE session is still there.
     GetPendingRequests().FailAll(EIO);
+    FailSyncs();
+    Tree().GetClientSession().GetUnsyncedChanges().DropReplies();
+    Tree().CancelAllPendingJobs();
     if (_journal != nullptr) {
         // The jobs of the cache are gone.
         _journal->PlaceRest();
@@ -124,10 +129,14 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
         if (writerPackets.empty()) {
             const size_t neededPackets = std::max(job->GetWriterPacketsNeeded(), MinWriterPackets);
             assert(neededPackets <= MaxWriterPackets);
-            while (!FillFreeSendPackets(stop, neededPackets) && !stop.stop_requested()) {
+            while (!FillFreeSendPackets(stop, neededPackets)) {
+                if (stop.stop_requested()) {
+                    // The client ends, and the packets do not come any more. A request that has
+                    // no reply yet gets EIO (WaitingRequest).
+                    return;
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-            assert(!FreeSendPackets().empty());
             writerPackets = FreeSendPackets().TryGenerate(MaxWriterPackets);
         }
         Protocol::MessageWriter writer(std::move(writerPackets));
@@ -141,12 +150,23 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
             Tree().GetClientSession().GetUnsyncedChanges().SetDurable(_journal->IsReady());
             job->SetPlacer([journal = _journal, requestId](ChangeJournal::CacheFile file, off_t offset) { journal->Place(requestId, std::move(file), offset); });
         }
-        job->SetLog([this, &job = *job](Protocol::MessageWriter& message) {
+        bool isLogged = false;
+        job->SetLog([this, &isLogged, &job = *job](Protocol::MessageWriter& message) {
             if (message.GetWrittenSize() > 0) {
+                isLogged = true;
                 _requestLog.Add(message, job.TakeChange(), job.GetLoggedContext(), job.GetLoggedData(), job.Overtakes(), job.GetDataPlace());
             }
         });
-        Message freePackets = RunJob(*job, [&] { return job->ExecuteMain(stop, writer); });
+        Message freePackets;
+        try {
+            freePackets = RunJob(*job, [&] { return job->ExecuteMain(stop, writer); });
+        } catch (const std::exception& e) {
+            LOGGER() << "[ClientTaskScheduler] " << "a request failed: " << requestId << ' ' << e.what();
+            // What is logged is complete, and the application may know of it: it is sent.
+            if (!isLogged) {
+                DropRequest(*job, requestId, writer);
+            }
+        }
         freePackets.splice(job->GetFreeReadPackets());
 
         job->LogRequest(writer);
@@ -176,6 +196,19 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
             ScheduleCacheTreeJob(std::move(cacheJob));
         }
     });
+}
+
+void ClientTaskScheduler::DropRequest(FuseNetworkJob& job, std::uint64_t requestId, Protocol::MessageWriter& writer)
+{
+    auto packets = writer.GetWritedPackets();
+    packets.splice(writer.GetPackets());
+    writer = Protocol::MessageWriter(std::move(packets));
+    FailWaiting(requestId);
+    if (const auto change = job.TakeChange(); !change.Empty()) {
+        LocalChanges::End(Tree(), change);
+        LocalChanges::Refuse(Tree(), change, EIO);
+    }
+    job.OnFailed();
 }
 
 bool ClientTaskScheduler::FillFreeSendPackets(const std::stop_token& stop, std::size_t packets)
@@ -232,6 +265,11 @@ void ClientTaskScheduler::FailSyncsIfServerIsGone()
     if (!Connection().IsClosed() && Connection().GetSilence() < Tree().GetClientSession().GetServerTimeout()) {
         return;
     }
+    FailSyncs();
+}
+
+void ClientTaskScheduler::FailSyncs()
+{
     for (auto* const request : GetPendingSyncs().TakeAll()) {
         LOGGER() << "[ClientTaskScheduler] " << "the server does not answer, fsync fails";
         // The process may be gone by now.
@@ -256,14 +294,29 @@ void ClientTaskScheduler::FailPending(std::uint64_t requestId)
     if (requestId == 0 || _recovery.IsReplaying()) {
         return;
     }
-    auto* const request = GetPendingRequests().Take(requestId);
+    FailWaiting(requestId);
+}
+
+void ClientTaskScheduler::FailWaiting(std::uint64_t requestId)
+{
+    auto request = GetPendingRequests().Take(requestId);
     if (request == nullptr) {
         return;
     }
     (void)Tree().GetClientSession().TakeSentRequest(requestId);
-    LOGGER() << "[ClientTaskScheduler] " << "the answer cannot be used, the request fails: " << requestId;
+    LOGGER() << "[ClientTaskScheduler] " << "no answer that can be used, the request fails: " << requestId;
     // The process may be gone by now.
     FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(request), EIO));
+}
+
+ClientTaskScheduler::Message ClientTaskScheduler::FailAnswer(ResponseInFuseNetworkJob& job)
+{
+    try {
+        return RunJob(job, [&] { return job.OnFailed(*this, Tree()); });
+    } catch (const std::exception& e) {
+        LOGGER() << "[ClientTaskScheduler] " << "an answer cannot be used, what waits for it has no reply: " << e.what();
+    }
+    return {};
 }
 
 void ClientTaskScheduler::RunAnswerHere(ResponseInFuseNetworkJob& job)
@@ -278,6 +331,7 @@ void ClientTaskScheduler::RunAnswerHere(ResponseInFuseNetworkJob& job)
     } catch (const std::exception& e) {
         // The thread that received it must go on with the next message.
         LOGGER() << "[ClientTaskScheduler] " << "an answer failed: " << e.what();
+        freePackets = FailAnswer(job);
     }
     freePackets.splice(job.GetFreeReadPackets());
     if (!freePackets.empty()) {
@@ -325,7 +379,9 @@ void ClientTaskScheduler::ScheduleResponseInFuseNetworkJob(std::unique_ptr<Respo
         } catch (...) {
             // Finds nothing if the job has taken the request already.
             FailPending(answered);
-            if (auto packets = job->GetFreeReadPackets(); !packets.empty()) {
+            auto packets = FailAnswer(*job);
+            packets.splice(job->GetFreeReadPackets());
+            if (!packets.empty()) {
                 ReturnFreeRecvPackets(std::move(packets));
             }
             throw;

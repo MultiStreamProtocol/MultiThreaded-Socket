@@ -2,6 +2,7 @@
 
 #include <Tracy.hpp>
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
@@ -37,6 +38,9 @@ ResponseInFuseNetworkJob::Message ResponseCopyRangeInJob::ExecuteResponse(ITaskS
         reader >> size;
         reader >> mtime;
     }
+    if (reader.IsBad()) {
+        error = EIO;
+    }
     TRACER() << "Execute"
              << " copy: " << copyId
              << " error: " << error
@@ -60,7 +64,7 @@ ResponseInFuseNetworkJob::Message ResponseCopyRangeInJob::ExecuteResponse(ITaskS
     leaf.Client().NoteSize(newSize);
     // The application must not read the old data after the reply.
     scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(copy->leaf, GetINode(leaf), newSize, replaced, nullptr,
-        [reply = std::move(copy->reply), error, copied = replaced.length](fuse_req_t) {
+        [reply = std::move(copy->reply), error, copied = replaced.length](fuse_req_t) mutable {
             reply(error, copied);
             return 0;
         }));

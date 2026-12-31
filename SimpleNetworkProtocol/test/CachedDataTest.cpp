@@ -300,7 +300,7 @@ TEST_F(MetadataCacheTest, OldMtimeAfterAnOwnWriteKeepsTheData)
 TEST_F(MetadataCacheTest, ReadOfAShrunkFileEnds)
 {
     const std::size_t Packet = FastTransport::Test::PayloadSize();
-    const auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, static_cast<off_t>(10 * Packet), 1));
+    auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, static_cast<off_t>(10 * Packet), 1));
     const int before = session.Replies();
     // One read runs past the new end, the other starts there.
     FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 10 * Packet, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
@@ -320,7 +320,7 @@ TEST_F(MetadataCacheTest, ReadOfAShrunkFileEnds)
 TEST_F(MetadataCacheTest, ShortCachedBlockIsFetchedAgain)
 {
     const std::size_t Packet = FastTransport::Test::PayloadSize();
-    const auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, static_cast<off_t>(10 * Packet), 1));
+    auto& leaf = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, static_cast<off_t>(10 * Packet), 1));
     ReceivePackets(leaf, 0, 4);
     const int before = session.Replies();
     FuseReadFileJob(session.NewRequest(), InodeOf(leaf), 10 * Packet, 0, RemoteFileId::Invalid).ExecuteCachedTree(scheduler, {}, tree);
@@ -508,12 +508,11 @@ std::pair<off_t, off_t> ReadRequestedRange(FastTransport::Protocol::IPacket::Lis
 {
     MessageReader reader(std::move(message));
     MessageType type {};
-    const fuse_req* request = nullptr;
-    fuse_ino_t inode = 0;
+    std::uint64_t fetchId = 0;
     std::size_t size = 0;
     off_t offset = 0;
     off_t skipped = 0;
-    reader >> type >> request >> inode >> size >> offset >> skipped;
+    reader >> type >> fetchId >> size >> offset >> skipped;
     return { offset + skipped, offset + static_cast<off_t>(size) };
 }
 

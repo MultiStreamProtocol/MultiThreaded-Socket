@@ -3,6 +3,7 @@
 #include <memory>
 #include <stop_token>
 #include <string>
+#include <utility>
 
 #include "FuseNetworkJob.hpp"
 
@@ -24,7 +25,9 @@ public:
     // The next part of it, however large it is, because the application asks for names in it;
     // nullptr if there is none to ask for. The others want a directory only as a whole: a
     // listing brings the names of a large one.
-    static std::unique_ptr<RequestDirectoryJob> CreatePart(FileSystem::Leaf& directory, std::unique_ptr<FuseNetworkJob> then);
+    static std::unique_ptr<RequestDirectoryJob> CreatePart(FileSystem::Leaf& directory);
+    // What runs after it.
+    void SetThen(std::unique_ptr<FuseNetworkJob> then) noexcept { _then = std::move(then); }
     // The next parts for a listing, nullptr if there is none to ask for.
     static std::unique_ptr<RequestDirectoryJob> CreatePartsForListing(FileSystem::Leaf& directory);
     // For the next directory nobody has opened yet (DirectoryReadAhead), and then for the ones

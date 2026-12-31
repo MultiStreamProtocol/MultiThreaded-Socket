@@ -411,10 +411,10 @@ namespace {
             return scheduler.TakeRequests();
         }
         // The answer to the read of the whole file.
-        void ReceiveAhead(const Leaf& file, RemoteFileId remoteFile, int error)
+        void ReceiveAhead(Leaf& file, RemoteFileId remoteFile, int error)
         {
             Protocol::MessageWriter message(CreateBuffers(2));
-            message << NoWaitingRequest << InodeOf(file) << static_cast<std::size_t>(Leaf::BlockSize) << off_t { 0 } << off_t { 0 } << remoteFile << error;
+            message << tree.GetCache().AddFetch(file, static_cast<std::size_t>(Leaf::BlockSize), 0, 0) << remoteFile << error;
             if (error == 0) {
                 auto data = CreateBuffers(1);
                 data.front()->SetPayloadSize(10);

@@ -19,10 +19,8 @@ public:
     Message ExecuteResponse(std::stop_token stop, Writer& writer, FileTree& fileTree) override;
 
 private:
-    // The client's, sent back as they are.
+    // The client's, sent back as it is.
     std::uint64_t _request = 0;
-    std::uint64_t _clientInode = 0;
-    std::uint64_t _clientHandle = 0;
     FileSystem::RemoteFileId _remoteFile = FileSystem::RemoteFileId::Invalid;
     bool _dataOnly = false;
     // The changes of the file that were not answered yet.

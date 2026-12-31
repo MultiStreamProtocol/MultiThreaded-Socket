@@ -48,6 +48,9 @@ private:
     void StartDiskJob(const std::stop_token& stop, std::unique_ptr<ResponseDiskJob>&& job, std::uint32_t session);
     // On a thread that may wait for the disk.
     void RunDiskJob(const std::stop_token& stop, ResponseDiskJob& job, Message&& writerPackets, std::uint32_t session, Mode mode);
+    // Runs the job. If it throws, the answer is an error: the client's request would wait
+    // forever, and so would those that keep the order. Any thread.
+    Message AnswerOrRefuse(const std::stop_token& stop, ResponseFuseNetworkJob& job, Protocol::MessageWriter& writer);
     // Runs the job; one that changes files is counted (RequestProgress).
     Message Execute(const std::stop_token& stop, ResponseFuseNetworkJob& job, Protocol::MessageWriter& writer, Mode mode);
 

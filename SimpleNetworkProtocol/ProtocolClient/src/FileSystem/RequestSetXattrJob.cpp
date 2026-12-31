@@ -22,8 +22,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestSetXattrJob::RequestSetXattrJob(fuse_req_t request, fuse_ino_t inode, std::string name, std::optional<std::string> value, int flags)
-    : _request(request)
+RequestSetXattrJob::RequestSetXattrJob(FileSystem::WaitingRequest request, fuse_ino_t inode, std::string name, std::optional<std::string> value, int flags)
+    : _request(std::move(request))
     , _inode(inode)
     , _name(std::move(name))
     , _value(std::move(value))
@@ -55,9 +55,10 @@ FuseNetworkJob::Message RequestSetXattrJob::ExecuteMain(std::stop_token /*stop*/
     } else {
         KeepOrder(leaf);
     }
+    NoteRequestSent();
+    NoteInodeSent(_inode);
     writer << MessageType::RequestSetXattr;
-    writer << WaitForAnswer(_request);
-    writer << _inode;
+    writer << WaitForAnswer(std::move(_request));
     writer << ToServerInode(_inode);
     writer << _name;
     writer << static_cast<std::uint8_t>(_value ? 1 : 0);

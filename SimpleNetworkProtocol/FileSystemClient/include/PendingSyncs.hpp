@@ -10,6 +10,8 @@
 
 namespace FastTransport::FileSystem {
 
+struct FileHandle;
+
 // The fsync requests of applications that wait for the server. Whoever takes one
 // replies to it: the server's answer, or the client when it has not heard of the
 // server for too long. The other finds nothing. Any thread.
@@ -18,25 +20,39 @@ namespace FastTransport::FileSystem {
 // address may belong to another one.
 class PendingSyncs {
 public:
+    struct Sync {
+        fuse_req_t request = nullptr;
+        // Of the file. The kernel holds both until the reply. Null if it was not sent.
+        fuse_ino_t inode = 0;
+        FileHandle* handle = nullptr;
+    } __attribute__((aligned(32)));
+
     std::uint64_t Add(fuse_req_t request)
     {
         const std::scoped_lock lock(_mutex);
-        _requests.emplace(++_lastId, request);
+        _requests.emplace(++_lastId, Sync { .request = request });
         return _lastId;
     }
 
-    // nullptr if it has its reply.
-    [[nodiscard]] fuse_req_t Take(std::uint64_t syncId)
+    // No request if it has its reply.
+    [[nodiscard]] Sync Take(std::uint64_t syncId)
     {
         const std::scoped_lock lock(_mutex);
         const auto node = _requests.extract(syncId);
-        return node.empty() ? nullptr : node.mapped();
+        return node.empty() ? Sync {} : node.mapped();
     }
 
-    [[nodiscard]] bool Contains(std::uint64_t syncId) const
+    // It is going to the server. False if it has its reply: then the handle may be closed.
+    [[nodiscard]] bool NoteSent(std::uint64_t syncId, fuse_ino_t inode, FileHandle* handle)
     {
         const std::scoped_lock lock(_mutex);
-        return _requests.contains(syncId);
+        const auto sync = _requests.find(syncId);
+        if (sync == _requests.end()) {
+            return false;
+        }
+        sync->second.inode = inode;
+        sync->second.handle = handle;
+        return true;
     }
 
     [[nodiscard]] std::vector<fuse_req_t> TakeAll()
@@ -44,16 +60,16 @@ public:
         const std::scoped_lock lock(_mutex);
         std::vector<fuse_req_t> requests;
         requests.reserve(_requests.size());
-        for (const auto& [syncId, request] : _requests) {
-            requests.push_back(request);
+        for (const auto& [syncId, sync] : _requests) {
+            requests.push_back(sync.request);
         }
         _requests.clear();
         return requests;
     }
 
 private:
-    mutable std::mutex _mutex;
-    std::unordered_map<std::uint64_t, fuse_req_t> _requests;
+    std::mutex _mutex;
+    std::unordered_map<std::uint64_t, Sync> _requests;
     std::uint64_t _lastId = 0;
 };
 

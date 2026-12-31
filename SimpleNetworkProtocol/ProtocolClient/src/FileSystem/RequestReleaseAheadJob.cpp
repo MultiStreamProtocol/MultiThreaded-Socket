@@ -42,7 +42,7 @@ FuseNetworkJob::Message RequestReleaseAheadJob::ExecuteMain(std::stop_token /*st
     writer << NoWaitingRequest;
     writer << leaf->GetServerInode();
     writer << _remoteFile;
-    writer << handle;
+    GetTree()->GetClientSession().NoteFileClosing(*handle);
     return {};
 }
 

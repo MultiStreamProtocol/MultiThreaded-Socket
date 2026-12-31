@@ -60,6 +60,13 @@ private:
     void FailSyncsIfServerIsGone();
     // Main queue: FailRequest. Does nothing if nobody waits under this ID.
     void FailPending(std::uint64_t requestId);
+    // The same for one of this client for sure.
+    void FailWaiting(std::uint64_t requestId);
+    void FailSyncs();
+    // The job has thrown (ResponseInFuseNetworkJob::OnFailed).
+    Message FailAnswer(ResponseInFuseNetworkJob& job);
+    // The job threw before its message was complete: undoes what it began, and empties `writer`.
+    void DropRequest(FuseNetworkJob& job, std::uint64_t requestId, Protocol::MessageWriter& writer);
 
     // Main queue. Has at least `packets` in FreeSendPackets, unless `stop` or the
     // connection is closed. It keeps few more: the writes need the others.

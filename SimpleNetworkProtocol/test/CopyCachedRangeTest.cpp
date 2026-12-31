@@ -137,8 +137,10 @@ TEST_F(CopyCachedRangeTest, TheServerCopiesWhatIsNotCached)
 {
     const auto& source = AddFile("source", 5000);
     const auto& target = AddFile("target", 0);
-    EXPECT_NE(dynamic_cast<RequestCopyRangeJob*>(Copy(source, 0, target, 0, 1000).get()), nullptr);
-    EXPECT_NE(dynamic_cast<RequestCopyRangeJob*>(Copy(source, 5000, target, 0, 1000).get()), nullptr) << "past the end the client knows";
+    const auto first = Copy(source, 0, target, 0, 1000);
+    EXPECT_NE(dynamic_cast<RequestCopyRangeJob*>(first.get()), nullptr);
+    const auto second = Copy(source, 5000, target, 0, 1000);
+    EXPECT_NE(dynamic_cast<RequestCopyRangeJob*>(second.get()), nullptr) << "past the end the client knows";
     EXPECT_EQ(session.Replies(), 0);
     EXPECT_EQ(pool->CountFree(), FreePackets);
 }

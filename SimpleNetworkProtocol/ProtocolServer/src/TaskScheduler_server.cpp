@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <stop_token>
 #include <utility>
@@ -24,6 +25,16 @@
 namespace FastTransport::TaskQueue {
 
 namespace {
+
+    // Without what a job has written.
+    void Empty(Protocol::MessageWriter& writer, std::uint64_t messageId)
+    {
+        auto packets = writer.GetWritedPackets();
+        packets.splice(writer.GetPackets());
+        writer = Protocol::MessageWriter(std::move(packets));
+        writer.SetId(messageId);
+    }
+
     // After the job has read it.
     void LogIfBad(ResponseFuseNetworkJob& job)
     {
@@ -144,15 +155,35 @@ void ServerTaskScheduler::RunRequest(const std::stop_token& stop, ResponseFuseNe
     TRACER() << "1freePackets.size(): " << FreeSendPackets().size();
 }
 
+ServerTaskScheduler::Message ServerTaskScheduler::AnswerOrRefuse(const std::stop_token& stop, ResponseFuseNetworkJob& job, Protocol::MessageWriter& writer)
+{
+    const std::uint64_t request = job.GetReader().GetId();
+    const auto run = [&] { return RunJob(job, [&] { return job.ExecuteResponse(stop, writer, Tree()); }); };
+    try {
+        Message unusedPackets = run();
+        LogIfBad(job);
+        return unusedPackets;
+    } catch (const std::exception& e) {
+        LOGGER() << "[ServerTaskScheduler] " << "a request failed: " << request << ' ' << e.what();
+    }
+    Empty(writer, request);
+    job.Refuse();
+    try {
+        return run();
+    } catch (const std::exception& e) {
+        LOGGER() << "[ServerTaskScheduler] " << "a request gets no answer: " << request << ' ' << e.what();
+    }
+    Empty(writer, request);
+    return {};
+}
+
 ServerTaskScheduler::Message ServerTaskScheduler::Execute(const std::stop_token& stop, ResponseFuseNetworkJob& job, Protocol::MessageWriter& writer, Mode mode)
 {
     ZoneScopedN("TaskScheduler::Execute");
     const std::uint64_t request = job.GetReader().GetId();
     writer.SetId(request);
     if (job.GetReader().Overtakes()) {
-        Message unusedPackets = RunJob(job, [&] { return job.ExecuteResponse(stop, writer, Tree()); });
-        LogIfBad(job);
-        return unusedPackets;
+        return AnswerOrRefuse(stop, job, writer);
     }
     using Repeat = ResponseFuseNetworkJob::Repeat;
     using Early = RequestProgress::Early;
@@ -178,8 +209,7 @@ ServerTaskScheduler::Message ServerTaskScheduler::Execute(const std::stop_token&
     } else if (mode == Mode::Ordered && request != 0) {
         _progress.NotePassed(request);
     }
-    Message freePackets = RunJob(job, [&] { return job.ExecuteResponse(stop, writer, Tree()); });
-    LogIfBad(job);
+    Message freePackets = AnswerOrRefuse(stop, job, writer);
     if (counted) {
         // The error of one that was done early is noted already.
         const int error = repeat == Repeat::DoneEarly ? 0 : job.GetResult();
@@ -326,8 +356,7 @@ void ServerTaskScheduler::RunDiskJob(const std::stop_token& stop, ResponseDiskJo
     } else {
         // Not in the lane any more.
         writer.SetId(job.GetReader().GetId());
-        unusedDataPackets = RunJob(job, [&] { return job.ExecuteResponse(stop, writer, Tree()); });
-        LogIfBad(job);
+        unusedDataPackets = AnswerOrRefuse(stop, job, writer);
     }
     Message freeRecvPackets = job.GetFreeReadPackets();
     if (auto followUp = job.TakeFollowUp(); followUp) {

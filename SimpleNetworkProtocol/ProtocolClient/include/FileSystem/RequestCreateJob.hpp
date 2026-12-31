@@ -5,6 +5,7 @@
 #include <sys/types.h>
 
 #include "FuseNetworkJob.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::TaskQueue {
 using Writer = Protocol::MessageWriter;
@@ -18,11 +19,11 @@ public:
         gid_t gid;
     } __attribute__((aligned(16)));
 
-    RequestCreateJob(fuse_req_t request, fuse_ino_t parent, std::string&& name, const fuse_file_info& fileInfo, const Params& params);
+    RequestCreateJob(FileSystem::WaitingRequest request, fuse_ino_t parent, std::string&& name, const fuse_file_info& fileInfo, const Params& params);
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
     fuse_ino_t _parent;
     std::string _name;
     fuse_file_info _fileInfo;

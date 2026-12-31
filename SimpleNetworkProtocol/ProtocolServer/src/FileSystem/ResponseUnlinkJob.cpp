@@ -21,12 +21,10 @@ ResponseFuseNetworkJob::Message ResponseUnlinkJob::ExecuteResponse(std::stop_tok
     ZoneScopedN("ResponseUnlinkJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    std::uint64_t clientParent = 0;
     std::uint64_t parentId = 0;
     std::string name;
     std::uint8_t directory = 0;
     reader >> requestId;
-    reader >> clientParent;
     reader >> parentId;
     reader >> name;
     reader >> directory;
@@ -63,7 +61,6 @@ ResponseFuseNetworkJob::Message ResponseUnlinkJob::ExecuteResponse(std::stop_tok
 
     writer << MessageType::ResponseUnlink;
     writer << requestId;
-    writer << clientParent;
     writer << name;
     writer << error;
 

@@ -114,7 +114,7 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
         error = GetDoneResult();
     } else {
         // The main queue may see the events of the write before Add.
-        fileTree.GetServerFiles().GetOwnChanges().Begin(file->GetPath());
+        const FileSystem::OwnChanges::Scope own(fileTree.GetServerFiles().GetOwnChanges(), file->GetPath());
         error = SetResult(direct ? handleOwner->directWrites.Write(*file, _data, _offset) : file->Write(_data, _offset));
         if (error == 0 && _byUser != 0) {
             DropSpecialBits(file->GetHandle());
@@ -127,7 +127,6 @@ ResponseFuseNetworkJob::Message ResponseWriteJob::ExecuteResponse(std::stop_toke
         } else if (error == 0 && _mtime.tv_sec != 0) {
             (void)futimens(file->GetHandle(), times.data());
         }
-        fileTree.GetServerFiles().GetOwnChanges().End(file->GetPath());
         if (error == 0 && !direct && FileSystem::NativeFile::GetFinishedParts(_offset, _data.Size()).size != 0) {
             // It keeps the file open.
             _followUp = [handleOwner, file, offset = _offset, size = _data.Size()] { file->StartWriteback(offset, size); };

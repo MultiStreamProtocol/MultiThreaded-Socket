@@ -16,8 +16,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestReleaseDirJob::RequestReleaseDirJob(fuse_req_t request, fuse_ino_t inode, FileHandle* handle)
-    : _request(request)
+RequestReleaseDirJob::RequestReleaseDirJob(FileSystem::WaitingRequest request, fuse_ino_t inode, FileHandle* handle)
+    : _request(std::move(request))
     , _inode(inode)
     , _handle(handle)
 {
@@ -42,13 +42,15 @@ FuseNetworkJob::Message RequestReleaseDirJob::ExecuteMain(std::stop_token /*stop
     writer << NoWaitingRequest;
     writer << ToServerInode(_inode);
     writer << _handle->remoteFile;
-    writer << _handle;
+    if (GetTree() != nullptr) {
+        GetTree()->GetClientSession().NoteFileClosing(*_handle);
+    }
 
     // The kernel does not use the answer, but it has only a few of these on
     // their way at once: waiting for the server would let creates and opens,
     // which do not wait, run ahead of the closes until the server has no
     // descriptors left. After an unmount nobody takes the reply.
-    FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), 0));
+    FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(_request), 0));
     return {};
 }
 

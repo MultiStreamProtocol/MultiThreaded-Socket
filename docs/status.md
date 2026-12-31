@@ -236,8 +236,12 @@ and no packets are created while running.
   know stands for a file that does not exist (`GetStaleLeaf`).
 - Requests carry their ID instead of the client's `fuse_req_t`, or `NoWaitingRequest` if
   no application waits. The client looks the ID of an answer up in `PendingRequests`; an
-  unknown one is logged and ignored. Release, releasedir and `fsync` still carry the
-  client's `FileHandle*`.
+  unknown one is logged and ignored.
+- No message carries an address: `MessageWriter` and `MessageReader` refuse pointers
+  (`Concepts.hpp`). What the client has to know when the answer comes stays with it and is
+  found by an ID: a read by its fetch ID (`CacheIndex::AddFetch`), an `fsync` in
+  `PendingSyncs`, a closed file by its `RemoteFileId` (`ClientSession::NoteFileClosing`), the
+  others by the request ID (`ClientSession::SentRequest`).
 - A message carries the ID of its request (`MessageWriter::HeaderSize`), and
   `RepeatedBit` if the request is sent again.
 - No protocol version. Without `--key-file` no authentication and no encryption either.
@@ -256,8 +260,8 @@ and no packets are created while running.
   links on the way to a file are followed, and neither the type of the parent nor the
   kind in `RequestReclaimLeaves` is checked, so it can make a link and use that as a
   directory. `openat2` with `RESOLVE_BENEATH` would close that.
-- The client does not ask `MessageReader::IsBad`: a cut answer is read as zeros, and an
-  error of 0 means success. Neither side recovers from a connection that was closed
+- The client asks `MessageReader::IsBad` only for the answer to a read. Any other cut answer is
+  read as zeros, and an error of 0 means success. Neither side recovers from a connection that was closed
   because of a wrong message: the server stays up but serves nothing until it is started
   again, and requests on the client may wait until the unmount.
 - The last packet of a message is sent untrimmed (`MessageWriter::GetWritedPackets`). If
@@ -265,17 +269,17 @@ and no packets are created while running.
 
 ## Jobs that throw
 
-Every exception is logged with the name of the job. What is missing:
+Every exception is logged with the name of the job, and the request gets `EIO` (see
+"When a job throws" in [architecture.md](architecture.md)). What is missing:
 
-- Client: a request gets `EIO` only while it is in `PendingRequests` and its answer is
-  unknown or fails. A job that throws while it holds the `fuse_req_t` itself leaves the
-  application without a reply: the `FuseNetworkJob` subclasses, an answer after
-  `TakeRequest`, a disk job. So does a failed or unknown answer to a read, a write, a copy
-  or an `fsync`: these wait in `BlockFetches`, `UnsyncedChanges` and `PendingSyncs`.
-- Server: a job that throws sends no answer, nor does a request of an unknown type, and the
-  client's request waits. `RequestLane` and `RequestProgress` are not told, so a write that
-  throws holds up every request that keeps the order.
-- Packets that such a job had taken are destroyed and missing in the pool.
+- Packets that such a job had taken out of its message or its writer are destroyed and
+  missing in the pool.
+- Server: a request of an unknown type gets no answer. Neither does one whose job throws
+  while it is read (`ResponseDiskJob::ReadRequest`), or while the lane asks for its place
+  (`GetWrittenPlace`), and that one also holds up the requests that keep the order.
+- Server: the client is told that a change failed, but a part of it may be done.
+- Client: a write that throws after it was logged is sent, though the application got `EIO`.
+- Client: an exception in a callback of libfuse (`RemoteFileSystem`) goes through C code.
 
 ## Sessions
 

@@ -29,8 +29,8 @@ namespace FastTransport::TaskQueue {
 using FileCache::ReadPlan;
 using FileSystem::FileCache::BufferView;
 
-RangeCopy::RangeCopy(fuse_req_t request, const Place& from, const Place& destination, std::size_t length, std::shared_ptr<Protocol::SendPool> pool, Protocol::IPacket::List&& packets)
-    : _request(request)
+RangeCopy::RangeCopy(FileSystem::WaitingRequest request, const Place& from, const Place& destination, std::size_t length, std::shared_ptr<Protocol::SendPool> pool, Protocol::IPacket::List&& packets)
+    : _request(std::move(request))
     , _from(from)
     , _to(destination)
     , _length(length)
@@ -41,16 +41,12 @@ RangeCopy::RangeCopy(fuse_req_t request, const Place& from, const Place& destina
 
 RangeCopy::~RangeCopy() // NOLINT(bugprone-exception-escape)
 {
-    if (_request != nullptr) {
-        // The client ends.
-        FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(_request), EIO));
-    }
     _pool->GiveBack(std::move(_packets));
 }
 
 void RangeCopy::AskServer(ITaskScheduler& scheduler)
 {
-    scheduler.Schedule(std::make_unique<RequestCopyRangeJob>(std::exchange(_request, nullptr), _from, _to, _length));
+    scheduler.Schedule(std::make_unique<RequestCopyRangeJob>(std::move(_request), _from, _to, _length));
 }
 
 void RangeCopy::Write(ITaskScheduler& scheduler, fuse_bufvec& source, std::size_t size)
@@ -60,7 +56,7 @@ void RangeCopy::Write(ITaskScheduler& scheduler, fuse_bufvec& source, std::size_
         AskServer(scheduler);
         return;
     }
-    scheduler.Schedule(std::make_unique<RequestWriteJob>(scheduler, std::exchange(_request, nullptr), _to.inode, _to.file, _to.offset,
+    scheduler.Schedule(std::make_unique<RequestWriteJob>(scheduler, std::move(_request), _to.inode, _to.file, _to.offset,
         RequestWriteJob::Prepare(*_pool, std::move(_packets), size)));
 }
 

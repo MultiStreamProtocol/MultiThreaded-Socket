@@ -46,7 +46,7 @@ std::pair<int, std::uint64_t> RunCreate(FileTree& tree, FastTransport::TaskQueue
     constexpr mode_t Mode = S_IFREG | 0640; // NOLINT(bugprone-signed-bitwise)
     constexpr std::int32_t Flags = O_RDWR | O_CREAT | O_TRUNC; // NOLINT(bugprone-signed-bitwise)
     MessageWriter request(MakeFreePackets(4));
-    request << static_cast<fuse_req_t>(nullptr) << std::uint64_t { FastTransport::FileSystem::RootInode } << name << Flags << Mode << getuid() << getgid() << ClientInode << ClientFile << timespec { .tv_sec = 1234, .tv_nsec = 0 };
+    request << NoWaitingRequest << std::uint64_t { FastTransport::FileSystem::RootInode } << name << Flags << Mode << getuid() << getgid() << ClientInode << ClientFile << timespec { .tv_sec = 1234, .tv_nsec = 0 };
     FastTransport::TaskQueue::ResponseCreateJob job;
     job.InitReader(MessageReader(request.GetWritedPackets()));
     job.SetProgress(progress, repeat);
@@ -54,7 +54,7 @@ std::pair<int, std::uint64_t> RunCreate(FileTree& tree, FastTransport::TaskQueue
     job.ExecuteResponse({}, writer, tree);
     MessageReader reader(writer.GetWritedPackets());
     MessageType type {};
-    fuse_req_t ignored = nullptr;
+    std::uint64_t ignored = 0;
     std::uint64_t parent = 0;
     std::string answered;
     int error = -1;

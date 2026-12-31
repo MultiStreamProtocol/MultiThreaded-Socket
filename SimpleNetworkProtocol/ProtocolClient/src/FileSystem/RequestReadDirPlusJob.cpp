@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <sys/stat.h>
+#include <utility>
 #include <vector>
 
 #include "ClientLeaf.hpp"
@@ -79,8 +80,8 @@ namespace {
     }
 } // namespace
 
-RequestReadDirPlusJob::RequestReadDirPlusJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t off, FileHandle* handle)
-    : _request(request)
+RequestReadDirPlusJob::RequestReadDirPlusJob(FileSystem::WaitingRequest request, fuse_ino_t inode, size_t size, off_t off, FileHandle* handle)
+    : _request(std::move(request))
     , _inode(inode)
     , _size(size)
     , _off(off)
@@ -107,7 +108,7 @@ FuseNetworkJob::Message RequestReadDirPlusJob::ExecuteMain(std::stop_token /*sto
             return {};
         }
         if (names != nullptr && directory->Directory().ArePartsComing()) {
-            GetTree()->GetClientSession().AddListingWait({ .request = WaitForAnswer(_request), .inode = _inode, .size = _size, .offset = _off, .handle = _handle });
+            GetTree()->GetClientSession().AddListingWait({ .request = WaitForAnswer(std::move(_request)), .inode = _inode, .size = _size, .offset = _off, .handle = _handle });
             return {};
         }
         // The names so far are in the server's order.
@@ -116,6 +117,7 @@ FuseNetworkJob::Message RequestReadDirPlusJob::ExecuteMain(std::stop_token /*sto
     }
 
     NoteRequestSent();
+    NoteInodeSent(_inode);
     if (GetTree() != nullptr) {
         GetTree()->GetClientSession().NoteListingSent(GetRequestId(), _off);
     }
@@ -126,8 +128,7 @@ FuseNetworkJob::Message RequestReadDirPlusJob::ExecuteMain(std::stop_token /*sto
         GetTree()->GetClientSession().NoteOvertakes(GetRequestId());
     }
     writer << MessageType::RequestReadDirPlus;
-    writer << WaitForAnswer(_request);
-    writer << _inode;
+    writer << WaitForAnswer(std::move(_request));
     writer << ToServerInode(_inode);
     writer << _size;
     writer << _off;
@@ -177,7 +178,7 @@ bool RequestReadDirPlusJob::ReplyLocally(FileSystem::Leaf& directory, const std:
     // The offsets are the server's: "." has 1, ".." 2, and the first name 3. Returns whether it fits.
     const auto add = [&](const std::string& name, const fuse_entry_param& entry, off_t offset) {
         const auto rest = std::span(page).subspan(used);
-        const auto needed = fuse_add_direntry_plus(_request, rest.data(), rest.size(), name.c_str(), &entry, offset);
+        const auto needed = fuse_add_direntry_plus(_request.Get(), rest.data(), rest.size(), name.c_str(), &entry, offset);
         if (needed > rest.size()) {
             return false;
         }

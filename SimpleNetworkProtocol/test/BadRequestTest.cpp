@@ -89,7 +89,6 @@ constexpr std::uint64_t Waiting = 7; // the ID of a request somebody waits for
 constexpr std::uint64_t NotWaiting = 0;
 constexpr std::uint64_t ClientInode = 77;
 constexpr std::uint64_t OldFile = 1000; // IDs of the last run of the server
-constexpr std::uint64_t Handle = 0x1234; // an address on the client
 
 constexpr RemoteFileId ClientFileId(std::uint64_t number)
 {
@@ -147,7 +146,7 @@ int ErrorOfRename(MessageReader& reader)
     std::string name;
     std::uint32_t flags = 0;
     int error = -1;
-    reader >> type >> word >> word >> name >> word >> name >> flags >> error;
+    reader >> type >> word >> name >> name >> flags >> error;
     return error;
 }
 
@@ -215,13 +214,24 @@ protected:
 
     // Runs it as the scheduler does. Returns the answer.
     template <class Job>
-    Packets Run(Packets&& message, Repeat repeat)
+    Packets Run(Packets&& message, Repeat repeat, bool refuse = false) // NOLINT(fuchsia-default-arguments-declarations)
     {
         Job job;
         job.InitReader(MessageReader(std::move(message)));
         job.SetProgress(progress, repeat);
+        if (refuse) {
+            MessageType type {};
+            job.GetReader() >> type;
+        }
         if constexpr (std::derived_from<Job, ResponseDiskJob>) {
             job.ReadRequest();
+        } else if (refuse) {
+            // As after an exception in the middle.
+            std::uint64_t field = 0;
+            job.GetReader() >> field;
+        }
+        if (refuse) {
+            job.Refuse();
         }
         MessageWriter writer(MakeFreePackets(4));
         job.ExecuteResponse({}, writer, tree);
@@ -255,6 +265,12 @@ protected:
                 }
                 ExpectUnchanged();
             }
+        }
+        // It is whole, but the job threw.
+        for (const Repeat repeat : { Repeat::No, Repeat::Done }) {
+            MessageReader answer(Run<Job>(MakeCutMessage(0, MessageType::None, fields...), repeat, true));
+            EXPECT_EQ(readError(answer), EIO);
+            ExpectUnchanged();
         }
     }
 
@@ -318,35 +334,35 @@ TEST_F(BadRequestTest, Link)
 
 TEST_F(BadRequestTest, Unlink)
 {
-    ExpectRefused<ResponseUnlinkJob>(ErrorAfter(2, 1), Waiting, RootInode, RootInode, std::string("file"), std::uint8_t { 0 });
+    ExpectRefused<ResponseUnlinkJob>(ErrorAfter(1, 1), Waiting, RootInode, std::string("file"), std::uint8_t { 0 });
 }
 
 TEST_F(BadRequestTest, Rename)
 {
-    ExpectRefused<ResponseRenameJob>(ErrorOfRename, Waiting, RootInode, RootInode, std::string("file"), RootInode, RootInode, std::string("new"), std::uint32_t { 0 });
+    ExpectRefused<ResponseRenameJob>(ErrorOfRename, Waiting, RootInode, std::string("file"), RootInode, std::string("new"), std::uint32_t { 0 });
 }
 
 TEST_F(BadRequestTest, GetAttr)
 {
-    ExpectRefused<ResponseGetAttrJob>(ErrorAfter(1, 0), Waiting, ClientInode, InodeOf(*file), RemoteFileId::Invalid);
+    ExpectRefused<ResponseGetAttrJob>(ErrorAfter(1, 0), Waiting, InodeOf(*file), RemoteFileId::Invalid);
 }
 
 // With a size of zero in place of the missing one the file would be empty.
 TEST_F(BadRequestTest, SetAttr)
 {
     constexpr int ToSet = SetAttr::Mode | SetAttr::Size | SetAttr::Mtime; // NOLINT(bugprone-signed-bitwise)
-    ExpectRefused<ResponseSetAttrJob>(ErrorAfter(1, 0), Waiting, ClientInode, InodeOf(*file), RemoteFileId::Invalid, ToSet, mode_t { 0600 }, getuid(), getgid(), off_t { 2 }, timespec {}, timespec {});
+    ExpectRefused<ResponseSetAttrJob>(ErrorAfter(1, 0), Waiting, InodeOf(*file), RemoteFileId::Invalid, ToSet, mode_t { 0600 }, getuid(), getgid(), off_t { 2 }, timespec {}, timespec {});
 }
 
 TEST_F(BadRequestTest, Xattr)
 {
     ExpectRefused<ResponseGetXattrJob>(ErrorAfter(1, 0), Waiting, InodeOf(*file), std::string("user.a"), std::uint64_t { 0 }, std::uint8_t { 0 });
-    ExpectRefused<ResponseSetXattrJob>(ErrorAfter(2, 0), Waiting, ClientInode, InodeOf(*file), std::string("user.a"), std::uint8_t { 1 }, 0, std::string("value"));
+    ExpectRefused<ResponseSetXattrJob>(ErrorAfter(1, 0), Waiting, InodeOf(*file), std::string("user.a"), std::uint8_t { 1 }, 0, std::string("value"));
 }
 
 TEST_F(BadRequestTest, Readlink)
 {
-    ExpectRefused<ResponseReadlinkJob>(ErrorAfter(2, 0), Waiting, ClientInode, InodeOf(*file));
+    ExpectRefused<ResponseReadlinkJob>(ErrorAfter(1, 0), Waiting, InodeOf(*file));
 }
 
 TEST_F(BadRequestTest, Open)
@@ -359,15 +375,15 @@ TEST_F(BadRequestTest, Open)
 
 TEST_F(BadRequestTest, Release)
 {
-    ExpectRefused<ResponseReleaseJob>(ErrorAfter(1, 0), Waiting, InodeOf(*file), ClientFile, Handle);
-    ExpectRefused<ResponseReleaseDirJob>(ErrorAfter(1, 0), Waiting, InodeOf(*directory), Directory, Handle);
+    ExpectRefused<ResponseReleaseJob>(ErrorAfter(1, 0), Waiting, InodeOf(*file), ClientFile);
+    ExpectRefused<ResponseReleaseDirJob>(ErrorAfter(1, 0), Waiting, InodeOf(*directory), Directory);
 }
 
 // An empty listing would tell the client that the directory is empty.
 TEST_F(BadRequestTest, ReadDir)
 {
     ExpectRefused<ResponseReadDirJob>(ErrorOfListing, Waiting, InodeOf(*directory), std::size_t { 4096 }, off_t { 0 }, Directory);
-    ExpectRefused<ResponseReadDirPlusJob>(ErrorOfListing, Waiting, ClientInode, InodeOf(*directory), std::size_t { 4096 }, off_t { 0 }, Directory);
+    ExpectRefused<ResponseReadDirPlusJob>(ErrorOfListing, Waiting, InodeOf(*directory), std::size_t { 4096 }, off_t { 0 }, Directory);
 }
 
 TEST_F(BadRequestTest, Write)
@@ -377,13 +393,13 @@ TEST_F(BadRequestTest, Write)
 
 TEST_F(BadRequestTest, Read)
 {
-    ExpectRefused<ResponseReadFileJob>(ErrorAfter(6, 0), Waiting, InodeOf(*file), std::size_t { 4 }, off_t { 0 }, off_t { 0 }, ClientFile);
+    ExpectRefused<ResponseReadFileJob>(ErrorAfter(2, 0), Waiting, std::size_t { 4 }, off_t { 0 }, off_t { 0 }, ClientFile);
 }
 
 TEST_F(BadRequestTest, Fsync)
 {
     const std::array<std::uint64_t, 2> needed { 1, 2 };
-    ExpectRefused<ResponseFsyncJob>(ErrorAfter(3, 0), Waiting, ClientInode, Handle, ClientFile, false, std::span<const std::uint64_t>(needed));
+    ExpectRefused<ResponseFsyncJob>(ErrorAfter(1, 0), Waiting, ClientFile, false, std::span<const std::uint64_t>(needed));
 }
 
 TEST_F(BadRequestTest, CopyRange)
@@ -456,7 +472,7 @@ TEST_F(BadRequestTest, ReclaimRename)
     // Not on the disk, as if it had been renamed. The missing flags could have
     // said that the two were exchanged.
     const auto& leaf = tree.GetRoot().AddChild("renamed", std::filesystem::file_type::regular, 0);
-    EXPECT_TRUE(Run<ResponseReclaimRenameJob>(MakeCutMessage(1, Waiting, RootInode, RootInode, std::string("renamed"), RootInode, RootInode, std::string("other"), std::uint32_t { 0 }), Repeat::No).empty());
+    EXPECT_TRUE(Run<ResponseReclaimRenameJob>(MakeCutMessage(1, Waiting, RootInode, std::string("renamed"), RootInode, std::string("other"), std::uint32_t { 0 }), Repeat::No).empty());
     EXPECT_EQ(tree.GetRoot().FindChild("renamed").get(), &leaf);
     EXPECT_EQ(tree.GetRoot().FindChild("other").get(), other);
 }

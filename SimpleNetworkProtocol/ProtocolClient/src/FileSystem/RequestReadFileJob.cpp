@@ -1,8 +1,12 @@
 #include "RequestReadFileJob.hpp"
 #include <Tracy.hpp>
 
-#include <fuse3/fuse_lowlevel.h>
+#include <cerrno>
+#include <memory>
+#include <stop_token>
+#include <utility>
 
+#include "FinishFetchJob.hpp"
 #include "ITaskScheduler.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
@@ -12,10 +16,9 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestReadFileJob::RequestReadFileJob(fuse_req_t request, std::shared_ptr<FileSystem::Leaf> leaf, fuse_ino_t inode, size_t size, off_t offset, off_t skipped, FileSystem::RemoteFileId remoteFile)
-    : _request(request)
+RequestReadFileJob::RequestReadFileJob(std::uint64_t fetchId, std::shared_ptr<FileSystem::Leaf> leaf, size_t size, off_t offset, off_t skipped, FileSystem::RemoteFileId remoteFile)
+    : _fetchId(fetchId)
     , _leaf(std::move(leaf))
-    , _inode(inode)
     , _size(size)
     , _offset(offset)
     , _skipped(skipped)
@@ -27,8 +30,7 @@ FuseNetworkJob::Message RequestReadFileJob::ExecuteMain(std::stop_token /*stop*/
 {
     ZoneScopedN("RequestReadFileJob::ExecuteMain");
     TRACER() << "Execute"
-             << "request: " << _request
-             << " inode: " << _inode
+             << " fetch: " << _fetchId
              << " size: " << _size
              << " offset: " << _offset
              << " skipped: " << _skipped
@@ -36,14 +38,18 @@ FuseNetworkJob::Message RequestReadFileJob::ExecuteMain(std::stop_token /*stop*/
 
     OvertakeOthers(_leaf.get());
     writer << MessageType::RequestRead;
-    writer << WaitForAnswer(_request);
-    writer << _inode;
+    writer << _fetchId;
     writer << _size;
     writer << _offset;
     writer << _skipped;
     writer << _remoteFile;
 
     return {};
+}
+
+void RequestReadFileJob::OnFailed()
+{
+    AddCacheJob(std::make_unique<FinishFetchJob>(_fetchId, _remoteFile, EIO, Message()));
 }
 
 } // namespace FastTransport::TaskQueue

@@ -178,21 +178,27 @@ protected:
     int Unlink(const std::string& name, bool directory)
     {
         MessageWriter request(MakeFreePackets(4));
-        request << Waiting << RootInode << RootInode << name << static_cast<std::uint8_t>(directory ? 1 : 0);
-        return RunForError<ResponseUnlinkJob>(request, Repeat::No);
+        request << Waiting << RootInode << name << static_cast<std::uint8_t>(directory ? 1 : 0);
+        MessageReader reader = Run<ResponseUnlinkJob>(request, Repeat::No);
+        MessageType type {};
+        std::uint64_t requestId = 0;
+        std::string nameAgain;
+        int error = -1;
+        reader >> type >> requestId >> nameAgain >> error;
+        return error;
     }
 
     int Rename(const std::string& name, const std::string& newName)
     {
         MessageWriter request(MakeFreePackets(4));
-        request << Waiting << RootInode << RootInode << name << RootInode << RootInode << newName << std::uint32_t { 0 };
+        request << Waiting << RootInode << name << RootInode << newName << std::uint32_t { 0 };
         MessageReader reader = Run<ResponseRenameJob>(request, Repeat::No);
         MessageType type {};
         std::uint64_t ignored = 0;
         std::string nameAgain;
         std::uint32_t flags = 0;
         int error = -1;
-        reader >> type >> ignored >> ignored >> nameAgain >> ignored >> nameAgain >> flags >> error;
+        reader >> type >> ignored >> nameAgain >> nameAgain >> flags >> error;
         return error;
     }
 
@@ -360,7 +366,7 @@ TEST_F(EntryNameTest, ReclaimedRename)
     // Not on the disk, as if it had been renamed.
     const auto& leaf = tree.GetRoot().AddChild("renamed", std::filesystem::file_type::regular, 0);
     MessageWriter request(MakeFreePackets(4));
-    request << Waiting << RootInode << RootInode << std::string("renamed") << RootInode << RootInode << std::string("../outside") << std::uint32_t { 0 };
+    request << Waiting << RootInode << std::string("renamed") << RootInode << std::string("../outside") << std::uint32_t { 0 };
     EXPECT_TRUE(RunJob<ResponseReclaimRenameJob>(tree, request).empty());
 
     EXPECT_EQ(tree.GetRoot().FindChild("renamed").get(), &leaf);

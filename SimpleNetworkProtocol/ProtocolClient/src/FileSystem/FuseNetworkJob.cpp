@@ -31,19 +31,19 @@ void FuseNetworkJob::Accept(ITaskScheduler& scheduler, std::unique_ptr<Job>&& jo
 
 void FuseNetworkJob::FailWaiting(std::uint64_t requestId, int error) const
 {
-    if (auto* const request = _pendingRequests->Take(requestId); request != nullptr) {
+    if (auto request = _pendingRequests->Take(requestId); request != nullptr) {
         // The process may be gone by now.
         FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(request), error));
     }
 }
 
-std::uint64_t FuseNetworkJob::WaitForAnswer(fuse_req_t request) const
+std::uint64_t FuseNetworkJob::WaitForAnswer(FileSystem::WaitingRequest request) const
 {
     if (request == nullptr) {
         return NoWaitingRequest;
     }
     assert(_pendingRequests != nullptr);
-    _pendingRequests->Add(_requestId, request);
+    _pendingRequests->Add(_requestId, std::move(request));
     return _requestId;
 }
 
@@ -51,6 +51,13 @@ void FuseNetworkJob::NoteRequestSent()
 {
     if (_tree != nullptr) {
         _tree->GetClientSession().NoteRequestSent(_requestId);
+    }
+}
+
+void FuseNetworkJob::NoteInodeSent(fuse_ino_t inode)
+{
+    if (_tree != nullptr) {
+        _tree->GetClientSession().NoteInodeSent(_requestId, inode);
     }
 }
 

@@ -71,6 +71,12 @@ std::optional<UnsyncedChanges::Copy> UnsyncedChanges::TakeCopy(std::uint64_t cop
     return copy;
 }
 
+void UnsyncedChanges::DropReplies()
+{
+    _waiting.clear();
+    _copies.clear();
+}
+
 void UnsyncedChanges::AddOther()
 {
     ++_others;

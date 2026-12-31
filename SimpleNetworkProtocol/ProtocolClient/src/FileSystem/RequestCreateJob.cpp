@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <fuse3/fuse_lowlevel.h>
+#include <utility>
 
 #include "ClientLeaf.hpp"
 #include "DirectWrites.hpp"
@@ -18,8 +19,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestCreateJob::RequestCreateJob(fuse_req_t request, fuse_ino_t parent, std::string&& name, const fuse_file_info& fileInfo, const Params& params)
-    : _request(request)
+RequestCreateJob::RequestCreateJob(FileSystem::WaitingRequest request, fuse_ino_t parent, std::string&& name, const fuse_file_info& fileInfo, const Params& params)
+    : _request(std::move(request))
     , _parent(parent)
     , _name(std::move(name))
     , _fileInfo(fileInfo)
@@ -39,7 +40,6 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
     const timespec now = LocalChanges::Now();
     const auto remoteFile = GetTree() != nullptr ? GetTree()->GetClientSession().NewClientFileId() : FileSystem::RemoteFileId::Invalid;
     std::uint64_t newInode = 0;
-    fuse_req_t request = _request;
     constexpr mode_t PermissionBits = 07777;
     auto* const parent = LocalChanges::ToLeaf(GetTree(), _parent);
     // What had the name before may still have it on the server.
@@ -49,7 +49,6 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
         const auto& leaf = *GetChange().leaf;
         newInode = leaf.GetServerInode();
         GetTree()->GetClientSession().NoteFileOpened(remoteFile, { .serverInode = newInode, .flags = _fileInfo.flags, .directory = false, .request = GetRequestId() });
-        request = nullptr;
         GetContext().Need(*GetChange().parent);
         GetContext().createdInode = newInode;
         GetContext().createdFile = remoteFile;
@@ -70,7 +69,7 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
         NoteCreates(parent, GetChange().leaf.get());
     }
     writer << MessageType::RequestCreate;
-    writer << WaitForAnswer(request);
+    writer << (entry ? NoWaitingRequest : WaitForAnswer(std::move(_request)));
     writer << ToServerInode(_parent);
     writer << _name;
     const std::int32_t flags = _fileInfo.flags;
@@ -87,8 +86,7 @@ FuseNetworkJob::Message RequestCreateJob::ExecuteMain(std::stop_token /*stop*/, 
         _fileInfo.fh = reinterpret_cast<std::uint64_t>(GetTree()->GetClientSession().NewFileHandle(remoteFile, 0)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
         SetDirectWrites(_fileInfo);
         TRACER() << "created on the client" << " request: " << _request;
-        auto* const waiting = std::exchange(_request, nullptr);
-        FUSE_ASSERT_REPLY(fuse_reply_create(FUSE_UNTRACK(waiting), &*entry, &_fileInfo));
+        FUSE_ASSERT_REPLY(fuse_reply_create(FUSE_UNTRACK(_request), &*entry, &_fileInfo));
     }
 
     return {};

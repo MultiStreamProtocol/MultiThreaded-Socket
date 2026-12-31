@@ -159,15 +159,15 @@ void JournalReplay::NoteAnswer(std::uint64_t request, Protocol::MessageReader& r
     case MessageType::RequestCreate:
     case MessageType::RequestLink:
     case MessageType::RequestMknod:
-    case MessageType::RequestUnlink:
         reader >> ignored;
+        reader >> name;
+        break;
+    case MessageType::RequestUnlink:
         reader >> name;
         break;
     case MessageType::RequestRename: {
         std::uint32_t flags = 0;
-        reader >> ignored;
         reader >> name;
-        reader >> ignored;
         reader >> newName;
         reader >> flags;
         break;

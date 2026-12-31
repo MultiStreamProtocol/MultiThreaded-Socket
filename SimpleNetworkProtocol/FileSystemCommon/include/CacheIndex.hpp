@@ -66,6 +66,21 @@ public:
     // Some inode of the shard, for a job that is about no file.
     static std::uint64_t InodeOfShard(std::size_t shardIdx) noexcept;
 
+    // A block, or a part of one, asked of the server: [offset + skipped, offset + size)
+    // of the file. The server gets only the ID, and the answer finds the file by it.
+    struct Fetch { // NOLINT(altera-struct-pack-align): packing a weak_ptr would misalign it
+        std::weak_ptr<Leaf> leaf;
+        std::size_t size = 0;
+        off_t offset = 0;
+        off_t skipped = 0;
+    };
+    // The ID is never 0, and is not used again.
+    [[nodiscard]] std::uint64_t AddFetch(Leaf& leaf, std::size_t size, off_t offset, off_t skipped);
+    // The shard that has the fetch, for any number the server may send.
+    static std::size_t ShardOfFetch(std::uint64_t fetchId) noexcept { return fetchId % ShardCount; }
+    // On that shard. Nothing if there is no such fetch, or it was taken.
+    [[nodiscard]] std::optional<Fetch> TakeFetch(std::uint64_t fetchId);
+
     // The calls of BlockCache that add packets or free some, with the packets
     // counted. They return those that are free: the caller gives them back to the
     // receive pool.
@@ -160,6 +175,8 @@ private:
         CachedLeaves leaves;
         UseOrder inMemory; // those with packets
         UseOrder onDisk;
+        std::unordered_map<std::uint64_t, Fetch> fetches;
+        std::uint64_t lastFetch = 0;
     } __attribute__((aligned(128)));
 
     [[nodiscard]] Shard& ShardOf(const Leaf& leaf);

@@ -57,10 +57,10 @@ When a change closes a gap or opens one, update `docs/status.md` in the same cha
 ## Extensibility questions
 
 **Wire protocol**
-- Does the message carry a process address (`Leaf*`, a handle
-  pointer)? Release, releasedir and `fsync` still do, which is not safe with several
-  clients and trusts the other side. New fields should use IDs that are never reused and are
-  looked up in a registry, as `RemoteFileId` in `RemoteFileHandleRegistry` is.
+- Does the message carry a process address (`Leaf*`, a handle pointer), also as a number, such
+  as the client's FUSE inode? Pointers do not compile, numbers do. Use IDs that are never reused
+  and are looked up in a registry, as `RemoteFileId` in `RemoteFileHandleRegistry` or the fetch
+  ID in `CacheIndex` is. What only the sender needs stays with it (`ClientSession::SentRequest`).
 - Does it send a libc or libfuse struct as raw bytes? Its layout then becomes
   the protocol. Send the fields that are needed, with fixed-width types.
 - Does the receiver validate sizes, IDs and names before using them? A peer's

@@ -47,7 +47,6 @@
 
 namespace {
 
-using FastTransport::FileSystem::FileHandle;
 using FastTransport::FileSystem::FileTree;
 using FastTransport::Protocol::IPacket;
 using FastTransport::Protocol::MessageReader;
@@ -175,7 +174,7 @@ void Unmount(const char* mountPoint)
     waitpid(pid, nullptr, 0);
 }
 
-MessageReader EncodeReleaseResponse(std::uint64_t requestId, FileHandle* handle)
+MessageReader EncodeReleaseResponse(std::uint64_t requestId)
 {
     IPacket::List packets;
     for (int i = 0; i < 4; i++) {
@@ -184,7 +183,7 @@ MessageReader EncodeReleaseResponse(std::uint64_t requestId, FileHandle* handle)
     MessageWriter writer(std::move(packets));
     writer << requestId;
     writer << 0; // error
-    writer << handle;
+    writer << FastTransport::FileSystem::RemoteFileId::Invalid;
     return MessageReader(writer.GetWritedPackets());
 }
 
@@ -263,7 +262,7 @@ void ReplyFromNetwork(fuse_req_t request)
     scheduler.GetPendingRequests().Add(RequestId, request);
     const std::stop_source stopSource;
     Job job;
-    job.InitReader(EncodeReleaseResponse(RequestId, tree.GetClientSession().NewFileHandle(FastTransport::FileSystem::RemoteFileId::Invalid, 0)));
+    job.InitReader(EncodeReleaseResponse(RequestId));
     job.ExecuteResponse(scheduler, stopSource.get_token(), tree);
 }
 

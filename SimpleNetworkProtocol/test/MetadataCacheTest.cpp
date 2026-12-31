@@ -27,7 +27,6 @@
 #include "FileSystem/RequestWriteJob.hpp"
 #include "FileSystem/ResponseLookupInJob.hpp"
 #include "FileSystem/ResponseReadlinkInJob.hpp"
-#include "FuseRequestTracker.hpp"
 #include "HeaderTypes.hpp"
 #include "InodeOf.hpp"
 #include "LocalChanges.hpp"
@@ -133,7 +132,7 @@ TEST_F(MetadataCacheTest, TargetOfALinkIsKept)
     const auto learn = [&] {
         EXPECT_TRUE(asks());
         MessageWriter message(FastTransport::Test::CreateBuffers(2));
-        message << lastRequest << InodeOf(link) << 0 << std::string("target");
+        message << lastRequest << 0 << std::string("target");
         Receive(ResponseReadlinkInJob {}, message);
         EXPECT_GE(session.Replies(), 1);
     };
@@ -183,7 +182,7 @@ TEST_F(MetadataCacheTest, BadListingIsAnError)
     ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, nullptr)));
     const auto replies = session.Replies();
     MessageWriter message(FastTransport::Test::CreateBuffers(2));
-    message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::uint32_t { 1000000 };
+    message << lastRequest << std::uint32_t { 1000000 };
     Receive(FastTransport::TaskQueue::ResponseReadDirPlusInJob {}, message);
     EXPECT_EQ(session.Replies(), replies + 1);
 }
@@ -329,8 +328,7 @@ TEST_F(MetadataCacheTest, GetAttrReplyFromBeforeAnOwnChangeIsNotCached)
 
     ASSERT_TRUE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(directory), RemoteFileId::Invalid)));
     const auto before = lastRequest;
-    auto* const create = session.NewRequest();
-    ASSERT_TRUE(Send(RequestCreateJob(create, InodeOf(directory), "new", fuse_file_info {}, RequestCreateJob::Params { .mode = FileMode, .uid = 0, .gid = 0 })));
+    ASSERT_TRUE(Send(RequestCreateJob(session.NewRequest(), InodeOf(directory), "new", fuse_file_info {}, RequestCreateJob::Params { .mode = FileMode, .uid = 0, .gid = 0 })));
     ReceiveGetAttr(before, directory, Attributes(DirectoryMode, 0, 1));
     EXPECT_FALSE(directory.Client().GetAttributes().has_value());
 
@@ -338,8 +336,6 @@ TEST_F(MetadataCacheTest, GetAttrReplyFromBeforeAnOwnChangeIsNotCached)
     ASSERT_TRUE(Send(RequestGetAttrJob(session.NewRequest(), InodeOf(directory), RemoteFileId::Invalid)));
     ReceiveGetAttr(lastRequest, directory, Attributes(DirectoryMode, 0, 2));
     EXPECT_EQ(directory.Client().GetCachedStat(InodeOf(directory)).value_or(Attributes(DirectoryMode, 0, 0)).st_mtim.tv_sec, 2);
-
-    fuse_reply_err(FUSE_UNTRACK(create), EIO);
 }
 
 TEST_F(MetadataCacheTest, LookupReplyFromBeforeAnOwnChangeIsNotCached)
@@ -349,12 +345,9 @@ TEST_F(MetadataCacheTest, LookupReplyFromBeforeAnOwnChangeIsNotCached)
 
     ASSERT_TRUE(Send(RequestLookupJob(session.NewRequest(), FUSE_ROOT_ID, "dir")));
     const auto lookup = lastRequest;
-    auto* const create = session.NewRequest();
-    ASSERT_TRUE(Send(RequestCreateJob(create, InodeOf(directory), "new", fuse_file_info {}, RequestCreateJob::Params { .mode = FileMode, .uid = 0, .gid = 0 })));
+    ASSERT_TRUE(Send(RequestCreateJob(session.NewRequest(), InodeOf(directory), "new", fuse_file_info {}, RequestCreateJob::Params { .mode = FileMode, .uid = 0, .gid = 0 })));
     ReceiveLookup(lookup, "dir", ServerInode, Attributes(DirectoryMode, 0, 1));
     EXPECT_FALSE(directory.Client().GetAttributes().has_value());
-
-    fuse_reply_err(FUSE_UNTRACK(create), EIO);
 }
 
 // The kernel keeps names and attributes on its own: no longer than the client

@@ -17,9 +17,9 @@
 
 namespace FastTransport::FileCache {
 
-FuseReadFilePendingJob::FuseReadFilePendingJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset,
+FuseReadFilePendingJob::FuseReadFilePendingJob(FileSystem::WaitingRequest request, fuse_ino_t inode, size_t size, off_t offset,
     FileSystem::RemoteFileId remoteFile, size_t arrivedBlockIndex, FileSystem::Leaf& leaf, TaskQueue::ITaskScheduler& scheduler)
-    : _request(request)
+    : _request(std::move(request))
     , _inode(inode)
     , _size(size)
     , _offset(offset)
@@ -37,15 +37,14 @@ void FuseReadFilePendingJob::Execute()
     const auto requestBlockOffset = static_cast<off_t>(requestBlockIndex * static_cast<size_t>(FileSystem::Leaf::BlockSize));
     auto arrivedPin = std::move(_leaf.get().Blocks().GetData(arrivedBlockOffset, static_cast<size_t>(FileSystem::Leaf::BlockSize)).pin);
     auto requestPin = std::move(_leaf.get().Blocks().GetData(requestBlockOffset, static_cast<size_t>(FileSystem::Leaf::BlockSize)).pin);
-    // Null _request before passing it so Cancel() won't double-reply.
-    auto job = std::make_unique<FuseReadFileJob>(std::exchange(_request, nullptr), _inode, _size, _offset, _remoteFile, std::move(arrivedPin), std::move(requestPin));
+    auto job = std::make_unique<FuseReadFileJob>(std::move(_request), _inode, _size, _offset, _remoteFile, std::move(arrivedPin), std::move(requestPin));
     job->SetRunsAgain();
     _scheduler.get().ScheduleCacheTreeJob(std::move(job));
 }
 
 void FuseReadFilePendingJob::ExecuteNow(FileSystem::FileTree& tree)
 {
-    FuseReadFileJob job(std::exchange(_request, nullptr), _inode, _size, _offset, _remoteFile);
+    FuseReadFileJob job(std::move(_request), _inode, _size, _offset, _remoteFile);
     job.SetRunsAgain();
     job.ExecuteCachedTree(_scheduler.get(), {}, tree);
 }
@@ -63,7 +62,7 @@ void FuseReadFilePendingJob::Fail(int error)
 {
     if (_request != nullptr) {
         LOGGER() << "FuseReadFilePendingJob: block fetch failed, error=" << error;
-        FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), error));
+        FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(_request), error));
     }
 }
 
@@ -74,13 +73,13 @@ void FuseReadFilePendingJob::Eof(off_t eofOffset)
     }
     if (eofOffset <= _offset) {
         LOGGER() << "FuseReadFilePendingJob: read at or past server EOF " << eofOffset << ", replying 0 bytes";
-        FUSE_REPLY_SHUTDOWN(fuse_reply_buf(FUSE_UNTRACK(std::exchange(_request, nullptr)), nullptr, 0));
+        FUSE_REPLY_SHUTDOWN(fuse_reply_buf(FUSE_UNTRACK(_request), nullptr, 0));
         return;
     }
     // Part of the read lies before EOF (in blocks before the awaited one):
     // run it again for just that part.
     const size_t sizeBeforeEof = std::min(_size, static_cast<size_t>(eofOffset - _offset));
-    auto job = std::make_unique<FuseReadFileJob>(std::exchange(_request, nullptr), _inode, sizeBeforeEof, _offset, _remoteFile);
+    auto job = std::make_unique<FuseReadFileJob>(std::move(_request), _inode, sizeBeforeEof, _offset, _remoteFile);
     job->SetRunsAgain();
     _scheduler.get().ScheduleCacheTreeJob(std::move(job));
 }

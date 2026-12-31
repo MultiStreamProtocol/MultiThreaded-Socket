@@ -7,6 +7,7 @@
 #include "FuseNetworkJob.hpp"
 #include "MessageType.hpp"
 #include "RemoteFileHandle.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -25,11 +26,14 @@ public:
     // the application asks for the rest.
     static constexpr std::size_t MaxLength = 64UL * 1024 * 1024;
 
-    RequestCopyRangeJob(fuse_req_t request, const Place& from, const Place& destination, std::size_t length);
+    RequestCopyRangeJob(FileSystem::WaitingRequest request, const Place& from, const Place& destination, std::size_t length);
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
+    void OnFailed() override;
 
 private:
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
+    // 0: not made yet.
+    std::uint64_t _copyId = 0;
     Place _from;
     Place _to;
     std::size_t _length;

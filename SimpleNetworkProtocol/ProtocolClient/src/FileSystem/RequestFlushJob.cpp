@@ -3,6 +3,7 @@
 
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
+#include <utility>
 
 #include "ClientLeaf.hpp"
 #include "FuseNetworkJob.hpp"
@@ -14,8 +15,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestFlushJob::RequestFlushJob(fuse_req_t request, fuse_ino_t inode, FileHandle* handle)
-    : _request(request)
+RequestFlushJob::RequestFlushJob(FileSystem::WaitingRequest request, fuse_ino_t inode, FileHandle* handle)
+    : _request(std::move(request))
     , _inode(inode)
     , _handle(handle)
 {

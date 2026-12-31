@@ -76,9 +76,12 @@ public:
         MessageReader message(std::move(data));
         MessageType type {};
         message >> type;
+        std::uint64_t firstField = 0;
+        message >> firstField;
         {
             const std::scoped_lock lock(_mutex);
             _sent.emplace_back(type, message.GetId());
+            _firstFields[message.GetId()] = firstField;
             _changed.notify_all();
         }
         _sendPool->GiveBack(message.GetPackets());
@@ -137,6 +140,12 @@ public:
         });
         return ids;
     }
+    // What a message that was sent has after its type.
+    [[nodiscard]] std::uint64_t GetFirstField(std::uint64_t messageId)
+    {
+        const std::scoped_lock lock(_mutex);
+        return _firstFields.at(messageId);
+    }
     // From now on Recv throws.
     void Break()
     {
@@ -168,6 +177,7 @@ private:
     IPacket::List _delivered;
     IPacket::List _returned;
     std::vector<std::pair<MessageType, std::uint64_t>> _sent;
+    std::unordered_map<std::uint64_t, std::uint64_t> _firstFields;
 };
 
 // Fails before it has taken its request.
@@ -203,12 +213,11 @@ IPacket::List MakeAnswer(MessageType type, std::uint64_t requestId, int error)
 }
 
 // The answer to a block fetch that failed.
-IPacket::List MakeReadError(std::uint64_t requestId, const FastTransport::FileSystem::Leaf& leaf, int error)
+IPacket::List MakeReadError(FullConnection& connection, std::uint64_t requestId, int error)
 {
     MessageWriter writer(FastTransport::Test::CreateBuffers(2));
     writer.SetId(requestId);
-    writer << MessageType::ResponseRead << NoWaitingRequest << FastTransport::Test::InodeOf(leaf)
-           << static_cast<std::size_t>(leaf.GetSize()) << off_t { 0 } << off_t { 0 } << FastTransport::FileSystem::RemoteFileId::Invalid << error;
+    writer << MessageType::ResponseRead << connection.GetFirstField(requestId) << FastTransport::FileSystem::RemoteFileId::Invalid << error;
     return writer.GetWritedPackets();
 }
 
@@ -411,7 +420,7 @@ TEST(TaskSchedulerTest, BlocksDoNotWaitForTheMainQueue)
     ASSERT_EQ(requests.size(), 1U);
 
     scheduler.Schedule(std::make_unique<HoldMainQueueJob>(release.get_future().share()));
-    connection.Deliver(MakeReadError(requests.front(), leaf, ENXIO));
+    connection.Deliver(MakeReadError(connection, requests.front(), ENXIO));
     EXPECT_TRUE(WaitForReplies(session, 1));
     EXPECT_EQ(session.LastError(), -ENXIO);
     EXPECT_TRUE(connection.WaitForReturned(1));
@@ -434,7 +443,7 @@ TEST(TaskSchedulerTest, AnsweredReadIsNotSentToANewServer)
     scheduler.Schedule(ReadAll(session, waiting));
     auto requests = connection.WaitForSent(MessageType::RequestRead, 2);
     ASSERT_EQ(requests.size(), 2U);
-    connection.Deliver(MakeReadError(requests.front(), answered, ENXIO));
+    connection.Deliver(MakeReadError(connection, requests.front(), ENXIO));
     ASSERT_TRUE(WaitForReplies(session, 1));
 
     scheduler.OnConnectionRestarted();
@@ -447,7 +456,7 @@ TEST(TaskSchedulerTest, AnsweredReadIsNotSentToANewServer)
     requests = connection.WaitForSent(MessageType::RequestRead, 3);
     ASSERT_EQ(requests.size(), 3U);
     EXPECT_EQ(requests.at(2), requests.at(1));
-    connection.Deliver(MakeReadError(requests.at(1), waiting, ENXIO));
+    connection.Deliver(MakeReadError(connection, requests.at(1), ENXIO));
     EXPECT_TRUE(WaitForReplies(session, 2));
     EXPECT_EQ(connection.WaitForSent(MessageType::RequestRead, 3).size(), 3U);
 }
