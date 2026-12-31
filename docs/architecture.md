@@ -90,6 +90,7 @@ flowchart TD
     FileSystemCommon --> Thread
 
     Lib --> Packet
+    Lib --> PacketSealer
     Lib --> LockedList
     Lib --> Logger
     Lib --> Thread
@@ -109,7 +110,7 @@ flowchart TD
 | `FileSystemServer` | inotify watcher |
 | `SimpleNetworkProtocolLib` | Reliable transport over UDP; knows nothing about files |
 | `Packet` | `IPacket` and the pool of packets to send |
-| `PacketSealer` | Compresses and encrypts data in packets, and the reverse. Only the tests use it yet |
+| `PacketSealer` | Compresses and encrypts data in packets, and the reverse; the handshake that makes the secret for it. The transport has the handshake, the programs use neither yet |
 | `LockedList` | List with constant-time splice, and its variant with a lock |
 | `Logger`, `Thread` | Logging, `SpinLock` |
 
@@ -392,6 +393,12 @@ stateDiagram-v2
   the connecting side and at `SendingSynAck` on the accepting side.
 - `SendingSyn` ignores all packets: they are late, from the session before or from before the
   SYN is repeated.
+- With keys (`KeyRing`, given to `FastTransportContext`) the SYN and the SYN-ACK carry the
+  messages of `Handshake`, and `IConnection::GetSecret` gives the secret of the session. The
+  receiver drops a SYN without a proof before anything looks at it, so a stranger cannot
+  end a session with one. Then only a SYN-ACK leads from `WaitingSynAck` to `Data1`, not another packet
+  of the connection: without the answer there is no secret. A repeated SYN has the same
+  hello and gets the same answer.
 
 ## Flows
 
@@ -956,7 +963,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `SendPool` | The free packets for what the application sends | Any | `Packet/include/SendPool.hpp` |
 | `Sealer`, `Opener` | Compress (LZ4) and encrypt (AES-GCM) data in one pass, frame by frame, and the reverse. Not used by the programs yet | Each thread has its own | `PacketSealer/include/Sealer.hpp`, `Opener.hpp` |
 | `SessionKeys` | The keys of one session in one direction, a new one every 2^22 frames, and the numbers of the frames | Any | `PacketSealer/include/SessionKeys.hpp` |
-| `Handshake`, `KeyRing` | A new secret for each session (X25519) between two programs that have a key in common, and the file with such keys. Not used by the programs yet | One | `PacketSealer/include/Handshake.hpp`, `KeyRing.hpp` |
+| `Handshake`, `KeyRing` | A new secret for each session (X25519) between two programs that have a key in common, and the file with such keys. `Connection` uses them, the programs give no keys yet | One; `Connection` locks it | `PacketSealer/include/Handshake.hpp`, `KeyRing.hpp` |
 | `ReplayWindow` | Which frames came already | One | `PacketSealer/include/ReplayWindow.hpp` |
 | `OrderedLane` | Passes on the results of several threads in the order the work was given out. Not used by the programs yet | Any | `ProtocolCommon/include/OrderedLane.hpp` |
 | `SharedPackets` | Packets of a message whose data is needed for more than sending it | Any | `Packet/include/SharedPackets.hpp` |

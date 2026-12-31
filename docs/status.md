@@ -240,11 +240,16 @@ and no packets are created while running.
   client's `FileHandle*`.
 - A message carries the ID of its request (`MessageWriter::HeaderSize`), and
   `RepeatedBit` if the request is sent again.
-- No protocol version, no authentication, no encryption. `PacketSealer` can compress and encrypt the data of
-  messages, but nothing uses it yet. `Handshake` makes the secret of a session from a file with keys
-  (`KeyRing`). Missing are its messages in `SYN` and `SYN-ACK`, an option for the file,
-  threads that seal and open messages (`OrderedLane` keeps their order), and a pool of its own for opened packets.
-  The headers of packets and the acknowledgements would still be unprotected.
+- No protocol version, and the programs use no authentication and no encryption.
+  `FastTransportContext` can make a secret for each session with a key both sides have
+  (`Handshake`, `KeyRing`), and `PacketSealer` can compress and encrypt the data of messages
+  with it. Missing are an option for the key file, threads that seal and open messages
+  (`OrderedLane` keeps their order), and a pool of its own for opened packets.
+- What stays unprotected with keys: the headers of packets, the acknowledgements and the
+  `Close` packet. Whoever recorded a SYN of an earlier program can also send it again from
+  the same address: the accepting side then gives up its session and answers. They learn
+  nothing, but the connection is gone. A number that only grows, or a question back before
+  the session is given up, would close that.
 - A name from the client must be one path component (`CheckEntryName`); a new handler
   that reads a name has to call it too. A client can still leave the export: symbolic
   links on the way to a file are followed, and neither the type of the parent nor the

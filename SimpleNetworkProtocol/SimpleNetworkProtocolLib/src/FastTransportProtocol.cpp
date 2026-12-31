@@ -22,11 +22,13 @@
 #include "Connection.hpp"
 #include "ConnectionKey.hpp"
 #include "ConnectionState.hpp"
+#include "Handshake.hpp"
 #include "HeaderTypes.hpp"
 #include "IConnection.hpp"
 #include "IConnectionState.hpp"
 #include "IPacket.hpp"
 #include "IncomingSyns.hpp"
+#include "KeyRing.hpp"
 #include "Logger.hpp"
 #include "OutgoingPacket.hpp"
 #include "PayloadSize.hpp"
@@ -49,9 +51,15 @@ int FastTransportContext::GetRecvPacketsPerThread(std::size_t payloadSize)
 }
 
 FastTransportContext::FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize)
+    : FastTransportContext(address, payloadSize, nullptr)
+{
+}
+
+FastTransportContext::FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize, std::shared_ptr<const KeyRing> keys)
     : _freeRecvPackets(UDPQueue::CreateBuffers(static_cast<std::size_t>(ThreadCount) * static_cast<std::size_t>(GetRecvPacketsPerThread(payloadSize)), payloadSize))
     , _servicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(ServicePackets, payloadSize)))
     , _instance(std::random_device {}())
+    , _keys(std::move(keys))
     , _udpQueue(address, payloadSize, ThreadCount, SendPacketsPerThread, GetRecvPacketsPerThread(payloadSize))
     , _sendContextThread(SendThread, std::ref(*this))
     , _recvContextThread(RecvThread, std::ref(*this))
@@ -68,10 +76,12 @@ IConnection::Ptr FastTransportContext::Accept(std::stop_token stop)
             const std::scoped_lock lock(_connectionsMutex);
             // Nothing if another Accept was faster, or the SYN has just expired.
             if (const auto syn = _incomingSyns.Take(IncomingSyns::clock::now())) {
-                connection = ListenState::Listen(*syn, GenerateID(), *this);
-                connection->SetServicePackets(_servicePackets);
-                connection->SetConnected(true);
-                _connections.insert({ connection->GetConnectionKey(), connection });
+                connection = ListenState::Listen(*syn, GenerateID(), *this, _keys);
+                if (connection != nullptr) {
+                    connection->SetServicePackets(_servicePackets);
+                    connection->SetConnected(true);
+                    _connections.insert({ connection->GetConnectionKey(), connection });
+                }
             }
         }
         if (connection != nullptr) {
@@ -88,6 +98,7 @@ IConnection::Ptr FastTransportContext::Connect(const ConnectionAddr& dstAddr)
     const Connection::Ptr& connection = std::make_shared<Connection>(ConnectionState::SendingSynState, dstAddr, GenerateID(), *this);
     connection->SetServicePackets(_servicePackets);
     connection->SetInstance(_instance);
+    connection->SetKeys(_keys);
 
     {
         const std::scoped_lock lock(_connectionsMutex);
@@ -155,6 +166,18 @@ IPacket::List FastTransportContext::OnReceive(IPacket::Ptr&& packet)
         return freePackets;
     }
 
+    Handshake::Message hello {};
+    if (packet->GetPacketType() == PacketType::Syn) {
+        const auto payload = packet->GetPayload();
+        std::ranges::copy(payload.first(std::min(payload.size(), hello.size())), hello.begin());
+        // First: it may end the session of the connection.
+        if (!IsGenuineSyn(*packet, hello)) {
+            CountDropped(*packet);
+            freePackets.push_back(std::move(packet));
+            return freePackets;
+        }
+    }
+
     Connection::Ptr foundConnection;
 
     {
@@ -167,7 +190,7 @@ IPacket::List FastTransportContext::OnReceive(IPacket::Ptr&& packet)
             // A repeated SYN belongs to the connection accepted for it, and one
             // of a program started anew to the connection it had before.
             const auto same = std::ranges::find_if(_connections, [&](const auto& pair) {
-                return pair.first.GetDestinaionAddr() == packet->GetDstAddr() && pair.second->OnSyn(packet->GetSrcConnectionID(), packet->GetSeqNumber());
+                return pair.first.GetDestinaionAddr() == packet->GetDstAddr() && pair.second->OnSyn(packet->GetSrcConnectionID(), packet->GetSeqNumber(), hello);
             });
             if (same != _connections.end()) {
                 foundConnection = same->second;
@@ -176,7 +199,7 @@ IPacket::List FastTransportContext::OnReceive(IPacket::Ptr&& packet)
         if (foundConnection == nullptr) {
             if (packet->GetPacketType() == PacketType::Syn) {
                 // Anyone can send one: no connection before Accept.
-                _incomingSyns.Add({ .address = packet->GetDstAddr(), .peer = packet->GetSrcConnectionID(), .instance = packet->GetSeqNumber() }, IncomingSyns::clock::now());
+                _incomingSyns.Add({ .address = packet->GetDstAddr(), .peer = packet->GetSrcConnectionID(), .instance = packet->GetSeqNumber(), .hello = hello }, IncomingSyns::clock::now());
             } else if (packet->GetPacketType() == PacketType::Data || packet->GetPacketType() == PacketType::Sack) {
                 RequestReset(*packet);
             }
@@ -194,6 +217,19 @@ IPacket::List FastTransportContext::OnReceive(IPacket::Ptr&& packet)
     freePackets.splice(foundConnection->OnRecvPackets(std::move(packet)));
 
     return freePackets;
+}
+
+bool FastTransportContext::IsGenuineSyn(const IPacket& packet, const Handshake::Message& hello)
+{
+    if (_keys == nullptr || Handshake::IsGenuine(*_keys, hello, { .connecting = packet.GetSrcConnectionID(), .instance = packet.GetSeqNumber() })) {
+        return true;
+    }
+    // Anyone can send them, but a wrong key file is hard to find without it.
+    if (const auto now = std::chrono::steady_clock::now(); now - _refusedLogged >= RefusedLogInterval) {
+        _refusedLogged = now;
+        LOGGER() << "[" << ConnectionKey(packet.GetDstAddr(), packet.GetSrcConnectionID()) << "]: refused, it does not have the key";
+    }
+    return false;
 }
 
 void FastTransportContext::CountDropped(const IPacket& packet)

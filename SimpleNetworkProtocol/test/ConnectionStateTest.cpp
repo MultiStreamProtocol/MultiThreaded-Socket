@@ -102,7 +102,7 @@ TEST(ConnectionStateTest, ConnectionState)
     EXPECT_EQ(packets.front().GetPacket()->GetPacketType(), PacketType::Syn);
 
     const ConnectionID destinationID = 1;
-    const auto destinationConnection = ListenState::Listen(ToIncomingSyn(*packets.front().GetPacket()), destinationID, events);
+    const auto destinationConnection = ListenState::Listen(ToIncomingSyn(*packets.front().GetPacket()), destinationID, events, nullptr);
     EXPECT_EQ(destinationConnection != nullptr, true);
     destinationConnection->SetServicePackets(std::make_shared<IPacket::List>(FastTransport::Test::CreateBuffers(10)));
     auto destinationState = ConnectionState::SendingSynAckState;
@@ -152,7 +152,7 @@ TEST(ConnectionStateTest, ConnectionStateDropSynPacket)
     }
 
     const ConnectionID destinationID = 1;
-    const auto destinationConnection = ListenState::Listen(ToIncomingSyn(*packets.front().GetPacket()), destinationID, events2);
+    const auto destinationConnection = ListenState::Listen(ToIncomingSyn(*packets.front().GetPacket()), destinationID, events2, nullptr);
     EXPECT_EQ(destinationConnection != nullptr, true);
     destinationConnection->SetServicePackets(std::make_shared<IPacket::List>(FastTransport::Test::CreateBuffers(10)));
     auto destinationState = ConnectionState::SendingSynAckState;
@@ -497,7 +497,7 @@ TEST(ConnectionStateTest, DataDoesNotAcknowledge)
 TEST(ConnectionStateTest, RepeatedSynIsAnsweredAgain)
 {
     NullConnectionEvents events;
-    const auto connection = ListenState::Listen(ToIncomingSyn(*MakePacket(PacketType::Syn, 7, 0)), 1, events);
+    const auto connection = ListenState::Listen(ToIncomingSyn(*MakePacket(PacketType::Syn, 7, 0)), 1, events, nullptr);
     connection->SetServicePackets(std::make_shared<IPacket::List>(FastTransport::Test::CreateBuffers(10)));
     for (int i = 0; i < 2; ++i) {
         connection->Run();

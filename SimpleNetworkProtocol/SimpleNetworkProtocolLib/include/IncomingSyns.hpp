@@ -10,16 +10,18 @@
 #include <vector>
 
 #include "ConnectionAddr.hpp"
+#include "Handshake.hpp"
 #include "HeaderTypes.hpp"
 
 namespace FastTransport::Protocol {
 
 // Someone wants to connect: `peer` is its connection, `instance` the
-// FastTransportContext it belongs to.
+// FastTransportContext it belongs to, `hello` is genuine if there are keys.
 struct IncomingSyn {
     ConnectionAddr address;
     ConnectionID peer;
     std::uint32_t instance;
+    Handshake::Message hello {};
 } __attribute__((aligned(128)));
 
 // The SYNs that wait for FastTransportContext::Accept. Anyone can send one, so

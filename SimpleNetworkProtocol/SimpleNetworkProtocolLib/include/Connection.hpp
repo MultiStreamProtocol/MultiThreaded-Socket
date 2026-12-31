@@ -4,7 +4,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <unordered_map>
@@ -14,10 +16,13 @@
 #include "ConnectionKey.hpp"
 #include "ConnectionLog.hpp"
 #include "ConnectionState.hpp"
+#include "Handshake.hpp"
 #include "HeaderTypes.hpp"
+#include "Hkdf.hpp"
 #include "IConnectionInternal.hpp"
 #include "IPacket.hpp"
 #include "IStatistics.hpp"
+#include "KeyRing.hpp"
 #include "LockedList.hpp"
 #include "OutgoingPacket.hpp"
 #include "PacketNumber.hpp"
@@ -92,7 +97,17 @@ public:
     // is its connection, `instance` the FastTransportContext it belongs to.
     // Returns false if the SYN is not about this connection. Otherwise the caller
     // passes it on (OnRecvPackets).
-    [[nodiscard]] bool OnSyn(ConnectionID peer, std::uint32_t instance);
+    [[nodiscard]] bool OnSyn(ConnectionID peer, std::uint32_t instance, const Handshake::Message& hello);
+    // Before the connection is used, after SetInstance: the other side has to prove that
+    // it has one of them.
+    void SetKeys(std::shared_ptr<const KeyRing> keys);
+    // The same for the side that accepts: answers `hello`. Returns false if that cannot
+    // be answered.
+    [[nodiscard]] bool AnswerHello(std::shared_ptr<const KeyRing> keys, const Handshake::Message& hello);
+    [[nodiscard]] std::optional<Secret> GetSecret() override;
+    [[nodiscard]] std::vector<std::byte> GetHandshakeMessage() override;
+    [[nodiscard]] bool FinishHandshake(ConnectionID peer, std::span<const std::byte> answer) override;
+    [[nodiscard]] bool HasKeys() const override { return _keys != nullptr; }
     // The other side does not know the connection `peer` of ours (receiver).
     void OnReset(ConnectionID peer);
     void SetPeerInstance(std::uint32_t instance) { _peerInstance = instance; }
@@ -198,7 +213,8 @@ private:
     struct Peer {
         ConnectionID connection = 0; // 0: none
         std::uint32_t instance = 0;
-    } __attribute__((aligned(8)));
+        Handshake::Message hello {};
+    } __attribute__((aligned(128)));
     const bool _connects;
     std::uint32_t _instance = 0;
     std::atomic<bool> _expectsRestart { false };
@@ -209,6 +225,16 @@ private:
     std::atomic<std::uint32_t> _session { 0 };
     std::uint32_t _peerInstance = 0; // receiver, or under _sessionMutex
     Peer _nextPeer; // under _sessionMutex
+
+    std::shared_ptr<const KeyRing> _keys; // null: none
+    // Under _sessionMutex, for the current session.
+    std::optional<Handshake> _handshake; // only of the side that connects
+    std::optional<Handshake::Message> _handshakeMessage;
+    std::optional<Secret> _secret;
+
+    // Under _sessionMutex, or before the connection is used.
+    void BeginHandshake();
+    [[nodiscard]] bool Answer(ConnectionID peer, std::uint32_t instance, const Handshake::Message& hello);
     // The queues hold nothing of the lost session: set by the send thread, then
     // by the receiver.
     std::atomic<bool> _sendDrained { false };

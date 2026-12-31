@@ -7,6 +7,7 @@
 #include "ConnectionState.hpp"
 #include "IPacket.hpp"
 #include "IncomingSyns.hpp"
+#include "KeyRing.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -42,8 +43,8 @@ class ConnectionEvents;
 
 class ListenState {
 public:
-    // The connection that answers `syn`.
-    static std::shared_ptr<Connection> Listen(const IncomingSyn& syn, ConnectionID myID, ConnectionEvents& subscriber);
+    // The connection that answers `syn`. Null if there are `keys` and the SYN was made without them.
+    static std::shared_ptr<Connection> Listen(const IncomingSyn& syn, ConnectionID myID, ConnectionEvents& subscriber, std::shared_ptr<const KeyRing> keys);
 };
 
 class SendingSynState final : public BasicConnectionState {

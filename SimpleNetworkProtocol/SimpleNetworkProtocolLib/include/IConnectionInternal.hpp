@@ -1,5 +1,10 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
+
 #include "HeaderTypes.hpp"
 #include "IConnection.hpp"
 #include "IInFlightQueue.hpp"
@@ -57,6 +62,14 @@ public:
     virtual void SetDestinationID(ConnectionID destinationId) = 0;
     [[nodiscard]] virtual ConnectionID GetDestinationID() const = 0;
     [[nodiscard]] virtual std::uint32_t GetInstance() const = 0;
+
+    // What SYN or SYN-ACK carries: nothing if the programs have no keys.
+    [[nodiscard]] virtual std::vector<std::byte> GetHandshakeMessage() = 0;
+    // The SYN-ACK with `answer` came from the connection `peer`. Returns false if it is
+    // not from somebody who has the key. Without keys any answer will do.
+    [[nodiscard]] virtual bool FinishHandshake(ConnectionID peer, std::span<const std::byte> answer) = 0;
+    // Only a SYN-ACK connects then.
+    [[nodiscard]] virtual bool HasKeys() const = 0;
 
     [[nodiscard]] virtual const ConnectionKey& GetConnectionKey() const = 0;
 

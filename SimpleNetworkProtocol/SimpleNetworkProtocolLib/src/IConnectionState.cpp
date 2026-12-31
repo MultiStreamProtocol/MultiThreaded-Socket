@@ -1,6 +1,7 @@
 #include "IConnectionState.hpp"
 
 #include <chrono>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <tuple>
@@ -20,6 +21,7 @@
 #include "IPacket.hpp"
 #include "IRecvQueue.hpp"
 #include "IncomingSyns.hpp"
+#include "KeyRing.hpp"
 #include "Logger.hpp"
 #include "OutgoingPacket.hpp"
 #include "PacketNumber.hpp"
@@ -30,12 +32,12 @@ using namespace std::literals::chrono_literals;
 
 namespace FastTransport::Protocol {
 
-Connection::Ptr ListenState::Listen(const IncomingSyn& syn, ConnectionID myID, ConnectionEvents& subscriber)
+Connection::Ptr ListenState::Listen(const IncomingSyn& syn, ConnectionID myID, ConnectionEvents& subscriber, std::shared_ptr<const KeyRing> keys)
 {
-    auto connection = std::make_shared<Connection>(ConnectionState::SendingSynAckState, syn.address, myID, subscriber);
+    const auto connection = std::make_shared<Connection>(ConnectionState::SendingSynAckState, syn.address, myID, subscriber);
     connection->SetDestinationID(syn.peer);
     connection->SetPeerInstance(syn.instance);
-    return connection;
+    return connection->AnswerHello(std::move(keys), syn.hello) ? connection : nullptr;
 }
 
 namespace {
@@ -94,7 +96,7 @@ ConnectionState SendingSynState::SendPackets(IConnectionInternal& connection)
     // would take the SYN for a packet of the connection it lost.
     synPacket->SetDstConnectionID(0);
     synPacket->SetAddr(connection.GetConnectionKey().GetDestinaionAddr());
-    synPacket->SetPayload(std::span<IPacket::ElementType>());
+    synPacket->SetPayload(connection.GetHandshakeMessage());
 
     IPacket::List packets;
     packets.push_back(std::move(synPacket));
@@ -128,7 +130,7 @@ ConnectionState SendingSynAckState::SendPackets(IConnectionInternal& connection)
     synPacket->SetDstConnectionID(connection.GetDestinationID());
     synPacket->SetSrcConnectionID(connection.GetConnectionKey().GetID());
     synPacket->SetAddr(connection.GetConnectionKey().GetDestinaionAddr());
-    synPacket->SetPayload(std::span<IPacket::ElementType>());
+    synPacket->SetPayload(connection.GetHandshakeMessage());
 
     IPacket::List packets;
     packets.push_back(std::move(synPacket));
@@ -151,10 +153,19 @@ std::tuple<ConnectionState, IPacket::List> WaitingSynAckState::OnRecvPackets(IPa
         return result;
     }
 
+    if (connection.HasKeys() && packet->GetPacketType() != PacketType::SynAck) {
+        // What the other side sends means nothing without the secret. The next SYN gets
+        // another SYN-ACK.
+        return Drop(std::move(packet), ConnectionState::WaitingSynAckState, connection);
+    }
+
     switch (packet->GetPacketType()) {
     // The SYN-ACK got lost, but the other side is connected (a keep-alive).
     case PacketType::Sack:
     case PacketType::SynAck: {
+        if (!connection.FinishHandshake(packet->GetSrcConnectionID(), packet->GetPayload())) {
+            return Drop(std::move(packet), ConnectionState::WaitingSynAckState, connection);
+        }
         connection.SetDestinationID(packet->GetSrcConnectionID());
         connection.SetConnected(true);
         freePackets.push_back(std::move(packet));

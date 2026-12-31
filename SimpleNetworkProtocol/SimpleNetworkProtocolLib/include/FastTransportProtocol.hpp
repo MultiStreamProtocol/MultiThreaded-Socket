@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <stop_token>
@@ -14,9 +15,11 @@
 #include "Connection.hpp"
 #include "ConnectionEvents.hpp"
 #include "ConnectionKey.hpp"
+#include "Handshake.hpp"
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
 #include "IncomingSyns.hpp"
+#include "KeyRing.hpp"
 #include "OutgoingPacket.hpp"
 #include "SpinLock.hpp"
 #include "UDPQueue.hpp"
@@ -31,6 +34,8 @@ namespace FastTransport::Protocol {
 class FastTransportContext : public ConnectionEvents, public UDPQueueEvents {
 public:
     FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize);
+    // Connects only with programs that have one of `keys`, if that is not null.
+    FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize, std::shared_ptr<const KeyRing> keys);
     FastTransportContext(const FastTransportContext& that) = delete;
     FastTransportContext(FastTransportContext&& that) = delete;
     FastTransportContext& operator=(const FastTransportContext& that) = delete;
@@ -101,6 +106,10 @@ private:
     std::vector<UnknownConnection> _resets;
     // Tells this context from the one that had the address before it.
     std::uint32_t _instance;
+    const std::shared_ptr<const KeyRing> _keys;
+    // Receiver: when it last wrote that a SYN was refused.
+    static constexpr std::chrono::seconds RefusedLogInterval { 10 };
+    std::chrono::steady_clock::time_point _refusedLogged;
 
     // _udpQueue must be declared after _condition so it is destroyed first:
     // its internal threads call _condition.notify_all() via OnOutgoingPackets(),
@@ -116,6 +125,8 @@ private:
     // The connection the packet is for, unless it needs more than to be passed on.
     [[nodiscard]] Connection::Ptr FindReceiver(const IPacket& packet);
     [[nodiscard]] static bool IsFor(const IPacket& packet, const ConnectionKey& key);
+    // Whether whoever sent the SYN has a key, if one is needed.
+    [[nodiscard]] bool IsGenuineSyn(const IPacket& packet, const Handshake::Message& hello);
     // For the first connection with the address `packet` came from: its connection
     // ID cannot be trusted. One from another address is not counted.
     void CountDropped(const IPacket& packet);

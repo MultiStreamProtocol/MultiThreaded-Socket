@@ -10,18 +10,22 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "ConnectionContext.hpp"
 #include "ConnectionEvents.hpp"
 #include "ConnectionKey.hpp"
 #include "ConnectionLog.hpp"
 #include "ConnectionState.hpp"
+#include "Handshake.hpp"
 #include "HeaderTypes.hpp"
+#include "Hkdf.hpp"
 #include "IConnectionState.hpp"
 #include "IInFlightQueue.hpp"
 #include "IPacket.hpp"
@@ -29,6 +33,7 @@
 #include "ISendQueue.hpp"
 #include "IStatistics.hpp"
 #include "InFlightQueue.hpp"
+#include "KeyRing.hpp"
 #include "Logger.hpp"
 #include "OutgoingPacket.hpp"
 #include "PacketNumber.hpp"
@@ -87,7 +92,11 @@ IPacket::List Connection::OnRecvPackets(IPacket::List&& packets) // NOLINT(cppco
     if (_lost) {
         return std::move(packets);
     }
-    _lastPacketReceive = clock::now();
+    // The SYN is repeated some time after the last one, whatever comes meanwhile: the other
+    // side may be connected and send, but its SYN-ACK got lost.
+    if (_connectionState != ConnectionState::WaitingSynAckState) {
+        _lastPacketReceive = clock::now();
+    }
 
     IPacket::List freePackets;
     ConnectionState known = _connectionState;
@@ -220,7 +229,64 @@ void Connection::OnLost()
     NotifySendPacketsEvent();
 }
 
-bool Connection::OnSyn(ConnectionID peer, std::uint32_t instance)
+void Connection::SetKeys(std::shared_ptr<const KeyRing> keys)
+{
+    _keys = std::move(keys);
+    if (_keys != nullptr && _connects) {
+        BeginHandshake();
+    }
+}
+
+bool Connection::AnswerHello(std::shared_ptr<const KeyRing> keys, const Handshake::Message& hello)
+{
+    _keys = std::move(keys);
+    return _keys == nullptr || Answer(_destinationId, _peerInstance, hello);
+}
+
+void Connection::BeginHandshake()
+{
+    _secret.reset();
+    _handshake.emplace(_keys);
+    _handshakeMessage = _handshake->MakeHello({ .connecting = _key.GetID(), .instance = _instance });
+}
+
+bool Connection::Answer(ConnectionID peer, std::uint32_t instance, const Handshake::Message& hello)
+{
+    const auto answered = Handshake::Answer(*_keys, hello, { .connecting = peer, .accepting = _key.GetID(), .instance = instance });
+    if (!answered) {
+        return false;
+    }
+    _handshakeMessage = answered->answer;
+    _secret = answered->secret;
+    return true;
+}
+
+std::optional<Secret> Connection::GetSecret()
+{
+    const std::scoped_lock lock(_sessionMutex);
+    return _secret;
+}
+
+std::vector<std::byte> Connection::GetHandshakeMessage()
+{
+    const std::scoped_lock lock(_sessionMutex);
+    return _handshakeMessage ? std::vector<std::byte>(_handshakeMessage->begin(), _handshakeMessage->end()) : std::vector<std::byte>();
+}
+
+bool Connection::FinishHandshake(ConnectionID peer, std::span<const std::byte> answer)
+{
+    if (_keys == nullptr) {
+        return true;
+    }
+    const std::scoped_lock lock(_sessionMutex);
+    if (!_handshake) {
+        return false;
+    }
+    _secret = _handshake->Finish(answer, { .connecting = _key.GetID(), .accepting = peer, .instance = _instance });
+    return _secret.has_value();
+}
+
+bool Connection::OnSyn(ConnectionID peer, std::uint32_t instance, const Handshake::Message& hello)
 {
     if (IsClosed()) {
         return false;
@@ -235,7 +301,7 @@ bool Connection::OnSyn(ConnectionID peer, std::uint32_t instance)
         LOGGER() << "[" << _key << "]: the other side was started anew";
         {
             const std::scoped_lock lock(_sessionMutex);
-            _nextPeer = { .connection = peer, .instance = instance };
+            _nextPeer = { .connection = peer, .instance = instance, .hello = hello };
         }
         OnLost();
         return true;
@@ -247,7 +313,7 @@ bool Connection::OnSyn(ConnectionID peer, std::uint32_t instance)
     if (_nextPeer.connection != 0 && _nextPeer.instance == instance) {
         return _nextPeer.connection == peer;
     }
-    _nextPeer = { .connection = peer, .instance = instance };
+    _nextPeer = { .connection = peer, .instance = instance, .hello = hello };
     return true;
 }
 
@@ -271,7 +337,13 @@ bool Connection::Restart(std::stop_token stop)
     while (!stop.stop_requested() && !IsClosed()) {
         if (_lost && _sendDrained && _recvDrained) {
             const std::scoped_lock lock(_sessionMutex);
+            if (!_connects && _nextPeer.connection != 0 && _keys != nullptr && !Answer(_nextPeer.connection, _nextPeer.instance, _nextPeer.hello)) {
+                _nextPeer = {};
+            }
             if (_connects || _nextPeer.connection != 0) {
+                if (_connects && _keys != nullptr) {
+                    BeginHandshake();
+                }
                 _destinationId = _connects ? 0 : _nextPeer.connection;
                 _peerInstance = _nextPeer.instance;
                 _nextPeer = {};
