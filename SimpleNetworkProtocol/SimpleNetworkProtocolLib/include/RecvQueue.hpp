@@ -1,6 +1,8 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <span>
 #include <utility>
 #include <vector>
@@ -40,8 +42,23 @@ private:
     static constexpr PacketNumber MinWindowUpdate = 500;
 
     [[nodiscard]] PacketNumber GetWindowEnd() const;
+    // It is in the queue. If it may be handed over before its turn, it counts for its message.
+    void NoteArrived(PacketNumber number);
+    // Whether all packets of the message are in the queue that begins with this one.
+    [[nodiscard]] bool IsWhole(PacketNumber first, std::uint32_t count) const;
+    [[nodiscard]] IPacket::List TakeWholeMessages();
 
     std::vector<IPacket::Ptr> _queue;
+    // Since the last ProccessUnorderedPackets.
+    std::vector<PacketNumber> _added;
+    // Of messages that may be handed over before their turn: how many packets have
+    // arrived, in the slot of the first one. Counted only while something waits.
+    std::vector<std::uint32_t> _arrived;
+    // The first packets of those that are whole.
+    std::vector<PacketNumber> _whole;
+    // The slots of packets that were handed over before their turn.
+    std::vector<bool> _taken;
+    std::size_t _takenCount = 0;
     // How many are in it. Only the receive thread writes it.
     std::atomic<std::size_t> _held { 0 };
     LockedList<IPacket::Ptr> _data;

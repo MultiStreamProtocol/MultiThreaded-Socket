@@ -19,7 +19,7 @@
 
 namespace FastTransport::Test {
 
-// A connection without a network. Nothing arrives: Recv does not wait, as that of
+// A connection without a network. Nothing arrives but what Arrive gives: Recv does not wait, as that of
 // a closed connection, and what is sent is free again at once.
 class FakeConnection : public Protocol::IConnection {
     using IPacket = Protocol::IPacket;
@@ -47,7 +47,7 @@ public:
         if (++_receives >= MaxReceives) {
             _stop.request_stop();
         }
-        return {};
+        return std::exchange(_arrived, {});
     }
     [[nodiscard]] IPacket::List Recv(std::size_t /*size*/, std::stop_token stop, IPacket::List&& freePackets) override { return Recv(std::move(stop), std::move(freePackets)); }
     void AddFreeRecvPackets(IPacket::List&& freePackets) override
@@ -67,6 +67,8 @@ public:
     }
     [[nodiscard]] bool IsClosed() const override { return _closed; }
 
+    // For the next Recv. Before anything reads the connection, or in the same thread.
+    void Arrive(IPacket::List&& packets) { _arrived.splice(std::move(packets)); }
     static constexpr int MaxReceives = 5;
     [[nodiscard]] int CountReceives() const { return _receives; }
     // Requested after MaxReceives.
@@ -90,6 +92,7 @@ private:
     std::atomic<bool> _closed { false };
     std::atomic<int> _receives { 0 };
     std::stop_source _stop;
+    IPacket::List _arrived;
     std::mutex _mutex;
     std::condition_variable _changed;
     IPacket::List _returned;

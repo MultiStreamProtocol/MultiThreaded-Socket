@@ -49,6 +49,10 @@ private:
     std::deque<IPacket::List> _urgentMessages;
     // Some packets of the first of _messages were sent: the rest comes next.
     bool _messageBegun = false;
+    // The same of _urgentMessages.
+    bool _urgentBegun = false;
+    // IPacket::GetMessagePlace of the next packet of the message that is sent now.
+    SeqNumberType _nextPlace = 0;
     MultiList<OutgoingPacket> _serviceNeedToSend;
     PacketNumber _lastPacketNumber;
 

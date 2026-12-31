@@ -277,8 +277,8 @@ std::tuple<ConnectionState, IPacket::List> DataState::OnRecvPackets(IPacket::Ptr
         break;
     }
     case PacketType::Data: {
-        // Its acknowledgement number is not set, only that of a Sack is: taken for
-        // one, 0 would free packets that have not arrived, shortly before 2^32.
+        // Its acknowledgement number is none, only that of a Sack is: taken for one, it
+        // would free packets that have not arrived (IPacket::GetMessagePlace).
         auto freePacket = connection.RecvPacket(std::move(packet));
         if (freePacket) {
             freePackets.push_back(std::move(freePacket));

@@ -31,6 +31,8 @@ public:
     [[nodiscard]] virtual WrittenPlace GetWrittenPlace(FileTree& /*fileTree*/) const { return {}; }
     // Send packets the reply needs.
     [[nodiscard]] virtual std::size_t GetWriterPacketsNeeded(std::size_t payloadSize) const = 0;
+    // Whether the client may take the answer before those sent earlier (MessageWriter::AnyOrderBit).
+    [[nodiscard]] virtual bool IsAnswerForAnyOrder() const { return false; }
     // After ExecuteResponse: what is left to do for the disk, null if nothing. No
     // request waits for it, and it may never run. It must not need the job.
     using FollowUp = std::move_only_function<void()>;
