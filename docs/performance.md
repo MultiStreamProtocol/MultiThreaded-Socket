@@ -14,7 +14,7 @@ SimpleNetworkProtocol/bench/run.sh --tests read,write --rounds 3
 # Against another commit. Its binaries can lie anywhere; they are measured in turn with these.
 COMPARE="41b12c7=/path/to/its/binaries" SimpleNetworkProtocol/bench/run.sh
 
-# The server's files on a disk, in a folder that is deleted afterwards.
+# The server's files and both caches on a disk, in folders that are deleted afterwards.
 SHARE_DIR=/a/folder SimpleNetworkProtocol/bench/run.sh --packet-size 8K --tests write --server-options=--direct-writes
 ```
 
@@ -129,6 +129,31 @@ the other tests are the same.
 | Read through the kernel's page cache, RAM bytes per byte | 16.5 (16.3-16.6) | 16.2 (16.1-16.6) |
 | Write + fsync, MB/s | 1731 (1693-1767) | 1774 (1740-1787) |
 | Write + fsync, RAM bytes per byte | 15.6 (15.6-15.9) | 15.5 (15.4-15.6) |
+
+### 2026-12-31, encryption, all files on a disk
+
+`--key-file` (AES-256-GCM, no compression) on one thread for each direction (`bbc533f`) and on several
+(`0330ab2`). The files of the server and both caches are on the disk above, 5 rounds, MB/s. `0330ab2` also has a
+merge of `master`; without a key both are the same.
+
+| Test | Packets | No key, `0330ab2` | Key, `bbc533f` | Key, `0330ab2` |
+|---|---|---|---|---|
+| Read, O_DIRECT | 1300 | 1884 (1869-1906) | 1220 (1196-1237) | 1450 (1443-1476) |
+| | 8 KB | 2094 (2078-2126) | 1588 (1577-1614) | 1717 (1643-1727) |
+| Read through the kernel's page cache | 1300 | 1455 (1443-1467) | 1008 (1006-1016) | 1215 (1195-1218) |
+| | 8 KB | 1542 (1519-1562) | 1381 (1364-1402) | 1395 (1371-1408) |
+| Write + fsync | 1300 | 1348 (1342-1373) | 974 (960-994) | 1112 (1106-1138) |
+| | 8 KB | 1640 (1583-1669) | 1324 (1307-1337) | 1314 (1306-1323) |
+
+The last row is of 6 rounds of their own: another container ran in some of the first ones. With other load on the
+machine `0330ab2` lost more than `bbc533f` in that test, down to 968 MB/s.
+
+`dd` with the same disk alone, one thread: 1780 MB/s to read (`O_DIRECT`), 1750 to write with `fsync`.
+
+**Reads are limited by the memory**, with a key or without: 31-33.5 GB/s of the 33-35 it gives, while no
+thread takes more than 65 % of a core. Encryption costs 4-5 bytes of traffic per byte of the file, so
+more threads will not help, fewer passes over the data would. Writes take 26-28.5 GB/s; with
+1300-byte packets and a key one queue of the server is at 87 % of a core.
 
 ### 2026-12-29, the server's files on a disk
 
