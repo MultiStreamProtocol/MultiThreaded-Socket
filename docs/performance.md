@@ -41,7 +41,7 @@ result is the median of the rounds, with the lowest and the highest value.
 | Random reads | 16 processes, 400 reads of 4 KB each, all in different blocks of 128 KB |
 | Through the connection, MB/s | Payload that `Connection` received for the first time, both directions: compressed and encrypted, without what came twice. It is summed up from the lines of `--log-connection=1s` |
 | On the network, MB/s; network bytes per byte | What went over `lo` in the same time, both directions with headers, acknowledgements and what was sent again. MB/s alone are bytes of the file: with compression fewer are sent |
-| RAM bytes per byte | Read and written by the whole machine, without what it does when idle, per byte of the file. Counters of the memory controller, only on the CPU below |
+| RAM bytes per byte | Read and written by the whole machine, without what it does when idle, per byte of the file; then each of the two alone. Counters of the memory controller, only on the CPU below |
 
 ## Results
 
@@ -160,6 +160,31 @@ Text is C++ headers, which LZ4 makes 2.4 (8 KB) to 2.7 (1300 bytes) times smalle
   `4defaa4` 1684, `bbc533f` 1848, `22385f4` 1834; with 1300 bytes `41b12c7` 801, `60d7a60` 1452, `4a152a2` 1451, `bbc533f` 1550,
   `22385f4` 1538.
 - At 1 Gbit/s (`--network 1gbit`, before the commit, the same code): text 100 to 117 with `never`, 270 to 278 with `auto`.
+
+### 2026-12-31, encrypted data written past the CPU's cache
+
+An ordinary write to memory that is not in the cache reads it first. `FrameCipher::UpdatePastCache` encrypts, and
+decrypts what was not compressed, into a buffer of 8 KB and copies it from there with `movntdq`, which does not
+(`StreamCopy`). RelWithDebInfo on loopback, `--key-file --compression=never`. Before: `335ed90`, after: the commit that
+adds this. Median (lowest-highest) of 5 rounds in turn on tmpfs, 3 on the disk (NVMe, btrfs with checksums):
+
+| Test | MB/s before | after | RAM bytes per byte before | after |
+|---|---|---|---|---|
+| tmpfs, 8 KB: read, `O_DIRECT` | 2208 (2193-2218) | 2300 (2285-2303) | 13.7 (13.5-13.8) | 12.2 (12.1-12.3) |
+| Read through the page cache | 1544 (1524-1552) | 1619 (1540-1636) | 18.0 (17.9-18.4) | 16.9 (16.7-18.7) |
+| Write + fsync | 1503 (1486-1550) | 1594 (1568-1611) | 18.5 (18.2-18.7) | 17.4 (17.3-17.6) |
+| tmpfs, 1300 bytes: read, `O_DIRECT` | 1726 (1706-1734) | 1728 (1705-1745) | 17.0 (16.9-17.2) | 16.5 (16.2-16.5) |
+| Read through the page cache | 1377 (1368-1391) | 1415 (1401-1428) | 22.6 (22.4-22.8) | 21.6 (21.5-21.7) |
+| Write + fsync | 1220 (1191-1238) | 1240 (1221-1247) | 23.4 (23.4-23.9) | 23.3 (23.1-23.5) |
+| Disk, 8 KB: read, `O_DIRECT` | 1692 (1689-1698) | 1809 (1803-1810) | 18.6 (18.3-18.6) | 17.0 (16.9-17.0) |
+| Read through the page cache | 1396 (1375-1415) | 1473 (1462-1479) | 22.3 (22.2-22.5) | 20.4 (20.4-20.5) |
+| Write + fsync | 1347 (1319-1350) | 1405 (1401-1406) | 19.5 (19.4-19.9) | 18.4 (18.4-18.5) |
+
+- With packets of 8 KB 4 to 7 % faster, with 1300 bytes only reads through the page cache (3 %). Small files and random reads
+  did not change (3 rounds, tmpfs, 8 KB).
+- What falls is what is read from RAM. An `O_DIRECT` read now moves less than the memory can: about 30 GB/s, where two readers
+  at once reach 34. The CPUs are 80 % busy, mostly waiting for data (0.6 instructions per cycle).
+- Only on x86. On ARM the data is encrypted straight into the packets as before, and nothing was measured.
 
 ### 2026-12-31, encryption, all files on a disk
 
@@ -740,6 +765,7 @@ the code of that day. Compare only the numbers within one line.
 | A futex of our own in `LockedList` and for `SendThread` instead of `std::condition_variable_any` | 222 instead of 240 system calls per MB, but the same CPU per byte: those calls wake nobody and cost little |
 | The shard replies to a read itself when nothing else waits for it | The client takes 3 % more CPU per byte at 10 Gbit/s with `O_DIRECT` and through the page cache, `O_DIRECT` at full speed 2582 against 2684 MB/s. It does not save sleeps |
 | Larger steps of glibc's heap (`top_pad`, `trim_threshold`) | The same CPU per byte, though the heap makes 6 `mprotect` calls per MB |
+| With a key, the server takes packets for the answer to a read just before it reads the file, so that they are still in the CPU's cache | 2.5 to 3.5 % faster `O_DIRECT` reads, 0.5 to 0.9 fewer bytes of RAM per byte (3 rounds). Left out: the scheduler would have to work in two ways |
 | The kernel's writeback cache | `basic.list` of xfstests took 225 instead of 183 s |
 
 `MSG_ZEROCOPY` cannot be judged here: over loopback the kernel copies anyway.

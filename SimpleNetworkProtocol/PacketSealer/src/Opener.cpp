@@ -100,7 +100,11 @@ std::optional<OpenError> Opener::OpenFrame(PartsReader& reader, PacketFiller& fi
         const auto input = reader.GetNext();
         const auto output = compressed.empty() ? filler.GetNext() : compressed;
         const std::size_t taken = std::min({ left, input.size(), output.size() });
-        _cipher.Update(input.first(taken), output.first(taken));
+        if (compressed.empty()) {
+            _cipher.UpdatePastCache(input.first(taken), output.first(taken));
+        } else {
+            _cipher.Update(input.first(taken), output.first(taken)); // read at once
+        }
         reader.Skip(taken);
         left -= taken;
         if (compressed.empty()) {

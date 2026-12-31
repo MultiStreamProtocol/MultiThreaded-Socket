@@ -1,5 +1,6 @@
 #include "FrameCipher.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <utility>
 
 #include "SessionKeys.hpp"
+#include "StreamCopy.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -41,6 +43,7 @@ FrameCipher::FrameCipher(std::shared_ptr<const SessionKeys> keys, Mode mode)
     : _keys(std::move(keys))
     , _context(EVP_CIPHER_CTX_new())
     , _encrypts(mode == Mode::Seal ? 1 : 0)
+    , _buffer(BufferSize)
 {
     if (_context == nullptr) {
         throw std::runtime_error("FrameCipher: no context");
@@ -69,6 +72,21 @@ void FrameCipher::Update(std::span<const std::byte> input, std::span<std::byte> 
 {
     int written = 0;
     Check(EVP_CipherUpdate(_context.get(), ToOpenSsl(output.data()), &written, ToOpenSsl(input.data()), static_cast<int>(input.size())));
+}
+
+void FrameCipher::UpdatePastCache(std::span<const std::byte> input, std::span<std::byte> output)
+{
+    while (CanStream && input.size() >= LeastPastCache) {
+        const std::size_t size = std::min(input.size(), _buffer.size());
+        const auto part = std::span(_buffer).first(size);
+        Update(input.first(size), part);
+        StreamCopy(part, output.first(size));
+        input = input.subspan(size);
+        output = output.subspan(size);
+    }
+    if (!input.empty()) {
+        Update(input, output);
+    }
 }
 
 FrameCipher::Tag FrameCipher::FinishSealed()

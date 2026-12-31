@@ -1038,6 +1038,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `PacketPools` | The packets an application gives its connection, created at start; the programs take `--network-memory` for them | At start | `SimpleNetworkProtocolLib/include/PacketPools.hpp` |
 | `SendPool` | The free packets for what the application sends | Any | `Packet/include/SendPool.hpp` |
 | `Sealer`, `Opener` | Compress (LZ4) and encrypt (AES-GCM) data in one pass, frame by frame, and the reverse. `SealedConnection` uses them | Each thread has its own | `PacketSealer/include/Sealer.hpp`, `Opener.hpp` |
+| `FrameCipher` | AES-GCM for one frame after another. Writes large parts past the CPU's cache on x86 (`StreamCopy`), as nobody reads them soon | Each thread has its own | `PacketSealer/include/FrameCipher.hpp`, `StreamCopy.hpp` |
 | `SessionKeys` | The keys of one session in one direction, a new one every 2^22 frames, and the numbers of the frames | Any | `PacketSealer/include/SessionKeys.hpp` |
 | `SealedConnection` | An `IConnection` that encrypts what goes through another one (`--key-file`) | Any thread sends; one receives | `SimpleNetworkProtocolLib/include/SealedConnection.hpp` |
 | `CompressionRule` | Decides whether `SealedConnection` compresses (`--compression=auto`) | Any thread | `SimpleNetworkProtocolLib/include/CompressionRule.hpp` |

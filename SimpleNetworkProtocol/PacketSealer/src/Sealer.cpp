@@ -104,7 +104,7 @@ std::optional<IPacket::List> Sealer::Seal(const PayloadParts& plain, std::span<c
             const auto input = piece.empty() ? reader.GetNext() : piece;
             const auto output = filler.GetNext();
             const std::size_t taken = std::min({ left, input.size(), output.size() });
-            _cipher.Update(input.first(taken), output.first(taken));
+            _cipher.UpdatePastCache(input.first(taken), output.first(taken));
             filler.Advance(taken);
             left -= taken;
             if (piece.empty()) {
