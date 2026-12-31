@@ -35,7 +35,7 @@ ResponseInFuseNetworkJob::Message ResponseReleaseDirInJob::ExecuteResponse(ITask
 
     // The kernel has its reply already (RequestReleaseDirJob).
     if (requestId != NoWaitingRequest) {
-        if (auto* const request = TakeRequest(scheduler, requestId); request != nullptr) {
+        if (auto request = TakeRequest(scheduler, requestId); request != nullptr) {
             FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(request), error));
         }
     }

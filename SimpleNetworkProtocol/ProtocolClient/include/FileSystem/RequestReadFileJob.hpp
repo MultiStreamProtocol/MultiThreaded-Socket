@@ -15,6 +15,7 @@ public:
     // `fetchId`: CacheIndex::AddFetch of the same range.
     RequestReadFileJob(std::uint64_t fetchId, std::shared_ptr<FileSystem::Leaf> leaf, size_t size, off_t offset, off_t skipped, FileSystem::RemoteFileId remoteFile);
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
+    void OnFailed() override;
 
 private:
     std::uint64_t _fetchId;

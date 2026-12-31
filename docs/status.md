@@ -259,17 +259,17 @@ and no packets are created while running.
 
 ## Jobs that throw
 
-Every exception is logged with the name of the job. What is missing:
+Every exception is logged with the name of the job, and the request gets `EIO` (see
+"When a job throws" in [architecture.md](architecture.md)). What is missing:
 
-- Client: a request gets `EIO` only while it is in `PendingRequests` and its answer is
-  unknown or fails. A job that throws while it holds the `fuse_req_t` itself leaves the
-  application without a reply: the `FuseNetworkJob` subclasses, an answer after
-  `TakeRequest`, a disk job. So does a failed or unknown answer to a read, a write, a copy
-  or an `fsync`: these wait in `BlockFetches`, `UnsyncedChanges` and `PendingSyncs`.
-- Server: a job that throws sends no answer, nor does a request of an unknown type, and the
-  client's request waits. `RequestLane` and `RequestProgress` are not told, so a write that
-  throws holds up every request that keeps the order.
-- Packets that such a job had taken are destroyed and missing in the pool.
+- Packets that such a job had taken out of its message or its writer are destroyed and
+  missing in the pool.
+- Server: a request of an unknown type gets no answer. Neither does one whose job throws
+  while it is read (`ResponseDiskJob::ReadRequest`), or while the lane asks for its place
+  (`GetWrittenPlace`), and that one also holds up the requests that keep the order.
+- Server: the client is told that a change failed, but a part of it may be done.
+- Client: a write that throws after it was logged is sent, though the application got `EIO`.
+- Client: an exception in a callback of libfuse (`RemoteFileSystem`) goes through C code.
 
 ## Sessions
 

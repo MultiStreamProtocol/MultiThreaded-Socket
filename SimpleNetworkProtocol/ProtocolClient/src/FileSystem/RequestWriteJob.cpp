@@ -32,9 +32,9 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestWriteJob::RequestWriteJob(ITaskScheduler& scheduler, fuse_req_t request, fuse_ino_t inode, FileSystem::RemoteFileId remoteFile, off_t offset, Data data)
+RequestWriteJob::RequestWriteJob(ITaskScheduler& scheduler, FileSystem::WaitingRequest request, fuse_ino_t inode, FileSystem::RemoteFileId remoteFile, off_t offset, Data data)
     : _scheduler(scheduler)
-    , _request(request)
+    , _request(std::move(request))
     , _inode(inode)
     , _remoteFile(remoteFile)
     , _offset(offset)
@@ -95,20 +95,20 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
     const timespec now = LocalChanges::Now();
     // Such a write drops the set-user-ID bits. The kernel leaves that to the file
     // system if the write is direct (SetDirectWrites), and still knows the old mode.
-    const bool byUser = fuse_req_ctx(_request)->uid != 0;
+    const bool byUser = fuse_req_ctx(_request.Get())->uid != 0;
     const auto& attributes = leaf.Client().GetAttributes();
     const bool kernelHasOldMode = byUser && (!attributes || (attributes->mode & (S_ISUID | S_ISGID)) != 0); // NOLINT(bugprone-signed-bitwise)
     leaf.Client().NoteWriteSent(static_cast<std::uintmax_t>(_offset) + size, now);
-    FileSystem::UnsyncedChanges::Reply reply = [request = _request, length = size](int error) {
+    FileSystem::UnsyncedChanges::Reply reply = [request = std::move(_request), length = size](int error) mutable {
         FUSE_ASSERT_REPLY(error != 0 ? fuse_reply_err(FUSE_UNTRACK(request), error) : fuse_reply_write(FUSE_UNTRACK(request), length));
     };
-    const auto writeId = GetTree()->GetClientSession().GetUnsyncedChanges().AddWrite(leaf.shared_from_this(), _offset, size, reply);
-    leaf.Client().NoteNewestWrite(writeId);
+    _writeId = GetTree()->GetClientSession().GetUnsyncedChanges().AddWrite(leaf.shared_from_this(), _offset, size, reply);
+    leaf.Client().NoteNewestWrite(_writeId);
 
     KeepFileOrder(leaf);
     GetChange().written = leaf.shared_from_this();
     writer << MessageType::RequestWrite;
-    writer << writeId;
+    writer << _writeId;
     writer << _remoteFile;
     writer << _offset;
     writer << now;
@@ -142,6 +142,12 @@ FuseNetworkJob::Message RequestWriteJob::ExecuteMain(std::stop_token /*stop*/, W
     }
 
     return {};
+}
+
+void RequestWriteJob::OnFailed()
+{
+    // The server will not answer it. What is left of it replies to the application.
+    (void)GetTree()->GetClientSession().GetUnsyncedChanges().TakeWrite(_writeId);
 }
 
 } // namespace FastTransport::TaskQueue

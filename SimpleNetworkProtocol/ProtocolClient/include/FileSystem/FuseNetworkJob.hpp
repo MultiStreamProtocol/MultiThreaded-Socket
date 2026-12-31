@@ -18,6 +18,7 @@
 #include "LocalChange.hpp"
 #include "MessageReader.hpp"
 #include "MessageWriter.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::FileSystem {
 class FileTree;
@@ -38,6 +39,9 @@ protected:
 
 public:
     virtual Message ExecuteMain(std::stop_token stop, Writer& writer) = 0;
+    // ExecuteMain threw, and nothing goes to the server: ends what waits for the answer elsewhere
+    // than in PendingRequests. Then the next request and the cache jobs are taken as always.
+    virtual void OnFailed() { }
     // Free send packets the writer must hold for ExecuteMain: MessageWriter
     // cannot grow past the packets it was given.
     // At most, with the smallest packets (DefaultPayloadSize).
@@ -96,7 +100,7 @@ protected:
     // What the message carries for its answer: its ID, by which the answer finds
     // `request` again (PendingRequests), or NoWaitingRequest if that is null.
     // Once per message.
-    [[nodiscard]] std::uint64_t WaitForAnswer(fuse_req_t request) const;
+    [[nodiscard]] std::uint64_t WaitForAnswer(FileSystem::WaitingRequest request) const;
 
     // No answer will come for the application's request that waits as `requestId`.
     void FailWaiting(std::uint64_t requestId, int error) const;

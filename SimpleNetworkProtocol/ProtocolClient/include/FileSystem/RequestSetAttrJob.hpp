@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 
 #include "FuseNetworkJob.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::FileSystem {
 class Leaf;
@@ -22,7 +23,7 @@ using Writer = Protocol::MessageWriter;
 // the times go to the server later (FlushTimesJob), or with the next setattr.
 class RequestSetAttrJob : public FuseNetworkJob {
 public:
-    RequestSetAttrJob(fuse_req_t request, fuse_ino_t inode, const struct stat& attr, int toSet, FileSystem::RemoteFileId remoteFile, ITaskScheduler* scheduler);
+    RequestSetAttrJob(FileSystem::WaitingRequest request, fuse_ino_t inode, const struct stat& attr, int toSet, FileSystem::RemoteFileId remoteFile, ITaskScheduler* scheduler);
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:
@@ -38,7 +39,7 @@ private:
     // After SetLocally, once the request is logged.
     void ReplyLocally(const LocalReply& local);
 
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
     fuse_ino_t _inode;
     struct stat _attr;
     int _toSet;

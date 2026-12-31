@@ -164,6 +164,14 @@ bool MessageReader::CheckLeft(std::uint64_t count, std::size_t elementSize)
     return false;
 }
 
+void MessageReader::Refuse(std::size_t offset) noexcept
+{
+    _bad = true;
+    _packet = _packets.begin();
+    _ahead = _packets.size();
+    _offset = MessageWriter::HeaderSize + offset;
+}
+
 void MessageReader::Fail() noexcept
 {
     _bad = true;

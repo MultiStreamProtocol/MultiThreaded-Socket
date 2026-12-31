@@ -1,8 +1,12 @@
 #include "RequestReadFileJob.hpp"
 #include <Tracy.hpp>
 
-#include <fuse3/fuse_lowlevel.h>
+#include <cerrno>
+#include <memory>
+#include <stop_token>
+#include <utility>
 
+#include "FinishFetchJob.hpp"
 #include "ITaskScheduler.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
@@ -41,6 +45,11 @@ FuseNetworkJob::Message RequestReadFileJob::ExecuteMain(std::stop_token /*stop*/
     writer << _remoteFile;
 
     return {};
+}
+
+void RequestReadFileJob::OnFailed()
+{
+    AddCacheJob(std::make_unique<FinishFetchJob>(_fetchId, _remoteFile, EIO, Message()));
 }
 
 } // namespace FastTransport::TaskQueue

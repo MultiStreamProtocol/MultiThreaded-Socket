@@ -15,5 +15,6 @@ public:
     // been sent earlier: the change drops it then.
     [[nodiscard]] bool NeedsMainQueue() override { return false; }
     Message ExecuteResponse(ITaskScheduler& scheduler, std::stop_token stop, FileTree& fileTree) override;
+    Message OnFailed(ITaskScheduler& scheduler, FileTree& fileTree) override { return ExecuteAsBad(scheduler, fileTree); }
 };
 } // namespace FastTransport::TaskQueue

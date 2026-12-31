@@ -37,6 +37,12 @@ void ResponseInFuseNetworkJob::Accept(ITaskScheduler& scheduler, std::unique_ptr
     dynamic_cast<IClientTaskScheduler&>(scheduler).ScheduleResponseInFuseNetworkJob(std::move(fuseNetworkJob));
 }
 
+ResponseInFuseNetworkJob::Message ResponseInFuseNetworkJob::ExecuteAsBad(ITaskScheduler& scheduler, FileTree& fileTree)
+{
+    _reader.Refuse(sizeof(MessageType));
+    return ExecuteResponse(scheduler, {}, fileTree);
+}
+
 void ResponseInFuseNetworkJob::InitReader(Reader&& reader)
 {
     _reader = std::move(reader);
@@ -52,9 +58,9 @@ ResponseInFuseNetworkJob::Message ResponseInFuseNetworkJob::GetFreeReadPackets()
     return _reader.GetPackets();
 }
 
-fuse_req_t ResponseInFuseNetworkJob::TakeRequest(ITaskScheduler& scheduler, std::uint64_t requestId)
+FileSystem::WaitingRequest ResponseInFuseNetworkJob::TakeRequest(ITaskScheduler& scheduler, std::uint64_t requestId)
 {
-    auto* const request = dynamic_cast<IClientTaskScheduler&>(scheduler).GetPendingRequests().Take(requestId);
+    auto request = dynamic_cast<IClientTaskScheduler&>(scheduler).GetPendingRequests().Take(requestId);
     if (request == nullptr) {
         LOGGER() << "[ResponseInFuseNetworkJob] " << "answer to an unknown request: " << requestId;
     }
@@ -286,22 +292,22 @@ void ResponseInFuseNetworkJob::KeepStatus(Leaf& leaf, const Status& status)
     }
 }
 
-void ResponseInFuseNetworkJob::UpdateData(ITaskScheduler& scheduler, Leaf& leaf, fuse_ino_t inode, std::uintmax_t size, DataChange change, fuse_req_t request, std::function<int(fuse_req_t)> reply)
+void ResponseInFuseNetworkJob::UpdateData(ITaskScheduler& scheduler, Leaf& leaf, fuse_ino_t inode, std::uintmax_t size, DataChange change, FileSystem::WaitingRequest request, std::move_only_function<int(fuse_req_t)> reply)
 {
     leaf.Client().NoteSize(size);
     if (change == DataChange::Foreign) {
         TRACE_LOGGER() << "[ResponseInFuseNetworkJob] " << "changed by someone else, cache dropped: " << leaf.GetName() << " inode: " << inode;
         scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, size,
-            ResizeLeafCacheJob::ForeignChange { .notifier = RemoteFileSystem::notifier.load() }, request, std::move(reply)));
+            ResizeLeafCacheJob::ForeignChange { .notifier = RemoteFileSystem::notifier.load() }, std::move(request), std::move(reply)));
     } else {
-        scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, size, ResizeLeafCacheJob::Written {}, request, std::move(reply)));
+        scheduler.Schedule(std::make_unique<ResizeLeafCacheJob>(leaf.shared_from_this(), inode, size, ResizeLeafCacheJob::Written {}, std::move(request), std::move(reply)));
     }
 }
 
-void ResponseInFuseNetworkJob::ReplyEntry(ITaskScheduler& scheduler, fuse_req_t request, const fuse_entry_param& entry, std::function<int(fuse_req_t)> reply)
+void ResponseInFuseNetworkJob::ReplyEntry(ITaskScheduler& scheduler, FileSystem::WaitingRequest request, const fuse_entry_param& entry, std::move_only_function<int(fuse_req_t)> reply)
 {
     if (auto* leaf = ToClientLeaf(entry.ino); leaf != nullptr && _entryChange != DataChange::None) {
-        UpdateData(scheduler, *leaf, entry.ino, static_cast<std::uintmax_t>(entry.attr.st_size), _entryChange, request, std::move(reply));
+        UpdateData(scheduler, *leaf, entry.ino, static_cast<std::uintmax_t>(entry.attr.st_size), _entryChange, std::move(request), std::move(reply));
         return;
     }
     FUSE_ASSERT_REPLY(reply(FUSE_UNTRACK(request)));

@@ -3,6 +3,7 @@
 
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
+#include <utility>
 
 #include "ClientLeaf.hpp"
 #include "FileTree.hpp"
@@ -17,8 +18,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestReadlinkJob::RequestReadlinkJob(fuse_req_t request, fuse_ino_t inode)
-    : _request(request)
+RequestReadlinkJob::RequestReadlinkJob(FileSystem::WaitingRequest request, fuse_ino_t inode)
+    : _request(std::move(request))
     , _inode(inode)
 {
     TRACER() << "Create";
@@ -40,7 +41,7 @@ FuseNetworkJob::Message RequestReadlinkJob::ExecuteMain(std::stop_token /*stop*/
     NoteRequestSent();
     NoteInodeSent(_inode);
     writer << MessageType::RequestReadlink;
-    writer << WaitForAnswer(_request);
+    writer << WaitForAnswer(std::move(_request));
     writer << ToServerInode(_inode);
 
     return {};

@@ -17,6 +17,7 @@
 #include "RemoteFileHandle.hpp"
 #include "SendPool.hpp"
 #include "SharedPackets.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::TaskQueue {
 using Writer = Protocol::MessageWriter;
@@ -60,13 +61,16 @@ public:
     // server gets no bytes, but answers the write with EIO.
     static void Repeat(Writer& writer, std::span<const std::byte> head, const ChangeJournal::FileData& data);
 
-    RequestWriteJob(ITaskScheduler& scheduler, fuse_req_t request, fuse_ino_t inode, FileSystem::RemoteFileId remoteFile, off_t offset, Data data);
+    RequestWriteJob(ITaskScheduler& scheduler, FileSystem::WaitingRequest request, fuse_ino_t inode, FileSystem::RemoteFileId remoteFile, off_t offset, Data data);
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
+    void OnFailed() override;
     [[nodiscard]] Message TakePackets() override { return std::move(_data.packets); }
 
 private:
     std::reference_wrapper<ITaskScheduler> _scheduler;
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
+    // 0: not made yet.
+    std::uint64_t _writeId = 0;
     fuse_ino_t _inode;
     FileSystem::RemoteFileId _remoteFile;
     off_t _offset;

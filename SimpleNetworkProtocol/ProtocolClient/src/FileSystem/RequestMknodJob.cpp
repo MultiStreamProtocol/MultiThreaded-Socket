@@ -2,6 +2,7 @@
 #include <Tracy.hpp>
 
 #include <fuse3/fuse_lowlevel.h>
+#include <utility>
 
 #include "ClientLeaf.hpp"
 #include "FileTree.hpp"
@@ -17,8 +18,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestMknodJob::RequestMknodJob(fuse_req_t request, fuse_ino_t parent, std::string&& name, const Params& params, std::string linkTarget)
-    : _request(request)
+RequestMknodJob::RequestMknodJob(FileSystem::WaitingRequest request, fuse_ino_t parent, std::string&& name, const Params& params, std::string linkTarget)
+    : _request(std::move(request))
     , _parent(parent)
     , _name(std::move(name))
     , _params(params)
@@ -43,11 +44,9 @@ FuseNetworkJob::Message RequestMknodJob::ExecuteMain(std::stop_token /*stop*/, W
 
     const timespec now = LocalChanges::Now();
     std::uint64_t newInode = 0;
-    fuse_req_t request = _request;
     const auto entry = LocalChanges::Create(GetTree(), _parent, { .name = _name, .mode = _params.mode, .uid = _params.uid, .gid = _params.gid, .linkTarget = _linkTarget }, now, GetChange());
     if (entry) {
         newInode = GetChange().leaf->GetServerInode();
-        request = nullptr;
         GetContext().Need(*GetChange().parent);
         GetContext().createdInode = newInode;
     } else {
@@ -58,7 +57,7 @@ FuseNetworkJob::Message RequestMknodJob::ExecuteMain(std::stop_token /*stop*/, W
 
     NoteCreates(LocalChanges::ToLeaf(GetTree(), _parent), GetChange().leaf.get());
     writer << MessageType::RequestMknod;
-    writer << WaitForAnswer(request);
+    writer << (entry ? NoWaitingRequest : WaitForAnswer(std::move(_request)));
     writer << ToServerInode(_parent);
     writer << _name;
     writer << _params.mode;
@@ -72,8 +71,7 @@ FuseNetworkJob::Message RequestMknodJob::ExecuteMain(std::stop_token /*stop*/, W
 
     if (entry) {
         TRACER() << "created on the client" << " request: " << _request;
-        auto* const waiting = std::exchange(_request, nullptr);
-        FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(waiting), &*entry));
+        FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(_request), &*entry));
     }
 
     return {};

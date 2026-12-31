@@ -25,7 +25,7 @@ ResponseInFuseNetworkJob::Message ResponseOpenDirInJob::ExecuteResponse(ITaskSch
     TRACER() << "Execute"
              << " request: " << requestId;
 
-    auto* const request = TakeRequest(scheduler, requestId);
+    auto request = TakeRequest(scheduler, requestId);
     if (request == nullptr) {
         return {};
     }

@@ -3,17 +3,18 @@
 #include <fuse3/fuse_lowlevel.h>
 
 #include "FuseNetworkJob.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::TaskQueue {
 using Writer = Protocol::MessageWriter;
 
 class RequestReleaseJob : public FuseNetworkJob {
 public:
-    RequestReleaseJob(fuse_req_t request, fuse_ino_t inode, FileHandle* handle);
+    RequestReleaseJob(FileSystem::WaitingRequest request, fuse_ino_t inode, FileHandle* handle);
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
     fuse_ino_t _inode;
     FileHandle* _handle;
 };

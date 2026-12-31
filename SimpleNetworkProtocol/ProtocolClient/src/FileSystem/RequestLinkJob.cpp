@@ -19,8 +19,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestLinkJob::RequestLinkJob(fuse_req_t request, fuse_ino_t inode, fuse_ino_t parent, std::string&& name)
-    : _request(request)
+RequestLinkJob::RequestLinkJob(FileSystem::WaitingRequest request, fuse_ino_t inode, fuse_ino_t parent, std::string&& name)
+    : _request(std::move(request))
     , _inode(inode)
     , _parent(parent)
     , _name(std::move(name))
@@ -35,12 +35,10 @@ FuseNetworkJob::Message RequestLinkJob::ExecuteMain(std::stop_token /*stop*/, Wr
              << " request: " << _request
              << " name: " << _name;
 
-    fuse_req_t request = _request;
     auto* const leaf = LocalChanges::ToLeaf(GetTree(), _inode);
     auto* const parent = LocalChanges::ToLeaf(GetTree(), _parent);
     const auto entry = LocalChanges::Link(GetTree(), leaf, parent, _name, LocalChanges::Now(), GetChange());
     if (entry) {
-        request = nullptr;
         auto& context = GetContext();
         context.Need(*parent);
         context.Need(*leaf);
@@ -61,7 +59,7 @@ FuseNetworkJob::Message RequestLinkJob::ExecuteMain(std::stop_token /*stop*/, Wr
     KeepNamesOrder(parent, entry.has_value());
     KeepOrder(leaf);
     writer << MessageType::RequestLink;
-    writer << WaitForAnswer(request);
+    writer << (entry ? NoWaitingRequest : WaitForAnswer(std::move(_request)));
     writer << ToServerInode(_inode);
     writer << ToServerInode(_parent);
     writer << _name;
@@ -69,8 +67,7 @@ FuseNetworkJob::Message RequestLinkJob::ExecuteMain(std::stop_token /*stop*/, Wr
 
     if (entry) {
         TRACER() << "linked on the client" << " request: " << _request;
-        auto* const waiting = std::exchange(_request, nullptr);
-        FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(waiting), &*entry));
+        FUSE_ASSERT_REPLY(fuse_reply_entry(FUSE_UNTRACK(_request), &*entry));
     }
     return {};
 }

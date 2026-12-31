@@ -11,6 +11,7 @@
 #include "ITaskScheduler.hpp"
 #include "RequestCopyRangeJob.hpp"
 #include "SendPool.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::TaskQueue {
 
@@ -21,7 +22,7 @@ public:
     using Place = RequestCopyRangeJob::Place;
 
     // `packets` of `pool` are for the message of the write.
-    RangeCopy(fuse_req_t request, const Place& from, const Place& destination, std::size_t length, std::shared_ptr<Protocol::SendPool> pool, Protocol::IPacket::List&& packets);
+    RangeCopy(FileSystem::WaitingRequest request, const Place& from, const Place& destination, std::size_t length, std::shared_ptr<Protocol::SendPool> pool, Protocol::IPacket::List&& packets);
     RangeCopy(const RangeCopy&) = delete;
     RangeCopy(RangeCopy&&) = delete;
     RangeCopy& operator=(const RangeCopy&) = delete;
@@ -38,7 +39,7 @@ public:
     void Write(ITaskScheduler& scheduler, fuse_bufvec& source, std::size_t size);
 
 private:
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
     Place _from;
     Place _to;
     std::size_t _length;

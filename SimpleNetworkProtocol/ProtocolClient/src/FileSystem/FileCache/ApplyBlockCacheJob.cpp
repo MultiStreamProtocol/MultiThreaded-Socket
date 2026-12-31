@@ -20,9 +20,9 @@
 
 namespace FastTransport::TaskQueue {
 
-ApplyBlockCacheJob::ApplyBlockCacheJob(fuse_req_t request, fuse_ino_t inode,
+ApplyBlockCacheJob::ApplyBlockCacheJob(FileSystem::WaitingRequest request, fuse_ino_t inode,
     size_t size, off_t offset, off_t skipped, Message&& data)
-    : _request(request)
+    : _request(std::move(request))
     , _inode(inode)
     , _size(size)
     , _offset(offset)

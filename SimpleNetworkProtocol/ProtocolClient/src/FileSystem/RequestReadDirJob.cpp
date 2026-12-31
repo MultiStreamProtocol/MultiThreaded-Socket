@@ -2,6 +2,7 @@
 #include <Tracy.hpp>
 
 #include <fuse3/fuse_lowlevel.h>
+#include <utility>
 
 #include "FuseNetworkJob.hpp"
 #include "LocalChanges.hpp"
@@ -14,8 +15,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestReadDirJob::RequestReadDirJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t off, FileSystem::RemoteFileId remoteFile)
-    : _request(request)
+RequestReadDirJob::RequestReadDirJob(FileSystem::WaitingRequest request, fuse_ino_t inode, size_t size, off_t off, FileSystem::RemoteFileId remoteFile)
+    : _request(std::move(request))
     , _inode(inode)
     , _size(size)
     , _off(off)
@@ -32,7 +33,7 @@ FuseNetworkJob::Message RequestReadDirJob::ExecuteMain(std::stop_token /*stop*/,
 
     OvertakeOthers(LocalChanges::ToLeaf(GetTree(), _inode));
     writer << MessageType::RequestReadDir;
-    writer << WaitForAnswer(_request);
+    writer << WaitForAnswer(std::move(_request));
     writer << ToServerInode(_inode);
     writer << _size;
     writer << _off;

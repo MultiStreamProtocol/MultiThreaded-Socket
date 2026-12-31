@@ -7,6 +7,7 @@
 #include <ctime>
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
+#include <utility>
 
 #include "ClientLeaf.hpp"
 #include "FileTree.hpp"
@@ -21,8 +22,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestCopyRangeJob::RequestCopyRangeJob(fuse_req_t request, const Place& from, const Place& destination, std::size_t length)
-    : _request(request)
+RequestCopyRangeJob::RequestCopyRangeJob(FileSystem::WaitingRequest request, const Place& from, const Place& destination, std::size_t length)
+    : _request(std::move(request))
     , _from(from)
     , _to(destination)
     , _length(std::min(length, MaxLength))
@@ -51,11 +52,11 @@ FuseNetworkJob::Message RequestCopyRangeJob::ExecuteMain(std::stop_token /*stop*
     const std::uintmax_t expected = std::min<std::uintmax_t>(_length, sourceSize > begin ? sourceSize - begin : 0);
     target.Client().NoteWriteSent(expected == 0 ? 0 : static_cast<std::uintmax_t>(_to.offset) + expected, now);
 
-    const auto copyId = GetTree()->GetClientSession().GetUnsyncedChanges().AddCopy({
+    _copyId = GetTree()->GetClientSession().GetUnsyncedChanges().AddCopy({
         .leaf = target.shared_from_this(),
         .offset = _to.offset,
         .length = _length,
-        .reply = [request = _request](int error, std::size_t copied) {
+        .reply = [request = std::move(_request)](int error, std::size_t copied) mutable {
             if (error != 0) {
                 FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), error));
             } else {
@@ -63,7 +64,7 @@ FuseNetworkJob::Message RequestCopyRangeJob::ExecuteMain(std::stop_token /*stop*
             }
         },
     });
-    target.Client().NoteNewestWrite(copyId);
+    target.Client().NoteNewestWrite(_copyId);
 
     // Not KeepFileOrder: an fsync of one file must not take its changes past a
     // copy that needs those of the other.
@@ -71,7 +72,7 @@ FuseNetworkJob::Message RequestCopyRangeJob::ExecuteMain(std::stop_token /*stop*
     KeepOrder(&target);
     GetChange().written = target.shared_from_this();
     writer << MessageType::RequestCopyRange;
-    writer << copyId;
+    writer << _copyId;
     writer << _from.file;
     writer << _from.offset;
     writer << _to.file;
@@ -80,6 +81,12 @@ FuseNetworkJob::Message RequestCopyRangeJob::ExecuteMain(std::stop_token /*stop*
     writer << now;
 
     return {};
+}
+
+void RequestCopyRangeJob::OnFailed()
+{
+    // The server will not answer it. What is left of it replies to the application.
+    (void)GetTree()->GetClientSession().GetUnsyncedChanges().TakeCopy(_copyId);
 }
 
 } // namespace FastTransport::TaskQueue

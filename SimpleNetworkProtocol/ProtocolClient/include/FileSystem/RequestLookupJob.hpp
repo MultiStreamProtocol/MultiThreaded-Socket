@@ -4,17 +4,18 @@
 #include <string>
 
 #include "FuseNetworkJob.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::TaskQueue {
 using Writer = Protocol::MessageWriter;
 
 class RequestLookupJob : public FuseNetworkJob {
 public:
-    RequestLookupJob(fuse_req_t request, fuse_ino_t parent, std::string&& name);
+    RequestLookupJob(FileSystem::WaitingRequest request, fuse_ino_t parent, std::string&& name);
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
     fuse_ino_t _parent;
     std::string _name;
 };

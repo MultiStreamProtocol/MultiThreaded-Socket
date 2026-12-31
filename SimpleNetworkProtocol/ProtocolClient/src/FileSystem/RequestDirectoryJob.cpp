@@ -27,13 +27,13 @@ RequestDirectoryJob::RequestDirectoryJob(std::shared_ptr<FileSystem::Leaf> direc
 {
 }
 
-std::unique_ptr<RequestDirectoryJob> RequestDirectoryJob::CreatePart(FileSystem::Leaf& directory, std::unique_ptr<FuseNetworkJob> then)
+std::unique_ptr<RequestDirectoryJob> RequestDirectoryJob::CreatePart(FileSystem::Leaf& directory)
 {
     auto after = directory.Directory().TakeNextPart();
     if (!after) {
         return nullptr;
     }
-    auto job = std::make_unique<RequestDirectoryJob>(directory.shared_from_this(), std::move(then));
+    auto job = std::make_unique<RequestDirectoryJob>(directory.shared_from_this());
     job->_after = std::move(*after);
     job->_inParts = true;
     return job;

@@ -23,7 +23,7 @@ class Leaf;
 class UnsyncedChanges {
 public:
     // Ends the application's write: 0 or an errno.
-    using Reply = std::function<void(int error)>;
+    using Reply = std::move_only_function<void(int error)>;
 
     struct Write {
         std::uint64_t id;
@@ -58,7 +58,7 @@ public:
     // unsynced data: the limit does not count it.
     struct Copy {
         // 0 or an errno, and the bytes that were copied.
-        using Reply = std::function<void(int error, std::size_t copied)>;
+        using Reply = std::move_only_function<void(int error, std::size_t copied)>;
 
         std::uint64_t id = 0;
         // The file that is written.
@@ -71,6 +71,10 @@ public:
     std::uint64_t AddCopy(Copy&& copy);
     // The server answered it; nullopt if it is not known.
     [[nodiscard]] std::optional<Copy> TakeCopy(std::uint64_t copyId);
+
+    // No answer will come: the applications that wait get an error. While the FUSE session
+    // is there.
+    void DropReplies();
 
     // Other changes made without waiting (create, mkdir, unlink, rename, setattr).
     // Past the limit they wait for the server: each takes a packet on its way.

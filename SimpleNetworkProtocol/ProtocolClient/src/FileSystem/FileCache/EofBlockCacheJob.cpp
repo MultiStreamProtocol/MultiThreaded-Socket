@@ -19,20 +19,12 @@
 
 namespace FastTransport::TaskQueue {
 
-EofBlockCacheJob::EofBlockCacheJob(fuse_req_t request, fuse_ino_t inode, off_t offset, off_t skipped)
-    : _request(request)
+EofBlockCacheJob::EofBlockCacheJob(FileSystem::WaitingRequest request, fuse_ino_t inode, off_t offset, off_t skipped)
+    : _request(std::move(request))
     , _inode(inode)
     , _offset(offset)
     , _skipped(skipped)
 {
-}
-
-EofBlockCacheJob::~EofBlockCacheJob() // NOLINT(bugprone-exception-escape)
-{
-    if (_request != nullptr) {
-        LOGGER() << "EofBlockCacheJob destroyed without executing, replying EIO to unblock client";
-        FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), EIO));
-    }
 }
 
 void EofBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::stop_token /*stop*/, FileTree& tree)
@@ -43,11 +35,11 @@ void EofBlockCacheJob::ExecuteCachedTree(ITaskScheduler& /*scheduler*/, std::sto
     TRACER() << "inode=" << _inode << " blockIndex=" << blockIndex << " eofOffset=" << eofOffset;
 
     if (_request != nullptr && _skipped == 0) {
-        FUSE_REPLY_SHUTDOWN(fuse_reply_buf(FUSE_UNTRACK(std::exchange(_request, nullptr)), nullptr, 0));
+        FUSE_REPLY_SHUTDOWN(fuse_reply_buf(FUSE_UNTRACK(_request), nullptr, 0));
     } else if (_request != nullptr) {
         // Only the `skipped` bytes the client already had lie before EOF.
         const auto buffVector = FileSystem::FileCache::buildPinnedBufVec(tree.GetData(_inode, _offset, static_cast<size_t>(_skipped)));
-        FUSE_REPLY_SHUTDOWN(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(std::exchange(_request, nullptr)), buffVector.get()));
+        FUSE_REPLY_SHUTDOWN(FileSystem::FileCache::ReplyBufVec(FUSE_UNTRACK(_request), buffVector.get()));
     }
 
     auto& blocks = GetLeaf(_inode, tree).Blocks();

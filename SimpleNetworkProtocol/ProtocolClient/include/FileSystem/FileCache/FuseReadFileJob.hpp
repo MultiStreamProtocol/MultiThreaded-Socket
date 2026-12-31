@@ -8,19 +8,15 @@
 #include "FileCache/Range.hpp"
 #include "NativeFile.hpp"
 #include "ReadPlan.hpp"
+#include "WaitingRequest.hpp"
 
 namespace FastTransport::FileCache {
 
 class FuseReadFileJob : public TaskQueue::CacheTreeJob {
 public:
-    FuseReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileId remoteFile);
-    FuseReadFileJob(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileId remoteFile,
+    FuseReadFileJob(FileSystem::WaitingRequest request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileId remoteFile);
+    FuseReadFileJob(FileSystem::WaitingRequest request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileId remoteFile,
         FileSystem::FileCache::RangePin arrivedBlockPin, FileSystem::FileCache::RangePin requestBlockPin);
-    ~FuseReadFileJob() override;
-    FuseReadFileJob(const FuseReadFileJob&) = delete;
-    FuseReadFileJob(FuseReadFileJob&&) = delete;
-    FuseReadFileJob& operator=(const FuseReadFileJob&) = delete;
-    FuseReadFileJob& operator=(FuseReadFileJob&&) = delete;
     // The read waited for a block: the Leaf has already noted it (BlockCache::NoteRead).
     void SetRunsAgain() noexcept { _runsAgain = true; }
     void ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, std::stop_token stop, FileTree& tree) override;
@@ -35,7 +31,7 @@ private:
     void RequestRest(FileSystem::Leaf& leaf, size_t blockIndex, const FileTree& tree, TaskQueue::ITaskScheduler& scheduler) const;
     void TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex, const FileTree& tree, TaskQueue::ITaskScheduler& scheduler) const;
     static FileSystem::NativeFile::Ptr OpenCacheFile(FileSystem::Leaf& leaf, size_t blockIndex, FileTree& tree);
-    fuse_req_t _request;
+    FileSystem::WaitingRequest _request;
     fuse_ino_t _inode;
     size_t _size;
     off_t _offset;

@@ -20,9 +20,9 @@ TEST(PendingRequestsTest, EachRequestIsTakenOnce)
     pending.Add(2, second);
 
     EXPECT_EQ(pending.Take(3), nullptr) << "never sent";
-    EXPECT_EQ(pending.Take(2), second);
+    EXPECT_EQ(pending.Take(2).Take(), second);
     EXPECT_EQ(pending.Take(2), nullptr) << "a second answer";
-    EXPECT_EQ(pending.Take(1), first);
+    EXPECT_EQ(pending.Take(1).Take(), first);
 }
 
 // The client ends: the applications that still wait must not hang.

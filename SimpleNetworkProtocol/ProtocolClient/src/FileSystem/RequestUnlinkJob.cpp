@@ -19,8 +19,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestUnlinkJob::RequestUnlinkJob(fuse_req_t request, fuse_ino_t parent, std::string&& name, bool directory)
-    : _request(request)
+RequestUnlinkJob::RequestUnlinkJob(FileSystem::WaitingRequest request, fuse_ino_t parent, std::string&& name, bool directory)
+    : _request(std::move(request))
     , _parent(parent)
     , _name(std::move(name))
     , _directory(directory)
@@ -40,7 +40,7 @@ FuseNetworkJob::Message RequestUnlinkJob::ExecuteMain(std::stop_token /*stop*/, 
     // without waiting (eventual consistency). The server applies it before
     // anything the client sends later, and its reply comes without a request.
     // rmdir waits unless the client knows that the directory is empty.
-    fuse_req_t request = _request;
+    bool local = false;
     auto* const parent = LocalChanges::ToLeaf(GetTree(), _parent);
     const auto known = parent != nullptr ? parent->FindChild(_name) : nullptr;
     const auto leaf = parent != nullptr && LocalChanges::CanChange(GetTree(), parent) ? LocalChanges::FindChangeable(*parent, _name) : nullptr;
@@ -66,7 +66,7 @@ FuseNetworkJob::Message RequestUnlinkJob::ExecuteMain(std::stop_token /*stop*/, 
         TRACER() << "unlinked on the client"
                  << " request: " << _request;
         GetContext().Need(*parent);
-        request = nullptr;
+        local = true;
     } else {
         // The directory's times and links change, and the links of the file.
         NoteChildUnlinked(_parent, _name);
@@ -75,17 +75,16 @@ FuseNetworkJob::Message RequestUnlinkJob::ExecuteMain(std::stop_token /*stop*/, 
         NoteInodeSent(_parent);
     }
 
-    KeepNamesOrder(parent, request == nullptr);
+    KeepNamesOrder(parent, local);
     KeepOrder(known.get());
     writer << MessageType::RequestUnlink;
-    writer << WaitForAnswer(request);
+    writer << (local ? NoWaitingRequest : WaitForAnswer(std::move(_request)));
     writer << ToServerInode(_parent);
     writer << _name;
     writer << static_cast<std::uint8_t>(_directory ? 1 : 0);
     LogRequest(writer);
-    if (request == nullptr && _request != nullptr) {
-        auto* const waiting = std::exchange(_request, nullptr);
-        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(waiting), 0));
+    if (local && _request != nullptr) {
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(_request), 0));
     }
 
     return {};

@@ -3,9 +3,11 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 namespace FastTransport::FileSystem {
 
@@ -39,6 +41,25 @@ public:
     // Until as many calls of End, changes of the path are own ones.
     void Begin(const std::filesystem::path& path);
     void End(const std::filesystem::path& path);
+    // Begin and End.
+    class Scope {
+    public:
+        Scope(OwnChanges& changes, std::filesystem::path path)
+            : _changes(changes)
+            , _path(std::move(path))
+        {
+            _changes.get().Begin(_path);
+        }
+        Scope(const Scope&) = delete;
+        Scope(Scope&&) = delete;
+        Scope& operator=(const Scope&) = delete;
+        Scope& operator=(Scope&&) = delete;
+        ~Scope() { _changes.get().End(_path); } // NOLINT(bugprone-exception-escape)
+
+    private:
+        std::reference_wrapper<OwnChanges> _changes;
+        std::filesystem::path _path;
+    };
     void Add(const std::filesystem::path& path);
     [[nodiscard]] bool IsOwnChange(const std::filesystem::path& path) const;
     void ForgetUpTo(std::uint64_t sequence);

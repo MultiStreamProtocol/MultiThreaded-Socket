@@ -16,8 +16,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestReleaseJob::RequestReleaseJob(fuse_req_t request, fuse_ino_t inode, FileHandle* handle)
-    : _request(request)
+RequestReleaseJob::RequestReleaseJob(FileSystem::WaitingRequest request, fuse_ino_t inode, FileHandle* handle)
+    : _request(std::move(request))
     , _inode(inode)
     , _handle(handle)
 {
@@ -44,7 +44,7 @@ FuseNetworkJob::Message RequestReleaseJob::ExecuteMain(std::stop_token /*stop*/,
     // their way at once: waiting for the server would let creates and opens,
     // which do not wait, run ahead of the closes until the server has no
     // descriptors left. After an unmount nobody takes the reply.
-    FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(std::exchange(_request, nullptr)), 0));
+    FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(_request), 0));
     return {};
 }
 

@@ -196,7 +196,8 @@ TEST_F(LocalListingTest, PagesComeFromTheParts)
     auto part = std::move(next);
     ASSERT_NE(part, nullptr);
     ASSERT_TRUE(SendAs(lastRequest + 100, *part));
-    ASSERT_NE(next, nullptr) << "the open goes after it";
+    const auto open = std::move(next);
+    ASSERT_NE(open, nullptr) << "the open goes after it";
     ReceivePart({ { "a", Known(20, FileMode, 1) }, { "b", Known(21, FileMode, 1) } }, { .after = "", .next = "b", .more = true, .all = true });
     // Looked up before, so it is in the tree.
     AddKnown("z", std::filesystem::file_type::regular, Attributes(FileMode, 1, 1));

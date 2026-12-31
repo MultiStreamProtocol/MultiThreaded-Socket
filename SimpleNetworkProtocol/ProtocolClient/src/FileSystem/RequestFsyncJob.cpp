@@ -1,11 +1,13 @@
 #include "RequestFsyncJob.hpp"
 #include <Tracy.hpp>
 
+#include <cerrno>
 #include <fuse3/fuse_lowlevel.h>
 #include <stop_token>
 
 #include "ClientLeaf.hpp"
 #include "FuseNetworkJob.hpp"
+#include "FuseRequestTracker.hpp"
 #include "LocalChanges.hpp"
 #include "Logger.hpp"
 #include "MessageType.hpp"
@@ -52,6 +54,14 @@ FuseNetworkJob::Message RequestFsyncJob::ExecuteMain(std::stop_token /*stop*/, W
     writer << std::span<const std::uint64_t>(GetNeededRequests());
 
     return {};
+}
+
+void RequestFsyncJob::OnFailed()
+{
+    if (auto* const request = _pending.get().Take(_syncId).request; request != nullptr) {
+        // The process may be gone by now.
+        FUSE_REPLY_SHUTDOWN(fuse_reply_err(FUSE_UNTRACK(request), EIO));
+    }
 }
 
 } // namespace FastTransport::TaskQueue

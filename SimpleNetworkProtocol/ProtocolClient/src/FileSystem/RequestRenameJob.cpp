@@ -20,8 +20,8 @@
 
 namespace FastTransport::TaskQueue {
 
-RequestRenameJob::RequestRenameJob(fuse_req_t request, Names&& names, std::uint32_t flags)
-    : _request(request)
+RequestRenameJob::RequestRenameJob(FileSystem::WaitingRequest request, Names&& names, std::uint32_t flags)
+    : _request(std::move(request))
     , _names(std::move(names))
     , _flags(flags)
 {
@@ -49,8 +49,7 @@ FuseNetworkJob::Message RequestRenameJob::ExecuteMain(std::stop_token /*stop*/, 
     if (renamed) {
         WriteRequest(writer, NoWaitingRequest);
         LogRequest(writer);
-        auto* const waiting = std::exchange(_request, nullptr);
-        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(waiting), 0));
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(_request), 0));
         return {};
     }
 
@@ -72,7 +71,7 @@ FuseNetworkJob::Message RequestRenameJob::ExecuteMain(std::stop_token /*stop*/, 
     if (GetTree() != nullptr) {
         GetTree()->GetClientSession().NoteNewParentSent(GetRequestId(), _names.newParent);
     }
-    WriteRequest(writer, WaitForAnswer(_request));
+    WriteRequest(writer, WaitForAnswer(std::move(_request)));
     return {};
 }
 
