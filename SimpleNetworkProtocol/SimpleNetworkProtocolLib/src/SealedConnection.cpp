@@ -1,6 +1,7 @@
 #include "SealedConnection.hpp"
 
 #include <Tracy.hpp>
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cstddef>
@@ -10,11 +11,13 @@
 #include <memory>
 #include <mutex>
 #include <openssl/crypto.h>
+#include <optional>
 #include <stop_token>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include "CompressionRule.hpp"
 #include "IConnection.hpp"
 #include "IPacket.hpp"
 #include "Logger.hpp"
@@ -88,10 +91,12 @@ void SealedConnection::Session::GiveBack(std::unique_ptr<Opener> opener)
     _openers.push_back(std::move(opener));
 }
 
-SealedConnection::SealedConnection(IConnection::Ptr below, Side side, SealOn sealOn)
+SealedConnection::SealedConnection(IConnection::Ptr below, Side side, SealOn sealOn, Compression compression)
     : _below(std::move(below))
     , _side(side)
     , _sealOn(sealOn)
+    , _compression(compression)
+    , _rule(CoresToCompress)
 {
 }
 
@@ -99,6 +104,7 @@ SealedConnection::~SealedConnection() = default;
 
 bool SealedConnection::Begin(const std::stop_token& stop)
 {
+    _sealedPackets = _below->GetSendPool()->CountFree();
     ExpectRestart();
     return BeginSession(stop) || (IsLost() && Restart(stop));
 }
@@ -244,18 +250,37 @@ void SealedConnection::SealAndSend(std::uint32_t session, IPacket::List&& plain,
     }
 }
 
+bool SealedConnection::ShouldCompress(CompressionRule::Clock::time_point now)
+{
+    if (_compression != Compression::Auto) {
+        return _compression == Compression::Always;
+    }
+    // Those that are not free wait to be sent or for their acknowledgement, or a thread is
+    // filling them.
+    const auto pool = _below->GetSendPool();
+    const std::uint64_t filled = _filledPackets;
+    const std::size_t used = _sealedPackets - std::min(_sealedPackets.load(), pool->CountFree());
+    return _rule.IsWorthIt(now, (filled - std::min<std::uint64_t>(filled, used)) * pool->GetPayloadSize());
+}
+
 IPacket::List SealedConnection::Seal(Outgoing& message)
 {
     ZoneScopedN("SealedConnection::Seal");
     const std::uint64_t messageId = MessageWriter::ReadId(*message.plain.front());
+    const auto start = CompressionRule::Clock::now();
+    const bool compress = ShouldCompress(start);
+    const std::size_t plainSize = PayloadParts(message.plain, 0, Whole).Size();
+    const std::size_t capacity = message.free.front()->GetCapacity();
     auto sealer = message.session->TakeSealer();
-    auto sealed = sealer->Seal(PayloadParts(message.plain, 0, Whole), message.ends, GetContextOf(messageId), message.free, Sealer::NoCompression, MessageWriter::HeaderSize);
+    auto sealed = sealer->Seal(PayloadParts(message.plain, 0, Whole), message.ends, GetContextOf(messageId), message.free, compress ? Acceleration : Sealer::NoCompression, MessageWriter::HeaderSize);
     message.session->GiveBack(std::move(sealer));
     _plainToSend->GiveBack(std::move(message.plain));
     _below->AddFreeSendPackets(std::move(message.free));
     if (!sealed) {
         return {};
     }
+    _filledPackets += sealed->size();
+    _rule.Note(plainSize, sealed->size() * capacity, compress ? std::optional(CompressionRule::Clock::now() - start) : std::nullopt);
     const auto count = static_cast<std::uint32_t>(sealed->size());
     std::memcpy(sealed->front()->GetPayload().data(), &count, sizeof(count));
     MessageWriter::WriteId(*sealed->front(), messageId);
@@ -290,9 +315,22 @@ IPacket::List SealedConnection::Recv(std::stop_token stop, IPacket::List&& freeP
         if (received.empty()) {
             return {};
         }
-        _sealed.splice(std::move(received));
+        Accept(std::move(received));
     }
     return {};
+}
+
+void SealedConnection::Accept(IPacket::List&& received) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
+{
+    const auto end = std::ranges::find_if(received, [](const auto& packet) { return packet->GetMessagePlace() == 0; });
+    const auto count = static_cast<std::size_t>(std::ranges::distance(received.begin(), end));
+    if (count != 0) {
+        // Whole messages: _sealed may have only a part of the one whose turn it is.
+        auto ahead = received.TryGenerate(count);
+        ahead.splice(std::move(_sealed));
+        _sealed = std::move(ahead);
+    }
+    _sealed.splice(std::move(received));
 }
 
 IPacket::List SealedConnection::Recv(std::size_t size, std::stop_token stop, IPacket::List&& freePackets)

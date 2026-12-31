@@ -27,6 +27,7 @@ using FastTransport::Test::Check;
 using FastTransport::Test::Finishes;
 using FastTransport::Test::MadeAllChanges;
 using FastTransport::Test::NamesAreChanged;
+using FastTransport::Test::Noise;
 using FastTransport::Test::OpenNew;
 using FastTransport::Test::Pattern;
 using FastTransport::Test::PrepareNames;
@@ -244,7 +245,7 @@ TEST(ServerRestartTest, WhatAnFsyncHurriedIsNotDoneTwice)
                                                                const auto& mount = setup.mount;
                                                                const auto& server = setup.server;
                                                                setup.link.SetRate(2UL * 1024 * 1024);
-                                                               const std::string text = Pattern(8UL * 1024 * 1024, 12);
+                                                               const std::string text = Noise(8UL * 1024 * 1024, 12);
                                                                const int big = OpenNew(mount / "big");
                                                                bool result = Check(big >= 0 && fsync(big) == 0, "before");
                                                                result = result && WriteBacklog(setup.link, big, text, server / "big");

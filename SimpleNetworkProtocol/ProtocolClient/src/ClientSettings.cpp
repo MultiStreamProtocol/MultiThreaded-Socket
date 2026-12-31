@@ -14,6 +14,7 @@
 #include <system_error>
 #include <vector>
 
+#include "CompressionRule.hpp"
 #include "ConnectionLog.hpp"
 #include "FileTree.hpp"
 #include "IConnection.hpp"
@@ -106,6 +107,12 @@ ClientSettings ClientSettings::Parse(std::span<const char* const> args)
                 throw std::invalid_argument("bad value of " + std::string(option) + ": '" + std::string(value) + "'");
             }
             settings.keyFile = value;
+        } else if (option == "--compression") {
+            const auto compression = Protocol::ParseCompression(value);
+            if (!compression) {
+                throw std::invalid_argument("bad value of " + std::string(option) + ": '" + std::string(value) + "'");
+            }
+            settings.compression = *compression;
         } else if (option == "--max-unsynced") {
             settings.maxUnsynced = ParseWithUnit(option, value, SizeUnits, 0, std::numeric_limits<std::uint64_t>::max());
         } else if (option == "--server-timeout") {

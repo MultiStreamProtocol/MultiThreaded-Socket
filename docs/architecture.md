@@ -448,6 +448,13 @@ flowchart LR
 - What came together is opened on several threads: the network read queue takes the first message, the
   `WorkerPool` those behind it. They are delivered in their order. The numbers of frames
   are checked before that, on the read queue.
+- Before it is encrypted a message is compressed (LZ4), if `--compression` says so. With `auto`,
+  the default, each side does it while the data it sends reaches the other side slower than two
+  cores can compress it (`CompressionRule`): on a slow link it arrives sooner then, on a fast one
+  compression would be the limit. `Sealer` leaves the rest of a message as it is once a frame
+  does not get smaller.
+- An answer that came before its turn (`MessageWriter::AnyOrderBit`) is put before the part of a
+  message that waits for the rest (`SealedConnection::Accept`), and is opened first.
 - The packets of the `Connection` hold only sealed data. The plain ones are pools of their own,
   so what is encrypted cannot take the packets needed to open it. A plain packet to send
   is free again once its message is sealed; only the sealed ones wait for the other side.
@@ -1030,9 +1037,10 @@ An application that calls `fsync` before it closes the file is not affected.
 | `ConnectionLog` | With `--log-connection=10s` a line in the log each 10 s: speed, loss, round trip, and the share of time the sender waited for data, for the window of the receiver or for the speed of the link | `SendThread` | `SimpleNetworkProtocolLib/include/ConnectionLog.hpp` |
 | `PacketPools` | The packets an application gives its connection, created at start; the programs take `--network-memory` for them | At start | `SimpleNetworkProtocolLib/include/PacketPools.hpp` |
 | `SendPool` | The free packets for what the application sends | Any | `Packet/include/SendPool.hpp` |
-| `Sealer`, `Opener` | Compress (LZ4) and encrypt (AES-GCM) data in one pass, frame by frame, and the reverse. `SealedConnection` uses them, without compression for now | Each thread has its own | `PacketSealer/include/Sealer.hpp`, `Opener.hpp` |
+| `Sealer`, `Opener` | Compress (LZ4) and encrypt (AES-GCM) data in one pass, frame by frame, and the reverse. `SealedConnection` uses them | Each thread has its own | `PacketSealer/include/Sealer.hpp`, `Opener.hpp` |
 | `SessionKeys` | The keys of one session in one direction, a new one every 2^22 frames, and the numbers of the frames | Any | `PacketSealer/include/SessionKeys.hpp` |
 | `SealedConnection` | An `IConnection` that encrypts what goes through another one (`--key-file`) | Any thread sends; one receives | `SimpleNetworkProtocolLib/include/SealedConnection.hpp` |
+| `CompressionRule` | Decides whether `SealedConnection` compresses (`--compression=auto`) | Any thread | `SimpleNetworkProtocolLib/include/CompressionRule.hpp` |
 | `Handshake`, `KeyRing` | A new secret for each session (X25519) between two programs that have a key in common, and the file with such keys. `Connection` uses them | One; `Connection` locks it | `PacketSealer/include/Handshake.hpp`, `KeyRing.hpp` |
 | `ReplayWindow` | Which frames came already | One | `PacketSealer/include/ReplayWindow.hpp` |
 | `OrderedLane` | Passes on the results of several threads in the order the work was given out | Any | `SimpleNetworkProtocolLib/include/OrderedLane.hpp` |
@@ -1078,7 +1086,7 @@ Only the lasting ones. The gaps that change as work goes on are in
 
 - It runs only on Linux.
 - One server process serves one client.
-- There is no encryption, no authentication and no protocol version.
+- There is no protocol version, and without `--key-file` no encryption and no authentication.
 - Messages carry raw structs such as `FileTree::ServerForget` and `fuse_direntplus`, so both sides
   must be builds with the same layout of these.
 - After a restart the server must have the same address and port.

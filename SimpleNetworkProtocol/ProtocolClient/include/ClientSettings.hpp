@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 
+#include "CompressionRule.hpp"
 #include "PacketPools.hpp"
 #include "PayloadSize.hpp"
 #include "UnsyncedChanges.hpp"
@@ -40,6 +41,8 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     std::uint64_t networkMemory = 320ULL * 1024 * 1024;
     // Of the keys the server has too (KeyRing); empty: nothing is encrypted.
     std::string keyFile;
+    // Only of what is encrypted.
+    Protocol::Compression compression = Protocol::Compression::Auto;
     // Bytes of confirmed writes the server may not have yet; 0: writes wait for it.
     std::uint64_t maxUnsynced = FileSystem::UnsyncedChanges::DefaultLimit;
     // fsync fails when nothing came from the server for this long.
@@ -64,6 +67,9 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
                                               "                         other. Each line has a number and a key of 64 hexadecimal digits,\n"
                                               "                         such as openssl rand -hex 32 gives. Only its owner may read the\n"
                                               "                         file. The memory for the network and for writes is taken twice\n"
+                                              "  --compression=WHEN     with --key-file, what is sent is compressed before it is\n"
+                                              "                         encrypted: never, always, or auto (default): while the network\n"
+                                              "                         is slower than the compression\n"
                                               "  --max-unsynced=SIZE    writes confirmed before the server has them, 0K for none (default 256M),\n"
                                               "                         and the memory for them, taken at start: with a long round\n"
                                               "                         trip fewer make the writer wait, on a slow link fsync waits\n"

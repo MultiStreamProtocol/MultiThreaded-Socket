@@ -245,8 +245,11 @@ and no packets are created while running.
 - A message carries the ID of its request (`MessageWriter::HeaderSize`), and
   `RepeatedBit` if the request is sent again.
 - No protocol version. Without `--key-file` no authentication and no encryption either.
-- With it, `SealedConnection` encrypts but does not compress: one thread compresses only
-  0.6 GB/s, so it has to be done on the `WorkerPool` and adapt to the load.
+- `--compression=auto` knows only how fast the data arrives. It does not see that writes gain a
+  little from compression on a fast link too, nor how busy the CPU is with other programs.
+- Compression lets the length of a message tell something of what is in it. Who can write
+  files of their own to the export and watch the network may guess at others from it;
+  `--compression=never` prevents that.
 - `--key-file` takes the memory for the network twice, sealed and plain. It has not been
   tried how much less would do.
 - What stays unprotected with keys: the headers of packets, the acknowledgements, the
@@ -331,6 +334,9 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
   (`SpeedControllerTest`) and with `netem`. Not done: how it shares a link with TCP or
   with a second connection was not measured, and after the round trip of the route
   grows a lot it needs up to 10 s to notice.
+- `SpeedController` takes the best speed of the last rounds for that of the link. A link that lets a burst pass faster
+  misleads it: with `tc tbf` at 1 Gbit/s and a burst of 1 MB it saw 20 times the speed, and up to 1.9 bytes were sent per
+  byte of the file. With a burst of 128 KB writes send nothing twice, but reads through the page cache still up to 1.4.
 - With loss and a long round trip the unsynced data limits a write if `--max-unsynced` is small: 32 MB gave 134 MB/s of
   10 Gbit/s at a loss of 2 % and 100 ms, the default of 256 MB 736 MB/s with a file of 4 GB ([performance.md](performance.md)). A lost packet
   holds back all after it for a round trip or two, so two or three times what the link holds must be on its way. For more,

@@ -46,7 +46,7 @@ inline Protocol::IConnection::Ptr Equip(Protocol::IConnection::Ptr connection, P
     if (GetTestKeys() == nullptr) {
         return connection;
     }
-    const auto sealed = std::make_shared<Protocol::SealedConnection>(std::move(connection), side, Protocol::SealedConnection::SealOn::Workers);
+    const auto sealed = std::make_shared<Protocol::SealedConnection>(std::move(connection), side, Protocol::SealedConnection::SealOn::Workers, Protocol::Compression::Always);
     GivePackets(*sealed);
     return sealed->Begin(stop) ? sealed : nullptr;
 }

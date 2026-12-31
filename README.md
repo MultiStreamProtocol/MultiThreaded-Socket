@@ -78,6 +78,8 @@ With `--key-file` on both sides everything in the files, their names and all req
 
 To replace the key, add a line with another number to the client's file and start the client anew, then put the new key first in the server's file and start that anew, and remove the old line at last. What is not hidden: how much is sent and when, and the headers of the packets.
 
+What is encrypted is compressed before, while the network is slower than the compression. `--compression=never` or `always` (both programs, each for what it sends) changes that.
+
 At start the server takes about 0.7 GB of memory and the client 1.4 GB. `--network-memory` (both), `--cache-memory` and `--max-unsynced` (client) change that; `--key-file` takes the memory for the network twice. A fast network with a long round trip or loss needs much of it.
 
 The directories may be relative to the directory the program is started in.

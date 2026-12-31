@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <future>
 #include <memory>
 #include <optional>
@@ -48,23 +49,38 @@ namespace {
         void SendInSession(std::uint32_t /*session*/, IPacket::List&& data) override { _sent.push_back(std::move(data)); }
         [[nodiscard]] IPacket::List Recv(std::stop_token stop, IPacket::List&& freePackets) override
         {
-            return _received.empty() ? FakeConnection::Recv(std::move(stop), std::move(freePackets)) : std::exchange(_received, {});
+            if (_received.empty()) {
+                return FakeConnection::Recv(std::move(stop), std::move(freePackets));
+            }
+            auto received = std::move(_received.front());
+            _received.pop_front();
+            return received;
         }
 
         [[nodiscard]] std::vector<IPacket::List>& GetSent() { return _sent; }
+        // Together with what was given before and is not taken yet.
         void Receive(const std::vector<std::vector<std::byte>>& payloads)
+        {
+            if (_received.empty()) {
+                _received.emplace_back();
+            }
+            _received.back().splice(MakePackets(payloads));
+        }
+        // On its own, after the rest.
+        void ReceiveNext(IPacket::List&& packets) { _received.push_back(std::move(packets)); }
+        [[nodiscard]] static IPacket::List MakePackets(std::span<const std::vector<std::byte>> payloads)
         {
             auto packets = FastTransport::Test::CreateBuffers(payloads.size());
             auto payload = payloads.begin();
             for (auto& packet : packets) {
                 packet->SetPayload(*payload++);
             }
-            _received.splice(std::move(packets));
+            return packets;
         }
 
     private:
         std::vector<IPacket::List> _sent;
-        IPacket::List _received;
+        std::deque<IPacket::List> _received;
     };
 
     std::vector<std::vector<std::byte>> Copy(const IPacket::List& message)
@@ -82,11 +98,18 @@ namespace {
         // NOLINTBEGIN(misc-non-private-member-variables-in-classes)
         std::shared_ptr<Wire> fromServer = std::make_shared<Wire>();
         std::shared_ptr<Wire> toClient = std::make_shared<Wire>();
-        SealedConnection server { fromServer, Side::Connecting, SealOn::Sender };
-        SealedConnection client { toClient, Side::Accepting, SealOn::Workers };
+        SealedConnection server;
+        SealedConnection client;
         // NOLINTEND(misc-non-private-member-variables-in-classes)
 
         Pair()
+            : Pair(Compression::Always)
+        {
+        }
+
+        explicit Pair(Compression compression)
+            : server(fromServer, Side::Connecting, SealOn::Sender, compression)
+            , client(toClient, Side::Accepting, SealOn::Workers, compression)
         {
             fromServer->AddFreeSendPackets(FastTransport::Test::CreateBuffers(Packets));
             server.AddFreeSendPackets(FastTransport::Test::CreateBuffers(Packets));
@@ -230,6 +253,34 @@ TEST(SealedConnectionTest, MessagesThatCameTogetherKeepTheirOrder)
     EXPECT_TRUE(pair.toClient->WaitForReturned(packets));
 }
 
+TEST(SealedConnectionTest, AMessageAheadOfItsTurnDoesNotCutAnother)
+{
+    constexpr std::size_t DataPackets = 5;
+    Pair pair(Compression::Never); // so that they stay long
+    const auto pass = [&](std::uint64_t messageId) {
+        const std::stop_source stop;
+        pair.server.Send(WriteMessage(pair.server, stop.get_token(), messageId, DataPackets));
+        return Copy(pair.fromServer->GetSent().back());
+    };
+    const auto first = pass(1);
+    const auto second = pass(MessageWriter::AnyOrderBit | 2U);
+    ASSERT_GT(first.size(), 2U);
+
+    // A packet of the first is lost, so the rest of it comes after the second.
+    pair.toClient->ReceiveNext(Wire::MakePackets(std::span(first).first(1)));
+    auto packets = Wire::MakePackets(second);
+    std::uint32_t place = 0;
+    for (auto& packet : packets) {
+        packet->SetMessagePlace(++place);
+    }
+    packets.splice(Wire::MakePackets(std::span(first).subspan(1)));
+    pair.toClient->ReceiveNext(std::move(packets));
+
+    ExpectMessage(pair.client, pair.Recv(), 2, DataPackets);
+    ExpectMessage(pair.client, pair.Recv(), 1, DataPackets);
+    EXPECT_TRUE(pair.toClient->WaitForReturned(first.size() + second.size()));
+}
+
 TEST(SealedConnectionTest, WhatCameBeforeARestartIsNotDelivered)
 {
     Pair pair;
@@ -287,12 +338,12 @@ TEST(SealedConnectionTest, MessagesArriveInEachSession)
         FastTransportContext serverContext(ConnectionAddr("127.0.0.1", 27210), FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
         const auto below = serverContext.Connect(clientAddress);
         give(*below);
-        SealedConnection server(below, Side::Connecting, SealOn::Sender);
+        SealedConnection server(below, Side::Connecting, SealOn::Sender, Compression::Auto);
         give(server);
         if (client == nullptr) {
             const auto accepted = clientContext.Accept(stop.get_token());
             give(*accepted);
-            client = std::make_unique<SealedConnection>(accepted, Side::Accepting, SealOn::Workers);
+            client = std::make_unique<SealedConnection>(accepted, Side::Accepting, SealOn::Workers, Compression::Auto);
             give(*client);
             ASSERT_TRUE(client->Begin(stop.get_token()));
         } else {

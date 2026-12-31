@@ -11,6 +11,7 @@
 #include <stop_token>
 #include <vector>
 
+#include "CompressionRule.hpp"
 #include "IConnection.hpp"
 #include "IPacket.hpp"
 #include "Opener.hpp"
@@ -31,8 +32,9 @@ namespace FastTransport::Protocol {
 // below carry only sealed ones. So both need their packets at start (PacketPools::GiveTo).
 //
 // Who seals a message is chosen at start (SealOn). The thread that receives opens a single one
-// itself; of several that came together the workers open some too. Messages keep their
-// order in both directions.
+// itself; of several that came together the workers open some too. Messages keep the
+// order of the connection below in both directions: only one that need not wait for its turn
+// (MessageWriter::AnyOrderBit) may come earlier, and whole, as each message does.
 //
 // A sealed message begins with the number of its packets and its ID, as each message does:
 // the connection below looks at the ID (SendHurrying). They are repeated inside. Frames
@@ -53,7 +55,7 @@ public:
     };
 
     // The connection below must be used by nobody else from now on.
-    SealedConnection(IConnection::Ptr below, Side side, SealOn sealOn);
+    SealedConnection(IConnection::Ptr below, Side side, SealOn sealOn, Compression compression);
     SealedConnection(const SealedConnection&) = delete;
     SealedConnection(SealedConnection&&) = delete;
     SealedConnection& operator=(const SealedConnection&) = delete;
@@ -103,6 +105,11 @@ private:
     static constexpr std::size_t LeastForWorker = 16384;
     // Opened ahead of the application: as many as the threads need to stay busy.
     static constexpr std::size_t MaxAhead = 4 * WorkerThreads;
+
+    // Of LZ4, whose fastest is far slower than the encryption.
+    static constexpr Sealer::Acceleration Acceleration = 1;
+    // The rest is for the application, the disk and the network.
+    static constexpr double CoresToCompress = 2.0;
 
     // The keys of one session. Any thread.
     class Session {
@@ -155,9 +162,12 @@ private:
     void SealAndSend(std::uint32_t session, IPacket::List&& plain, Forward forward);
     // Nothing if that is not possible. The packets it does not need go back in any case.
     [[nodiscard]] IPacket::List Seal(Outgoing& message);
+    [[nodiscard]] bool ShouldCompress(CompressionRule::Clock::time_point now);
     [[nodiscard]] IPacket::List TakePacketsToSeal(std::uint32_t session, std::size_t count);
 
     // The receiving thread.
+    // Puts them into _sealed, those that came before their turn (IConnection::Recv) in front.
+    void Accept(IPacket::List&& received);
     // Prepares the message at the front of _sealed, if all of it is there. False if
     // it must be tried again, after a wait of `patience` for free packets.
     [[nodiscard]] bool BeginOpening(std::chrono::milliseconds patience);
@@ -172,6 +182,12 @@ private:
     IConnection::Ptr _below;
     Side _side;
     SealOn _sealOn;
+    Compression _compression;
+    CompressionRule _rule;
+    // Those of the connection below, for sealed messages: how many there are, and how many were
+    // filled since the start.
+    std::atomic<std::size_t> _sealedPackets { 0 };
+    std::atomic<std::uint64_t> _filledPackets { 0 };
     std::shared_ptr<SendPool> _plainToSend = std::make_shared<SendPool>();
     std::shared_ptr<SendPool> _plainReceived = std::make_shared<SendPool>();
     std::stop_source _stopSending;

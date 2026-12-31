@@ -24,6 +24,7 @@
 namespace {
 
 using namespace std::chrono_literals;
+using FastTransport::Protocol::Compression;
 using FastTransport::TaskQueue::ClientSettings;
 
 ClientSettings Parse(std::initializer_list<const char*> options)
@@ -52,6 +53,7 @@ TEST(ClientSettingsTest, Defaults)
     EXPECT_EQ(settings.serverTimeout, 30s);
     EXPECT_EQ(settings.logInterval, 0s);
     EXPECT_EQ(settings.keyFile, "");
+    EXPECT_EQ(settings.compression, Compression::Auto);
 }
 
 TEST(ClientSettingsTest, KeyFile)
@@ -59,6 +61,15 @@ TEST(ClientSettingsTest, KeyFile)
     EXPECT_EQ(Parse({ "--key-file=/etc/snp.keys" }).keyFile, "/etc/snp.keys");
     EXPECT_THROW(Parse({ "--key-file=" }), std::invalid_argument) << "it must not start without encryption then";
     EXPECT_THROW(Parse({ "--key-file" }), std::invalid_argument);
+}
+
+TEST(ClientSettingsTest, WhenToCompress)
+{
+    EXPECT_EQ(Parse({ "--compression=never" }).compression, Compression::Never);
+    EXPECT_EQ(Parse({ "--compression=auto" }).compression, Compression::Auto);
+    EXPECT_EQ(Parse({ "--compression=always" }).compression, Compression::Always);
+    EXPECT_THROW(Parse({ "--compression=" }), std::invalid_argument);
+    EXPECT_THROW(Parse({ "--compression=yes" }), std::invalid_argument);
 }
 
 TEST(ClientSettingsTest, OptionsMayStandAnywhere)
