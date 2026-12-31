@@ -133,6 +133,31 @@ the other tests are the same.
 | Write + fsync, MB/s | 1731 (1693-1767) | 1774 (1740-1787) |
 | Write + fsync, RAM bytes per byte | 15.6 (15.6-15.9) | 15.5 (15.4-15.6) |
 
+### 2026-12-31, compression, on loopback
+
+`22385f4`, tmpfs, no limit of the network, 3 rounds. In a cell: MB/s of the file / through the connection.
+Text is C++ headers, which LZ4 makes 2.4 (8 KB) to 2.7 (1300 bytes) times smaller.
+
+| Test | Packets | No key | Key, `never` | Key, `auto` | Key, `always` |
+|---|---|---|---|---|---|
+| Text: read, `O_DIRECT` | 8 KB | 2840 / 2843 | 2196 / 2208 | 2198 / 2169 | 1681 / 711 |
+| | 1300 | 2312 / 2317 | 1717 / 1725 | 1703 / 1676 | 1536 / 566 |
+| Text: read, page cache | 8 KB | 1659 / 1660 | 1508 / 1516 | 1545 / 1525 | 1567 / 663 |
+| | 1300 | 1619 / 1623 | 1383 / 1389 | 1389 / 1370 | 1443 / 532 |
+| Text: write + `fsync` | 8 KB | 1851 / 1851 | 1499 / 1505 | 1483 / 1463 | 1633 / 689 |
+| | 1300 | 1549 / 1549 | 1222 / 1224 | 1237 / 1192 | 1428 / 522 |
+| Random: read, `O_DIRECT` | 8 KB | 2858 / 2861 | 2208 / 2220 | 2209 / 2221 | |
+| | 1300 | 2299 / 2305 | 1717 / 1725 | 1725 / 1732 | |
+| Random: write + `fsync` | 8 KB | 1813 / 1813 | 1473 / 1479 | 1456 / 1462 | |
+| | 1300 | 1499 / 1499 | 1228 / 1230 | 1217 / 1219 | |
+
+- Next to nothing is sent twice: the network carries 0.5 % more than the connection with 8 KB, 2 % with 1300.
+- `auto` does not compress here and costs nothing measurable. `always` slows reads with `O_DIRECT` by 11 to 24 %, but
+  makes writes 9 to 17 % faster: fewer bytes go through the memory (18.4 for 23.7 with 1300).
+- `O_DIRECT` does not make a write faster (1828 for 1851 without a key, 14.7 bytes of traffic both): the page cache is not
+  what makes writes slower than reads.
+- At 1 Gbit/s (`--network 1gbit`, before the commit, the same code): text 100 to 117 with `never`, 270 to 278 with `auto`.
+
 ### 2026-12-31, encryption, all files on a disk
 
 `--key-file` (AES-256-GCM, no compression) on one thread for each direction (`bbc533f`) and on several
