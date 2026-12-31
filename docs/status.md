@@ -240,7 +240,10 @@ and no packets are created while running.
   client's `FileHandle*`.
 - A message carries the ID of its request (`MessageWriter::HeaderSize`), and
   `RepeatedBit` if the request is sent again.
-- No protocol version, no authentication, no encryption.
+- No protocol version, no authentication, no encryption. `PacketSealer` can compress and encrypt the data of
+  messages, but nothing uses it yet. Missing are a handshake that gives both sides a new secret for each session,
+  threads that seal and open messages (`OrderedLane` keeps their order), and a pool of its own for opened packets.
+  The headers of packets and the acknowledgements would still be unprotected.
 - A name from the client must be one path component (`CheckEntryName`); a new handler
   that reads a name has to call it too. A client can still leave the export: symbolic
   links on the way to a file are followed, and neither the type of the parent nor the

@@ -106,6 +106,9 @@ endif()
 if (NOT TARGET SimpleNetworkProtocolLib)
   add_subdirectory(SimpleNetworkProtocolLib)
 endif()
+if (NOT TARGET PacketSealer)
+  add_subdirectory(PacketSealer)
+endif()
 endif()
 
 if(LINUX)
@@ -157,6 +160,7 @@ if(ENABLE_TESTS)
   )
   if(LINUX)
   target_link_libraries(SimpleNetworkProtocolTest PRIVATE
+    PacketSealer
     "$<LINK_GROUP:RESCAN,ProtocolCommon,ProtocolServer,ProtocolClient,FileSystemCommon,FileSystemServer,FileSystemClient>")
 endif()
   if(NOT TSAN_ACTIVE AND NOT ASAN_ACTIVE AND NOT UBSAN_ACTIVE)

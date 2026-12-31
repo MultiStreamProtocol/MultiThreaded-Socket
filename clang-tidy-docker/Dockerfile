@@ -18,6 +18,7 @@ RUN dnf install -y \
     cmake \
     make \
     openssl-devel \
+    lz4-devel \
     ninja-build \
     ccache \
     fuse3-devel \

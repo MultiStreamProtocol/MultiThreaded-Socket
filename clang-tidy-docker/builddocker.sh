@@ -14,7 +14,7 @@
 # VERSION here and in .github/workflows.
 set -euo pipefail
 
-VERSION=v19
+VERSION=v20
 IMAGE=ghcr.io/multistreamprotocol/clang-tidy-image
 ARCHS=(amd64 arm64)
 STEP=${1:-all}

@@ -60,6 +60,7 @@ SimpleNetworkProtocol/
 ├── FileSystemClient/          # FUSE3 daemon and kernel notifications (links libfuse3)
 ├── FileSystemServer/          # inotify watcher
 ├── Packet/                    # IPacket abstraction — header types, seq numbers, payload
+├── PacketSealer/              # Compresses and encrypts data in packets (LZ4, AES-GCM); not used by the programs yet
 ├── Logger/                    # Thread-safe logging (LOGGER macro, timestamps, stdout)
 ├── LockedList/                # Thread-safe MultiList with blocking wait / splice semantics
 ├── Thread/                    # SpinLock

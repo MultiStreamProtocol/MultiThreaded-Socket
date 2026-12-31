@@ -15,6 +15,7 @@ The CMake project lives in `SimpleNetworkProtocol/`. All paths below are relativ
 - Ninja (the project scripts use the `Ninja` generator)
 - `lld` (Release/RelWithDebInfo builds link with `-fuse-ld=lld` and ThinLTO)
 - FUSE3 development files (`fuse3-devel` / `fuse3` on Fedora) for the Linux-only FileSystem and Protocol modules
+- OpenSSL 3 and LZ4 development files (`openssl-devel` and `lz4-devel` on Fedora) for `PacketSealer`
 - Static libstdc++ (`libstdc++-static` on Fedora), because the binaries link with `-static-libstdc++`
 - Git submodules: `googletest` and `tracy` (both are required, see below)
 

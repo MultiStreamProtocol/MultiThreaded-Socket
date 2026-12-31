@@ -94,6 +94,8 @@ flowchart TD
     Lib --> Logger
     Lib --> Thread
     Packet --> LockedList
+    PacketSealer --> Packet
+    PacketSealer --> crypto(["OpenSSL libcrypto, LZ4"])
     LockedList --> Thread
 ```
 
@@ -107,6 +109,7 @@ flowchart TD
 | `FileSystemServer` | inotify watcher |
 | `SimpleNetworkProtocolLib` | Reliable transport over UDP; knows nothing about files |
 | `Packet` | `IPacket` and the pool of packets to send |
+| `PacketSealer` | Compresses and encrypts data in packets, and the reverse. Only the tests use it yet |
 | `LockedList` | List with constant-time splice, and its variant with a lock |
 | `Logger`, `Thread` | Logging, `SpinLock` |
 
@@ -951,6 +954,10 @@ An application that calls `fsync` before it closes the file is not affected.
 | `ConnectionLog` | With `--log-connection=10s` a line in the log each 10 s: speed, loss, round trip, and the share of time the sender waited for data, for the window of the receiver or for the speed of the link | `SendThread` | `SimpleNetworkProtocolLib/include/ConnectionLog.hpp` |
 | `PacketPools` | The packets an application gives its connection, created at start; the programs take `--network-memory` for them | At start | `SimpleNetworkProtocolLib/include/PacketPools.hpp` |
 | `SendPool` | The free packets for what the application sends | Any | `Packet/include/SendPool.hpp` |
+| `Sealer`, `Opener` | Compress (LZ4) and encrypt (AES-GCM) data in one pass, frame by frame, and the reverse. Not used by the programs yet | Each thread has its own | `PacketSealer/include/Sealer.hpp`, `Opener.hpp` |
+| `SessionKeys` | The keys of one session in one direction, a new one every 2^22 frames, and the numbers of the frames | Any | `PacketSealer/include/SessionKeys.hpp` |
+| `ReplayWindow` | Which frames came already | One | `PacketSealer/include/ReplayWindow.hpp` |
+| `OrderedLane` | Passes on the results of several threads in the order the work was given out. Not used by the programs yet | Any | `ProtocolCommon/include/OrderedLane.hpp` |
 | `SharedPackets` | Packets of a message whose data is needed for more than sending it | Any | `Packet/include/SharedPackets.hpp` |
 | `MultiList` | List of chunks of 32 elements, for handing over packets: whole chunks change lists, and only at the ends of what is moved up to a chunk is moved one by one. Its chunks come from `NodeAllocator`: each thread keeps those it freed | One holder at a time | `LockedList/include/MultiList.hpp` |
 | `LockedList` | `MultiList` with a mutex and a condition variable | Any | `LockedList/include/LockedList.hpp` |
