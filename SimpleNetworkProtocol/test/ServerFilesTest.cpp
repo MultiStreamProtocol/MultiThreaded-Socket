@@ -36,7 +36,6 @@
 #include "RemoteFileHandle.hpp"
 #include "ServerJobHelpers.hpp"
 
-using FastTransport::FileSystem::FileHandle;
 using FastTransport::FileSystem::FileTree;
 using FastTransport::FileSystem::Leaf;
 using FastTransport::FileSystem::NativeFile;
@@ -72,8 +71,7 @@ TEST(RemoteFileHandleRegistryTest, OpenUnderTheClientsIdIsNotAnswered)
     std::ifstream stream(path, std::ios::binary);
     EXPECT_EQ(std::string(std::istreambuf_iterator<char>(stream), {}), std::string(10, '\0'));
 
-    const FileHandle handle;
-    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile, &handle).error, 0);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile).error, 0);
     EXPECT_EQ(leaf.GetNlookup(), 1U);
 }
 
@@ -118,8 +116,7 @@ TEST(RemoteFileHandleRegistryTest, WriteThatCompletesAPartLeavesItToBeWritten)
     EXPECT_EQ(RunWriteAt(tree, ClientFile, NativeFile::WritebackStep - 5, followUp), 0);
     ASSERT_TRUE(followUp);
 
-    const FileHandle handle;
-    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile, &handle).error, 0);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile).error, 0);
     followUp();
     EXPECT_EQ(std::filesystem::file_size(path), static_cast<std::uintmax_t>(NativeFile::WritebackStep) + 5);
 }
@@ -145,8 +142,7 @@ TEST(RemoteFileHandleRegistryTest, OpenIsAnsweredWithTheIdOfTheFile)
     EXPECT_NE(tree.GetServerFiles().GetRemoteFileHandleRegistry().Acquire(remoteFile), nullptr);
     EXPECT_EQ(RunWrite(tree, remoteFile), 0) << "opened with the flags of the request";
 
-    const FileHandle handle;
-    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), remoteFile, &handle).error, 0);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), remoteFile).error, 0);
     EXPECT_EQ(leaf.GetNlookup(), 1U);
 }
 
@@ -159,14 +155,13 @@ TEST(RemoteFileHandleRegistryTest, OnlyAWritersReleaseIsAnOwnChange)
     FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
     const auto& leaf = tree.GetRoot().AddChild("file", std::filesystem::file_type::regular, 4);
     leaf.AddRef();
-    const FileHandle handle;
 
     RunOpen(tree, leaf, O_RDONLY, ClientFile);
-    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile, &handle).error, 0);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile).error, 0);
     EXPECT_FALSE(tree.GetServerFiles().GetOwnChanges().IsOwnChange(path));
 
     RunOpen(tree, leaf, O_WRONLY, ClientFile);
-    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile, &handle).error, 0);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile).error, 0);
     EXPECT_TRUE(tree.GetServerFiles().GetOwnChanges().IsOwnChange(path)) << "its close raises IN_CLOSE_WRITE";
 }
 
@@ -182,20 +177,19 @@ TEST(RemoteFileHandleRegistryTest, AttributesThroughARefusedOpen)
     ASSERT_FALSE(RunOpen(tree, leaf, O_RDWR, ClientFile).empty()) << "a directory is not opened for writing, by root neither";
 
     MessageWriter message(MakeFreePackets(4));
-    message << static_cast<fuse_req_t>(nullptr) << fuse_ino_t { 5 } << InodeOf(leaf) << ClientFile;
+    message << NoWaitingRequest << InodeOf(leaf) << ClientFile;
     FastTransport::TaskQueue::ResponseGetAttrJob job;
     job.InitReader(MessageReader(message.GetWritedPackets()));
     MessageWriter writer(MakeFreePackets(4));
     job.ExecuteResponse({}, writer, tree);
     MessageReader reader(writer.GetWritedPackets());
     MessageType type {};
-    fuse_req_t request = nullptr;
+    std::uint64_t request = 0;
     int error = -1;
     reader >> type >> request >> error;
     EXPECT_EQ(error, 0);
 
-    const FileHandle handle;
-    RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile, &handle);
+    RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile);
 }
 
 // Regression: the root always belonged to root with mode 0755, so the kernel let
@@ -210,14 +204,14 @@ TEST(RemoteFileHandleRegistryTest, RootHasTheAttributesOfTheDirectory)
     FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
 
     MessageWriter message(MakeFreePackets(4));
-    message << static_cast<fuse_req_t>(nullptr) << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << static_cast<fuse_ino_t>(FastTransport::FileSystem::RootInode) << RemoteFileId::Invalid;
+    message << NoWaitingRequest << static_cast<fuse_ino_t>(FastTransport::FileSystem::RootInode) << RemoteFileId::Invalid;
     FastTransport::TaskQueue::ResponseGetAttrJob job;
     job.InitReader(MessageReader(message.GetWritedPackets()));
     MessageWriter writer(MakeFreePackets(4));
     job.ExecuteResponse({}, writer, tree);
     MessageReader reader(writer.GetWritedPackets());
     MessageType type {};
-    fuse_req_t request = nullptr;
+    std::uint64_t request = 0;
     int error = -1;
     fuse_ino_t inode = 0;
     struct stat attr {};
@@ -283,21 +277,21 @@ TEST(RemoteFileHandleRegistryTest, AttributesHaveTheSameLayoutOnEachArchitecture
     {
         SCOPED_TRACE("getattr");
         MessageWriter message(MakeFreePackets(4));
-        message << std::uint64_t { 1 } << ClientInode << file << RemoteFileId::Invalid;
+        message << std::uint64_t { 1 } << file << RemoteFileId::Invalid;
         MessageReader reader(RunJob<FastTransport::TaskQueue::ResponseGetAttrJob>(tree, message));
         reader >> type >> requestId >> error;
         ASSERT_EQ(error, 0);
-        EXPECT_EQ(expectAttributes(reader), ClientInode);
+        EXPECT_EQ(expectAttributes(reader), file);
     }
     {
         SCOPED_TRACE("setattr");
         MessageWriter message(MakeFreePackets(4));
-        message << std::uint64_t { 1 } << ClientInode << file << RemoteFileId::Invalid
+        message << std::uint64_t { 1 } << file << RemoteFileId::Invalid
                 << 0 << mode_t {} << uid_t {} << gid_t {} << off_t {} << timespec {} << timespec {}; // changes nothing
         MessageReader reader(RunJob<FastTransport::TaskQueue::ResponseSetAttrJob>(tree, message));
         reader >> type >> requestId >> error;
         ASSERT_EQ(error, 0);
-        EXPECT_EQ(expectAttributes(reader), ClientInode);
+        EXPECT_EQ(expectAttributes(reader), file);
     }
 }
 
@@ -312,20 +306,19 @@ TEST(RemoteFileHandleRegistryTest, RefusedOpenGivesItsErrorToTheHandle)
 
     MessageReader reader(RunOpen(tree, leaf, O_RDWR, ClientFile));
     MessageType type {};
-    fuse_req_t request = nullptr;
+    std::uint64_t request = 0;
     int error = 0;
     std::uint64_t inode = 0;
     reader >> type >> request >> error >> inode;
     EXPECT_EQ(type, MessageType::ResponseOpen);
-    EXPECT_EQ(request, nullptr);
+    EXPECT_EQ(request, NoWaitingRequest);
     EXPECT_EQ(error, ENOENT);
     EXPECT_EQ(inode, InodeOf(leaf));
 
     EXPECT_EQ(RunWrite(tree, ClientFile), ENOENT);
     EXPECT_EQ(RunFsync(tree, ClientFile), ENOENT);
 
-    const FileHandle handle;
-    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile, &handle).error, 0);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, InodeOf(leaf), ClientFile).error, 0);
     EXPECT_EQ(leaf.GetNlookup(), 1U) << "the release drops the reference of the open, failed or not";
 }
 
@@ -367,10 +360,10 @@ void ReclaimFile(FileTree& tree, RemoteFileId remoteFile, std::uint64_t inode, i
 int RunLookup(FileTree& tree, std::uint64_t parent, const std::string& name, std::uint64_t& inode)
 {
     MessageWriter request(MakeFreePackets(4));
-    request << static_cast<fuse_req_t>(nullptr) << parent << name;
+    request << NoWaitingRequest << parent << name;
     MessageReader reader(RunJob<FastTransport::TaskQueue::ResponseLookupJob>(tree, request));
     MessageType type {};
-    fuse_req_t ignored = nullptr;
+    std::uint64_t ignored = 0;
     std::uint64_t parentAgain = 0;
     std::string nameAgain;
     int error = -1;
@@ -439,16 +432,16 @@ TEST(RemoteFileHandleRegistryTest, UnknownInodeIsAnError)
     FileTree tree(std::filesystem::path(dir.Path()), dir.Path() / "cache");
     std::uint64_t inode = 0;
     EXPECT_NE(RunLookup(tree, OldDirectory, "name", inode), 0);
-    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, OldFile, ClientFile, nullptr).error, EBADF);
-    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseDirJob>(tree, OldDirectory, ClientFile, nullptr).error, EBADF);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, OldFile, ClientFile).error, EBADF);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseDirJob>(tree, OldDirectory, ClientFile).error, EBADF);
 
     ReclaimFile(tree, ClientFile, OldFile, O_RDWR, false);
     EXPECT_NE(RunWrite(tree, ClientFile), 0);
     EXPECT_NE(RunFsync(tree, ClientFile), 0);
     constexpr auto DirectoryFile = static_cast<RemoteFileId>(77); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
     ReclaimFile(tree, DirectoryFile, OldDirectory, O_RDONLY, true);
-    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseDirJob>(tree, OldDirectory, DirectoryFile, nullptr).error, 0);
-    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, OldFile, ClientFile, nullptr).error, 0);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseDirJob>(tree, OldDirectory, DirectoryFile).error, 0);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, OldFile, ClientFile).error, 0);
 }
 
 TEST(RemoteFileHandleRegistryTest, NewServerTakesOverFilesAndHandles)
@@ -476,8 +469,8 @@ TEST(RemoteFileHandleRegistryTest, NewServerTakesOverFilesAndHandles)
     EXPECT_EQ(RunFsync(tree, ClientFile), 0);
     EXPECT_EQ(RunFsync(tree, DirectoryFile), 0);
 
-    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, OldFile, ClientFile, nullptr).error, 0);
-    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseDirJob>(tree, OldDirectory, DirectoryFile, nullptr).error, 0);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseJob>(tree, OldFile, ClientFile).error, 0);
+    EXPECT_EQ(RunRelease<FastTransport::TaskQueue::ResponseReleaseDirJob>(tree, OldDirectory, DirectoryFile).error, 0);
     EXPECT_EQ(leaf->GetNlookup(), 3U);
 
     // Another client: nothing is left of this one.

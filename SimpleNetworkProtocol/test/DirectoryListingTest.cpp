@@ -82,7 +82,7 @@ void AppendEntries(std::span<const std::byte> payload, Page& page)
 Page RequestPage(FileTree& tree, RemoteFileId file, off_t offset, std::map<std::uint64_t, std::string>& links)
 {
     MessageWriter request(MakeFreePackets(4));
-    request << std::uint64_t { 0 } << fuse_ino_t {} << static_cast<fuse_ino_t>(RootInode) << PageSize << offset << file;
+    request << std::uint64_t { 0 } << static_cast<fuse_ino_t>(RootInode) << PageSize << offset << file;
     ResponseReadDirPlusJob job;
     job.InitReader(MessageReader(request.GetWritedPackets()));
     MessageWriter writer(FastTransport::Test::CreateBuffers(110));
@@ -91,10 +91,9 @@ Page RequestPage(FileTree& tree, RemoteFileId file, off_t offset, std::map<std::
     MessageReader reply(writer.GetWritedPackets());
     MessageType type {};
     std::uint64_t requestId = 0;
-    fuse_ino_t clientInode = 0;
     IPacket::List data;
     std::uint32_t linkCount = 0;
-    reply >> type >> requestId >> clientInode >> linkCount;
+    reply >> type >> requestId >> linkCount;
     for (std::uint32_t index = 0; index < linkCount && !reply.IsBad(); ++index) {
         std::uint64_t link = 0;
         reply >> link;
@@ -388,7 +387,7 @@ TEST_F(DirectoryListingTest, ListIsFreedWithTheHandle)
     const auto file = OpenDirectory();
     const auto closed = BeginListing(file);
     EXPECT_FALSE(closed.expired());
-    EXPECT_EQ(RunRelease<ResponseReleaseDirJob>(tree, RootInode, file, nullptr).error, 0);
+    EXPECT_EQ(RunRelease<ResponseReleaseDirJob>(tree, RootInode, file).error, 0);
     EXPECT_TRUE(closed.expired());
 
     // The client is gone without closing it.

@@ -116,6 +116,7 @@ FuseNetworkJob::Message RequestReadDirPlusJob::ExecuteMain(std::stop_token /*sto
     }
 
     NoteRequestSent();
+    NoteInodeSent(_inode);
     if (GetTree() != nullptr) {
         GetTree()->GetClientSession().NoteListingSent(GetRequestId(), _off);
     }
@@ -127,7 +128,6 @@ FuseNetworkJob::Message RequestReadDirPlusJob::ExecuteMain(std::stop_token /*sto
     }
     writer << MessageType::RequestReadDirPlus;
     writer << WaitForAnswer(_request);
-    writer << _inode;
     writer << ToServerInode(_inode);
     writer << _size;
     writer << _off;

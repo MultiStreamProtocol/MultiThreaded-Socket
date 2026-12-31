@@ -326,9 +326,8 @@ TEST(OpenDirectoryTest, ServerTakesTheIdOfTheClient)
         EXPECT_TRUE(opened.Server().IsListed());
         EXPECT_EQ(opened.GetNlookup(), 1U);
 
-        const FileHandle* const clientHandle = nullptr;
         Protocol::MessageWriter release(MakeFreePackets(4));
-        release << std::uint64_t { 0 } << inode << ClientFile << clientHandle;
+        release << std::uint64_t { 0 } << inode << ClientFile;
         (void)RunJob<TaskQueue::ResponseReleaseDirJob>(tree, release);
         EXPECT_EQ(files.GetRemoteFileHandleRegistry().Acquire(ClientFile), nullptr);
         EXPECT_FALSE(held->Server().IsListed());

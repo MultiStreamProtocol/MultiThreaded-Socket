@@ -139,7 +139,7 @@ TEST_F(RemovedDirectoryJobsTest, AnsweredWithoutTheServer)
     directory.Client().InvalidateAttributes();
     const auto change = Remove(FUSE_ROOT_ID, "dir", true);
     MessageWriter message(FastTransport::Test::CreateBuffers(2));
-    message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::string("dir") << 0;
+    message << lastRequest << std::string("dir") << 0;
     ASSERT_TRUE(change.Empty()) << "it may have entries: the client waits";
     Receive(ResponseUnlinkInJob {}, message);
 
@@ -159,7 +159,7 @@ TEST_F(RemovedDirectoryJobsTest, AnsweredBeforeTheServerRemovedIt)
 
     // The server refuses: it is there after all.
     MessageWriter message(FastTransport::Test::CreateBuffers(2));
-    message << NoWaitingRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::string("dir") << EACCES;
+    message << NoWaitingRequest << std::string("dir") << EACCES;
     ReceiveAnswer(ResponseUnlinkInJob {}, std::move(change), message);
     EXPECT_TRUE(AskFor(directory));
 }

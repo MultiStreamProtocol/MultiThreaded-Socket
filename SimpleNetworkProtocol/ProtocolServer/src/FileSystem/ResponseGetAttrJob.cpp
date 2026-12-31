@@ -22,11 +22,9 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
 
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    std::uint64_t clientInode = 0;
     std::uint64_t inode = 0;
     FileSystem::RemoteFileId remoteFile = FileSystem::RemoteFileId::Invalid;
     reader >> requestId;
-    reader >> clientInode;
     reader >> inode;
     reader >> remoteFile;
 
@@ -55,7 +53,7 @@ ResponseFuseNetworkJob::Message ResponseGetAttrJob::ExecuteResponse(std::stop_to
     writer << error;
 
     if (error == 0) {
-        writer << clientInode;
+        writer << inode;
         writer << stbuf.st_mode;
         writer << static_cast<std::uint64_t>(stbuf.st_nlink); // as WriteAttributes
         writer << stbuf.st_size;

@@ -59,7 +59,7 @@ protected:
     }
     bool ReadOvertakes(Leaf& leaf)
     {
-        return Overtakes(FastTransport::TaskQueue::RequestReadFileJob(nullptr, leaf.shared_from_this(), InodeOf(leaf), 4096, 0, 0, RemoteFileId::Invalid));
+        return Overtakes(FastTransport::TaskQueue::RequestReadFileJob(1, leaf.shared_from_this(), 4096, 0, 0, RemoteFileId::Invalid));
     }
     bool ReleaseOvertakes(const Leaf& leaf)
     {

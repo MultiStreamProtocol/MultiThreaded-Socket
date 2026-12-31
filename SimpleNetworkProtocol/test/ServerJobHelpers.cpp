@@ -29,7 +29,6 @@
 
 namespace FastTransport::Test {
 
-using FastTransport::FileSystem::FileHandle;
 using FastTransport::FileSystem::FileTree;
 using FastTransport::FileSystem::Leaf;
 using FastTransport::FileSystem::RemoteFileHandle;
@@ -53,13 +52,12 @@ std::shared_ptr<RemoteFileHandle> MakeHandle()
     return std::make_shared<RemoteFileHandle>();
 }
 
-MessageReader EncodeRelease(std::uint64_t inode, RemoteFileId remoteFile, const FileHandle* handle)
+MessageReader EncodeRelease(std::uint64_t inode, RemoteFileId remoteFile)
 {
     MessageWriter writer(MakeFreePackets(4));
-    writer << static_cast<fuse_req_t>(nullptr);
+    writer << NoWaitingRequest;
     writer << inode;
     writer << remoteFile;
-    writer << handle;
     return MessageReader(writer.GetWritedPackets());
 }
 
@@ -67,7 +65,7 @@ IPacket::List RunOpen(FileTree& tree, const Leaf& leaf, int flags, RemoteFileId 
 {
     const std::int32_t sentFlags = flags;
     MessageWriter request(MakeFreePackets(4));
-    request << static_cast<fuse_req_t>(nullptr) << InodeOf(leaf) << sentFlags << remoteFile;
+    request << NoWaitingRequest << InodeOf(leaf) << sentFlags << remoteFile;
     FastTransport::TaskQueue::ResponseOpenJob job;
     job.InitReader(MessageReader(request.GetWritedPackets()));
     MessageWriter writer(MakeFreePackets(4));
@@ -118,7 +116,7 @@ int RunWriteAt(FileTree& tree, RemoteFileId remoteFile, off_t offset, FastTransp
 int RunFsync(FileTree& tree, RemoteFileId remoteFile)
 {
     MessageWriter request(MakeFreePackets(4));
-    request << std::uint64_t { 0 } << std::uint64_t { 0 } << std::uint64_t { 0 } << remoteFile << false << std::span<const std::uint64_t>();
+    request << std::uint64_t { 0 } << remoteFile << false << std::span<const std::uint64_t>();
     FastTransport::TaskQueue::ResponseFsyncJob job;
     job.InitReader(MessageReader(request.GetWritedPackets()));
     job.ReadRequest();
@@ -128,7 +126,7 @@ int RunFsync(FileTree& tree, RemoteFileId remoteFile)
     MessageType type {};
     std::uint64_t ignored = 0;
     int error = -1;
-    reader >> type >> ignored >> ignored >> ignored >> error;
+    reader >> type >> ignored >> error;
     return error;
 }
 

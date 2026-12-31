@@ -49,8 +49,11 @@ public:
         off_t offset = -1;
         // open, opendir.
         std::uint64_t serverInode = 0;
-        // getattr: the FUSE inode. The kernel holds the file until the answer.
+        // The FUSE inode of the file, or of the directory with the name: the server does not
+        // send it back. The kernel holds it until the answer. 0: the request has none.
         std::uint64_t inode = 0;
+        // rename: that of the directory with the new name.
+        std::uint64_t newParent = 0;
         // Set if it went ahead of other requests: only those up to this one
         // were done by then (RequestOrder).
         std::uint64_t done = NotOvertaking;
@@ -58,7 +61,8 @@ public:
     void NoteRequestSent(std::uint64_t requestId);
     // After NoteRequestSent.
     void NoteOvertakes(std::uint64_t requestId) { _sentRequests[requestId].done = _requestOrder.GetDone(); }
-    void NoteGetAttrSent(std::uint64_t requestId, std::uint64_t inode) { _sentRequests[requestId].inode = inode; }
+    void NoteInodeSent(std::uint64_t requestId, std::uint64_t inode) { _sentRequests[requestId].inode = inode; }
+    void NoteNewParentSent(std::uint64_t requestId, std::uint64_t newParent) { _sentRequests[requestId].newParent = newParent; }
     void NoteListingSent(std::uint64_t requestId, off_t offset) { _sentRequests[requestId].offset = offset; }
     void NoteSetAttrSent(std::uint64_t requestId, std::optional<std::uintmax_t> truncate, bool setsMtime);
     void NoteOpenSent(std::uint64_t requestId, std::uint64_t failedWrites, std::uint64_t serverInode);
@@ -108,7 +112,11 @@ public:
         std::uint64_t request = 0;
     } __attribute__((aligned(32)));
     void NoteFileOpened(RemoteFileId remoteFile, OpenFile file) { _openFiles.insert_or_assign(remoteFile, file); }
-    void NoteFileReleased(RemoteFileId remoteFile) { _openFiles.erase(remoteFile); }
+    // The kernel has closed it, the server not yet. The handle lives until then: requests
+    // that were made before may use it.
+    void NoteFileClosing(const FileHandle& handle);
+    // The server's answer. It may name anything: only a file that is being closed counts.
+    void NoteFileReleased(RemoteFileId remoteFile);
     [[nodiscard]] const std::unordered_map<RemoteFileId, OpenFile>& GetOpenFiles() const noexcept { return _openFiles; }
 
     // The server told its boot ID. Returns whether its system was started anew
@@ -159,7 +167,6 @@ public:
     [[nodiscard]] std::vector<ListingWait> TakeListingWaits(const FileHandle* handle);
 
     [[nodiscard]] FileHandle* NewFileHandle(RemoteFileId remoteFile, std::uint64_t failedWritesSeen);
-    void DeleteFileHandle(const FileHandle* handle);
 
     // How long the server may be silent before fsync gives up. Any thread.
     void SetServerTimeout(std::chrono::steady_clock::duration timeout) noexcept { _serverTimeout = timeout; }
@@ -179,6 +186,7 @@ private:
     static std::uint64_t FirstClientInode();
     std::map<std::pair<const Leaf*, std::string>, int> _changingNames;
     std::unordered_map<const FileHandle*, std::unique_ptr<FileHandle>> _fileHandles;
+    std::unordered_map<RemoteFileId, std::unique_ptr<FileHandle>> _closingFiles;
     std::vector<std::weak_ptr<Leaf>> _pendingTimes;
     std::vector<ListingWait> _listingWaits;
     RequestOrder _requestOrder;

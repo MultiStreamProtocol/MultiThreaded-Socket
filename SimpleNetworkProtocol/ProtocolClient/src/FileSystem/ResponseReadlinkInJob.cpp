@@ -20,10 +20,8 @@ ResponseInFuseNetworkJob::Message ResponseReadlinkInJob::ExecuteResponse(ITaskSc
     ZoneScopedN("ResponseReadlinkInJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = 0;
-    fuse_ino_t inode = 0;
     int error = 0;
     reader >> requestId;
-    reader >> inode;
     reader >> error;
 
     TRACER() << "Execute"
@@ -43,7 +41,7 @@ ResponseInFuseNetworkJob::Message ResponseReadlinkInJob::ExecuteResponse(ITaskSc
     std::string target;
     reader >> target;
     // The kernel holds the inode until the reply.
-    auto* const leaf = ToClientLeaf(inode);
+    auto* const leaf = ToClientLeaf(sent.inode);
     FUSE_ASSERT_REPLY(fuse_reply_readlink(FUSE_UNTRACK(request), target.c_str()));
     if (leaf != nullptr && !leaf->Client().ChangedSince(sent.changes)) {
         leaf->Client().SetLinkTarget(std::move(target));

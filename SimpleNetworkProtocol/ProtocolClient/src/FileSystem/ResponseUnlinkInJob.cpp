@@ -27,11 +27,9 @@ ResponseInFuseNetworkJob::Message ResponseUnlinkInJob::ExecuteResponse(ITaskSche
     ZoneScopedN("ResponseUnlinkInJob::ExecuteResponse");
     auto& reader = GetReader();
     std::uint64_t requestId = NoWaitingRequest;
-    fuse_ino_t clientParent = 0;
     std::string name;
     int error = 0;
     reader >> requestId;
-    reader >> clientParent;
     reader >> name;
     reader >> error;
 
@@ -53,11 +51,17 @@ ResponseInFuseNetworkJob::Message ResponseUnlinkInJob::ExecuteResponse(ITaskSche
     if (request == nullptr) {
         return {};
     }
+    const auto sent = fileTree.GetClientSession().TakeSentRequest(requestId);
+    if (error == 0 && sent.inode == 0) {
+        // The server answers what it was not asked.
+        FUSE_ASSERT_REPLY(fuse_reply_err(FUSE_UNTRACK(request), EIO));
+        return GetFreeReadPackets();
+    }
     if (error == 0) {
         // The kernel holds a reference to the parent for the whole request,
         // so its Leaf is alive. The removed Leaf stays alive until the
         // kernel forgets it (see Leaf).
-        Leaf& parent = GetLeaf(clientParent, fileTree);
+        Leaf& parent = GetLeaf(sent.inode, fileTree);
         const auto removed = parent.FindChild(name);
         parent.RemoveChild(name);
         if (removed != nullptr) {

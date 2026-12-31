@@ -104,6 +104,8 @@ protected:
     // The reply to this request will tell whether the files changed since now
     // (ClientSession::SentRequest).
     void NoteRequestSent();
+    // After one of the other two: which file the reply is about.
+    void NoteInodeSent(fuse_ino_t inode);
     void NoteSetAttrSent(std::optional<std::uintmax_t> truncate, bool setsMtime);
 
     // Requests keep the order they were made in, unless they say otherwise.

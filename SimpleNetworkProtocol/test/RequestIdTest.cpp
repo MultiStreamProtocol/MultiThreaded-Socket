@@ -71,7 +71,7 @@ TEST_F(RequestIdTest, UnknownAnswerIsIgnored)
     ReceiveGetAttrError(Unknown, EIO);
     ReceiveLookup(Unknown, "other", ServerInode + 1, Attributes(FileMode, 1, 1));
     MessageWriter renamed(FastTransport::Test::CreateBuffers(2));
-    renamed << Unknown << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::string("file") << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::string("new") << std::uint32_t { 0 } << 0;
+    renamed << Unknown << std::string("file") << std::string("new") << std::uint32_t { 0 } << 0;
     Receive(FastTransport::TaskQueue::ResponseRenameInJob {}, renamed);
     MessageWriter opened(FastTransport::Test::CreateBuffers(2));
     opened << Unknown << 0 << static_cast<RemoteFileId>(1); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)

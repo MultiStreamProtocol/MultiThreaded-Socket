@@ -413,9 +413,10 @@ flowchart TD
     request --> server["ResponseReadFileJob (server disk queue)"]
     server --> response["ResponseReadFileInJob (client network read queue)"]
     flying -->|"yes: wait for the same answer"| response
-    response -->|"data"| apply["ApplyBlockCacheJob (shard)"]
-    response -->|"error"| fail["FailBlockCacheJob (shard)"]
-    response -->|"no data"| past["EofBlockCacheJob (shard): the server's file is shorter"]
+    response --> finish["FinishFetchJob (shard) finds the fetch by its ID"]
+    finish -->|"data"| apply["ApplyBlockCacheJob (shard)"]
+    finish -->|"error"| fail["FailBlockCacheJob (shard)"]
+    finish -->|"no data"| past["EofBlockCacheJob (shard): the server's file is shorter"]
     apply -->|"run the read again"| job
     fail -->|"reads through other handles run again"| job
     fail -->|"reads through the same handle"| error(["Reply with the error"])
@@ -430,6 +431,10 @@ flowchart TD
   which requests were answered before it does anything else with the `RequestLog`
   (`ClientTaskScheduler::NoteAnsweredHere`), but is not woken for it. So a new server is not asked again
   for a block that came.
+- The server does not learn which file of the client a block is for. The request has a fetch ID, and
+  the shard keeps the file and the range under it (`CacheIndex::AddFetch`). The ID tells the shard, so the
+  answer still goes there directly. An answer with an unknown ID, or a second one, is logged and
+  dropped, and its packets go back to the pool.
 - The read runs again, instead of using the block that came, because another block it needs
   may have been evicted meanwhile.
 - If several blocks are missing, all are asked for at once (`FuseReadFileJob::RequestRest`). The read runs again as each

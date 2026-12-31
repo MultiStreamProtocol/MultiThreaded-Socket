@@ -109,7 +109,7 @@ namespace {
 
 TEST_F(NotifiedAttributesTest, AreKept)
 {
-    const auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
     ReceiveBlock(file, 0, false);
     ASSERT_TRUE(HasBlock(file, 0));
     const auto attr = Attributes(S_IFREG | 0600, 50, 2); // NOLINT(bugprone-signed-bitwise)
@@ -177,7 +177,7 @@ TEST_F(NotifiedAttributesTest, ANameTheClientChangesIsGivenBack)
 // Someone moved another file, known by another name, over this one.
 TEST_F(NotifiedAttributesTest, AReplacedFileLosesItsData)
 {
-    const auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
+    auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));
     ReceiveBlock(file, 0, false);
     NotifyName("file", ServerInode, Attributes(FileMode, DataSize, 1), "");
     EXPECT_TRUE(HasBlock(file, 0)) << "the same file";

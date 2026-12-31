@@ -42,7 +42,9 @@ FuseNetworkJob::Message RequestReleaseDirJob::ExecuteMain(std::stop_token /*stop
     writer << NoWaitingRequest;
     writer << ToServerInode(_inode);
     writer << _handle->remoteFile;
-    writer << _handle;
+    if (GetTree() != nullptr) {
+        GetTree()->GetClientSession().NoteFileClosing(*_handle);
+    }
 
     // The kernel does not use the answer, but it has only a few of these on
     // their way at once: waiting for the server would let creates and opens,

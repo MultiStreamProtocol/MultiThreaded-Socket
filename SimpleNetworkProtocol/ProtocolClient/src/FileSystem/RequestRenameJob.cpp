@@ -67,6 +67,11 @@ FuseNetworkJob::Message RequestRenameJob::ExecuteMain(std::stop_token /*stop*/, 
     InvalidateTimes(GetTree(), _names.parent);
     InvalidateTimes(GetTree(), _names.newParent);
 
+    NoteRequestSent();
+    NoteInodeSent(_names.parent);
+    if (GetTree() != nullptr) {
+        GetTree()->GetClientSession().NoteNewParentSent(GetRequestId(), _names.newParent);
+    }
     WriteRequest(writer, WaitForAnswer(_request));
     return {};
 }
@@ -137,10 +142,8 @@ void RequestRenameJob::WriteRequest(Writer& writer, std::uint64_t requestId) con
 {
     writer << MessageType::RequestRename;
     writer << requestId;
-    writer << _names.parent;
     writer << ToServerInode(_names.parent);
     writer << _names.name;
-    writer << _names.newParent;
     writer << ToServerInode(_names.newParent);
     writer << _names.newName;
     writer << _flags;

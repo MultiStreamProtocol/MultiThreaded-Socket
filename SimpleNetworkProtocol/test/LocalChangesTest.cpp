@@ -262,7 +262,7 @@ TEST_F(MetadataCacheTest, AttributesAreSetWithoutTheServer)
     EXPECT_EQ(session.LastAttributes().attr.size, 10U);
 
     MessageWriter refused(FastTransport::Test::CreateBuffers(2));
-    refused << static_cast<fuse_req_t>(nullptr) << EPERM;
+    refused << NoWaitingRequest << EPERM;
     ReceiveAnswer(ResponseGetAttrInJob {}, std::move(change), refused);
     EXPECT_FALSE(file.Client().GetCachedStat(InodeOf(file))) << "asked again";
     EXPECT_EQ(file.Client().GetFailedWrites(), 1U);
@@ -302,7 +302,7 @@ TEST_F(MetadataCacheTest, SizeFollowsTheLastOwnChange)
     EXPECT_EQ(size(), 100U) << "answer to the first write";
     EXPECT_EQ(file.GetSize(), 100U);
     MessageWriter answer(FastTransport::Test::CreateBuffers(2));
-    answer << static_cast<fuse_req_t>(nullptr) << 0 << InodeOf(file);
+    answer << NoWaitingRequest << 0 << InodeOf(file);
     WriteAttributes(answer, Attributes(FileMode, 0, 3));
     ReceiveAnswer(ResponseGetAttrInJob {}, std::move(truncated), answer);
     EXPECT_EQ(size(), 100U) << "answer to the truncate";
@@ -365,7 +365,7 @@ TEST_F(MetadataCacheTest, LateAnswerDoesNotChangeTheSize)
             ReceiveGetAttr(lastRequest, file, Attributes(FileMode, 300, 3));
         } else {
             MessageWriter answer(FastTransport::Test::CreateBuffers(2));
-            answer << static_cast<fuse_req_t>(nullptr) << 0 << InodeOf(file);
+            answer << NoWaitingRequest << 0 << InodeOf(file);
             WriteAttributes(answer, Attributes(FileMode, 300, 3));
             ReceiveAnswer(ResponseGetAttrInJob {}, std::move(truncated), answer);
             write(0);

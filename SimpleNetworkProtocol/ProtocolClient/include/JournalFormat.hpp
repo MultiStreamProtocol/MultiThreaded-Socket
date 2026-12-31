@@ -17,7 +17,7 @@ namespace FastTransport::TaskQueue::JournalFormat {
 
 // Raise it whenever the content of a journaled message changes: an old journal
 // must not be sent as the new format.
-constexpr std::uint64_t Magic = 0x344C4E524A504E53ULL; // "SNPJRNL4"
+constexpr std::uint64_t Magic = 0x354C4E524A504E53ULL; // "SNPJRNL5"
 constexpr std::uint32_t Free = 0;
 constexpr std::uint32_t Waiting = 1;
 constexpr std::uint32_t Done = 2;

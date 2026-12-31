@@ -133,7 +133,7 @@ TEST_F(MetadataCacheTest, TargetOfALinkIsKept)
     const auto learn = [&] {
         EXPECT_TRUE(asks());
         MessageWriter message(FastTransport::Test::CreateBuffers(2));
-        message << lastRequest << InodeOf(link) << 0 << std::string("target");
+        message << lastRequest << 0 << std::string("target");
         Receive(ResponseReadlinkInJob {}, message);
         EXPECT_GE(session.Replies(), 1);
     };
@@ -183,7 +183,7 @@ TEST_F(MetadataCacheTest, BadListingIsAnError)
     ASSERT_TRUE(Send(FastTransport::TaskQueue::RequestReadDirPlusJob(session.NewRequest(), FUSE_ROOT_ID, 4096, 0, nullptr)));
     const auto replies = session.Replies();
     MessageWriter message(FastTransport::Test::CreateBuffers(2));
-    message << lastRequest << static_cast<fuse_ino_t>(FUSE_ROOT_ID) << std::uint32_t { 1000000 };
+    message << lastRequest << std::uint32_t { 1000000 };
     Receive(FastTransport::TaskQueue::ResponseReadDirPlusInJob {}, message);
     EXPECT_EQ(session.Replies(), replies + 1);
 }
