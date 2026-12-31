@@ -16,6 +16,13 @@
 
 namespace FastTransport::Protocol {
 
+namespace {
+    bool IsForAnyOrder(IPacket& first)
+    {
+        return first.GetPayload().size() >= MessageWriter::HeaderSize && (MessageWriter::ReadId(first) & MessageWriter::AnyOrderBit) != 0;
+    }
+} // namespace
+
 SendQueue::SendQueue()
     : SendQueue(FirstPacketNumber)
 {
@@ -88,18 +95,23 @@ OutgoingPacket::List SendQueue::GetPacketsToSend(size_t size)
     while (size > 0 && !(_messages.empty() && _urgentMessages.empty())) {
         const bool urgent = !_messageBegun && !_urgentMessages.empty();
         auto& messages = urgent ? _urgentMessages : _messages;
+        if (!_messageBegun && !_urgentBegun) {
+            _nextPlace = IsForAnyOrder(*messages.front().front()) ? 1 : 0;
+        }
         IPacket::List packets = messages.front().TryGenerate(size);
         const bool finished = messages.front().empty();
         if (finished) {
             messages.pop_front();
         }
-        if (!urgent) {
-            _messageBegun = !finished;
-        }
+        (urgent ? _urgentBegun : _messageBegun) = !finished;
         size -= packets.size();
         for (auto& packet : packets) {
             packet->SetMagic();
             packet->SetSeqNumber(ToWire(++_lastPacketNumber));
+            packet->SetMessagePlace(_nextPlace);
+            if (_nextPlace != 0) {
+                ++_nextPlace;
+            }
             result.push_back(OutgoingPacket(std::move(packet), true));
         }
     }
@@ -152,6 +164,7 @@ IPacket::List SendQueue::Reset(IPacket::List& service)
         messages->clear();
     }
     _messageBegun = false;
+    _urgentBegun = false;
     OutgoingPacket::List servicePackets;
     servicePackets.swap(_serviceNeedToSend);
     for (auto& packet : servicePackets) {

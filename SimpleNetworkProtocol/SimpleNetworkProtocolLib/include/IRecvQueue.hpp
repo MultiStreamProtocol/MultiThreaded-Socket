@@ -27,6 +27,8 @@ public:
     virtual ~IRecvQueue() = default;
 
     [[nodiscard]] virtual std::pair<RecvQueueStatus, IPacket::Ptr> AddPacket(IPacket::Ptr&& packet) = 0;
+    // Hands over what has its turn, and the messages that need not wait for it
+    // (IConnection::Recv).
     virtual void ProccessUnorderedPackets() = 0;
     // The application gave this many packets to the connection, or gave them
     // back: that many more may be received ahead of it. Any thread.

@@ -42,6 +42,11 @@ public:
     virtual void SetSeqNumber(SeqNumberType seq) = 0;
     [[nodiscard]] virtual SeqNumberType GetAckNumber() const = 0;
     virtual void SetAckNumber(SeqNumberType ack) = 0;
+    // Of a data packet, which acknowledges nothing: its place in its message, from 1, if
+    // the message may be given to the application before those sent earlier
+    // (IConnection::Recv), otherwise 0.
+    [[nodiscard]] SeqNumberType GetMessagePlace() const { return GetAckNumber(); }
+    void SetMessagePlace(SeqNumberType place) { SetAckNumber(place); }
     virtual void SetMagic() = 0;
     // How many bytes of the buffer the last datagram filled: IsValid looks at no
     // more than these. What follows them is left from an earlier packet.

@@ -310,6 +310,17 @@ restores their order first and wakes `SendThread` once after that, so that one c
 acknowledgement tells of all of them. Only what is still missing something before it is
 acknowledged one by one.
 
+The answer to a read need not wait for a lost packet of another message. The server marks it
+(`MessageWriter::AnyOrderBit`, set for `ResponseDiskJob::IsAnswerForAnyOrder`), and `SendQueue` notes in each of
+its packets the place in the message (`IPacket::GetMessagePlace`, in the field of the
+acknowledgement number, which data does not use). When all packets of such a message are there,
+`RecvQueue` hands them over in front of all others. `MessageTypeReadJob::Accept` dispatches them at once, though
+it may have only a part of the message whose turn it is. All other
+messages keep the order, also behind a read that is still on its way: so the news that a file
+changed never comes before an answer the server sent earlier, whose data is older. The other way
+round the client drops the block when the news comes (`ResponseReadFileInJob`). An answer still tells that the
+server has done the requests before it (`RequestLog::Answered`): that depends on the order in which it was sent.
+
 `Socket` notes how many bytes of each buffer arrived. The receiver drops a packet that is
 shorter than its header, or whose payload is larger than what arrived (`IPacket::IsValid`): it
 counts it for the connection with that address (`IStatistics::GetDroppedPackets`) and frees it.
@@ -956,7 +967,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `Connection` | State machine of one connection, with the three queues below | `SendThread`, the receiver | `SimpleNetworkProtocolLib/include/Connection.hpp` |
 | `SendQueue` | Messages and packets that wait to be sent | `SendThread` | `SimpleNetworkProtocolLib/include/SendQueue.hpp` |
 | `InFlightQueue` | Packets sent and not acknowledged | `SendThread`; acknowledgements come from the receiver | `SimpleNetworkProtocolLib/include/InFlightQueue.hpp` |
-| `RecvQueue` | Puts received packets in order; its window follows the packets given back | The receiver | `SimpleNetworkProtocolLib/include/RecvQueue.hpp` |
+| `RecvQueue` | Puts received packets in order, but hands over whole answers to reads ahead of a gap; its window follows the packets given back | The receiver | `SimpleNetworkProtocolLib/include/RecvQueue.hpp` |
 | `SpeedController` | Congestion control after BBR: how many packets may go now, and which are lost | `SendThread` | `SimpleNetworkProtocolLib/include/SpeedController.hpp` |
 | `UDPQueue` | The sockets and their threads | `SendThread`, the receiver | `SimpleNetworkProtocolLib/include/UDPQueue.hpp` |
 | `SendErrors` | Part of `UDPQueue`: when to log that sending fails, and that it works again | `WriteThread` x4, `SendThread` | `SimpleNetworkProtocolLib/include/SendErrors.hpp` |
@@ -998,6 +1009,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | Only write-only files are written directly | Nobody reads through them. A file open for reading too gains from the page cache, and may be mapped | [DirectWrites](../SimpleNetworkProtocol/ProtocolClient/include/FileSystem/DirectWrites.hpp) |
 | Congestion control follows BBR | Lost packets alone must not slow it down: a radio link loses some at any speed. Only what a round loses beyond the least of the last rounds counts, the start goes on while the speed grows, and begins again if it grows later | [SpeedController](../SimpleNetworkProtocol/SimpleNetworkProtocolLib/include/SpeedController.hpp) |
 | Packet numbers have 64 bits inside and 32 in the packet | A connection must not stop after 2^32 packets. The wire format stays, and 300 acknowledgements still fit into a packet | [PacketNumber](../SimpleNetworkProtocol/Packet/include/PacketNumber.hpp) |
+| Only the answers to reads may come in another order | A lost packet held back all reads for a round trip or more, though they do not depend on each other. Other answers change the tree or the journal, or tell of an error an `fsync` must see | "Receiving" in [Data path](#data-path), `IsAnswerForAnyOrder` in [ResponseDiskJob](../SimpleNetworkProtocol/ProtocolServer/include/FileSystem/ResponseDiskJob.hpp) |
 | Only `SYN` and `SYN-ACK` are filled up to the full size | The rest was up to 19 % of the traffic. But a wrong `--packet-size` must be found before the first request, not by a read that hangs | `GetDatagram` in [Socket](../SimpleNetworkProtocol/SimpleNetworkProtocolLib/include/Socket.hpp) |
 | Custom UDP instead of TCP or QUIC | Rationale not recorded | - |
 | The server connects, the client accepts | Rationale not recorded | - |

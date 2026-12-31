@@ -3,6 +3,8 @@
 #include <Tracy.hpp>
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <mutex>
 #include <span>
@@ -22,6 +24,8 @@ RecvQueue::RecvQueue()
 
 RecvQueue::RecvQueue(PacketNumber first)
     : _queue(QueueSize)
+    , _arrived(QueueSize)
+    , _taken(QueueSize)
     , _beginFullRecievedAck(first)
     , _creditEnd(first + InitialWindow)
     , _announcedEnd(first + InitialWindow)
@@ -53,11 +57,12 @@ std::pair<RecvQueueStatus, IPacket::Ptr> RecvQueue::AddPacket(IPacket::Ptr&& pac
     }
 
     auto& queuePacket = _queue[packetNumber % QueueSize];
-    if (queuePacket) {
+    if (queuePacket || _taken[packetNumber % QueueSize]) {
         return { RecvQueueStatus::Duplicated, std::move(packet) };
     }
 
     queuePacket = std::move(packet);
+    _added.push_back(packetNumber);
     _held.store(_held.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     return { RecvQueueStatus::New, nullptr };
 }
@@ -67,20 +72,97 @@ void RecvQueue::ProccessUnorderedPackets()
     ZoneScopedN("RecvQueue::ProccessUnorderedPackets");
     IPacket::List data;
     while (true) {
-        auto& nextPacket = _queue[_beginFullRecievedAck % QueueSize];
-        if (!nextPacket) {
+        const std::size_t slot = _beginFullRecievedAck % QueueSize;
+        if (auto& nextPacket = _queue[slot]; nextPacket) {
+            if (const auto place = nextPacket->GetMessagePlace(); place != 0) {
+                if (place == 1) {
+                    _arrived[slot] = 0;
+                }
+                nextPacket->SetMessagePlace(0);
+            }
+            data.push_back(std::move(nextPacket));
+        } else if (_taken[slot]) {
+            _taken[slot] = false;
+            --_takenCount;
+        } else {
             break;
         }
-
-        data.push_back(std::move(nextPacket));
         _beginFullRecievedAck++;
     }
 
+    if (_held.load(std::memory_order_relaxed) == data.size()) {
+        // Nothing waits, as nearly always without loss.
+        _added.clear();
+    } else if (auto ahead = TakeWholeMessages(); !ahead.empty()) {
+        _held.store(_held.load(std::memory_order_relaxed) - ahead.size(), std::memory_order_relaxed);
+        // In front, so that nobody has to look for them.
+        _data.LockedSpliceFront(std::move(ahead));
+        _data.NotifyAll();
+    }
     if (!data.empty()) {
         _held.store(_held.load(std::memory_order_relaxed) - data.size(), std::memory_order_relaxed);
         _data.LockedSplice(std::move(data));
         _data.NotifyAll();
     }
+}
+
+void RecvQueue::NoteArrived(PacketNumber number)
+{
+    const PacketNumber place = _queue[number % QueueSize]->GetMessagePlace();
+    // If its message has begun to go to the application, the rest goes in order too.
+    if (place == 0 || number - _beginFullRecievedAck < place - 1) {
+        return;
+    }
+    const PacketNumber first = number - (place - 1);
+    const std::uint32_t arrived = ++_arrived[first % QueueSize];
+    const auto& begin = _queue[first % QueueSize];
+    if (!begin || begin->GetPayload().size() < sizeof(std::uint32_t)) {
+        return;
+    }
+    // MessageWriter: the message begins with the number of its packets.
+    std::uint32_t count = 0;
+    std::memcpy(&count, begin->GetPayload().data(), sizeof(count));
+    if (arrived == count) {
+        _whole.push_back(first);
+    }
+}
+
+bool RecvQueue::IsWhole(PacketNumber first, std::uint32_t count) const
+{
+    for (std::uint32_t place = 1; place <= count; ++place) {
+        const auto& packet = _queue[(first + place - 1) % QueueSize];
+        if (!packet || packet->GetMessagePlace() != place) {
+            return false;
+        }
+    }
+    return true;
+}
+
+IPacket::List RecvQueue::TakeWholeMessages()
+{
+    for (const PacketNumber number : _added) {
+        if (number >= _beginFullRecievedAck) {
+            NoteArrived(number);
+        }
+    }
+    _added.clear();
+
+    IPacket::List data;
+    for (const PacketNumber first : _whole) {
+        const std::uint32_t count = _arrived[first % QueueSize];
+        // The other side may have sent wrong places.
+        if (!IsWhole(first, count)) {
+            continue;
+        }
+        _arrived[first % QueueSize] = 0;
+        for (PacketNumber number = first; number < first + count; ++number) {
+            data.push_back(std::move(_queue[number % QueueSize]));
+            _taken[number % QueueSize] = true;
+        }
+        _takenCount += count;
+    }
+    _whole.clear();
+    return data;
 }
 
 void RecvQueue::AddCredit(std::size_t packets)
@@ -101,8 +183,13 @@ IPacket::List RecvQueue::Reset()
         const std::scoped_lock lock(_selectiveAcksMutex);
         _selectiveAcks.clear();
     }
-    // Everything before _beginFullRecievedAck went to the application.
-    _creditEnd -= _beginFullRecievedAck - FirstPacketNumber;
+    // Everything before _beginFullRecievedAck went to the application, and what was taken.
+    _creditEnd -= _beginFullRecievedAck - FirstPacketNumber + _takenCount;
+    std::ranges::fill(_arrived, 0);
+    _added.clear();
+    _whole.clear();
+    _taken.assign(QueueSize, false);
+    _takenCount = 0;
     _beginFullRecievedAck = FirstPacketNumber;
     _announcedEnd = FirstPacketNumber + InitialWindow;
     _refused = false;

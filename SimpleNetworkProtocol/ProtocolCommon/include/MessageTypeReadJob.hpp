@@ -47,6 +47,12 @@ protected:
     virtual void OnUnknownMessage(std::uint64_t /*messageId*/, ITaskScheduler& /*scheduler*/) { }
 
 private:
+    // False if it has no type: then nobody can tell what was sent.
+    [[nodiscard]] bool Dispatch(Message&& message, ITaskScheduler& scheduler, IConnection& connection);
+    // The messages that came before their turn (IConnection::Recv) are dispatched, the rest
+    // goes to _messages. False as from Dispatch.
+    [[nodiscard]] bool Accept(Message&& received, ITaskScheduler& scheduler, IConnection& connection);
+
     std::reference_wrapper<FastTransport::FileSystem::FileTree> _fileTree;
     Message _messages;
 };

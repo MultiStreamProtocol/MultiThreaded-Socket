@@ -98,6 +98,22 @@ IPacket::List MakeMessage(std::uint32_t count, MessageType type, std::size_t siz
     return packets;
 }
 
+// The program on the other side may be started anew.
+class LosableConnection : public FakeConnection {
+public:
+    [[nodiscard]] bool IsLost() const override { return isLost; }
+    [[nodiscard]] bool Restart(std::stop_token /*stop*/) override
+    {
+        ++restarts;
+        return true;
+    }
+
+    // NOLINTBEGIN(misc-non-private-member-variables-in-classes)
+    bool isLost = false;
+    int restarts = 0;
+    // NOLINTEND(misc-non-private-member-variables-in-classes)
+};
+
 class MessageTypeReadJobTest : public testing::Test {
 protected:
     void Run(IPacket::List&& packets)
@@ -117,9 +133,19 @@ protected:
         EXPECT_TRUE(dispatched.empty());
     }
 
+    // It came before its turn (IConnection::Recv).
+    static IPacket::List Ahead(IPacket::List&& message)
+    {
+        std::uint32_t place = 0;
+        for (auto& packet : message) {
+            packet->SetMessagePlace(++place);
+        }
+        return std::move(message);
+    }
+
     // NOLINTBEGIN(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
     FileTree tree { "/", std::filesystem::temp_directory_path() };
-    FakeConnection connection;
+    LosableConnection connection;
     RecordingScheduler scheduler;
     std::vector<std::size_t> dispatched;
     // NOLINTEND(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
@@ -197,6 +223,50 @@ TEST_F(MessageTypeReadJobTest, GoodMessagesAreDispatched)
         EXPECT_EQ(scheduler.jobs.size(), 1U) << "the next one is read";
         EXPECT_FALSE(connection.IsClosed());
     }
+}
+
+// They came into the middle of a message whose rest is not here yet.
+TEST_F(MessageTypeReadJobTest, MessagesBeforeTheirTurnAreDispatchedAtOnce)
+{
+    auto split = MakeMessage(4, KnownType, 4);
+    auto begin = split.TryGenerate(1);
+    auto received = Ahead(MakeMessage(2, KnownType, 2));
+    received.splice(Ahead(MakeMessage(3, KnownType, 3)));
+    received.splice(split.TryGenerate(2));
+    connection.Arrive(std::move(received));
+    Run(std::move(begin));
+    EXPECT_EQ(dispatched, (std::vector<std::size_t> { 2, 3 }));
+    ASSERT_EQ(scheduler.jobs.size(), 1U) << "the next part is read";
+
+    connection.Arrive(std::move(split));
+    for (int runs = 0; runs < 2; ++runs) {
+        const auto next = std::move(scheduler.jobs.back());
+        scheduler.jobs.clear();
+        dynamic_cast<ReadNetworkJob&>(*next).ExecuteReadNetwork(connection.GetStop(), scheduler, connection);
+    }
+    EXPECT_EQ(dispatched, (std::vector<std::size_t> { 2, 3, 4 })) << "no packet of another message is in it";
+}
+
+// Nothing else had arrived: the first packet of no packets was read.
+TEST_F(MessageTypeReadJobTest, LostConnectionWithOnlyMessagesBeforeTheirTurn)
+{
+    connection.isLost = true;
+    connection.Arrive(Ahead(MakeMessage(2, KnownType, 2)));
+    Run({});
+    EXPECT_EQ(dispatched, std::vector<std::size_t> { 2 });
+    EXPECT_EQ(connection.restarts, 1);
+}
+
+TEST_F(MessageTypeReadJobTest, MessageBeforeItsTurnWithoutType)
+{
+    auto message = Ahead(MakeMessage(1, KnownType, 1));
+    message.front()->SetPayloadSize(MessageWriter::HeaderSize);
+    message.splice(MakeMessage(1, KnownType, 1));
+    connection.Arrive(std::move(message));
+    Run({});
+    EXPECT_TRUE(connection.IsClosed());
+    EXPECT_EQ(connection.CountReturned(), 2U);
+    EXPECT_TRUE(dispatched.empty());
 }
 
 #endif // __linux__

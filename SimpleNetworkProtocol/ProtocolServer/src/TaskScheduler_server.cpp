@@ -354,7 +354,7 @@ void ServerTaskScheduler::RunDiskJob(const std::stop_token& stop, ResponseDiskJo
         unusedDataPackets = Execute(stop, job, writer, mode);
     } else {
         // Not in the lane any more.
-        writer.SetId(job.GetReader().GetId());
+        writer.SetId(job.GetReader().GetId() | (job.IsAnswerForAnyOrder() ? Protocol::MessageWriter::AnyOrderBit : 0));
         unusedDataPackets = AnswerOrRefuse(stop, job, writer);
     }
     Message freeRecvPackets = job.GetFreeReadPackets();
