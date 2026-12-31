@@ -46,19 +46,21 @@ READS_PER_READER = 400
 PAGE = 4096
 
 # Of the memory controllers of AMD Zen 2; other CPUs have others, and get no such line.
+READ_FROM_RAM, WRITTEN_TO_RAM = "0x20", "0x08"  # checked with a program that only reads, or only writes
 MEMORY_EVENTS = ",".join(
-    f"amd_df/event={event},umask={umask}/" for event in ("0x07", "0x47") for umask in ("0x20", "0x08")
+    f"amd_df/event={event},umask={umask}/" for umask in (READ_FROM_RAM, WRITTEN_TO_RAM) for event in ("0x07", "0x47")
 )
 
 
 class MemoryTraffic:
-    """Bytes read from and written to RAM by the whole machine."""
+    """Bytes read from and written to RAM by the whole machine, as a pair."""
 
     def __init__(self):
         self.available = Path("/sys/bus/event_source/devices/amd_df").exists() and "Ryzen 5 3600" in cpu_model()
-        self.idle = 0.0
+        self.idle = (0.0, 0.0)
         if self.available:
-            self.idle = statistics.median(self._count(lambda: time.sleep(0.5)) / 0.5 for _ in range(5))
+            counts = [self._count(lambda: time.sleep(0.5)) for _ in range(5)]
+            self.idle = tuple(statistics.median(kind) / 0.5 for kind in zip(*counts))
 
     @staticmethod
     def _count(action):
@@ -72,7 +74,8 @@ class MemoryTraffic:
             action()
             perf.send_signal(signal.SIGINT)
         counts = [line.split(",")[0] for line in output.read_text().splitlines() if "amd_df" in line]
-        return sum(int(count) for count in counts if count.isdigit()) * 64
+        numbers = [int(count) * 64 if count.isdigit() else 0 for count in counts]
+        return sum(numbers[:2]), sum(numbers[2:])
 
     def measure(self, action):
         """The seconds `action` took, and the bytes or None."""
@@ -88,7 +91,7 @@ class MemoryTraffic:
             timed()
             return seconds, None
         traffic = self._count(timed)
-        return seconds, traffic - self.idle * seconds
+        return seconds, tuple(count - idle * seconds for count, idle in zip(traffic, self.idle))
 
 
 def cpu_model():
@@ -192,7 +195,10 @@ class Bench:
         self.note(f"{name}, on the network, MB/s", binary, sent / MIB / seconds)
         self.note(f"{name}, network bytes per byte", binary, sent / (FILE_MIB * MIB))
         if traffic is not None:
-            self.note(f"{name}, RAM bytes per byte", binary, traffic / (FILE_MIB * MIB))
+            read, written = (count / (FILE_MIB * MIB) for count in traffic)
+            self.note(f"{name}, RAM bytes per byte", binary, read + written)
+            self.note(f"{name}, read from RAM, bytes per byte", binary, read)
+            self.note(f"{name}, written to RAM, bytes per byte", binary, written)
 
     def read(self, binary):
         self._copy("Read, O_DIRECT", binary, f"if={MOUNT}/a", "of=/dev/null", "iflag=direct")
