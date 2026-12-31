@@ -89,7 +89,7 @@ ServerTaskScheduler::~ServerTaskScheduler() // NOLINT(bugprone-exception-escape)
 
 void ServerTaskScheduler::BeginSession(std::stop_token stop)
 {
-    LOGGER() << "[ServerTaskScheduler] " << "the client was started anew";
+    LOGGER() << "[ServerTaskScheduler] " << "a new session with the client begins";
     // The writes that wait need the files of the last session.
     _lane.DropHeld(stop);
     _lane.Run(stop, { .id = 0, .task = [this](const std::stop_token& /*stop*/, Mode /*mode*/) { Tree().GetServerFiles().ForgetClient(); }, .write = {}, .place = {} });

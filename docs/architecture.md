@@ -411,12 +411,20 @@ stateDiagram-v2
   one sends a packet every 3 s (`IConnection::KeepAliveInterval`), and `GetSilence` tells how
   long nothing came.
 - Closing is a flag (`Connection::Close`), not a state. `ClosingState` and `ClosedState`
-  are declared, but no connection enters them. The receiver of a message it cannot take
-  apart closes the connection too (`MessageTypeReadJob`). What is sent after it goes back to
+  are declared, but no connection enters them. What is sent after it goes back to
   the free packets.
+- Who receives a message that cannot be taken apart or opened ends only the session
+  (`IConnection::Abandon`, called by `MessageTypeReadJob` and `SealedConnection`): anyone who sees the packets
+  can send such a message. The connection is lost then, on the other side too: it is sent a `Close` packet, and
+  another one for each packet it still sends in the old session.
+  Any thread may call `Abandon`, but only the receiver marks the connection as lost
+  (`ConnectionEvents::RunAsReceiver`): the send thread then takes away the queues that the receiver uses.
 - When the other side was started anew, the connection is lost (`IsLost`).
   `Connection::Restart` begins the next session with the same packets, at `SendingSyn` on
   the connecting side and at `SendingSynAck` on the accepting side.
+- Both programs may still be the same in the new session, with packets of the old one on their way. So the side that
+  connects takes another connection ID and another instance number in `Restart`, as if it had been started
+  anew: packets with the old ID belong to no connection.
 - `SendingSyn` ignores all packets: they are late, from the session before or from before the
   SYN is repeated.
 - With keys (`KeyRing`, given to `FastTransportContext`) the SYN and the SYN-ACK carry the
@@ -465,8 +473,8 @@ flowchart LR
   message again, and another ID than the sealed one is refused.
 - The packets of a message end in the same places after it was opened (`Sealer::Seal`,
   `ends`): `MessageReader` hands over whole packets, and the client's cache keeps them.
-- A message that was changed, or comes twice (`ReplayWindow`), closes the connection, as any
-  message does that cannot be taken apart.
+- A message that was changed, or comes twice (`ReplayWindow`), ends the session, as any
+  message does that cannot be taken apart. The next one has new keys.
 - The keys change by themselves: each direction has its own (`KeyChain`), and a new one every 2^22 frames, which is
   about 32 GB with packets of 8 KB and 128 GB with 1300 bytes. The number of a frame tells which key it needs, so nothing
   is sent for that. As in TLS 1.3 each key comes from a secret that is then replaced by one made from it: who

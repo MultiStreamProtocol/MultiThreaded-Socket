@@ -5,13 +5,17 @@ Each file gets streams of whole pages, which the server may write several at a t
 again and again over earlier ones, with small writes over their ends in between. After about
 every third stream comes an fsync, and the server's file must hold everything then: at the end
 alone, later writes would hide a lost one. Finally the files are compared through the mount too.
+With --forge the server lives, and only sessions end.
 Runs inside snp-bench-image as root; start it through run.sh.
 """
 
 import argparse
 import mmap
 import os
+import queue
 import random
+import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -88,6 +92,56 @@ class Writer(threading.Thread):
             self.error = error
 
 
+class Forger(threading.Thread):
+    """Watches the packets, as somebody on the way could, and sends wrong ones between them."""
+
+    HEADER = struct.Struct("<ihHHIIH")  # Header in HeaderBuffer.hpp
+    DATA = 4
+    CLOSE = 32
+    THREADS = 4  # each program uses as many ports in a row
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self._raw = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW)
+        self._requests = queue.SimpleQueue()
+        self.sent = 0
+
+    def forge(self, from_port):
+        """After the next packet with data from this program."""
+        self._requests.put(from_port)
+
+    def run(self):
+        while True:
+            first = self._requests.get()
+            # A new one each time: in an older one wait packets from long ago.
+            with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800)) as wire:
+                wire.bind(("lo", 0))
+                self._forge(first, wire)
+            self.sent += 1
+
+    def _forge(self, first, wire):
+        while True:
+            datagram = wire.recv(200)[14:]
+            if datagram[9] != socket.IPPROTO_UDP:
+                continue
+            source, target = struct.unpack("!HH", datagram[20:24])
+            if not first <= source < first + self.THREADS or len(datagram) < 28 + self.HEADER.size:
+                continue
+            magic, kind, sender, receiver, number, _, _ = self.HEADER.unpack_from(datagram, 28)
+            if kind != self.DATA:
+                continue
+            # Every second time that the program does not know the connection.
+            forged = self.DATA if self.sent % 2 == 0 else self.CLOSE
+            payload = os.urandom(64) if forged == self.DATA else b""
+            # A little ahead: the true ones with these numbers come later, and are dropped.
+            for ahead in range(1, 6000, 100):
+                packet = self.HEADER.pack(magic, forged, sender, receiver, (number + ahead) % (1 << 32), 0, len(payload)) + payload
+                udp = struct.pack("!HHHH", source, target, 8 + len(packet), 0) + packet
+                ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 0, 0, 64, socket.IPPROTO_UDP, 0, datagram[12:16], datagram[16:20])
+                self._raw.sendto(ip + udp, (socket.inet_ntoa(datagram[16:20]), 0))
+            return
+
+
 def start(name, *arguments):
     with open(WORK / f"{name}.log", "a", encoding="utf-8") as log:
         return subprocess.Popen([str(BINARIES / name), *arguments], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
@@ -111,7 +165,9 @@ def main():
     parser.add_argument("--seconds", type=float, default=35)
     parser.add_argument("--server-options", default="--direct-writes")
     parser.add_argument("--encryption", action="store_true", help="with --key-file on both sides")
+    parser.add_argument("--forge", action="store_true", help="do not kill the server: send wrong packets in the name of one of the programs, which must only end the session; with --encryption, as nobody notices wrong data without it")
     arguments = parser.parse_args()
+    arguments.encryption = arguments.encryption or arguments.forge
     for name in ("client-cache", "server-cache", "share"):
         (WORK / name).mkdir()
     MOUNT.mkdir(parents=True)
@@ -140,9 +196,15 @@ def main():
         writer.start()
     pause = random.Random(5)
     kills = 0
+    forger = Forger() if arguments.forge else None
+    if forger is not None:
+        forger.start()
     end = time.monotonic() + arguments.seconds
     while time.monotonic() < end:
         time.sleep(pause.uniform(0.3, 1.5))
+        if forger is not None:
+            forger.forge(pause.choice((31100, int(CLIENT_PORT))))
+            continue
         server.kill()
         server.wait()
         kills += 1
@@ -153,6 +215,11 @@ def main():
     for writer in writers:
         writer.join(max(0.0, deadline - time.monotonic()))
 
+    if forger is not None:
+        ended = (WORK / "SimpleNetworkProtocolClient.log").read_text(errors="replace").count("a new session with the server begins")
+        print(f"Wrong packets were sent {forger.sent} times, {ended} sessions ended.")
+        if ended < 3 or server.poll() is not None:
+            sys.exit("error: they did not end sessions, or the server has ended")
     print(f"The server was killed {kills} times.")
     results = [check(writer) for writer in writers]
     client_lives = client.poll() is None

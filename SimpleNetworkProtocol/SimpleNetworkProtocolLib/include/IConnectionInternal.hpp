@@ -71,7 +71,7 @@ public:
     // Only a SYN-ACK connects then.
     [[nodiscard]] virtual bool HasKeys() const = 0;
 
-    [[nodiscard]] virtual const ConnectionKey& GetConnectionKey() const = 0;
+    [[nodiscard]] virtual ConnectionKey GetConnectionKey() const = 0;
 
     virtual IPacket::Ptr GetFreeSendPacket() = 0;
     virtual void AddFreeUserSendPackets(IPacket::List&& freePackets) = 0;

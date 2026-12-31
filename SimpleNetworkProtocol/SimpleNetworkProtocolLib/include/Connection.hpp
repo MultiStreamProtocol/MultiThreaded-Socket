@@ -88,6 +88,7 @@ public:
     void ExpectRestart() override { _expectsRestart = true; }
     [[nodiscard]] bool IsLost() const override { return _lost; }
     [[nodiscard]] bool Restart(std::stop_token stop) override;
+    void Abandon() override;
     [[nodiscard]] std::uint32_t GetSession() const override { return _session; }
     void SendInSession(std::uint32_t session, IPacket::List&& data) override;
     void SendUrgent(std::uint32_t session, IPacket::List&& data) override;
@@ -120,7 +121,7 @@ public:
     [[nodiscard]] IPacket::List OnRecvPackets(IPacket::List&& packets);
     [[nodiscard]] IPacket::List OnRecvPackets(IPacket::Ptr&& packet);
 
-    [[nodiscard]] const ConnectionKey& GetConnectionKey() const override;
+    [[nodiscard]] ConnectionKey GetConnectionKey() const override;
     // Of the process, never used again.
     [[nodiscard]] std::uint32_t GetNumber() const noexcept { return _number; }
     [[nodiscard]] OutgoingPacket::List GetPacketsToSend();
@@ -171,7 +172,9 @@ private:
     inline static std::atomic<std::uint32_t> _lastNumber { 0 };
     const std::uint32_t _number = ++_lastNumber;
     std::shared_ptr<ConnectionContext> _context;
-    ConnectionKey _key;
+    const ConnectionAddr _address; // of the other side
+    // Another one in each session of the side that connects (Restart).
+    std::atomic<ConnectionID> _id;
 
     std::shared_ptr<IPacket::List> _servicePackets;
     LockedList<IPacket::Ptr> _freeRecvPackets;
@@ -208,6 +211,13 @@ private:
     // Send thread, for ConnectionLog: `sent` packets go of `allowed`.
     void WriteLog(std::size_t allowed, std::size_t sent);
     void OnLost();
+    // Under _sessionMutex. Nothing if it is lost already.
+    void MarkLost();
+    // After MarkLost, without the mutex.
+    void WakeAfterLoss();
+    // For Restart, while nothing is sent or received.
+    void DropReceived();
+    void BeginNewIdentity();
     void DrainSend();
 
     struct Peer {

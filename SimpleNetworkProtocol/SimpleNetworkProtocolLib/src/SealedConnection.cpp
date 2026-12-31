@@ -443,11 +443,28 @@ void SealedConnection::DropReceived()
 
 IPacket::List SealedConnection::Refuse(const char* reason, IPacket::List&& sealed)
 {
-    LOGGER() << "[SealedConnection] " << "the connection is closed, a message cannot be opened: " << reason;
+    LOGGER() << "[SealedConnection] " << "the session ends, a message cannot be opened: " << reason;
     _below->AddFreeRecvPackets(std::move(sealed));
     DropReceived();
-    Close();
+    _refused = nullptr;
+    Abandon();
+    // The rest of the session is of no use either: nobody can tell where a message begins.
+    while (_below->IsLost()) {
+        auto rest = _below->Recv({}, {});
+        if (rest.empty()) {
+            break;
+        }
+        _below->AddFreeRecvPackets(std::move(rest));
+    }
     return {};
+}
+
+void SealedConnection::Abandon()
+{
+    _below->Abandon();
+    if (_below->IsClosed()) {
+        Close();
+    }
 }
 
 void SealedConnection::Close()

@@ -77,11 +77,14 @@ void MessageTypeReadJob::ExecuteReadNetwork(std::stop_token stop, ITaskScheduler
         }
     };
     constexpr auto NoType = "it has no type";
-    // Nobody can tell where the next message begins: nothing more is read.
+    // Nobody can tell where the next message begins: nothing more of this session is read.
     const auto refuse = [&](const std::string& reason) {
-        LOGGER() << "[MessageTypeReadJob] " << "the connection is closed, the other side sent a wrong message: " << reason;
+        LOGGER() << "[MessageTypeReadJob] " << "the session ends, the other side sent a wrong message: " << reason;
         connection.AddFreeRecvPackets(std::move(_messages));
-        connection.Close();
+        connection.Abandon();
+        if (connection.IsLost()) {
+            restart();
+        }
     };
 
     while (_messages.empty()) {

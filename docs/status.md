@@ -261,6 +261,11 @@ and no packets are created while running.
   above both, with `CompressionRule`, `WorkerPool` and `OrderedLane`. `Connection` still needs `PacketSealer` for the handshake.
 - `--key-file` takes the memory for the network twice, sealed and plain. It has not been
   tried how much less would do.
+- Who sees the packets and can send some in the name of a program can stop the work, though not read or
+  change anything. Wrong data and a wrong `Close` only end the session (`killtest/run.sh --forge`). But a forged `Sack` for
+  a packet that was lost stops the connection for ever: it is not sent again. With 2 % loss all writes hung after a few of them;
+  nothing happens without loss. A proof in each `Sack`, made with a key of the session, would close that. One in each packet
+  would also keep wrong data from ending a session.
 - What stays unprotected with keys: the headers of packets, the acknowledgements, the
   `Close` packet and the mark of a write that an `fsync` took along (`HurriedBit`). Whoever recorded a SYN of an earlier program can also send it again from
   the same address: the accepting side then gives up its session and answers. They learn
@@ -272,9 +277,8 @@ and no packets are created while running.
   kind in `RequestReclaimLeaves` is checked, so it can make a link and use that as a
   directory. `openat2` with `RESOLVE_BENEATH` would close that.
 - The client asks `MessageReader::IsBad` only for the answer to a read. Any other cut answer is
-  read as zeros, and an error of 0 means success. Neither side recovers from a connection that was closed
-  because of a wrong message: the server stays up but serves nothing until it is started
-  again, and requests on the client may wait until the unmount.
+  read as zeros, and an error of 0 means success. A wrong message
+  ends only the session (`IConnection::Abandon`), and the requests are sent again in the next one.
 - The last packet of a message is sent untrimmed (`MessageWriter::GetWritedPackets`). If
   the other side leaves out fields there, old bytes are read and nobody notices.
 

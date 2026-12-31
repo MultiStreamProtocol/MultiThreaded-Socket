@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <future>
 #include <memory>
 #include <net/if.h>
@@ -718,6 +719,84 @@ TEST(ConnectionStateTest, AcceptingSideStartsAnew)
     clientSide->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(RestartPackets));
     SendNumbered(*serverSide, *clientSide, 1000);
     EXPECT_EQ(CountFreeSendPackets(*serverSide, RestartPackets), RestartPackets);
+}
+
+namespace {
+    // One of them; true: the one that connects.
+    class AbandonedSessionTest : public testing::TestWithParam<bool> { };
+} // namespace
+
+// Both programs go on. It was closed for ever.
+TEST_P(AbandonedSessionTest, BothSidesBeginANewOne)
+{
+    FastTransportContext client(ConnectionAddr("127.0.0.1", 25800), FastTransport::Test::PayloadSize());
+    FastTransportContext server(ConnectionAddr("127.0.0.1", 25700), FastTransport::Test::PayloadSize());
+    const auto serverSide = server.Connect(ConnectionAddr("127.0.0.1", 25800));
+    const std::stop_source stop;
+    const auto clientSide = client.Accept(stop.get_token());
+    for (const auto& side : { serverSide, clientSide }) {
+        side->ExpectRestart();
+        side->AddFreeSendPackets(FastTransport::Test::CreateBuffers(RestartPackets));
+        side->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(RestartPackets));
+    }
+    for (std::uint32_t session = 1; session <= 3; ++session) {
+        SendNumbered(*serverSide, *clientSide, 100);
+        SendNumbered(*clientSide, *serverSide, 100);
+        // On their way in both directions, or not taken by the application: they must not
+        // come in the next session.
+        for (const auto& side : { serverSide, clientSide }) {
+            IPacket::List late = side->TryGetFreeSendPackets();
+            side->Send(late.TryGenerate(500));
+            side->AddFreeSendPackets(std::move(late));
+        }
+        const auto& abandoned = GetParam() ? serverSide : clientSide;
+        const auto& other = GetParam() ? clientSide : serverSide;
+        abandoned->Abandon();
+        EXPECT_TRUE(abandoned->IsLost());
+        // The other one learns of it at the latest from the SYN, and that is sent by Restart.
+        std::jthread restart([&] { EXPECT_TRUE(abandoned->Restart(stop.get_token())); });
+        ASSERT_TRUE(WaitUntilLost(*other));
+        ASSERT_TRUE(other->Restart(stop.get_token()));
+        restart.join();
+        EXPECT_EQ(serverSide->GetSession(), session);
+        EXPECT_EQ(clientSide->GetSession(), session);
+    }
+    SendNumbered(*serverSide, *clientSide, 2000);
+    SendNumbered(*clientSide, *serverSide, 2000);
+    EXPECT_EQ(CountFreeSendPackets(*serverSide, RestartPackets), RestartPackets);
+    EXPECT_EQ(CountFreeSendPackets(*clientSide, RestartPackets), RestartPackets);
+}
+
+INSTANTIATE_TEST_SUITE_P(ConnectionStateTest, AbandonedSessionTest, testing::Bool());
+
+// The application calls Abandon in a thread of its own. The send thread took the queues away
+// while the receiver still used them.
+TEST(ConnectionStateTest, OnlyTheReceiverEndsAnAbandonedSession)
+{
+    class Receiver final : public ConnectionEvents {
+    public:
+        void OnSendPacket() override { }
+        void RunAsReceiver(const std::function<void()>& work) override { _work = work; }
+        void FinishBatch() const { _work(); }
+
+    private:
+        std::function<void()> _work;
+    };
+    Receiver receiver;
+    Connection connection(ConnectionState::WaitingSynAckState, ConnectionAddr(), 1, receiver);
+    connection.ExpectRestart();
+    connection.Abandon();
+    EXPECT_FALSE(connection.IsLost()) << "the receiver is at work";
+    receiver.FinishBatch();
+    EXPECT_TRUE(connection.IsLost());
+}
+
+TEST(ConnectionStateTest, AbandonClosesAConnectionThatDoesNotExpectARestart)
+{
+    NullConnectionEvents events;
+    Connection connection(ConnectionState::WaitingSynAckState, ConnectionAddr(), 1, events);
+    connection.Abandon();
+    EXPECT_TRUE(connection.IsClosed());
 }
 
 namespace {

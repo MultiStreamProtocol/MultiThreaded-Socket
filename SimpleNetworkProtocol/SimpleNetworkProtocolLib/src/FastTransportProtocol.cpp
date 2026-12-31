@@ -127,7 +127,12 @@ IPacket::List FastTransportContext::OnReceive(IPacket::List&& packets) // NOLINT
             freePackets.splice(OnReceive(std::move(single.front())));
             continue;
         }
-        const ConnectionKey& key = connection->GetConnectionKey();
+        if (connection->IsLost()) {
+            // The other side goes on with a session that has ended here (OnAbandoned), if the
+            // first packet that said so got lost.
+            RequestReset(*packets.front());
+        }
+        const ConnectionKey key = connection->GetConnectionKey();
         const auto end = std::ranges::find_if(packets, [&key](const IPacket::Ptr& packet) { return !IsFor(*packet, key); });
         IPacket::List samePackets;
         samePackets.splice(packets, packets.begin(), end);
@@ -245,10 +250,45 @@ void FastTransportContext::CountDropped(const IPacket& packet)
 
 void FastTransportContext::RequestReset(const IPacket& packet)
 {
+    RequestReset(packet.GetDstAddr(), packet.GetSrcConnectionID(), packet.GetDstConnectionID());
+}
+
+void FastTransportContext::RequestReset(const ConnectionAddr& address, ConnectionID peer, ConnectionID connection)
+{
     const std::scoped_lock lock(_resetsMutex);
     if (_resets.size() < MaxResets) {
-        _resets.push_back({ .address = packet.GetDstAddr(), .peer = packet.GetSrcConnectionID(), .connection = packet.GetDstConnectionID() });
+        _resets.push_back({ .address = address, .peer = peer, .connection = connection });
     }
+}
+
+void FastTransportContext::RunAsReceiver(const std::function<void()>& work)
+{
+    {
+        const std::scoped_lock lock(_receiving);
+        work();
+    }
+    // Packets that came meanwhile: their thread did not wait for the lock.
+    OnIncomingPackets();
+}
+
+void FastTransportContext::OnAbandoned(const ConnectionKey& key, ConnectionID peer)
+{
+    RequestReset(key.GetDestinaionAddr(), peer, key.GetID());
+    OnSendPacket();
+}
+
+ConnectionID FastTransportContext::OnNewSession(const ConnectionKey& key)
+{
+    const std::scoped_lock lock(_connectionsMutex);
+    auto connection = _connections.extract(key);
+    if (connection.empty()) {
+        // It was closed meanwhile.
+        return key.GetID();
+    }
+    const ConnectionID connectionId = GenerateID();
+    connection.key() = ConnectionKey(key.GetDestinaionAddr(), connectionId);
+    _connections.insert(std::move(connection));
+    return connectionId;
 }
 
 OutgoingPacket::List FastTransportContext::MakeResets()

@@ -84,6 +84,11 @@ public:
     // is dropped. Most transports never wait there.
     virtual void StopSending() noexcept { }
 
+    // The other side sent something nobody can read, or somebody else did in its name. The
+    // session ends as if the other side had been started anew: the connection is lost, and
+    // the application calls Restart. Without ExpectRestart it is closed.
+    virtual void Abandon() { Close(); }
+
     virtual void Close() = 0;
     [[nodiscard]] virtual bool IsClosed() const = 0;
 };

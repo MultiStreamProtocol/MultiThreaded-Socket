@@ -92,6 +92,7 @@ public:
     void SendHurrying(std::uint32_t session, IPacket::List&& data, std::vector<std::uint64_t>&& needed) override;
     void StopSending() noexcept override { _stopSending.request_stop(); }
 
+    void Abandon() override;
     void Close() override;
     [[nodiscard]] bool IsClosed() const override { return _below->IsClosed(); }
 
@@ -176,7 +177,7 @@ private:
     void Open(Incoming& message);
     // Gives back the packets of all that came and was not delivered.
     void DropReceived();
-    // The connection cannot be used after that. Returns no packets.
+    // The session ends (IConnection::Abandon). Returns no packets.
     IPacket::List Refuse(const char* reason, IPacket::List&& sealed);
 
     IConnection::Ptr _below;

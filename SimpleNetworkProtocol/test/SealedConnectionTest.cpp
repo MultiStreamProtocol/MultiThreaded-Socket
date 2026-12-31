@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <deque>
 #include <future>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <span>
@@ -319,6 +320,60 @@ TEST(SealedConnectionTest, ASendThatWaitsGivesUp)
     ASSERT_EQ(sending.wait_for(10s), std::future_status::ready);
     pair.server.AddFreeSendPackets(writer.GetPackets());
     EXPECT_EQ(pair.server.GetSendPool()->CountFree(), Packets) << "those of the message are back";
+}
+
+// Both programs go on. The connection was closed for ever.
+TEST(SealedConnectionTest, AForgedMessageOnlyEndsTheSession)
+{
+    const ConnectionAddr clientAddress("127.0.0.1", 27220);
+    const std::stop_source stop;
+    FastTransportContext clientContext(clientAddress, FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
+    FastTransportContext serverContext(ConnectionAddr("127.0.0.1", 27230), FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
+    const auto belowServer = serverContext.Connect(clientAddress);
+    const auto belowClient = clientContext.Accept(stop.get_token());
+    SealedConnection server(belowServer, Side::Connecting, SealOn::Sender, Compression::Auto);
+    SealedConnection client(belowClient, Side::Accepting, SealOn::Workers, Compression::Auto);
+    for (IConnection* const connection : std::initializer_list<IConnection*> { belowServer.get(), belowClient.get(), &server, &client }) {
+        connection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(Packets));
+        connection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(Packets));
+    }
+    ASSERT_TRUE(client.Begin(stop.get_token()));
+    ASSERT_TRUE(server.Begin(stop.get_token()));
+
+    const auto pass = [&](SealedConnection& from, SealedConnection& target, std::uint64_t messageId) {
+        from.Send(WriteMessage(from, stop.get_token(), messageId, 40));
+        ExpectMessage(target, target.Recv(stop.get_token(), {}), messageId, 40);
+    };
+    // Below the encryption: as if somebody had sent it in the name of `from`.
+    const auto forge = [&](IConnection& from) {
+        MessageWriter writer(from.GetFreeSendPackets(stop.get_token()));
+        writer.SetId(3);
+        writer << std::string(Text);
+        from.Send(writer.GetWritedPackets());
+        from.AddFreeSendPackets(writer.GetPackets());
+    };
+    const auto expectNewSession = [&](SealedConnection& refusing, SealedConnection& other) {
+        EXPECT_TRUE(refusing.Recv(stop.get_token(), {}).empty());
+        ASSERT_TRUE(refusing.IsLost());
+        const std::jthread restart([&] { EXPECT_TRUE(refusing.Restart(stop.get_token())); });
+        EXPECT_TRUE(other.Recv(stop.get_token(), {}).empty()) << "it learns of that";
+        ASSERT_TRUE(other.IsLost());
+        ASSERT_TRUE(other.Restart(stop.get_token()));
+    };
+    for (std::uint64_t round = 1; round <= 3; ++round) {
+        pass(server, client, round);
+        pass(client, server, round);
+        forge(*belowServer);
+        expectNewSession(client, server);
+        pass(server, client, round);
+        pass(client, server, round);
+        forge(*belowClient);
+        expectNewSession(server, client);
+    }
+    pass(server, client, 9);
+    pass(client, server, 9);
+    EXPECT_EQ(client.GetSendPool()->CountFree(), Packets);
+    EXPECT_EQ(server.GetSendPool()->CountFree(), Packets);
 }
 
 // Over the network, more than all packets hold, with the other side started anew.

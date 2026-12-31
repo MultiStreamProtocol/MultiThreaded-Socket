@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -51,6 +52,9 @@ public:
     [[nodiscard]] std::size_t GetConnectionCount() const;
 
     void OnSendPacket() override;
+    void RunAsReceiver(const std::function<void()>& work) override;
+    void OnAbandoned(const ConnectionKey& key, ConnectionID peer) override;
+    [[nodiscard]] ConnectionID OnNewSession(const ConnectionKey& key) override;
     void OnOutgoingPackets() override;
     // The thread of a socket: processes what was received, unless another thread does. That
     // one takes the new packets too, so nobody waits.
@@ -152,6 +156,7 @@ private:
     // Tells the sender of `packet` that its connection is unknown here: this
     // program was started anew.
     void RequestReset(const IPacket& packet);
+    void RequestReset(const ConnectionAddr& address, ConnectionID peer, ConnectionID connection);
     [[nodiscard]] OutgoingPacket::List MakeResets();
 };
 } // namespace FastTransport::Protocol
