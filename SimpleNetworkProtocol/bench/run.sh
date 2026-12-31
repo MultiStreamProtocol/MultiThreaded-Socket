@@ -3,7 +3,7 @@
 # How to read the results, and earlier ones: docs/performance.md.
 #
 # Usage: SimpleNetworkProtocol/bench/run.sh [--rounds N] [--packet-size SIZE] [--tests LIST]
-#                                              [--server-options OPTIONS]
+#                                              [--server-options OPTIONS] [--encryption]
 #   see bench.py for the options; the default is 5 rounds of all tests with 1300 bytes
 #
 # The server and client are built first in SimpleNetworkProtocol/build-bench: RelWithDebInfo,

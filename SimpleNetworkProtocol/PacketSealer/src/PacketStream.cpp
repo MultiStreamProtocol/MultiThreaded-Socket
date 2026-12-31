@@ -56,13 +56,27 @@ PacketFiller::PacketFiller(IPacket::List&& packets, std::size_t reserved)
 std::span<std::byte> PacketFiller::GetNext()
 {
     if (_offset == (*_packet)->GetCapacity()) {
-        (*_packet)->SetPayloadSize(_offset);
-        ++_packet;
-        assert(_packet != _packets.end());
-        ++_used;
-        _offset = 0;
+        GoToNextPacket();
     }
     return (*_packet)->GetPayloadBuffer().subspan(_offset);
+}
+
+void PacketFiller::GoToNextPacket()
+{
+    (*_packet)->SetPayloadSize(_offset);
+    ++_packet;
+    assert(_packet != _packets.end());
+    ++_used;
+    _offset = 0;
+}
+
+void PacketFiller::EndPacket()
+{
+    if (_offset == (*_packet)->GetCapacity()) {
+        // That one is full: an empty one ends.
+        GoToNextPacket();
+    }
+    GoToNextPacket();
 }
 
 void PacketFiller::Write(std::span<const std::byte> bytes)

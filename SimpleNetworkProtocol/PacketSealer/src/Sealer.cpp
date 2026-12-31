@@ -29,54 +29,61 @@ Sealer::Sealer(std::shared_ptr<SessionKeys> keys)
 }
 
 template <class Add>
-void Sealer::SplitIntoFrames(const PayloadParts& plain, const Add& add)
+void Sealer::SplitIntoFrames(const PayloadParts& plain, std::span<const std::size_t> ends, const Add& add)
 {
+    std::size_t position = 0;
     std::size_t gathered = 0;
+    const auto flush = [&](bool endsPacket) { add(Frame { .size = static_cast<std::uint32_t>(std::exchange(gathered, 0)), .endsPacket = endsPacket }); };
     for (const auto part : plain.Get()) {
         const bool whole = part.size() >= LeastWholePart;
         if (whole && gathered != 0) {
-            add(std::exchange(gathered, 0));
+            flush(false);
         }
+        position += part.size();
         gathered += part.size();
         while (gathered >= FrameHeader::MaxPlainSize) {
-            add(FrameHeader::MaxPlainSize);
+            add(Frame { .size = FrameHeader::MaxPlainSize, .endsPacket = false });
             gathered -= FrameHeader::MaxPlainSize;
         }
+        // Several at one place: empty packets.
+        for (; !ends.empty() && ends.front() <= position; ends = ends.subspan(1)) {
+            flush(true);
+        }
         if (whole && gathered != 0) {
-            add(std::exchange(gathered, 0));
+            flush(false);
         }
     }
     // Data of no bytes has a frame too: that it is empty is protected like the rest.
     if (gathered != 0 || plain.Size() == 0) {
-        add(gathered);
+        flush(false);
     }
 }
 
-std::size_t Sealer::CountPackets(const PayloadParts& plain, std::size_t payloadSize, std::size_t reserved)
+std::size_t Sealer::CountPackets(const PayloadParts& plain, std::span<const std::size_t> ends, std::size_t payloadSize, std::size_t reserved)
 {
     std::size_t size = reserved + plain.Size();
-    SplitIntoFrames(plain, [&size](std::size_t /*frame*/) { size += FrameHeader::Overhead; });
+    SplitIntoFrames(plain, ends, [&size](const Frame& /*frame*/) { size += FrameHeader::Overhead; });
     return Protocol::CountPackets(size, payloadSize);
 }
 
-std::optional<IPacket::List> Sealer::Seal(const PayloadParts& plain, const MessageContext& context, IPacket::List& free, Acceleration acceleration, std::size_t reserved)
+std::optional<IPacket::List> Sealer::Seal(const PayloadParts& plain, std::span<const std::size_t> ends, const MessageContext& context, IPacket::List& free, Acceleration acceleration, std::size_t reserved)
 {
     if (free.empty()) {
         return std::nullopt;
     }
-    const std::size_t needed = CountPackets(plain, free.front()->GetCapacity(), reserved);
+    const std::size_t needed = CountPackets(plain, ends, free.front()->GetCapacity(), reserved);
     if (free.size() < needed) {
         return std::nullopt;
     }
     _frames.clear();
-    SplitIntoFrames(plain, [this](std::size_t frame) { _frames.push_back(static_cast<std::uint32_t>(frame)); });
+    SplitIntoFrames(plain, ends, [this](const Frame& frame) { _frames.push_back(frame); });
 
     const std::uint64_t first = _keys->TakeNumbers(_frames.size());
     PartsReader reader(plain);
     PacketFiller filler(free.TryGenerate(needed), reserved);
     for (std::uint32_t index = 0; index < _frames.size(); ++index) {
-        const std::uint32_t size = _frames[index];
-        FrameHeader header { .number = first + index, .storedSize = size, .plainSize = size };
+        const auto [size, endsPacket] = _frames[index];
+        FrameHeader header { .number = first + index, .storedSize = size, .plainSize = size, .codec = Codec::None, .endsPacket = endsPacket };
 
         std::span<const std::byte> piece;
         if (acceleration != NoCompression && size >= LeastToCompress) {

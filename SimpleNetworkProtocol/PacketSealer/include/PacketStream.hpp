@@ -41,12 +41,16 @@ public:
     [[nodiscard]] std::span<std::byte> GetNext();
     void Advance(std::size_t size) noexcept { _offset += size; }
     void Write(std::span<const std::byte> bytes);
+    // The packet that comes to its end here is not full: what follows begins in the next.
+    void EndPacket();
     // Returns those with something in them; the last one ends where the data does. The
     // others go to the front of `free`.
     [[nodiscard]] IPacket::List Finish(IPacket::List& free);
 
 private:
     IPacket::List _packets;
+    void GoToNextPacket();
+
     IPacket::List::Iterator _packet;
     std::size_t _used = 1;
     std::size_t _offset;

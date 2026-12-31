@@ -101,7 +101,7 @@ namespace {
     {
         const auto packets = ToPackets(plain, LargePayload, 0);
         auto free = UDPQueue::CreateBuffers(100, LargePayload);
-        const auto sealed = sealer.Seal(AllOf(packets, 0), context, free, acceleration, 0);
+        const auto sealed = sealer.Seal(AllOf(packets, 0), {}, context, free, acceleration, 0);
         return sealed ? ToBytes(AllOf(*sealed, 0)) : Bytes {};
     }
 
@@ -146,8 +146,8 @@ TEST_P(PacketSealerTest, WhatIsOpenedIsWhatWasSealed)
         for (const auto& bytes : { MakeText(size), MakeNoise(size) }) {
             for (const std::size_t offset : { std::size_t { 0 }, std::size_t { 100 } }) {
                 const auto plain = ToPackets(bytes, payloadSize, offset);
-                const auto needed = Sealer::CountPackets(AllOf(plain, offset), payloadSize, Reserved);
-                auto sealed = sealer.Seal(AllOf(plain, offset), Context, free, acceleration, Reserved);
+                const auto needed = Sealer::CountPackets(AllOf(plain, offset), {}, payloadSize, Reserved);
+                auto sealed = sealer.Seal(AllOf(plain, offset), {}, Context, free, acceleration, Reserved);
                 ASSERT_TRUE(sealed) << size;
                 EXPECT_LE(sealed->size(), needed);
                 EXPECT_EQ(free.size() + sealed->size(), Free);
@@ -155,7 +155,7 @@ TEST_P(PacketSealerTest, WhatIsOpenedIsWhatWasSealed)
 
                 auto opened = opener.Open(AllOf(*sealed, Reserved), Context, free);
                 ASSERT_TRUE(opened) << size;
-                EXPECT_EQ(opened->size(), Opener::CountPackets(size, payloadSize));
+                EXPECT_EQ(opened->size(), std::max<std::size_t>(CountPackets(size, payloadSize), 1));
                 EXPECT_EQ(ToBytes(AllOf(*opened, 0)), bytes) << size;
 
                 free.splice(std::move(*sealed));
@@ -163,6 +163,45 @@ TEST_P(PacketSealerTest, WhatIsOpenedIsWhatWasSealed)
                 ASSERT_EQ(free.size(), Free);
             }
         }
+    }
+}
+
+// A message has its fields in one packet, its data in others, and maybe fields again.
+TEST_P(PacketSealerTest, PacketsEndWhereTheyDid)
+{
+    const auto [payloadSize, accelerationParam] = GetParam();
+    const auto keys = MakeKeys();
+    Sealer sealer(keys);
+    Opener opener(keys);
+    const std::size_t full = payloadSize;
+    for (const std::vector<std::size_t>& sizes : { std::vector<std::size_t> { 20, full, full, 700 }, { 20, 30, 40 }, { full, 5, full }, { full - 1, full, full }, { 20, 0, 0, 30 }, { full, 0, 30 }, { 50, full, full, full, full, full, full, full, full, 1, full, 12 } }) {
+        auto plain = UDPQueue::CreateBuffers(sizes.size(), payloadSize);
+        std::vector<std::size_t> ends;
+        std::size_t position = 0;
+        auto size = sizes.begin();
+        for (auto& packet : plain) {
+            packet->SetPayloadSize(*size);
+            std::ranges::fill(packet->GetPayload(), static_cast<std::byte>(size - sizes.begin() + 1));
+            position += *size;
+            if (*size < full && size + 1 != sizes.end()) {
+                ends.push_back(position);
+            }
+            ++size;
+        }
+        auto free = UDPQueue::CreateBuffers(100, payloadSize);
+        const auto sealed = sealer.Seal(AllOf(plain, 0), ends, Context, free, static_cast<Sealer::Acceleration>(accelerationParam), 12);
+        ASSERT_TRUE(sealed);
+        const auto info = Opener::Inspect(AllOf(*sealed, 12), payloadSize);
+        ASSERT_TRUE(info);
+        EXPECT_EQ(info->packets, sizes.size());
+        const auto opened = opener.Open(AllOf(*sealed, 12), Context, free);
+        ASSERT_TRUE(opened);
+        std::vector<std::size_t> openedSizes;
+        for (const auto& packet : *opened) {
+            openedSizes.push_back(packet->GetPayload().size());
+        }
+        EXPECT_EQ(openedSizes, sizes);
+        EXPECT_EQ(ToBytes(AllOf(*opened, 0)), ToBytes(AllOf(plain, 0)));
     }
 }
 
@@ -256,14 +295,14 @@ TEST(PacketSealerTest, TooFewPacketsAreGivenBack)
     Opener opener(keys);
     const auto bytes = MakeText(BlockSize);
     const auto plain = ToPackets(bytes, LargePayload, 0);
-    const std::size_t needed = Sealer::CountPackets(AllOf(plain, 0), LargePayload, 0);
+    const std::size_t needed = Sealer::CountPackets(AllOf(plain, 0), {}, LargePayload, 0);
     auto none = IPacket::List();
-    EXPECT_FALSE(sealer.Seal(AllOf(plain, 0), Context, none, 1, 0));
+    EXPECT_FALSE(sealer.Seal(AllOf(plain, 0), {}, Context, none, 1, 0));
     auto free = UDPQueue::CreateBuffers(needed - 1, LargePayload);
-    EXPECT_FALSE(sealer.Seal(AllOf(plain, 0), Context, free, 1, 0));
+    EXPECT_FALSE(sealer.Seal(AllOf(plain, 0), {}, Context, free, 1, 0));
     EXPECT_EQ(free.size(), needed - 1);
     free.splice(UDPQueue::CreateBuffers(1, LargePayload));
-    const auto sealed = sealer.Seal(AllOf(plain, 0), Context, free, 1, 0);
+    const auto sealed = sealer.Seal(AllOf(plain, 0), {}, Context, free, 1, 0);
     ASSERT_TRUE(sealed);
 
     auto few = UDPQueue::CreateBuffers((BlockSize / LargePayload) - 1, LargePayload);
@@ -285,7 +324,7 @@ TEST(PacketSealerTest, NoPacketIsCreatedOrDestroyed)
     auto free = UDPQueue::CreateBuffers(60, LargePayload);
     const auto created = Packet::GetCreatedCount();
     const auto destroyed = Packet::GetDestroyedCount();
-    const auto sealed = sealer.Seal(AllOf(plain, 0), Context, free, 1, 0);
+    const auto sealed = sealer.Seal(AllOf(plain, 0), {}, Context, free, 1, 0);
     ASSERT_TRUE(sealed);
     EXPECT_TRUE(opener.Open(AllOf(*sealed, 0), { .messageId = 1, .part = 0 }, free).error() == OpenError::Forged);
     const auto opened = opener.Open(AllOf(*sealed, 0), Context, free);
@@ -334,7 +373,7 @@ TEST(PacketSealerTest, ThreadsWithTheSameKeysNeverShareANumber)
     for (const auto& mine : sealed) {
         for (const auto& message : mine) {
             const auto packets = ToPackets(message, DefaultPayloadSize, 0);
-            const auto info = Opener::Inspect(AllOf(packets, 0));
+            const auto info = Opener::Inspect(AllOf(packets, 0), LargePayload);
             ASSERT_TRUE(info);
             EXPECT_EQ(info->plainSize, BlockSize);
             EXPECT_TRUE(window.Accept(info->firstNumber, info->frames));

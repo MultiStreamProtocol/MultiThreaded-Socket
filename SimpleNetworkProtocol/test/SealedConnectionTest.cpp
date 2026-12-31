@@ -1,0 +1,285 @@
+#include "SealedConnection.hpp"
+#include "FakeConnection.hpp"
+#include "TestConnection.hpp"
+#include "TestPacketSize.hpp"
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <future>
+#include <memory>
+#include <optional>
+#include <span>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "ConnectionAddr.hpp"
+#include "FastTransportProtocol.hpp"
+#include "Hkdf.hpp"
+#include "IConnection.hpp"
+#include "IPacket.hpp"
+#include "MessageReader.hpp"
+#include "MessageWriter.hpp"
+
+namespace FastTransport::Protocol {
+
+using namespace std::chrono_literals;
+
+namespace {
+    using Side = SealedConnection::Side;
+    constexpr std::size_t Packets = 300;
+    constexpr std::string_view Text = "nobody else may read this";
+
+    // Keeps what is sent, and returns what a test gives it.
+    class Wire final : public FastTransport::Test::FakeConnection {
+        using IPacket = Protocol::IPacket;
+
+    public:
+        [[nodiscard]] std::optional<Secret> GetSecret() override { return Secret { std::byte { 7 } }; }
+        [[nodiscard]] bool IsLost() const override { return false; }
+        void SendInSession(std::uint32_t /*session*/, IPacket::List&& data) override { _sent.push_back(std::move(data)); }
+        [[nodiscard]] IPacket::List Recv(std::stop_token stop, IPacket::List&& freePackets) override
+        {
+            return _received.empty() ? FakeConnection::Recv(std::move(stop), std::move(freePackets)) : std::exchange(_received, {});
+        }
+
+        [[nodiscard]] std::vector<IPacket::List>& GetSent() { return _sent; }
+        void Receive(const std::vector<std::vector<std::byte>>& payloads)
+        {
+            auto packets = FastTransport::Test::CreateBuffers(payloads.size());
+            auto payload = payloads.begin();
+            for (auto& packet : packets) {
+                packet->SetPayload(*payload++);
+            }
+            _received.splice(std::move(packets));
+        }
+
+    private:
+        std::vector<IPacket::List> _sent;
+        IPacket::List _received;
+    };
+
+    std::vector<std::vector<std::byte>> Copy(const IPacket::List& message)
+    {
+        std::vector<std::vector<std::byte>> payloads;
+        for (const auto& packet : message) {
+            const auto payload = packet->GetPayload();
+            payloads.emplace_back(payload.begin(), payload.end());
+        }
+        return payloads;
+    }
+
+    // Two sides that share a secret, with a test between them.
+    struct Pair {
+        // NOLINTBEGIN(misc-non-private-member-variables-in-classes)
+        std::shared_ptr<Wire> fromServer = std::make_shared<Wire>();
+        std::shared_ptr<Wire> toClient = std::make_shared<Wire>();
+        SealedConnection server { fromServer, Side::Connecting };
+        SealedConnection client { toClient, Side::Accepting };
+        // NOLINTEND(misc-non-private-member-variables-in-classes)
+
+        Pair()
+        {
+            fromServer->AddFreeSendPackets(FastTransport::Test::CreateBuffers(Packets));
+            server.AddFreeSendPackets(FastTransport::Test::CreateBuffers(Packets));
+            client.AddFreeRecvPackets(FastTransport::Test::CreateBuffers(Packets));
+            const std::stop_source stop;
+            EXPECT_TRUE(server.Begin(stop.get_token()));
+            EXPECT_TRUE(client.Begin(stop.get_token()));
+        }
+
+        // What goes over the wire for a message.
+        std::vector<std::vector<std::byte>> Send(std::uint64_t messageId)
+        {
+            MessageWriter writer(server.TryGetFreeSendPackets());
+            writer.SetId(messageId);
+            writer << std::string(Text);
+            server.Send(writer.GetWritedPackets());
+            server.AddFreeSendPackets(writer.GetPackets());
+            return Copy(fromServer->GetSent().back());
+        }
+
+        IPacket::List Recv() { return client.Recv({}, {}); }
+    } __attribute__((aligned(128)));
+
+    // Fields, and data in packets of its own, as the answer to a read.
+    IPacket::List WriteMessage(IConnection& connection, const std::stop_token& stop, std::uint64_t messageId, std::size_t dataPackets)
+    {
+        IPacket::List free;
+        while (free.size() < dataPackets + 10 && !stop.stop_requested()) {
+            free.splice(connection.GetFreeSendPackets(stop));
+        }
+        MessageWriter writer(std::move(free));
+        writer.SetId(messageId);
+        writer << std::string(Text);
+        auto data = writer.GetDataPackets(dataPackets);
+        for (auto& packet : data) {
+            std::ranges::fill(packet->GetPayload(), static_cast<std::byte>(messageId));
+        }
+        data.back()->SetPayloadSize(77);
+        writer << std::move(data);
+        auto message = writer.GetWritedPackets();
+        connection.AddFreeSendPackets(writer.GetPackets());
+        return message;
+    }
+
+    void ExpectMessage(IConnection& connection, IPacket::List&& message, std::uint64_t messageId, std::size_t dataPackets)
+    {
+        ASSERT_FALSE(message.empty());
+        MessageReader reader(std::move(message));
+        EXPECT_EQ(reader.GetId(), messageId);
+        std::string text;
+        IPacket::List data;
+        reader >> text >> data;
+        ASSERT_EQ(data.size(), dataPackets);
+        EXPECT_EQ(data.back()->GetPayload().size(), 77U);
+        for (const auto& packet : data) {
+            EXPECT_TRUE(std::ranges::all_of(packet->GetPayload(), [&](std::byte value) { return value == static_cast<std::byte>(messageId); }));
+        }
+        EXPECT_FALSE(reader.IsBad());
+        EXPECT_EQ(text, Text);
+        connection.AddFreeRecvPackets(reader.GetPackets());
+        connection.AddFreeRecvPackets(std::move(data));
+    }
+} // namespace
+
+TEST(SealedConnectionTest, OnlyTheOtherSideCanReadAMessage)
+{
+    Pair pair;
+    const auto sent = pair.Send(5);
+    for (const auto& payload : sent) {
+        EXPECT_TRUE(std::ranges::search(payload, std::as_bytes(std::span(Text))).empty());
+    }
+    EXPECT_EQ(pair.server.GetSendPool()->CountFree(), Packets) << "they are free once the message is sealed";
+
+    pair.toClient->Receive(sent);
+    MessageReader reader(pair.Recv());
+    std::string text;
+    reader >> text;
+    EXPECT_EQ(reader.GetId(), 5U);
+    EXPECT_FALSE(reader.IsHurried());
+    EXPECT_EQ(text, Text);
+    EXPECT_TRUE(pair.toClient->WaitForReturned(sent.size()));
+}
+
+// SendQueue marks a message that is sealed already.
+TEST(SealedConnectionTest, AHurriedMessageSaysSo)
+{
+    Pair pair;
+    (void)pair.Send(5);
+    auto& message = pair.fromServer->GetSent().back();
+    MessageWriter::WriteId(*message.front(), MessageWriter::ReadId(*message.front()) | MessageWriter::HurriedBit);
+    pair.toClient->Receive(Copy(message));
+    const MessageReader reader(pair.Recv());
+    EXPECT_EQ(reader.GetId(), 5U);
+    EXPECT_TRUE(reader.IsHurried());
+}
+
+TEST(SealedConnectionTest, AWrongMessageEndsTheConnection)
+{
+    using Payloads = std::vector<std::vector<std::byte>>;
+    const auto refuses = [](const auto& change) {
+        Pair pair;
+        Payloads sent = pair.Send(5);
+        change(sent);
+        pair.toClient->Receive(sent);
+        while (!pair.Recv().empty()) { }
+        // Every packet is back.
+        return pair.client.IsClosed() && pair.toClient->WaitForReturned(sent.size());
+    };
+    EXPECT_FALSE(refuses([](Payloads& /*sent*/) { }));
+    EXPECT_TRUE(refuses([](Payloads& sent) { sent.front().back() ^= std::byte { 1 }; })) << "changed data";
+    EXPECT_TRUE(refuses([](Payloads& sent) { sent.front()[4] ^= std::byte { 1 }; })) << "another ID";
+    EXPECT_TRUE(refuses([](Payloads& sent) { sent.front()[0] = std::byte { 0 }; })) << "no packets";
+    EXPECT_TRUE(refuses([](Payloads& sent) { sent.front()[3] = std::byte { 0xff }; })) << "too many packets";
+    EXPECT_TRUE(refuses([](Payloads& sent) { sent.front().resize(5); })) << "cut";
+    EXPECT_TRUE(refuses([](Payloads& sent) { sent.front().pop_back(); })) << "cut";
+    EXPECT_TRUE(refuses([](Payloads& sent) { sent.push_back(sent.front()); })) << "it comes again";
+}
+
+// The other side does not answer, and the program ends.
+TEST(SealedConnectionTest, ASendThatWaitsGivesUp)
+{
+    Pair pair;
+    while (pair.fromServer->GetSendPool()->CountFree() != 0) {
+        (void)pair.Send(1);
+    }
+    MessageWriter writer(pair.server.TryGetFreeSendPackets());
+    writer << 1;
+    const auto sending = std::async(std::launch::async, [&, message = writer.GetWritedPackets()] mutable { pair.server.Send(std::move(message)); });
+    EXPECT_EQ(sending.wait_for(200ms), std::future_status::timeout);
+    pair.server.StopSending();
+    ASSERT_EQ(sending.wait_for(10s), std::future_status::ready);
+    pair.server.AddFreeSendPackets(writer.GetPackets());
+    EXPECT_EQ(pair.server.GetSendPool()->CountFree(), Packets) << "those of the message are back";
+}
+
+// Over the network, more than all packets hold, with the other side started anew.
+TEST(SealedConnectionTest, MessagesArriveInEachSession)
+{
+    constexpr std::size_t DataPackets = 40;
+    constexpr std::uint64_t Messages = 50;
+    const ConnectionAddr clientAddress("127.0.0.1", 27200);
+    const auto give = [](IConnection& connection) {
+        connection.AddFreeSendPackets(FastTransport::Test::CreateBuffers(Packets));
+        connection.AddFreeRecvPackets(FastTransport::Test::CreateBuffers(Packets));
+    };
+    std::stop_source stop;
+    FastTransportContext clientContext(clientAddress, FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
+    std::unique_ptr<SealedConnection> client;
+    for (std::uint32_t session = 0; session < 2; ++session) {
+        FastTransportContext serverContext(ConnectionAddr("127.0.0.1", 27210), FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
+        const auto below = serverContext.Connect(clientAddress);
+        give(*below);
+        SealedConnection server(below, Side::Connecting);
+        give(server);
+        if (client == nullptr) {
+            const auto accepted = clientContext.Accept(stop.get_token());
+            give(*accepted);
+            client = std::make_unique<SealedConnection>(accepted, Side::Accepting);
+            give(*client);
+            ASSERT_TRUE(client->Begin(stop.get_token()));
+        } else {
+            while (!client->IsLost()) {
+                std::this_thread::sleep_for(5ms);
+            }
+            EXPECT_TRUE(client->Recv(stop.get_token(), {}).empty());
+            ASSERT_TRUE(client->Restart(stop.get_token()));
+            // One that was made for the last session.
+            client->SendInSession(session - 1, WriteMessage(*client, stop.get_token(), 99, 1));
+            EXPECT_EQ(client->GetSendPool()->CountFree(), Packets);
+        }
+        EXPECT_EQ(client->GetSession(), session);
+        ASSERT_TRUE(server.Begin(stop.get_token()));
+
+        const auto exchange = [&](SealedConnection& from, SealedConnection& target) {
+            const std::jthread sender([&] {
+                for (std::uint64_t id = 1; id <= Messages; ++id) {
+                    from.Send(WriteMessage(from, stop.get_token(), id, DataPackets));
+                }
+            });
+            for (std::uint64_t id = 1; id <= Messages; ++id) {
+                ExpectMessage(target, target.Recv(stop.get_token(), {}), id, DataPackets);
+                if (testing::Test::HasFatalFailure()) {
+                    // Nobody waits for the rest.
+                    stop.request_stop();
+                    return;
+                }
+            }
+        };
+        std::jthread there([&] { exchange(server, *client); });
+        exchange(*client, server);
+        there.join();
+        ASSERT_FALSE(HasFatalFailure());
+        EXPECT_EQ(client->GetSendPool()->CountFree(), Packets);
+        EXPECT_EQ(server.GetSendPool()->CountFree(), Packets);
+    }
+}
+
+} // namespace FastTransport::Protocol

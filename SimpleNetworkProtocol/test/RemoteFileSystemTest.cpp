@@ -39,7 +39,8 @@
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
 #include "MountHelpers.hpp"
-#include "TestPacketBuffers.hpp"
+#include "SealedConnection.hpp"
+#include "TestConnection.hpp"
 #include "TestPacketSize.hpp"
 #include "TestTime.hpp"
 #include "jprocess.hpp"
@@ -433,10 +434,11 @@ TEST(RemoteFileSystemTest, ReadFileOverNetwork) // NOLINT(readability-function-c
     std::this_thread::sleep_for(10ms);
 
     std::jthread clientThread([&testResult, &stopSource](std::stop_token stop) {
-        FastTransportContext dst(ConnectionAddr("127.0.0.1", ClientPort), FastTransport::Test::PayloadSize());
-        const IConnection::Ptr dstConnection = dst.Connect(ConnectionAddr("127.0.0.1", ServerPort));
-        dstConnection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount()));
-        dstConnection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount()));
+        FastTransportContext dst(ConnectionAddr("127.0.0.1", ClientPort), FastTransport::Test::PayloadSize(), FastTransport::Test::GetTestKeys());
+        const IConnection::Ptr dstConnection = FastTransport::Test::Equip(dst.Connect(ConnectionAddr("127.0.0.1", ServerPort)), FastTransport::Protocol::SealedConnection::Side::Connecting, stop);
+        if (dstConnection == nullptr) {
+            return;
+        }
 
         FileTree fileTree("/tmp/rfs_client_tree", CacheDir);
         // filesystem must outlive scheduler (scheduler's workers call fuse_reply_*).
@@ -510,10 +512,11 @@ TEST(RemoteFileSystemTest, ReadFileRandomAccess) // NOLINT(readability-function-
     std::this_thread::sleep_for(500ms);
 
     std::jthread clientThread([&testResult, &stopSource](std::stop_token stop) {
-        FastTransportContext dst(ConnectionAddr("127.0.0.1", ClientPort2), FastTransport::Test::PayloadSize());
-        const IConnection::Ptr dstConnection = dst.Connect(ConnectionAddr("127.0.0.1", ServerPort2));
-        dstConnection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount()));
-        dstConnection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount()));
+        FastTransportContext dst(ConnectionAddr("127.0.0.1", ClientPort2), FastTransport::Test::PayloadSize(), FastTransport::Test::GetTestKeys());
+        const IConnection::Ptr dstConnection = FastTransport::Test::Equip(dst.Connect(ConnectionAddr("127.0.0.1", ServerPort2)), FastTransport::Protocol::SealedConnection::Side::Connecting, stop);
+        if (dstConnection == nullptr) {
+            return;
+        }
 
         FileTree fileTree("/tmp/rfs_client_tree2", CacheDir2);
         auto filesystem = std::make_unique<RemoteFileSystem>(MountPoint2);
@@ -573,11 +576,12 @@ TEST(RemoteFileSystemTest, ParallelListAndReadFiles) // NOLINT(readability-funct
 
     std::this_thread::sleep_for(10ms);
 
-    std::jthread clientThread([&testResult, &stopSource, &progress, &waitReport](std::stop_token stop) {
-        FastTransportContext dst(ConnectionAddr("127.0.0.1", ClientPort3), FastTransport::Test::PayloadSize());
-        const IConnection::Ptr dstConnection = dst.Connect(ConnectionAddr("127.0.0.1", ServerPort3));
-        dstConnection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount()));
-        dstConnection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount()));
+    std::jthread clientThread([&testResult, &stopSource, &progress, &waitReport](std::stop_token stop) { // NOLINT(readability-function-cognitive-complexity)
+        FastTransportContext dst(ConnectionAddr("127.0.0.1", ClientPort3), FastTransport::Test::PayloadSize(), FastTransport::Test::GetTestKeys());
+        const IConnection::Ptr dstConnection = FastTransport::Test::Equip(dst.Connect(ConnectionAddr("127.0.0.1", ServerPort3)), FastTransport::Protocol::SealedConnection::Side::Connecting, stop);
+        if (dstConnection == nullptr) {
+            return;
+        }
 
         FileTree fileTree("/tmp/rfs_client_tree3", CacheDir3);
         auto filesystem = std::make_unique<RemoteFileSystem>(MountPoint3);

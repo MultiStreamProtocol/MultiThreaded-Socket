@@ -110,7 +110,7 @@ flowchart TD
 | `FileSystemServer` | inotify watcher |
 | `SimpleNetworkProtocolLib` | Reliable transport over UDP; knows nothing about files |
 | `Packet` | `IPacket` and the pool of packets to send |
-| `PacketSealer` | Compresses and encrypts data in packets, and the reverse; the handshake that makes the secret for it. The transport has the handshake, the programs use neither yet |
+| `PacketSealer` | Compresses and encrypts data in packets, and the reverse; the handshake that makes the secret for it. Used with `--key-file` |
 | `LockedList` | List with constant-time splice, and its variant with a lock |
 | `Logger`, `Thread` | Logging, `SpinLock` |
 
@@ -399,6 +399,39 @@ stateDiagram-v2
   end a session with one. Then only a SYN-ACK leads from `WaitingSynAck` to `Data1`, not another packet
   of the connection: without the answer there is no secret. A repeated SYN has the same
   hello and gets the same answer.
+
+### Encryption
+
+With `--key-file` the programs put a `SealedConnection` over the `Connection`. It is an
+`IConnection` too, so the schedulers and jobs do not know of it.
+
+```mermaid
+flowchart LR
+    job["a job"] -->|"message in plain packets"| seal["SealedConnection::Send: Sealer"]
+    seal -->|"sealed packets"| below["Connection"]
+    seal -->|"at once"| plainSend(["plain packets to send"])
+    below2["Connection"] -->|"sealed packets"| open["SealedConnection::Recv: Opener"]
+    open -->|"message in plain packets"| read["MessageTypeReadJob"]
+    open -->|"at once"| recv(["receive packets"])
+```
+
+- The thread that sends a message seals it, so messages keep their order without more
+  work. On the server that is the disk thread that has just read the data. The network read
+  queue opens what comes.
+- The packets of the `Connection` hold only sealed data. The plain ones are pools of their own,
+  so what is encrypted cannot take the packets needed to open it. A plain packet to send
+  is free again once its message is sealed; only the sealed ones wait for the other side.
+- A sender waits if there are no packets for the sealed message. It gives up when the
+  connection is lost or closed, or the program ends (`IConnection::StopSending`).
+- A sealed message begins with its number of packets and its ID in the clear: `SendQueue`
+  looks at the ID when an `fsync` takes writes along, and marks it (`HurriedBit`). Both are in the
+  message again, and another ID than the sealed one is refused.
+- The packets of a message end in the same places after it was opened (`Sealer::Seal`,
+  `ends`): `MessageReader` hands over whole packets, and the client's cache keeps them.
+- A message that was changed, or comes twice (`ReplayWindow`), closes the connection, as any
+  message does that cannot be taken apart.
+- Each session has its own secret, and `SealedConnection::Restart` returns when the new one is there.
+  What was made for an earlier session is dropped.
 
 ## Flows
 
@@ -961,9 +994,10 @@ An application that calls `fsync` before it closes the file is not affected.
 | `ConnectionLog` | With `--log-connection=10s` a line in the log each 10 s: speed, loss, round trip, and the share of time the sender waited for data, for the window of the receiver or for the speed of the link | `SendThread` | `SimpleNetworkProtocolLib/include/ConnectionLog.hpp` |
 | `PacketPools` | The packets an application gives its connection, created at start; the programs take `--network-memory` for them | At start | `SimpleNetworkProtocolLib/include/PacketPools.hpp` |
 | `SendPool` | The free packets for what the application sends | Any | `Packet/include/SendPool.hpp` |
-| `Sealer`, `Opener` | Compress (LZ4) and encrypt (AES-GCM) data in one pass, frame by frame, and the reverse. Not used by the programs yet | Each thread has its own | `PacketSealer/include/Sealer.hpp`, `Opener.hpp` |
+| `Sealer`, `Opener` | Compress (LZ4) and encrypt (AES-GCM) data in one pass, frame by frame, and the reverse. `SealedConnection` uses them, without compression for now | Each thread has its own | `PacketSealer/include/Sealer.hpp`, `Opener.hpp` |
 | `SessionKeys` | The keys of one session in one direction, a new one every 2^22 frames, and the numbers of the frames | Any | `PacketSealer/include/SessionKeys.hpp` |
-| `Handshake`, `KeyRing` | A new secret for each session (X25519) between two programs that have a key in common, and the file with such keys. `Connection` uses them, the programs give no keys yet | One; `Connection` locks it | `PacketSealer/include/Handshake.hpp`, `KeyRing.hpp` |
+| `SealedConnection` | An `IConnection` that encrypts what goes through another one (`--key-file`) | Any thread sends; one receives | `SimpleNetworkProtocolLib/include/SealedConnection.hpp` |
+| `Handshake`, `KeyRing` | A new secret for each session (X25519) between two programs that have a key in common, and the file with such keys. `Connection` uses them | One; `Connection` locks it | `PacketSealer/include/Handshake.hpp`, `KeyRing.hpp` |
 | `ReplayWindow` | Which frames came already | One | `PacketSealer/include/ReplayWindow.hpp` |
 | `OrderedLane` | Passes on the results of several threads in the order the work was given out. Not used by the programs yet | Any | `ProtocolCommon/include/OrderedLane.hpp` |
 | `SharedPackets` | Packets of a message whose data is needed for more than sending it | Any | `Packet/include/SharedPackets.hpp` |

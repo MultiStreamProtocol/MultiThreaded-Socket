@@ -13,8 +13,9 @@ namespace FastTransport::Protocol {
 namespace {
     constexpr std::size_t StoredSizeOffset = sizeof(std::uint64_t);
     constexpr std::size_t PlainSizeOffset = StoredSizeOffset + sizeof(std::uint32_t);
-    // The codec is in the upper byte of the last field.
+    // The codec is in the upper byte of the last field, and the highest bit is endsPacket.
     constexpr unsigned CodecShift = 24;
+    constexpr std::uint32_t EndsPacketBit = std::uint32_t { 1 } << 31U;
     constexpr std::uint32_t PlainSizeMask = (std::uint32_t { 1 } << CodecShift) - 1;
     static_assert(FrameHeader::MaxPlainSize <= PlainSizeMask);
     static_assert(PlainSizeOffset + sizeof(std::uint32_t) == FrameHeader::Size);
@@ -22,7 +23,7 @@ namespace {
 
 FrameHeader::Bytes FrameHeader::ToBytes() const
 {
-    const std::uint32_t sizeAndCodec = plainSize | (static_cast<std::uint32_t>(codec) << CodecShift);
+    const std::uint32_t sizeAndCodec = plainSize | (static_cast<std::uint32_t>(codec) << CodecShift) | (endsPacket ? EndsPacketBit : 0);
     Bytes bytes {};
     std::memcpy(bytes.data(), &number, sizeof(number));
     std::memcpy(&bytes[StoredSizeOffset], &storedSize, sizeof(storedSize));
@@ -42,7 +43,8 @@ std::optional<FrameHeader> FrameHeader::Read(PartsReader& reader)
     std::memcpy(&header.storedSize, &bytes[StoredSizeOffset], sizeof(header.storedSize));
     std::memcpy(&sizeAndCodec, &bytes[PlainSizeOffset], sizeof(sizeAndCodec));
     header.plainSize = sizeAndCodec & PlainSizeMask;
-    const std::uint32_t codec = sizeAndCodec >> CodecShift;
+    header.endsPacket = (sizeAndCodec & EndsPacketBit) != 0;
+    const std::uint32_t codec = (sizeAndCodec & ~EndsPacketBit) >> CodecShift;
     header.codec = static_cast<Codec>(codec);
 
     const bool sizesFit = header.codec == Codec::None ? header.storedSize == header.plainSize : header.storedSize < header.plainSize;

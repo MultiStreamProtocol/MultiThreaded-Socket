@@ -3,6 +3,7 @@
 # In Docker; about 45 s after the build.
 #
 # Usage: SimpleNetworkProtocol/killtest/run.sh [--packet-size SIZE] [--seconds N] [--server-options OPTIONS]
+#                                                 [--encryption]
 #   the default is 8K and --direct-writes, where the server does several writes of one file
 #   at the same time; see killtest.py
 #

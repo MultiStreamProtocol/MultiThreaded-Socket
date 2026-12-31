@@ -15,7 +15,6 @@
 #include "IPacket.hpp"
 #include "PacketStream.hpp"
 #include "PayloadParts.hpp"
-#include "PayloadSize.hpp"
 #include "SealedFrame.hpp"
 #include "SessionKeys.hpp"
 
@@ -28,10 +27,11 @@ Opener::Opener(std::shared_ptr<const SessionKeys> keys)
 {
 }
 
-std::optional<SealedInfo> Opener::Inspect(const PayloadParts& sealed)
+std::optional<SealedInfo> Opener::Inspect(const PayloadParts& sealed, std::size_t payloadSize)
 {
     PartsReader reader(sealed);
     SealedInfo info;
+    std::size_t filled = 0; // of the last packet, as PacketFiller does it
     // At least one: Seal makes a frame for no data, too.
     while (info.frames == 0 || reader.GetLeft() != 0) {
         const auto header = FrameHeader::Read(reader);
@@ -47,37 +47,41 @@ std::optional<SealedInfo> Opener::Inspect(const PayloadParts& sealed)
         }
         ++info.frames;
         info.plainSize += header->plainSize;
+        for (filled += header->plainSize; filled > payloadSize; filled -= payloadSize) {
+            ++info.packets;
+        }
+        if (header->endsPacket) {
+            info.packets += filled == payloadSize ? 2 : 1;
+            filled = 0;
+        }
         reader.Skip(header->storedSize + FrameCipher::TagSize);
     }
     return info;
 }
 
-std::size_t Opener::CountPackets(std::size_t plainSize, std::size_t payloadSize)
-{
-    return std::max<std::size_t>(Protocol::CountPackets(plainSize, payloadSize), 1);
-}
-
 std::expected<IPacket::List, OpenError> Opener::Open(const PayloadParts& sealed, const MessageContext& context, IPacket::List& free)
 {
-    const auto info = Inspect(sealed);
-    if (!info) {
-        return std::unexpected(OpenError::Malformed);
-    }
     if (free.empty()) {
         return std::unexpected(OpenError::NotEnoughPackets);
     }
-    const std::size_t needed = CountPackets(info->plainSize, free.front()->GetCapacity());
-    if (free.size() < needed) {
+    const auto info = Inspect(sealed, free.front()->GetCapacity());
+    if (!info) {
+        return std::unexpected(OpenError::Malformed);
+    }
+    if (free.size() < info->packets) {
         return std::unexpected(OpenError::NotEnoughPackets);
     }
 
     PartsReader reader(sealed);
-    PacketFiller filler(free.TryGenerate(needed), 0);
+    PacketFiller filler(free.TryGenerate(info->packets), 0);
     std::optional<OpenError> error;
     for (std::uint32_t index = 0; index < info->frames && !error; ++index) {
         // Inspect has read it already.
         const auto header = FrameHeader::Read(reader).value_or(FrameHeader {});
         error = OpenFrame(reader, filler, header, header.Authenticate(context, index, index + 1 == info->frames));
+        if (!error && header.endsPacket) {
+            filler.EndPacket();
+        }
     }
     auto packets = filler.Finish(free);
     if (error) {

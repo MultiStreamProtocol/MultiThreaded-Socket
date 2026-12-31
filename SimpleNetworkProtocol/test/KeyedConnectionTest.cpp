@@ -1,4 +1,5 @@
 #include "FastTransportProtocol.hpp"
+#include "TestConnection.hpp"
 #include "TestPacketSize.hpp"
 #include <gtest/gtest.h>
 
@@ -8,9 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
-#include <sstream>
 #include <stop_token>
-#include <string>
 #include <thread>
 #include <utility>
 
@@ -23,7 +22,6 @@
 #include "IConnectionState.hpp"
 #include "IPacket.hpp"
 #include "IncomingSyns.hpp"
-#include "KeyRing.hpp"
 #include "PacketNumber.hpp"
 
 namespace FastTransport::Protocol {
@@ -39,12 +37,6 @@ namespace {
     public:
         void OnSendPacket() override { }
     };
-
-    std::shared_ptr<const KeyRing> MakeKeys(char digit)
-    {
-        std::istringstream text(std::string("1 ").append(64, digit));
-        return std::make_shared<const KeyRing>(KeyRing::Parse(text));
-    }
 
     template <class Condition>
     bool WaitUntil(const Condition& condition)
@@ -95,8 +87,8 @@ namespace {
 
 TEST(KeyedConnectionTest, BothSidesHaveTheSameSecret)
 {
-    FastTransportContext client(ConnectionAddr("127.0.0.1", 27000), FastTransport::Test::PayloadSize(), MakeKeys('a'));
-    FastTransportContext server(ConnectionAddr("127.0.0.1", 27010), FastTransport::Test::PayloadSize(), MakeKeys('a'));
+    FastTransportContext client(ConnectionAddr("127.0.0.1", 27000), FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
+    FastTransportContext server(ConnectionAddr("127.0.0.1", 27010), FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
     const auto serverSide = server.Connect(ConnectionAddr("127.0.0.1", 27000));
     const auto clientSide = AcceptFor(client, Timeout);
     ASSERT_NE(clientSide, nullptr);
@@ -107,8 +99,8 @@ TEST(KeyedConnectionTest, BothSidesHaveTheSameSecret)
 
 TEST(KeyedConnectionTest, StrangersAreNotAccepted)
 {
-    FastTransportContext client(ConnectionAddr("127.0.0.1", 27020), FastTransport::Test::PayloadSize(), MakeKeys('a'));
-    FastTransportContext wrongKey(ConnectionAddr("127.0.0.1", 27030), FastTransport::Test::PayloadSize(), MakeKeys('b'));
+    FastTransportContext client(ConnectionAddr("127.0.0.1", 27020), FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
+    FastTransportContext wrongKey(ConnectionAddr("127.0.0.1", 27030), FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('b'));
     FastTransportContext noKey(ConnectionAddr("127.0.0.1", 27040), FastTransport::Test::PayloadSize());
     const auto first = wrongKey.Connect(ConnectionAddr("127.0.0.1", 27020));
     const auto second = noKey.Connect(ConnectionAddr("127.0.0.1", 27020));
@@ -122,7 +114,7 @@ TEST(KeyedConnectionTest, StrangersAreNotAccepted)
 TEST(KeyedConnectionTest, AnAnswerWithoutTheKeyIsIgnored)
 {
     FastTransportContext client(ConnectionAddr("127.0.0.1", 27050), FastTransport::Test::PayloadSize());
-    FastTransportContext server(ConnectionAddr("127.0.0.1", 27060), FastTransport::Test::PayloadSize(), MakeKeys('a'));
+    FastTransportContext server(ConnectionAddr("127.0.0.1", 27060), FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
     const auto serverSide = server.Connect(ConnectionAddr("127.0.0.1", 27050));
     const auto clientSide = AcceptFor(client, Timeout);
     ASSERT_NE(clientSide, nullptr);
@@ -136,8 +128,8 @@ TEST(KeyedConnectionTest, OnlyAProgramWithTheKeyBeginsANewSession)
 {
     const ConnectionAddr clientAddress("127.0.0.1", 27070);
     const ConnectionAddr serverAddress("127.0.0.1", 27080);
-    FastTransportContext client(clientAddress, FastTransport::Test::PayloadSize(), MakeKeys('a'));
-    auto server = std::make_unique<FastTransportContext>(serverAddress, FastTransport::Test::PayloadSize(), MakeKeys('a'));
+    FastTransportContext client(clientAddress, FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
+    auto server = std::make_unique<FastTransportContext>(serverAddress, FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
     auto serverSide = server->Connect(clientAddress);
     const auto clientSide = AcceptFor(client, Timeout);
     ASSERT_NE(clientSide, nullptr);
@@ -146,14 +138,14 @@ TEST(KeyedConnectionTest, OnlyAProgramWithTheKeyBeginsANewSession)
 
     serverSide.reset();
     server.reset();
-    server = std::make_unique<FastTransportContext>(serverAddress, FastTransport::Test::PayloadSize(), MakeKeys('b'));
+    server = std::make_unique<FastTransportContext>(serverAddress, FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('b'));
     serverSide = server->Connect(clientAddress);
     std::this_thread::sleep_for(NothingComes);
     EXPECT_FALSE(clientSide->IsLost());
 
     serverSide.reset();
     server.reset();
-    server = std::make_unique<FastTransportContext>(serverAddress, FastTransport::Test::PayloadSize(), MakeKeys('a'));
+    server = std::make_unique<FastTransportContext>(serverAddress, FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
     serverSide = server->Connect(clientAddress);
     ASSERT_TRUE(WaitUntil([&] { return clientSide->IsLost(); }));
     const std::stop_source stop;
@@ -167,8 +159,8 @@ TEST(KeyedConnectionTest, OnlyAProgramWithTheKeyBeginsANewSession)
 TEST(KeyedConnectionTest, TheAcceptingSideStartsAnew)
 {
     const ConnectionAddr clientAddress("127.0.0.1", 27090);
-    auto client = std::make_unique<FastTransportContext>(clientAddress, FastTransport::Test::PayloadSize(), MakeKeys('a'));
-    FastTransportContext server(ConnectionAddr("127.0.0.1", 27100), FastTransport::Test::PayloadSize(), MakeKeys('a'));
+    auto client = std::make_unique<FastTransportContext>(clientAddress, FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
+    FastTransportContext server(ConnectionAddr("127.0.0.1", 27100), FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
     const auto serverSide = server.Connect(clientAddress);
     serverSide->ExpectRestart();
     auto clientSide = AcceptFor(*client, Timeout);
@@ -178,7 +170,7 @@ TEST(KeyedConnectionTest, TheAcceptingSideStartsAnew)
 
     clientSide.reset();
     client.reset();
-    client = std::make_unique<FastTransportContext>(clientAddress, FastTransport::Test::PayloadSize(), MakeKeys('a'));
+    client = std::make_unique<FastTransportContext>(clientAddress, FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
     ASSERT_TRUE(WaitUntil([&] { return serverSide->IsLost(); }));
     const std::stop_source stop;
     ASSERT_TRUE(serverSide->Restart(stop.get_token()));
@@ -201,13 +193,13 @@ TEST(KeyedConnectionTest, ALostAnswerIsAskedForAgain)
     Connection connection(ConnectionState::SendingSynState, address, Own, events);
     connection.SetServicePackets(std::make_shared<IPacket::List>(FastTransport::Test::CreateBuffers(10)));
     connection.SetInstance(5);
-    connection.SetKeys(MakeKeys('a'));
+    connection.SetKeys(FastTransport::Test::MakeKeys('a'));
     const auto syn = TakePacket(connection);
     ASSERT_NE(syn, nullptr);
 
     IncomingSyn incoming { .address = address, .peer = Own, .instance = syn->GetSeqNumber() };
     std::ranges::copy(syn->GetPayload(), incoming.hello.begin());
-    const auto accepted = ListenState::Listen(incoming, Peer, events, MakeKeys('a'));
+    const auto accepted = ListenState::Listen(incoming, Peer, events, FastTransport::Test::MakeKeys('a'));
     ASSERT_NE(accepted, nullptr);
     accepted->SetServicePackets(std::make_shared<IPacket::List>(FastTransport::Test::CreateBuffers(10)));
     ASSERT_NE(TakePacket(*accepted), nullptr) << "the SYN-ACK that gets lost";

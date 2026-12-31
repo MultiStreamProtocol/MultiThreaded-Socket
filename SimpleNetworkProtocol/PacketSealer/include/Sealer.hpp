@@ -34,10 +34,13 @@ public:
     // bytes of its first packet, which are the caller's to fill and are not protected.
     // It takes its packets from `free`. Nothing if these may be too few (CountPackets), and
     // then `free` has all of them.
-    [[nodiscard]] std::optional<IPacket::List> Seal(const PayloadParts& plain, const MessageContext& context, IPacket::List& free, Acceleration acceleration, std::size_t reserved);
+    //
+    // `ends` are the places in `plain`, in order, where a packet ends that is not full. The
+    // data is opened into packets that end there too. Nothing need be said of the last one.
+    [[nodiscard]] std::optional<IPacket::List> Seal(const PayloadParts& plain, std::span<const std::size_t> ends, const MessageContext& context, IPacket::List& free, Acceleration acceleration, std::size_t reserved);
 
     // Enough whether the data can be compressed or not.
-    [[nodiscard]] static std::size_t CountPackets(const PayloadParts& plain, std::size_t payloadSize, std::size_t reserved);
+    [[nodiscard]] static std::size_t CountPackets(const PayloadParts& plain, std::span<const std::size_t> ends, std::size_t payloadSize, std::size_t reserved);
 
 private:
     // A part of at least this size makes frames of its own, which need not be copied to be
@@ -46,9 +49,14 @@ private:
     // Compressing less than this gains nothing.
     static constexpr std::size_t LeastToCompress = 256;
 
-    // Calls `add` with the size of each frame.
+    struct Frame {
+        std::uint32_t size;
+        bool endsPacket;
+    } __attribute__((aligned(8)));
+
+    // Calls `add` with each frame.
     template <class Add>
-    static void SplitIntoFrames(const PayloadParts& plain, const Add& add);
+    static void SplitIntoFrames(const PayloadParts& plain, std::span<const std::size_t> ends, const Add& add);
     // The next `size` bytes in one piece, copied if they are not.
     [[nodiscard]] std::span<const std::byte> Gather(PartsReader& reader, std::size_t size);
     // Empty if it saves too little.
@@ -56,7 +64,7 @@ private:
 
     std::shared_ptr<SessionKeys> _keys;
     FrameCipher _cipher;
-    std::vector<std::uint32_t> _frames;
+    std::vector<Frame> _frames;
     std::vector<std::byte> _gathered;
     std::vector<std::byte> _compressed;
     std::vector<std::uint64_t> _lz4State;

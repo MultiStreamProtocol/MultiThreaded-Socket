@@ -240,13 +240,14 @@ and no packets are created while running.
   client's `FileHandle*`.
 - A message carries the ID of its request (`MessageWriter::HeaderSize`), and
   `RepeatedBit` if the request is sent again.
-- No protocol version, and the programs use no authentication and no encryption.
-  `FastTransportContext` can make a secret for each session with a key both sides have
-  (`Handshake`, `KeyRing`), and `PacketSealer` can compress and encrypt the data of messages
-  with it. Missing are an option for the key file, threads that seal and open messages
-  (`OrderedLane` keeps their order), and a pool of its own for opened packets.
-- What stays unprotected with keys: the headers of packets, the acknowledgements and the
-  `Close` packet. Whoever recorded a SYN of an earlier program can also send it again from
+- No protocol version. Without `--key-file` no authentication and no encryption either.
+- With it, `SealedConnection` encrypts but does not compress: one thread compresses only
+  0.6 GB/s, so that needs threads of its own (`OrderedLane` can keep the order) and has to adapt to
+  the load. One thread, the network read queue, opens all that comes.
+- `--key-file` takes the memory for the network twice, sealed and plain. It has not been
+  tried how much less would do.
+- What stays unprotected with keys: the headers of packets, the acknowledgements, the
+  `Close` packet and the mark of a write that an `fsync` took along (`HurriedBit`). Whoever recorded a SYN of an earlier program can also send it again from
   the same address: the accepting side then gives up its session and answers. They learn
   nothing, but the connection is gone. A number that only grows, or a question back before
   the session is given up, would close that.

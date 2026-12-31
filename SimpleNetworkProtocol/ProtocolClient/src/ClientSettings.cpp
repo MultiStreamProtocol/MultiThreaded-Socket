@@ -101,6 +101,11 @@ ClientSettings ClientSettings::Parse(std::span<const char* const> args)
                 throw std::invalid_argument("bad value of " + std::string(option) + ": '" + std::string(value) + "'");
             }
             settings.networkMemory = *memory;
+        } else if (option == "--key-file") {
+            if (value.empty()) {
+                throw std::invalid_argument("bad value of " + std::string(option) + ": '" + std::string(value) + "'");
+            }
+            settings.keyFile = value;
         } else if (option == "--max-unsynced") {
             settings.maxUnsynced = ParseWithUnit(option, value, SizeUnits, 0, std::numeric_limits<std::uint64_t>::max());
         } else if (option == "--server-timeout") {

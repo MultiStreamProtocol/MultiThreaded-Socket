@@ -62,6 +62,7 @@ ServerTaskScheduler::~ServerTaskScheduler() // NOLINT(bugprone-exception-escape)
     // _mainQueue. Then drain the common queues BEFORE returning, so the vptr
     // transition into ~TaskSchedulerBase happens with no live workers that
     // could observe a half-changed vtable via virtual dispatch on `*this`.
+    Connection().StopSending();
     _inotifyQueue.RequestStop();
     for (auto& queue : _writeQueues) {
         queue.RequestStop();

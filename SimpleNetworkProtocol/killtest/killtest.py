@@ -110,16 +110,22 @@ def main():
     parser.add_argument("--packet-size", default="8K")
     parser.add_argument("--seconds", type=float, default=35)
     parser.add_argument("--server-options", default="--direct-writes")
+    parser.add_argument("--encryption", action="store_true", help="with --key-file on both sides")
     arguments = parser.parse_args()
     for name in ("client-cache", "server-cache", "share"):
         (WORK / name).mkdir()
     MOUNT.mkdir(parents=True)
-    size = f"--packet-size={arguments.packet_size}"
+    options = [f"--packet-size={arguments.packet_size}"]
+    if arguments.encryption:
+        keys = WORK / "keys"
+        keys.touch(mode=0o600)
+        keys.write_text(f"1 {os.urandom(32).hex()}\n", encoding="ascii")
+        options.append(f"--key-file={keys}")
 
     def start_server():
-        return start("SimpleNetworkProtocolServer", "127.0.0.1", "31100", "127.0.0.1", CLIENT_PORT, str(WORK / "share"), str(WORK / "server-cache"), size, *arguments.server_options.split())
+        return start("SimpleNetworkProtocolServer", "127.0.0.1", "31100", "127.0.0.1", CLIENT_PORT, str(WORK / "share"), str(WORK / "server-cache"), *options, *arguments.server_options.split())
 
-    client = start("SimpleNetworkProtocolClient", "127.0.0.1", CLIENT_PORT, str(MOUNT), str(WORK / "client-cache"), "fsname=killtest", size)
+    client = start("SimpleNetworkProtocolClient", "127.0.0.1", CLIENT_PORT, str(MOUNT), str(WORK / "client-cache"), "fsname=killtest", *options)
     server = start_server()
     deadline = time.monotonic() + 15
     while not os.path.ismount(MOUNT):

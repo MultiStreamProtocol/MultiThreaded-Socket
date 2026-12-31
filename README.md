@@ -70,7 +70,15 @@ The server connects to the client, so `<dst_addr>` and `<dst_port>` are the addr
 
 On a network with jumbo frames (an MTU of 9000 on both cards and every switch between them) start both programs with `--packet-size=8K`. The default, 1300 bytes, passes everywhere. The two sides must use the same size. With `--direct-writes` the server then writes large files to the disk at once, past its page cache where that is faster, which pays off with a fast disk.
 
-At start the server takes about 0.7 GB of memory and the client 1.4 GB. `--network-memory` (both), `--cache-memory` and `--max-unsynced` (client) change that. A fast network with a long round trip or loss needs much of it.
+With `--key-file` on both sides everything in the files, their names and all requests is encrypted (AES-256-GCM), and neither program talks to one without the key. Make the file once and copy it to the other computer over a safe way:
+
+```bash
+(umask 077 && echo "1 $(openssl rand -hex 32)" > snp.keys)
+```
+
+To replace the key, add a line with another number to the client's file and start the client anew, then put the new key first in the server's file and start that anew, and remove the old line at last. What is not hidden: how much is sent and when, and the headers of the packets.
+
+At start the server takes about 0.7 GB of memory and the client 1.4 GB. `--network-memory` (both), `--cache-memory` and `--max-unsynced` (client) change that; `--key-file` takes the memory for the network twice. A fast network with a long round trip or loss needs much of it.
 
 The directories may be relative to the directory the program is started in.
 

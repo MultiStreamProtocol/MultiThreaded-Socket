@@ -29,6 +29,8 @@ struct SealedInfo {
     std::uint64_t firstNumber = 0;
     std::uint32_t frames = 0;
     std::size_t plainSize = 0;
+    // What the data fills once it is opened.
+    std::size_t packets = 1;
 } __attribute__((aligned(32)));
 
 // The reverse of Sealer, for one thread as well.
@@ -43,10 +45,9 @@ public:
     // It does not notice that the same data comes again: that is what ReplayWindow is for.
     [[nodiscard]] std::expected<IPacket::List, OpenError> Open(const PayloadParts& sealed, const MessageContext& context, IPacket::List& free);
 
-    // Nothing if it is malformed. Cheap: it reads only the headers.
-    [[nodiscard]] static std::optional<SealedInfo> Inspect(const PayloadParts& sealed);
-    // For data of this size.
-    [[nodiscard]] static std::size_t CountPackets(std::size_t plainSize, std::size_t payloadSize);
+    // Nothing if it is malformed. Cheap: it reads only the headers. `payloadSize` is that of
+    // the packets it is opened into.
+    [[nodiscard]] static std::optional<SealedInfo> Inspect(const PayloadParts& sealed, std::size_t payloadSize);
 
 private:
     [[nodiscard]] std::optional<OpenError> OpenFrame(PartsReader& reader, PacketFiller& filler, const FrameHeader& header, const FrameHeader::Authenticated& authenticated);

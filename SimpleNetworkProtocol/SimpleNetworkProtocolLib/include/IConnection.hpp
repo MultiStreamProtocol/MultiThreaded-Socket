@@ -76,6 +76,10 @@ public:
     // it was given, marked with MessageWriter::HurriedBit.
     virtual void SendHurrying(std::uint32_t session, IPacket::List&& data, std::vector<std::uint64_t>&& /*needed*/) { SendUrgent(session, std::move(data)); } // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
 
+    // The application ends: a Send that waits for the other side gives up, and its message
+    // is dropped. Most transports never wait there.
+    virtual void StopSending() noexcept { }
+
     virtual void Close() = 0;
     [[nodiscard]] virtual bool IsClosed() const = 0;
 };

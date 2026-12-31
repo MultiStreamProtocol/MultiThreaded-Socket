@@ -42,6 +42,8 @@ struct FrameHeader {
     std::uint32_t storedSize = 0;
     std::uint32_t plainSize = 0;
     Codec codec = Codec::None;
+    // A packet that was not full ends with this frame (Sealer::Seal).
+    bool endsPacket = false;
     // NOLINTEND(misc-non-private-member-variables-in-classes)
 
     [[nodiscard]] Bytes ToBytes() const;

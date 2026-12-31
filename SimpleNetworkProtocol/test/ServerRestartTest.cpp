@@ -19,6 +19,7 @@
 #include "FileHelpers.hpp"
 #include "NameChanges.hpp"
 #include "RemoteServers.hpp"
+#include "TestConnection.hpp"
 
 using namespace std::chrono_literals;
 using FastTransport::Test::ChangeNames;
@@ -204,6 +205,9 @@ TEST(ServerRestartTest, WhatWasDoneIsNotDoneTwice)
 // write it again, and fsync succeeded for a file without the data.
 TEST(ServerRestartTest, WriteLostWithTheServersSystemIsReported)
 {
+    if (FastTransport::Test::GetTestKeys() != nullptr) {
+        GTEST_SKIP() << "UdpProxy changes the boot ID on its way, which nobody can in an encrypted message";
+    }
     RunWithRestartableServer("server_reboot", 52600, {
                                                          [](RestartSetup& setup) {
                                                              const int file = OpenNew(setup.mount / "file");

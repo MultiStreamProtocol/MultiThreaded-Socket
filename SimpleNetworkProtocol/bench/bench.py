@@ -29,6 +29,9 @@ ON_DISK = os.path.ismount("/disk")
 SHARE = Path("/disk/snp-bench") if ON_DISK else ROOT / "share"
 SMALL_SHARE = SHARE if ON_DISK else SMALL_ROOT / "share"
 MOUNT = Path("/mnt/snp-bench")
+KEY_FILE = Path("/tmp/bench.keys")
+# In the name of what is measured with --key-file.
+ENCRYPTED = "+encryption"
 MIB = 1 << 20
 FILE_MIB = 1024
 SMALL_FILES = 10_000
@@ -203,10 +206,16 @@ def main():
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--packet-size", default="1300")
     parser.add_argument("--server-options", default="", help='more options of the server, such as "--direct-writes"')
+    parser.add_argument("--encryption", action="store_true", help="measure the binaries with --key-file too, in turn with the others; not for versions before that option")
     parser.add_argument("--tests", default="read,write,small,random", help="a list of: read, write, small, random")
     arguments = parser.parse_args()
     binaries = dict(entry.split("=", 1) for entry in arguments.bin)
     names = list(binaries)
+    if arguments.encryption:
+        KEY_FILE.touch(mode=0o600)
+        KEY_FILE.write_text(f"1 {os.urandom(32).hex()}\n", encoding="ascii")
+        binaries |= {name + ENCRYPTED: path for name, path in binaries.items()}
+        names = list(binaries)
     # Versions before this option have only that size.
     options = [] if arguments.packet_size == "1300" else [f"--packet-size={arguments.packet_size}"]
 
@@ -223,7 +232,8 @@ def main():
     for current in range(arguments.rounds):
         for test in arguments.tests.split(","):
             for name in names[current % len(names):] + names[:current % len(names)]:
-                with Daemons(Path(binaries[name]), options, arguments.server_options.split(), test):
+                keys = [f"--key-file={KEY_FILE}"] if name.endswith(ENCRYPTED) else []
+                with Daemons(Path(binaries[name]), options + keys, arguments.server_options.split(), test):
                     getattr(bench, test)(name)
                 # Not before: the server may still have been writing.
                 shutil.rmtree(SMALL_SHARE / "small", ignore_errors=True)

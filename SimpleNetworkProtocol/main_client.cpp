@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <stop_token>
@@ -10,7 +11,9 @@
 #include "ConnectionContext.hpp"
 #include "FastTransportProtocol.hpp"
 #include "IPacket.hpp"
+#include "KeyRing.hpp"
 #include "PacketPools.hpp"
+#include "SealedConnection.hpp"
 #include "UnsyncedChanges.hpp"
 
 #include "ChangeJournal.hpp"
@@ -29,7 +32,9 @@ using FastTransport::Protocol::ConnectionAddr;
 using FastTransport::Protocol::FastTransportContext;
 using FastTransport::Protocol::IConnection;
 using FastTransport::Protocol::IPacket;
+using FastTransport::Protocol::KeyRing;
 using FastTransport::Protocol::PacketPools;
+using FastTransport::Protocol::SealedConnection;
 using FastTransport::Protocol::Settings;
 using FastTransport::TaskQueue::ChangeJournal;
 using FastTransport::TaskQueue::ClientMessageTypeReadJob;
@@ -40,16 +45,27 @@ using FastTransport::TaskQueue::RemoteFileSystem;
 // Returns when the filesystem is unmounted and the server has every change.
 void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
 {
-    PacketPools packets(settings.GetRecvPackets(), settings.GetSendPackets(), settings.payloadSize);
-    FastTransportContext dst(ConnectionAddr(settings.bindAddress, settings.bindPort), settings.payloadSize);
+    PacketPools packets(settings.keyFile.empty() ? settings.GetRecvPackets() : settings.networkMemory / settings.payloadSize, settings.GetSendPackets(), settings.payloadSize);
+    const auto keys = settings.keyFile.empty() ? nullptr : std::make_shared<const KeyRing>(KeyRing::Load(settings.keyFile));
+    // Those above carry only encrypted messages then.
+    PacketPools plainPackets(keys ? settings.GetRecvPackets() : 0, keys ? settings.GetSendPackets() : 0, settings.payloadSize);
+    FastTransportContext dst(ConnectionAddr(settings.bindAddress, settings.bindPort), settings.payloadSize, keys);
 
-    const IConnection::Ptr dstConnection = dst.Accept(stop);
+    IConnection::Ptr dstConnection = dst.Accept(stop);
     if (dstConnection == nullptr) {
         throw std::runtime_error("Accept returned nullptr");
     }
 
     packets.GiveTo(*dstConnection);
     dstConnection->GetContext().SetInt(Settings::LogInterval, static_cast<std::size_t>(settings.logInterval.count()));
+    if (keys != nullptr) {
+        auto sealed = std::make_shared<SealedConnection>(dstConnection, SealedConnection::Side::Accepting);
+        plainPackets.GiveTo(*sealed);
+        if (!sealed->Begin(stop)) {
+            throw std::runtime_error("the connection ended before it began");
+        }
+        dstConnection = std::move(sealed);
+    }
 
     std::filesystem::path cacheRoot { settings.cacheDir };
     std::filesystem::path cacheFolder { settings.cacheDir };
