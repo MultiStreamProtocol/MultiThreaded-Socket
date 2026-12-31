@@ -154,8 +154,11 @@ Text is C++ headers, which LZ4 makes 2.4 (8 KB) to 2.7 (1300 bytes) times smalle
 - Next to nothing is sent twice: the network carries 0.5 % more than the connection with 8 KB, 2 % with 1300.
 - `auto` does not compress here and costs nothing measurable. `always` slows reads with `O_DIRECT` by 11 to 24 %, but
   makes writes 9 to 17 % faster: fewer bytes go through the memory (18.4 for 23.7 with 1300).
-- `O_DIRECT` does not make a write faster (1828 for 1851 without a key, 14.7 bytes of traffic both): the page cache is not
-  what makes writes slower than reads.
+- `O_DIRECT` does not make a write faster (1828 for 1851 without a key): `dd` opens the file for writing only, and since
+  `3a447d1` such writes go past the page cache of the client anyway.
+- No earlier version wrote faster. Without a key, 3 rounds in turn, `O_DIRECT` + `fsync`: with 8 KB `4a152a2` 1707, `3126a86` 1702,
+  `4defaa4` 1684, `bbc533f` 1848, `22385f4` 1834; with 1300 bytes `41b12c7` 801, `60d7a60` 1452, `4a152a2` 1451, `bbc533f` 1550,
+  `22385f4` 1538.
 - At 1 Gbit/s (`--network 1gbit`, before the commit, the same code): text 100 to 117 with `never`, 270 to 278 with `auto`.
 
 ### 2026-12-31, encryption, all files on a disk
