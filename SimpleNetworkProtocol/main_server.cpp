@@ -63,7 +63,7 @@ void RunFileServer(std::stop_token stop, std::string_view srcAddress, uint16_t s
     packets.GiveTo(*srcConnection);
     srcConnection->GetContext().SetInt(Settings::LogInterval, static_cast<std::size_t>(logInterval.count()));
     if (keys != nullptr) {
-        auto sealed = std::make_shared<SealedConnection>(srcConnection, SealedConnection::Side::Connecting);
+        auto sealed = std::make_shared<SealedConnection>(srcConnection, SealedConnection::Side::Connecting, SealedConnection::SealOn::Sender);
         plainPackets.GiveTo(*sealed);
         if (!sealed->Begin(stop)) {
             return;

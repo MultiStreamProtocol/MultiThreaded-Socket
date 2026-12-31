@@ -59,7 +59,7 @@ void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
     packets.GiveTo(*dstConnection);
     dstConnection->GetContext().SetInt(Settings::LogInterval, static_cast<std::size_t>(settings.logInterval.count()));
     if (keys != nullptr) {
-        auto sealed = std::make_shared<SealedConnection>(dstConnection, SealedConnection::Side::Accepting);
+        auto sealed = std::make_shared<SealedConnection>(dstConnection, SealedConnection::Side::Accepting, SealedConnection::SealOn::Workers);
         plainPackets.GiveTo(*sealed);
         if (!sealed->Begin(stop)) {
             throw std::runtime_error("the connection ended before it began");

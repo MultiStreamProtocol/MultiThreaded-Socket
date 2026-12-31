@@ -14,7 +14,8 @@
 #   BUILD_DIR    use the binaries of this existing build dir instead, without building,
 #                relative to the repo root
 #   COMPARE      binaries of other commits, measured in turn with these: "name=dir name=dir"
-#   SHARE_DIR    keep the server's files in a folder snp-bench there, to measure with a disk
+#   SHARE_DIR    keep the files of the server and both caches in folders snp-bench* there, to
+#                measure with a disk; a file is not in the memory when it is read first
 #   BASE_IMAGE   toolchain image to build on (default: clang-tidy-image)
 set -euo pipefail
 

@@ -1,22 +1,25 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <stop_token>
 #include <vector>
 
 #include "IConnection.hpp"
 #include "IPacket.hpp"
 #include "Opener.hpp"
+#include "OrderedLane.hpp"
 #include "ReplayWindow.hpp"
 #include "Sealer.hpp"
 #include "SendPool.hpp"
 #include "SessionKeys.hpp"
+#include "WorkerPool.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -27,8 +30,9 @@ namespace FastTransport::Protocol {
 // It has packets of its own for the messages of the application. Those of the connection
 // below carry only sealed ones. So both need their packets at start (PacketPools::GiveTo).
 //
-// A message is sealed on the thread that sends it, whose cache still has the data. The
-// thread that receives opens them.
+// Who seals a message is chosen at start (SealOn). The thread that receives opens a single one
+// itself; of several that came together the workers open some too. Messages keep their
+// order in both directions.
 //
 // A sealed message begins with the number of its packets and its ID, as each message does:
 // the connection below looks at the ID (SendHurrying). They are repeated inside. Frames
@@ -40,8 +44,16 @@ public:
         Accepting,
     };
 
+    enum class SealOn : std::uint8_t {
+        // The thread that sends: its cache still has the data. For a program that sends
+        // its data on several threads.
+        Sender,
+        // The workers, but for small messages. For one that sends on one thread.
+        Workers,
+    };
+
     // The connection below must be used by nobody else from now on.
-    SealedConnection(IConnection::Ptr below, Side side);
+    SealedConnection(IConnection::Ptr below, Side side, SealOn sealOn);
     SealedConnection(const SealedConnection&) = delete;
     SealedConnection(SealedConnection&&) = delete;
     SealedConnection& operator=(const SealedConnection&) = delete;
@@ -85,36 +97,81 @@ private:
     // More than any message has: the other side may be wrong.
     static constexpr std::size_t MaxPackets = 8192;
 
-    // What is sent in one session. Any thread.
+    // They work beside the thread that receives, and that which sends.
+    static constexpr std::size_t WorkerThreads = 4;
+    // To wake a worker costs more than to seal so many bytes.
+    static constexpr std::size_t LeastForWorker = 16384;
+    // Opened ahead of the application: as many as the threads need to stay busy.
+    static constexpr std::size_t MaxAhead = 4 * WorkerThreads;
+
+    // The keys of one session. Any thread.
     class Session {
     public:
-        Session(std::uint32_t number, std::shared_ptr<SessionKeys> keys);
+        Session(std::uint32_t number, std::shared_ptr<SessionKeys> sent, std::shared_ptr<const SessionKeys> received);
         [[nodiscard]] std::uint32_t GetNumber() const noexcept { return _number; }
         // Each is for one thread at a time.
         [[nodiscard]] std::unique_ptr<Sealer> TakeSealer();
         void GiveBack(std::unique_ptr<Sealer> sealer);
+        [[nodiscard]] std::unique_ptr<Opener> TakeOpener();
+        void GiveBack(std::unique_ptr<Opener> opener);
 
     private:
         std::uint32_t _number;
-        std::shared_ptr<SessionKeys> _keys;
+        std::shared_ptr<SessionKeys> _sent;
+        std::shared_ptr<const SessionKeys> _received;
         std::mutex _mutex;
-        std::vector<std::unique_ptr<Sealer>> _idle; // under _mutex
+        // Under _mutex.
+        std::vector<std::unique_ptr<Sealer>> _sealers;
+        std::vector<std::unique_ptr<Opener>> _openers;
     };
+
+    // A message on its way to be sent.
+    struct Outgoing {
+        std::shared_ptr<Session> session;
+        IPacket::List plain;
+        std::vector<std::size_t> ends;
+        IPacket::List free; // for the sealed message
+    } __attribute__((aligned(128)));
+
+    // A message that came, to be opened by the first thread that has time.
+    struct Incoming {
+        std::shared_ptr<Session> session;
+        IPacket::List sealed;
+        IPacket::List free; // for the plain message
+        std::uint64_t messageId = 0;
+        std::atomic<bool> isTaken { false };
+        // The rest is for the receiving thread again once this is set.
+        std::atomic<bool> isDone { false };
+        const char* error = nullptr;
+        IPacket::List opened;
+    } __attribute__((aligned(128)));
+
+    using Forward = std::move_only_function<void(IPacket::List&&)>;
 
     [[nodiscard]] std::shared_ptr<Session> GetCurrentSession() const;
     // Waits until the connection below has a secret for its session.
     [[nodiscard]] bool BeginSession(const std::stop_token& stop);
-    // Nothing if the session is over. The packets of `plain` go back in any case.
-    [[nodiscard]] IPacket::List Seal(std::uint32_t session, IPacket::List&& plain);
+    // Seals `plain` here or on a worker and passes it on, unless the session is over.
+    void SealAndSend(std::uint32_t session, IPacket::List&& plain, Forward forward);
+    // Nothing if that is not possible. The packets it does not need go back in any case.
+    [[nodiscard]] IPacket::List Seal(Outgoing& message);
     [[nodiscard]] IPacket::List TakePacketsToSeal(std::uint32_t session, std::size_t count);
 
     // The receiving thread.
-    [[nodiscard]] IPacket::List Open(const std::stop_token& stop, IPacket::List&& sealed);
+    // Prepares the message at the front of _sealed, if all of it is there. False if
+    // it must be tried again, after a wait of `patience` for free packets.
+    [[nodiscard]] bool BeginOpening(std::chrono::milliseconds patience);
+    [[nodiscard]] IPacket::List TakeOpened();
+    // Any thread.
+    void Open(Incoming& message);
+    // Gives back the packets of all that came and was not delivered.
+    void DropReceived();
     // The connection cannot be used after that. Returns no packets.
     IPacket::List Refuse(const char* reason, IPacket::List&& sealed);
 
     IConnection::Ptr _below;
     Side _side;
+    SealOn _sealOn;
     std::shared_ptr<SendPool> _plainToSend = std::make_shared<SendPool>();
     std::shared_ptr<SendPool> _plainReceived = std::make_shared<SendPool>();
     std::stop_source _stopSending;
@@ -127,8 +184,13 @@ private:
 
     // Of the receiving thread.
     IPacket::List _sealed;
-    std::optional<Opener> _opener;
+    std::deque<std::shared_ptr<Incoming>> _incoming;
+    const char* _refused = nullptr; // what is wrong with the message after _incoming
     ReplayWindow _replay;
+
+    OrderedLane _lane; // only for SealOn::Workers
+    // The last one: its threads use all the others.
+    WorkerPool _workers { WorkerThreads };
 };
 
 } // namespace FastTransport::Protocol

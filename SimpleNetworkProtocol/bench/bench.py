@@ -28,6 +28,7 @@ SMALL_ROOT = Path("/bench-small")
 ON_DISK = os.path.ismount("/disk")
 SHARE = Path("/disk/snp-bench") if ON_DISK else ROOT / "share"
 SMALL_SHARE = SHARE if ON_DISK else SMALL_ROOT / "share"
+DISK_CACHES = Path("/disk/snp-bench-caches")
 MOUNT = Path("/mnt/snp-bench")
 KEY_FILE = Path("/tmp/bench.keys")
 # In the name of what is measured with --key-file.
@@ -99,14 +100,18 @@ class Daemons:
 
     def __init__(self, binaries, options, server_options, test):
         # The client's cache of a file read here and there is sparse.
-        root = SMALL_ROOT if test in ("small", "random") else ROOT
+        root = DISK_CACHES if ON_DISK else SMALL_ROOT if test in ("small", "random") else ROOT
+        if ON_DISK:
+            os.sync()  # what the last test left would slow this one down
+            for name in "ab":
+                forget(SHARE / name)
         share = SMALL_SHARE if test == "small" else SHARE
         Daemons.port += 10
         server, client = str(Daemons.port), str(Daemons.port + 1000)
         for name in ("client-cache", "server-cache"):
-            for old in (ROOT, SMALL_ROOT):
+            for old in (ROOT, SMALL_ROOT, DISK_CACHES):
                 shutil.rmtree(old / name, ignore_errors=True)
-            (root / name).mkdir()
+            (root / name).mkdir(parents=True)
         self._log = open(ROOT / "log", "w+", encoding="utf-8")
         self._processes = [
             self._start(binaries / "SimpleNetworkProtocolClient", "127.0.0.1", client, MOUNT, root / "client-cache", "fsname=bench", *options),
@@ -135,6 +140,14 @@ class Daemons:
         self._log.close()
 
 
+def forget(path):
+    """The next read comes from the disk, not from the kernel's page cache."""
+    descriptor = os.open(path, os.O_RDONLY)
+    os.fsync(descriptor)
+    os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
+    os.close(descriptor)
+
+
 def dd(*arguments):
     subprocess.run(["dd", "bs=1M", "status=none", *arguments], check=True)
 
@@ -159,6 +172,8 @@ class Bench:
         self._copy("Read through the kernel's page cache", binary, f"if={MOUNT}/b", "of=/dev/null")
 
     def write(self, binary):
+        if ON_DISK:
+            dd(f"if={SHARE}/a", "of=/dev/null")  # reading it is not a part of the test
         self._copy("Write + fsync", binary, f"if={SHARE}/a", f"of={MOUNT}/written", "conv=fsync")
 
     def small(self, binary):
@@ -239,7 +254,8 @@ def main():
                 shutil.rmtree(SMALL_SHARE / "small", ignore_errors=True)
                 (SHARE / "written").unlink(missing_ok=True)
     shutil.rmtree(SHARE)
-    print(f"CPU: {cpu_model()}, kernel: {platform.release()}, packets: {arguments.packet_size}, rounds: {arguments.rounds}: median (lowest-highest)\n")
+    shutil.rmtree(DISK_CACHES, ignore_errors=True)
+    print(f"CPU: {cpu_model()}, kernel: {platform.release()}, packets: {arguments.packet_size}, files on {"a disk" if ON_DISK else "tmpfs"}, rounds: {arguments.rounds}: median (lowest-highest)\n")
     bench.print(names)
 
 

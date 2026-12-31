@@ -15,7 +15,7 @@
 
 namespace {
 
-using FastTransport::TaskQueue::OrderedLane;
+using FastTransport::Protocol::OrderedLane;
 
 } // namespace
 

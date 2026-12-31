@@ -6,7 +6,7 @@
 #include <mutex>
 #include <utility>
 
-namespace FastTransport::TaskQueue {
+namespace FastTransport::Protocol {
 
 // Work that several threads do at the same time, whose results have to go on in the
 // order it was given out. Each piece gets a place (Reserve). The thread that ends the
@@ -101,4 +101,4 @@ private:
     bool _isReleasing = false;
 };
 
-} // namespace FastTransport::TaskQueue
+} // namespace FastTransport::Protocol

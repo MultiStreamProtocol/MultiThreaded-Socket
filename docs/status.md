@@ -246,8 +246,7 @@ and no packets are created while running.
   `RepeatedBit` if the request is sent again.
 - No protocol version. Without `--key-file` no authentication and no encryption either.
 - With it, `SealedConnection` encrypts but does not compress: one thread compresses only
-  0.6 GB/s, so that needs threads of its own (`OrderedLane` can keep the order) and has to adapt to
-  the load. One thread, the network read queue, opens all that comes.
+  0.6 GB/s, so it has to be done on the `WorkerPool` and adapt to the load.
 - `--key-file` takes the memory for the network twice, sealed and plain. It has not been
   tried how much less would do.
 - What stays unprotected with keys: the headers of packets, the acknowledgements, the

@@ -264,6 +264,7 @@ flowchart LR
 | The receiver: the `ReadThread` that has `FastTransportContext::_receiving`, or `RecvThread` | Both | The transport's free receive packets; fills `RecvQueue` | Restores the order of the packets | The application, the disk |
 | `RecvThread` | Both | Nothing. 20 times a second it is the receiver, for what must happen when no packets come: closed connections, packets given back | None | As the receiver |
 | `WriteThread` x4, `ReadThread` x4 | Both | Each uses one socket (`SendThread` sends through all of them) | None between threads | Anything but the socket and `UDPQueue`. A `ReadThread` does not wait to be the receiver |
+| `SealThread` x4 (`WorkerPool`), with `--key-file` | Both | Nothing: each takes a message to seal or to open | Messages leave in the order they were sent (`OrderedLane`), and are delivered in the order they came | Free packets: the sender and the network read queue take them beforehand |
 
 Known exceptions and oddities:
 
@@ -429,9 +430,13 @@ flowchart LR
     open -->|"at once"| recv(["receive packets"])
 ```
 
-- The thread that sends a message seals it, so messages keep their order without more
-  work. On the server that is the disk thread that has just read the data. The network read
-  queue opens what comes.
+- On the server the thread that sends a message seals it: the disk thread, whose cache has
+  the data it has just read. The client sends all from its main queue, so there the
+  threads of a `WorkerPool` seal messages from 16 KB on, and an `OrderedLane` passes them
+  to the `Connection` in the order they were sent (`SealedConnection::SealOn`).
+- What came together is opened on several threads: the network read queue takes the first message, the
+  `WorkerPool` those behind it. They are delivered in their order. The numbers of frames
+  are checked before that, on the read queue.
 - The packets of the `Connection` hold only sealed data. The plain ones are pools of their own,
   so what is encrypted cannot take the packets needed to open it. A plain packet to send
   is free again once its message is sealed; only the sealed ones wait for the other side.
@@ -445,7 +450,7 @@ flowchart LR
 - A message that was changed, or comes twice (`ReplayWindow`), closes the connection, as any
   message does that cannot be taken apart.
 - Each session has its own secret, and `SealedConnection::Restart` returns when the new one is there.
-  What was made for an earlier session is dropped.
+  What was made for an earlier session, or came in it and was not delivered, is dropped.
 
 ## Flows
 
@@ -1019,7 +1024,8 @@ An application that calls `fsync` before it closes the file is not affected.
 | `SealedConnection` | An `IConnection` that encrypts what goes through another one (`--key-file`) | Any thread sends; one receives | `SimpleNetworkProtocolLib/include/SealedConnection.hpp` |
 | `Handshake`, `KeyRing` | A new secret for each session (X25519) between two programs that have a key in common, and the file with such keys. `Connection` uses them | One; `Connection` locks it | `PacketSealer/include/Handshake.hpp`, `KeyRing.hpp` |
 | `ReplayWindow` | Which frames came already | One | `PacketSealer/include/ReplayWindow.hpp` |
-| `OrderedLane` | Passes on the results of several threads in the order the work was given out. Not used by the programs yet | Any | `ProtocolCommon/include/OrderedLane.hpp` |
+| `OrderedLane` | Passes on the results of several threads in the order the work was given out | Any | `SimpleNetworkProtocolLib/include/OrderedLane.hpp` |
+| `WorkerPool` | A few threads for short work, here to seal and open messages | Any | `SimpleNetworkProtocolLib/include/WorkerPool.hpp` |
 | `SharedPackets` | Packets of a message whose data is needed for more than sending it | Any | `Packet/include/SharedPackets.hpp` |
 | `MultiList` | List of chunks of 32 elements, for handing over packets: whole chunks change lists, and only at the ends of what is moved up to a chunk is moved one by one. Its chunks come from `NodeAllocator`: each thread keeps those it freed | One holder at a time | `LockedList/include/MultiList.hpp` |
 | `LockedList` | `MultiList` with a mutex and a condition variable | Any | `LockedList/include/LockedList.hpp` |

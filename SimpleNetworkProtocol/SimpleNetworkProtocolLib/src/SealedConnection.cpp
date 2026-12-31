@@ -42,37 +42,56 @@ namespace {
 
     // The bit is set on the way (SendQueue::Hurry).
     MessageContext GetContextOf(std::uint64_t messageId) { return { .messageId = messageId & ~MessageWriter::HurriedBit, .part = 0 }; }
+
+    template <class T>
+    std::unique_ptr<T> TakeLast(std::mutex& mutex, std::vector<std::unique_ptr<T>>& idle)
+    {
+        const std::scoped_lock lock(mutex);
+        if (idle.empty()) {
+            return nullptr;
+        }
+        auto last = std::move(idle.back());
+        idle.pop_back();
+        return last;
+    }
 } // namespace
 
-SealedConnection::Session::Session(std::uint32_t number, std::shared_ptr<SessionKeys> keys)
+SealedConnection::Session::Session(std::uint32_t number, std::shared_ptr<SessionKeys> sent, std::shared_ptr<const SessionKeys> received)
     : _number(number)
-    , _keys(std::move(keys))
+    , _sent(std::move(sent))
+    , _received(std::move(received))
 {
 }
 
 std::unique_ptr<Sealer> SealedConnection::Session::TakeSealer()
 {
-    {
-        const std::scoped_lock lock(_mutex);
-        if (!_idle.empty()) {
-            // The one used last: its buffers may still be in the cache.
-            auto sealer = std::move(_idle.back());
-            _idle.pop_back();
-            return sealer;
-        }
-    }
-    return std::make_unique<Sealer>(_keys);
+    // The one used last: its buffers may still be in the cache.
+    auto sealer = TakeLast(_mutex, _sealers);
+    return sealer != nullptr ? std::move(sealer) : std::make_unique<Sealer>(_sent);
 }
 
 void SealedConnection::Session::GiveBack(std::unique_ptr<Sealer> sealer)
 {
     const std::scoped_lock lock(_mutex);
-    _idle.push_back(std::move(sealer));
+    _sealers.push_back(std::move(sealer));
 }
 
-SealedConnection::SealedConnection(IConnection::Ptr below, Side side)
+std::unique_ptr<Opener> SealedConnection::Session::TakeOpener()
+{
+    auto opener = TakeLast(_mutex, _openers);
+    return opener != nullptr ? std::move(opener) : std::make_unique<Opener>(_received);
+}
+
+void SealedConnection::Session::GiveBack(std::unique_ptr<Opener> opener)
+{
+    const std::scoped_lock lock(_mutex);
+    _openers.push_back(std::move(opener));
+}
+
+SealedConnection::SealedConnection(IConnection::Ptr below, Side side, SealOn sealOn)
     : _below(std::move(below))
     , _side(side)
+    , _sealOn(sealOn)
 {
 }
 
@@ -93,9 +112,9 @@ bool SealedConnection::BeginSession(const std::stop_token& stop)
             // The server connects.
             const auto sent = connects ? Direction::ServerToClient : Direction::ClientToServer;
             const auto received = connects ? Direction::ClientToServer : Direction::ServerToClient;
-            _opener.emplace(std::make_shared<const SessionKeys>(*secret, received, CipherType::Aes256Gcm, 0));
             _replay = ReplayWindow();
-            auto session = std::make_shared<Session>(_below->GetSession(), std::make_shared<SessionKeys>(*secret, sent, CipherType::Aes256Gcm, 0));
+            auto session = std::make_shared<Session>(_below->GetSession(), std::make_shared<SessionKeys>(*secret, sent, CipherType::Aes256Gcm, 0),
+                std::make_shared<const SessionKeys>(*secret, received, CipherType::Aes256Gcm, 0));
             OPENSSL_cleanse(secret->data(), secret->size());
             const std::scoped_lock lock(_sessionMutex);
             _session = std::move(session);
@@ -108,7 +127,9 @@ bool SealedConnection::BeginSession(const std::stop_token& stop)
 
 bool SealedConnection::Restart(std::stop_token stop)
 {
-    _below->AddFreeRecvPackets(std::move(_sealed));
+    // It is of the old session, whose keys and numbers end here.
+    DropReceived();
+    _refused = nullptr;
     while (_below->Restart(stop)) {
         if (BeginSession(stop)) {
             return true;
@@ -150,24 +171,19 @@ IPacket::List SealedConnection::Send2(std::stop_token stop, IPacket::List&& data
 
 void SealedConnection::SendInSession(std::uint32_t session, IPacket::List&& data)
 {
-    if (auto sealed = Seal(session, std::move(data)); !sealed.empty()) {
-        _below->SendInSession(session, std::move(sealed));
-    }
+    SealAndSend(session, std::move(data), [this, session](IPacket::List&& sealed) { _below->SendInSession(session, std::move(sealed)); });
 }
 
 void SealedConnection::SendUrgent(std::uint32_t session, IPacket::List&& data)
 {
-    if (auto sealed = Seal(session, std::move(data)); !sealed.empty()) {
-        _below->SendUrgent(session, std::move(sealed));
-    }
+    SealAndSend(session, std::move(data), [this, session](IPacket::List&& sealed) { _below->SendUrgent(session, std::move(sealed)); });
 }
 
 void SealedConnection::SendHurrying(std::uint32_t session, IPacket::List&& data, std::vector<std::uint64_t>&& needed)
 {
-    if (auto sealed = Seal(session, std::move(data)); !sealed.empty()) {
-        _below->SendHurrying(session, std::move(sealed), std::move(needed));
-    }
-}
+    // The lane passes it on after all that was given before: what it needs is there then.
+    SealAndSend(session, std::move(data), [this, session, needed = std::move(needed)](IPacket::List&& sealed) mutable { _below->SendHurrying(session, std::move(sealed), std::move(needed)); });
+} // NOLINT(clang-analyzer-cplusplus.NewDeleteLeaks): move_only_function frees what it holds
 
 IPacket::List SealedConnection::TakePacketsToSeal(std::uint32_t session, std::size_t count)
 {
@@ -186,59 +202,89 @@ IPacket::List SealedConnection::TakePacketsToSeal(std::uint32_t session, std::si
     return {};
 }
 
-IPacket::List SealedConnection::Seal(std::uint32_t session, IPacket::List&& plain) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
+void SealedConnection::SealAndSend(std::uint32_t session, IPacket::List&& plain, Forward forward) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
+{
+    if (plain.empty()) {
+        return;
+    }
+    Outgoing message { .session = GetCurrentSession(), .plain = std::move(plain), .ends = {}, .free = {} };
+    const std::size_t capacity = message.plain.front()->GetCapacity();
+    std::size_t size = 0;
+    std::size_t left = message.plain.size();
+    for (const auto& packet : message.plain) {
+        const std::size_t part = packet->GetPayload().size();
+        size += part;
+        if (--left != 0 && part < capacity) {
+            message.ends.push_back(size);
+        }
+    }
+    if (message.session != nullptr && message.session->GetNumber() == session) {
+        // Here, so that the messages get their packets in their order.
+        message.free = TakePacketsToSeal(session, Sealer::CountPackets(PayloadParts(message.plain, 0, Whole), message.ends, capacity, MessageWriter::HeaderSize));
+    }
+    if (message.free.empty()) {
+        _plainToSend->GiveBack(std::move(message.plain));
+        return;
+    }
+    if (_sealOn == SealOn::Sender) {
+        if (auto sealed = Seal(message); !sealed.empty()) {
+            forward(std::move(sealed));
+        }
+        return;
+    }
+    auto seal = [message = std::move(message), forward = std::move(forward), place = _lane.Reserve(), this] mutable noexcept {
+        if (auto sealed = Seal(message); !sealed.empty()) {
+            place.Complete([forward = std::move(forward), sealed = std::move(sealed)] mutable noexcept { forward(std::move(sealed)); });
+        }
+    };
+    if (size < LeastForWorker) {
+        seal();
+    } else {
+        _workers.Run(std::move(seal));
+    }
+}
+
+IPacket::List SealedConnection::Seal(Outgoing& message)
 {
     ZoneScopedN("SealedConnection::Seal");
-    if (plain.empty()) {
+    const std::uint64_t messageId = MessageWriter::ReadId(*message.plain.front());
+    auto sealer = message.session->TakeSealer();
+    auto sealed = sealer->Seal(PayloadParts(message.plain, 0, Whole), message.ends, GetContextOf(messageId), message.free, Sealer::NoCompression, MessageWriter::HeaderSize);
+    message.session->GiveBack(std::move(sealer));
+    _plainToSend->GiveBack(std::move(message.plain));
+    _below->AddFreeSendPackets(std::move(message.free));
+    if (!sealed) {
         return {};
     }
-    IPacket::List sealed;
-    if (const auto current = GetCurrentSession(); current != nullptr && current->GetNumber() == session) {
-        const std::size_t capacity = plain.front()->GetCapacity();
-        const PayloadParts parts(plain, 0, Whole);
-        std::vector<std::size_t> ends;
-        std::size_t position = 0;
-        std::size_t left = plain.size();
-        for (const auto& packet : plain) {
-            const std::size_t size = packet->GetPayload().size();
-            position += size;
-            if (--left != 0 && size < capacity) {
-                ends.push_back(position);
-            }
-        }
-        if (auto free = TakePacketsToSeal(session, Sealer::CountPackets(parts, ends, capacity, MessageWriter::HeaderSize)); !free.empty()) {
-            const std::uint64_t messageId = MessageWriter::ReadId(*plain.front());
-            auto sealer = current->TakeSealer();
-            if (auto result = sealer->Seal(parts, ends, GetContextOf(messageId), free, Sealer::NoCompression, MessageWriter::HeaderSize)) {
-                sealed = std::move(*result);
-                const auto count = static_cast<std::uint32_t>(sealed.size());
-                std::memcpy(sealed.front()->GetPayload().data(), &count, sizeof(count));
-                MessageWriter::WriteId(*sealed.front(), messageId);
-            }
-            current->GiveBack(std::move(sealer));
-            _below->AddFreeSendPackets(std::move(free));
-        }
-    }
-    _plainToSend->GiveBack(std::move(plain));
-    return sealed;
+    const auto count = static_cast<std::uint32_t>(sealed->size());
+    std::memcpy(sealed->front()->GetPayload().data(), &count, sizeof(count));
+    MessageWriter::WriteId(*sealed->front(), messageId);
+    return std::move(*sealed);
 }
 
 IPacket::List SealedConnection::Recv(std::stop_token stop, IPacket::List&& freePackets)
 {
+    using namespace std::chrono_literals;
     ZoneScopedN("SealedConnection::Recv");
     AddFreeRecvPackets(std::move(freePackets));
-    while (!IsClosed()) {
-        if (!_sealed.empty()) {
-            if (_sealed.front()->GetPayload().size() < MessageWriter::HeaderSize) {
-                return Refuse("its first packet is too short", {});
+    while (!IsClosed() && !stop.stop_requested()) {
+        // The workers begin with those behind the first one, which this thread takes itself.
+        while (_incoming.size() < MaxAhead && BeginOpening(0ms)) {
+            if (_incoming.size() > 1) {
+                _workers.Run([this, message = _incoming.back()] noexcept { Open(*message); });
             }
-            const std::size_t count = ReadCount(*_sealed.front());
-            if (count == 0 || count > MaxPackets) {
-                return Refuse("it has a wrong number of packets", {});
-            }
-            if (count <= _sealed.size()) {
-                return Open(stop, _sealed.TryGenerate(count));
-            }
+        }
+        if (!_incoming.empty()) {
+            return TakeOpened();
+        }
+        if (_refused != nullptr) {
+            return Refuse(_refused, {});
+        }
+        if (!_sealed.empty() && ReadCount(*_sealed.front()) <= _sealed.size()) {
+            // The application has all the packets. What it holds back does not depend on this
+            // message: those before it are delivered.
+            (void)BeginOpening(Patience);
+            continue;
         }
         auto received = _below->Recv(stop, IPacket::List());
         if (received.empty()) {
@@ -263,47 +309,102 @@ IPacket::List SealedConnection::Recv(std::size_t size, std::stop_token stop, IPa
     return result;
 }
 
-IPacket::List SealedConnection::Open(const std::stop_token& stop, IPacket::List&& sealed)
+bool SealedConnection::BeginOpening(std::chrono::milliseconds patience)
 {
-    ZoneScopedN("SealedConnection::Open");
-    const std::uint64_t messageId = MessageWriter::ReadId(*sealed.front());
-    const PayloadParts parts(sealed, MessageWriter::HeaderSize, Whole);
-    const auto info = Opener::Inspect(parts, sealed.front()->GetCapacity());
-    if (!_opener || !info || info->packets > MaxPackets) {
-        return Refuse("it is not encrypted, or cut", std::move(sealed));
+    if (_sealed.empty() || _refused != nullptr) {
+        return false;
     }
-    if (!_replay.Accept(info->firstNumber, info->frames)) {
-        return Refuse("it came before", std::move(sealed));
+    auto& first = *_sealed.front();
+    if (first.GetPayload().size() < MessageWriter::HeaderSize) {
+        _refused = "its first packet is too short";
+        return false;
     }
-    IPacket::List free;
-    while (free.empty()) {
-        if (stop.stop_requested() || IsClosed()) {
-            _below->AddFreeRecvPackets(std::move(sealed));
-            return {};
+    const std::size_t count = ReadCount(first);
+    if (count == 0 || count > MaxPackets) {
+        _refused = "it has a wrong number of packets";
+        return false;
+    }
+    if (count > _sealed.size()) {
+        return false;
+    }
+    auto message = std::make_shared<Incoming>();
+    message->sealed = _sealed.TryGenerate(count);
+    const auto info = Opener::Inspect(PayloadParts(message->sealed, MessageWriter::HeaderSize, Whole), first.GetCapacity());
+    if (!info || info->packets > MaxPackets) {
+        _refused = "it is not encrypted, or cut";
+    } else {
+        message->free = _plainReceived->Take({}, info->packets, info->packets, 0, patience);
+        if (!message->free.empty() && !_replay.Accept(info->firstNumber, info->frames)) {
+            _refused = "it came before";
+            AddFreeRecvPackets(std::move(message->free));
         }
-        free = _plainReceived->Take(stop, info->packets, info->packets, 0, Patience);
     }
-    auto opened = _opener->Open(parts, GetContextOf(messageId), free);
-    AddFreeRecvPackets(std::move(free));
+    if (message->free.empty()) {
+        // To the front again.
+        message->sealed.splice(std::move(_sealed));
+        _sealed = std::move(message->sealed);
+        return false;
+    }
+    message->session = GetCurrentSession();
+    message->messageId = MessageWriter::ReadId(first);
+    _incoming.push_back(std::move(message));
+    return true;
+}
+
+IPacket::List SealedConnection::TakeOpened()
+{
+    const auto message = std::move(_incoming.front());
+    _incoming.pop_front();
+    Open(*message);
+    // Another thread may be at it.
+    message->isDone.wait(false);
+    if (message->error != nullptr) {
+        return Refuse(message->error, std::move(message->sealed));
+    }
+    return std::move(message->opened);
+}
+
+void SealedConnection::Open(Incoming& message)
+{
+    if (message.isTaken.exchange(true)) {
+        return;
+    }
+    ZoneScopedN("SealedConnection::Open");
+    auto opener = message.session->TakeOpener();
+    auto opened = opener->Open(PayloadParts(message.sealed, MessageWriter::HeaderSize, Whole), GetContextOf(message.messageId), message.free);
+    message.session->GiveBack(std::move(opener));
+    AddFreeRecvPackets(std::move(message.free));
     if (!opened) {
-        return Refuse("it was changed on the way, or made with another key", std::move(sealed));
-    }
-    auto& first = *opened->front();
-    if (first.GetPayload().size() < MessageWriter::HeaderSize || ReadCount(first) != opened->size()) {
+        message.error = "it was changed on the way, or made with another key";
+    } else if (auto& first = *opened->front(); first.GetPayload().size() < MessageWriter::HeaderSize || ReadCount(first) != opened->size()) {
+        message.error = "the number of packets in it is wrong";
         AddFreeRecvPackets(std::move(*opened));
-        return Refuse("the number of packets in it is wrong", std::move(sealed));
+    } else {
+        MessageWriter::WriteId(first, MessageWriter::ReadId(first) | (message.messageId & MessageWriter::HurriedBit));
+        message.opened = std::move(*opened);
+        // At once: the other side may send as many more.
+        _below->AddFreeRecvPackets(std::move(message.sealed));
     }
-    MessageWriter::WriteId(first, MessageWriter::ReadId(first) | (messageId & MessageWriter::HurriedBit));
-    // At once: the other side may send as many more.
-    _below->AddFreeRecvPackets(std::move(sealed));
-    return std::move(*opened);
+    message.isDone = true;
+    message.isDone.notify_one();
+}
+
+void SealedConnection::DropReceived()
+{
+    _below->AddFreeRecvPackets(std::move(_sealed));
+    for (const auto& message : std::exchange(_incoming, {})) {
+        Open(*message);
+        message->isDone.wait(false);
+        AddFreeRecvPackets(std::move(message->opened));
+        _below->AddFreeRecvPackets(std::move(message->sealed));
+    }
 }
 
 IPacket::List SealedConnection::Refuse(const char* reason, IPacket::List&& sealed)
 {
     LOGGER() << "[SealedConnection] " << "the connection is closed, a message cannot be opened: " << reason;
     _below->AddFreeRecvPackets(std::move(sealed));
-    _below->AddFreeRecvPackets(std::move(_sealed));
+    DropReceived();
     Close();
     return {};
 }

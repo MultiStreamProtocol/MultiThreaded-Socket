@@ -33,6 +33,7 @@ using namespace std::chrono_literals;
 
 namespace {
     using Side = SealedConnection::Side;
+    using SealOn = SealedConnection::SealOn;
     constexpr std::size_t Packets = 300;
     constexpr std::string_view Text = "nobody else may read this";
 
@@ -43,6 +44,7 @@ namespace {
     public:
         [[nodiscard]] std::optional<Secret> GetSecret() override { return Secret { std::byte { 7 } }; }
         [[nodiscard]] bool IsLost() const override { return false; }
+        [[nodiscard]] bool Restart(std::stop_token /*stop*/) override { return true; }
         void SendInSession(std::uint32_t /*session*/, IPacket::List&& data) override { _sent.push_back(std::move(data)); }
         [[nodiscard]] IPacket::List Recv(std::stop_token stop, IPacket::List&& freePackets) override
         {
@@ -80,8 +82,8 @@ namespace {
         // NOLINTBEGIN(misc-non-private-member-variables-in-classes)
         std::shared_ptr<Wire> fromServer = std::make_shared<Wire>();
         std::shared_ptr<Wire> toClient = std::make_shared<Wire>();
-        SealedConnection server { fromServer, Side::Connecting };
-        SealedConnection client { toClient, Side::Accepting };
+        SealedConnection server { fromServer, Side::Connecting, SealOn::Sender };
+        SealedConnection client { toClient, Side::Accepting, SealOn::Workers };
         // NOLINTEND(misc-non-private-member-variables-in-classes)
 
         Pair()
@@ -203,6 +205,54 @@ TEST(SealedConnectionTest, AWrongMessageEndsTheConnection)
     EXPECT_TRUE(refuses([](Payloads& sent) { sent.push_back(sent.front()); })) << "it comes again";
 }
 
+// Several threads open them.
+TEST(SealedConnectionTest, MessagesThatCameTogetherKeepTheirOrder)
+{
+    constexpr std::uint64_t Messages = 100;
+    Pair pair;
+    std::size_t packets = 0;
+    for (std::uint64_t id = 1; id <= Messages; ++id) {
+        const auto sent = pair.Send(id);
+        packets += sent.size();
+        pair.toClient->Receive(sent);
+        pair.fromServer->AddFreeSendPackets(std::exchange(pair.fromServer->GetSent().back(), {}));
+    }
+    for (std::uint64_t id = 1; id <= Messages; ++id) {
+        auto message = pair.Recv();
+        ASSERT_FALSE(message.empty());
+        MessageReader reader(std::move(message));
+        std::string text;
+        reader >> text;
+        EXPECT_EQ(reader.GetId(), id);
+        EXPECT_EQ(text, Text);
+        pair.client.AddFreeRecvPackets(reader.GetPackets());
+    }
+    EXPECT_TRUE(pair.toClient->WaitForReturned(packets));
+}
+
+TEST(SealedConnectionTest, WhatCameBeforeARestartIsNotDelivered)
+{
+    Pair pair;
+    std::size_t packets = 0;
+    const auto pass = [&](std::uint64_t messageId) {
+        const auto sent = pair.Send(messageId);
+        packets += sent.size();
+        pair.toClient->Receive(sent);
+    };
+    for (std::uint64_t id = 1; id <= 5; ++id) {
+        pass(id);
+    }
+    EXPECT_EQ(MessageReader(pair.Recv()).GetId(), 1U);
+    const std::stop_source stop;
+    ASSERT_TRUE(pair.client.Restart(stop.get_token()));
+    ASSERT_TRUE(pair.server.Restart(stop.get_token()));
+    EXPECT_TRUE(pair.toClient->WaitForReturned(packets)) << "those of the old session are back";
+    pass(6);
+    auto message = pair.Recv();
+    ASSERT_FALSE(message.empty());
+    EXPECT_EQ(MessageReader(std::move(message)).GetId(), 6U);
+}
+
 // The other side does not answer, and the program ends.
 TEST(SealedConnectionTest, ASendThatWaitsGivesUp)
 {
@@ -237,12 +287,12 @@ TEST(SealedConnectionTest, MessagesArriveInEachSession)
         FastTransportContext serverContext(ConnectionAddr("127.0.0.1", 27210), FastTransport::Test::PayloadSize(), FastTransport::Test::MakeKeys('a'));
         const auto below = serverContext.Connect(clientAddress);
         give(*below);
-        SealedConnection server(below, Side::Connecting);
+        SealedConnection server(below, Side::Connecting, SealOn::Sender);
         give(server);
         if (client == nullptr) {
             const auto accepted = clientContext.Accept(stop.get_token());
             give(*accepted);
-            client = std::make_unique<SealedConnection>(accepted, Side::Accepting);
+            client = std::make_unique<SealedConnection>(accepted, Side::Accepting, SealOn::Workers);
             give(*client);
             ASSERT_TRUE(client->Begin(stop.get_token()));
         } else {
