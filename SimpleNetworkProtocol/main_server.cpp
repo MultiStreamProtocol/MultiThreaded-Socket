@@ -56,7 +56,7 @@ void RunFileServer(std::stop_token stop, std::string_view srcAddress, uint16_t s
     PacketPools packets(networkMemory / payloadSize, networkMemory / payloadSize, payloadSize);
     const auto keys = keyFile ? std::make_shared<const KeyRing>(KeyRing::Load(*keyFile)) : nullptr;
     // An answer is in them only until it is encrypted.
-    PacketPools plainPackets(keys ? networkMemory / payloadSize : 0, keys ? networkMemory / 4 / payloadSize : 0, payloadSize);
+    PacketPools plainPackets(keys ? PacketPools::GetOpenedMemory(networkMemory) / payloadSize : 0, keys ? networkMemory / 4 / payloadSize : 0, payloadSize);
     FastTransportContext src(ConnectionAddr(srcAddress, srcPort), payloadSize, keys);
     const ConnectionAddr dstAddr(dstAddress, dstPort);
 
@@ -175,7 +175,7 @@ try {
                   << "  --key-file=PATH     encrypt everything with a key the client has too. Each line has a\n"
                   << "                      number and a key of 64 hexadecimal digits, such as openssl rand -hex 32\n"
                   << "                      gives; the first one is used. Only its owner may read the file. It takes\n"
-                  << "                      more than twice the network memory\n"
+                  << "                      a quarter of the network memory more, and up to 64M\n"
                   << "  --compression=WHEN  with --key-file, what is sent is compressed before it is encrypted:\n"
                   << "                      never, always, or auto (default): while the network is slower than\n"
                   << "                      the compression\n"

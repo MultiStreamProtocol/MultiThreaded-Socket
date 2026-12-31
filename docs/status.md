@@ -259,8 +259,10 @@ and no packets are created while running.
 - Compression without encryption is not possible: `Sealer` does both in one pass.
 - `SealedConnection` is a part of the transport library, which therefore always links OpenSSL and LZ4. It could be a library
   above both, with `CompressionRule`, `WorkerPool` and `OrderedLane`. `Connection` still needs `PacketSealer` for the handshake.
-- `--key-file` takes the memory for the network twice, sealed and plain. It has not been
-  tried how much less would do.
+- `--key-file` takes more memory: packets for sealed messages besides those of the application. With the defaults the client
+  has 1.8 GB of RSS instead of 1.4, the server 0.8 instead of 0.7 (8 KB: 1.5 instead of 1.2 and 0.7 instead of 0.6). What the client
+  sends is taken twice (`--max-unsynced`): half as much for the sealed messages saved 0.15 GB more and
+  was as fast with a round trip of 100 ms, but 128 MB is just what a link of 10 Gbit/s holds then, so a longer one would need more.
 - Who sees the packets and can send some in the name of a program can stop the work, though not read or
   change anything. Wrong data and a wrong `Close` only end the session (`killtest/run.sh --forge`). But a forged `Sack` for
   a packet that was lost stops the connection for ever: it is not sent again. With 2 % loss all writes hung after a few of them;

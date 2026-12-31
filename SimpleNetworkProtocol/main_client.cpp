@@ -45,10 +45,10 @@ using FastTransport::TaskQueue::RemoteFileSystem;
 // Returns when the filesystem is unmounted and the server has every change.
 void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
 {
-    PacketPools packets(settings.keyFile.empty() ? settings.GetRecvPackets() : settings.networkMemory / settings.payloadSize, settings.GetSendPackets(), settings.payloadSize);
+    PacketPools packets(settings.keyFile.empty() ? settings.GetRecvPackets() : settings.GetSealedRecvPackets(), settings.GetSendPackets(), settings.payloadSize);
     const auto keys = settings.keyFile.empty() ? nullptr : std::make_shared<const KeyRing>(KeyRing::Load(settings.keyFile));
     // Those above carry only encrypted messages then.
-    PacketPools plainPackets(keys ? settings.GetRecvPackets() : 0, keys ? settings.GetSendPackets() : 0, settings.payloadSize);
+    PacketPools plainPackets(keys ? settings.GetOpenedRecvPackets() : 0, keys ? settings.GetSendPackets() : 0, settings.payloadSize);
     FastTransportContext dst(ConnectionAddr(settings.bindAddress, settings.bindPort), settings.payloadSize, keys);
 
     IConnection::Ptr dstConnection = dst.Accept(stop);

@@ -161,6 +161,37 @@ Text is C++ headers, which LZ4 makes 2.4 (8 KB) to 2.7 (1300 bytes) times smalle
   `22385f4` 1538.
 - At 1 Gbit/s (`--network 1gbit`, before the commit, the same code): text 100 to 117 with `never`, 270 to 278 with `auto`.
 
+### 2027-01-01, fewer packets for opened messages
+
+With `--key-file` a program had as much memory for the messages it has opened as for those on their way
+(`--network-memory`: 320 MB on the client, 256 MB on the server). Now at most 64 MB (`PacketPools::GetOpenedMemory`).
+RelWithDebInfo, `f971de5` with the sizes set from outside, all with a key. RSS in MB after the mount:
+
+| Opened messages | Client, 1300 bytes | Client, 8 KB | Server, 1300 bytes | Server, 8 KB |
+|---|---|---|---|---|
+| As before | 2118 | 1807 | 1056 | 920 |
+| 64 MB | 1800 | 1542 | 818 | 721 |
+| 32 MB | 1761 | 1509 | 779 | 688 |
+| 64 MB, and the client has 128 MB for the sealed messages it sends | 1627 | 1397 | 818 | 721 |
+| No key | 1386 | 1195 | 657 | 586 |
+
+MB/s, median (lowest-highest). Loopback on tmpfs, 5 rounds; the long link has 10 Gbit/s, a round trip of 100 ms, packets of 8 KB
+and one file of 4 GB, 3 runs without loss and 6 with, the first seconds included:
+
+| Test | As before | 64 MB | 32 MB | 64 MB, less to send |
+|---|---|---|---|---|
+| Loopback, 8 KB: read, `O_DIRECT` | 2259 (2232-2267) | 2239 (2232-2276) | 2259 (2190-2313) | 2236 (2221-2262) |
+| Write + fsync | 1539 (1509-1581) | 1539 (1477-1563) | 1506 (1494-1548) | 1533 (1489-1539) |
+| Loopback, 1300 bytes: read, `O_DIRECT` | 1672 (1624-1707) | 1698 (1652-1714) | 1688 (1676-1725) | 1698 (1691-1709) |
+| Write + fsync | 1213 (1197-1226) | 1211 (1174-1227) | 1200 (1173-1216) | 1206 (1195-1230) |
+| Long link: read | 955 (942-955) | 952 (941-955) | 944 (942-955) | 954 (944-955) |
+| Write + fsync | 889 (880-949) | 889 (889-944) | 946 (946-957) | 941 (934-942) |
+| Long link, 2 % loss: read | 586 (570-677) | 614 (594-649) | 638 (585-669) | 605 (558-739) |
+| Write + fsync | 732 (707-790) | 732 (707-792) | 757 (736-788) | 764 (707-797) |
+
+- No size is slower beyond the noise, nor faster. The long link was not measured with 1300 bytes.
+- 32 MB would save 40 MB more, but the changes an `fsync` hurries take 16 of them on the server.
+
 ### 2026-12-31, encrypted data written past the CPU's cache
 
 An ordinary write to memory that is not in the cache reads it first. `FrameCipher::UpdatePastCache` encrypts, and

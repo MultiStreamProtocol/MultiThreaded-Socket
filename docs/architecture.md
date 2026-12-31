@@ -466,6 +466,8 @@ flowchart LR
 - The packets of the `Connection` hold only sealed data. The plain ones are pools of their own,
   so what is encrypted cannot take the packets needed to open it. A plain packet to send
   is free again once its message is sealed; only the sealed ones wait for the other side.
+  What is on its way is sealed, so those for opened messages are few: `PacketPools::GetOpenedMemory`, 64 MB, and on the
+  client `--cache-memory`.
 - A sender waits if there are no packets for the sealed message. It gives up when the
   connection is lost or closed, or the program ends (`IConnection::StopSending`).
 - A sealed message begins with its number of packets and its ID in the clear: `SendQueue`

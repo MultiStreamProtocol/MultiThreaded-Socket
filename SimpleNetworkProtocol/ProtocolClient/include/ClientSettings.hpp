@@ -66,7 +66,7 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
                                               "  --key-file=PATH        encrypt everything with a key the server has too, and connect to no\n"
                                               "                         other. Each line has a number and a key of 64 hexadecimal digits,\n"
                                               "                         such as openssl rand -hex 32 gives. Only its owner may read the\n"
-                                              "                         file. The memory for the network and for writes is taken twice\n"
+                                              "                         file. Takes more memory: that for writes twice, and up to 64M\n"
                                               "  --compression=WHEN     with --key-file, what is sent is compressed before it is\n"
                                               "                         encrypted: never, always, or auto (default): while the network\n"
                                               "                         is slower than the compression\n"
@@ -90,6 +90,9 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     [[nodiscard]] std::size_t GetSendPackets() const;
     // The same for what it receives: the cache in memory, and what is on its way.
     [[nodiscard]] std::size_t GetRecvPackets() const;
+    // With a key: those that carry sealed messages, and those for what was opened.
+    [[nodiscard]] std::size_t GetSealedRecvPackets() const;
+    [[nodiscard]] std::size_t GetOpenedRecvPackets() const;
     // How many blocks may be asked for at once.
     [[nodiscard]] int GetMaxFetches() const;
 };

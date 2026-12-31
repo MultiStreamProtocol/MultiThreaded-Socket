@@ -16,8 +16,11 @@
 #include "ClientSettings.hpp"
 #include "FileTree.hpp"
 #include "Leaf.hpp"
+#include "MessageTypeReadJob.hpp"
+#include "PacketPools.hpp"
 #include "PayloadSize.hpp"
 #include "ReadAhead.hpp"
+#include "RequestLog.hpp"
 #include "TestPacketSize.hpp"
 #include "UDPQueue.hpp"
 
@@ -114,6 +117,31 @@ TEST(ClientSettingsTest, PacketsForTheCacheInMemory)
 {
     EXPECT_EQ(Parse({}).GetRecvPackets(), ((320U << 20U) / 1300U) + ((512U << 20U) / 1300U));
     EXPECT_EQ(Parse({ "--cache-memory=13M" }).GetRecvPackets(), ((320U << 20U) / 1300U) + ((13U << 20U) / 1300U));
+}
+
+// With a key, what is on its way waits in the packets for sealed messages. What was opened
+// had as many again, which took 0.3 GB more.
+TEST(ClientSettingsTest, AKeyTakesLittleMoreToReceive)
+{
+    using FastTransport::Protocol::PacketPools;
+    const auto settings = Parse({});
+    EXPECT_EQ(settings.GetSealedRecvPackets(), (320U << 20U) / 1300U);
+    EXPECT_EQ(settings.GetOpenedRecvPackets(), ((64U << 20U) / 1300U) + ((512U << 20U) / 1300U));
+    EXPECT_EQ(Parse({ "--network-memory=32M" }).GetOpenedRecvPackets(), ((32U << 20U) / 1300U) + ((512U << 20U) / 1300U)) << "never more than for the network";
+    EXPECT_EQ(PacketPools::GetOpenedMemory(PacketPools::DefaultMemory), 64U << 20U);
+}
+
+// A server keeps the changes an fsync hurries until it comes. It could not open the
+// fsync if they left no room for it.
+TEST(ClientSettingsTest, HurriedChangesLeaveRoomToOpenAMessage)
+{
+    using FastTransport::Protocol::PacketPools;
+    using FastTransport::TaskQueue::MessageTypeReadJob;
+    using FastTransport::TaskQueue::RequestLog;
+    const std::uint64_t largest = std::uint64_t { MessageTypeReadJob::MaxMessagePackets } * FastTransport::Protocol::LargestPayloadSize;
+    EXPECT_GE(PacketPools::GetOpenedMemory(PacketPools::DefaultMemory), RequestLog::MaxHurriedBytes + largest);
+    constexpr std::uint64_t LargestWrite = 1U << 20U;
+    EXPECT_GE(PacketPools::GetOpenedMemory(PacketPools::LeastMemory), RequestLog::MaxHurriedBytes + (2 * LargestWrite));
 }
 
 TEST(ClientSettingsTest, NetworkMemory)

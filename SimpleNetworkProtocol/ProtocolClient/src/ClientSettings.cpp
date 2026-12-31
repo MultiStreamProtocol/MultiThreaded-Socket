@@ -171,6 +171,16 @@ std::size_t ClientSettings::GetRecvPackets() const
     return static_cast<std::size_t>((networkMemory / payloadSize) + (cacheMemory / payloadSize));
 }
 
+std::size_t ClientSettings::GetSealedRecvPackets() const
+{
+    return static_cast<std::size_t>(networkMemory / payloadSize);
+}
+
+std::size_t ClientSettings::GetOpenedRecvPackets() const
+{
+    return static_cast<std::size_t>((Protocol::PacketPools::GetOpenedMemory(networkMemory) / payloadSize) + (cacheMemory / payloadSize));
+}
+
 int ClientSettings::GetMaxFetches() const
 {
     // The rest is for the answers to other requests. What is read ahead must also stay in
