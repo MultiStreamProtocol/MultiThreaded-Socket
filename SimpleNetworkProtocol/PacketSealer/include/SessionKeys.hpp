@@ -1,9 +1,9 @@
 #pragma once
 
-#include <array>
 #include <atomic>
-#include <cstddef>
 #include <cstdint>
+
+#include "Hkdf.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -27,10 +27,8 @@ enum class Direction : std::uint8_t {
 // Any thread may use it.
 class SessionKeys {
 public:
-    static constexpr std::size_t SecretSize = 32;
-    using Secret = std::array<std::byte, SecretSize>;
     // Of which a cipher may use only the first bytes.
-    using Key = std::array<std::byte, 32>;
+    using Key = Secret;
 
     // So many frames have the same key: at most 128 GB, far below what AES-GCM allows.
     static constexpr std::uint64_t FramesPerKey = std::uint64_t { 1 } << 22U;

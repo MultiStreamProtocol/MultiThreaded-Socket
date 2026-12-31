@@ -956,6 +956,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `SendPool` | The free packets for what the application sends | Any | `Packet/include/SendPool.hpp` |
 | `Sealer`, `Opener` | Compress (LZ4) and encrypt (AES-GCM) data in one pass, frame by frame, and the reverse. Not used by the programs yet | Each thread has its own | `PacketSealer/include/Sealer.hpp`, `Opener.hpp` |
 | `SessionKeys` | The keys of one session in one direction, a new one every 2^22 frames, and the numbers of the frames | Any | `PacketSealer/include/SessionKeys.hpp` |
+| `Handshake`, `KeyRing` | A new secret for each session (X25519) between two programs that have a key in common, and the file with such keys. Not used by the programs yet | One | `PacketSealer/include/Handshake.hpp`, `KeyRing.hpp` |
 | `ReplayWindow` | Which frames came already | One | `PacketSealer/include/ReplayWindow.hpp` |
 | `OrderedLane` | Passes on the results of several threads in the order the work was given out. Not used by the programs yet | Any | `ProtocolCommon/include/OrderedLane.hpp` |
 | `SharedPackets` | Packets of a message whose data is needed for more than sending it | Any | `Packet/include/SharedPackets.hpp` |

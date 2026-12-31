@@ -241,7 +241,8 @@ and no packets are created while running.
 - A message carries the ID of its request (`MessageWriter::HeaderSize`), and
   `RepeatedBit` if the request is sent again.
 - No protocol version, no authentication, no encryption. `PacketSealer` can compress and encrypt the data of
-  messages, but nothing uses it yet. Missing are a handshake that gives both sides a new secret for each session,
+  messages, but nothing uses it yet. `Handshake` makes the secret of a session from a file with keys
+  (`KeyRing`). Missing are its messages in `SYN` and `SYN-ACK`, an option for the file,
   threads that seal and open messages (`OrderedLane` keeps their order), and a pool of its own for opened packets.
   The headers of packets and the acknowledgements would still be unprotected.
 - A name from the client must be one path component (`CheckEntryName`); a new handler

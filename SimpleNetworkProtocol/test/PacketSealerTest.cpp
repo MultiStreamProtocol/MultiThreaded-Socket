@@ -1,3 +1,4 @@
+#include "Hkdf.hpp"
 #include "Opener.hpp"
 #include "ReplayWindow.hpp"
 #include "SealedFrame.hpp"
@@ -35,9 +36,9 @@ namespace {
     constexpr std::size_t BlockSize = std::size_t { 128 } * 1024;
     constexpr MessageContext Context { .messageId = 42, .part = 1 };
 
-    SessionKeys::Secret MakeSecret(unsigned char first)
+    Secret MakeSecret(unsigned char first)
     {
-        SessionKeys::Secret secret {};
+        Secret secret {};
         secret.front() = static_cast<std::byte>(first);
         return secret;
     }
