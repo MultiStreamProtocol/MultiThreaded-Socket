@@ -19,6 +19,9 @@ public:
     void ReadRequest() override;
     // The header and the data.
     [[nodiscard]] std::size_t GetWriterPacketsNeeded(std::size_t payloadSize) const override;
+    // The client drops the block if it learns later of a change made before. A change made
+    // after the answer cannot come before it: that message keeps the order.
+    [[nodiscard]] bool IsAnswerForAnyOrder() const override { return true; }
     ResponseFuseNetworkJob::Message ExecuteResponse(std::stop_token stop, Writer& writer, FileTree& fileTree) override;
 
 private:

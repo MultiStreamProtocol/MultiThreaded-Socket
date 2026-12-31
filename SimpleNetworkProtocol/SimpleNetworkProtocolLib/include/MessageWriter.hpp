@@ -46,7 +46,11 @@ public:
     // Set in the ID of a request that was sent ahead of its order, because a later
     // one needs it soon (IConnection::SendHurrying). That one follows and names it.
     static constexpr std::uint64_t HurriedBit = 1ULL << 61U;
-    static constexpr std::uint64_t FlagBits = RepeatedBit | OvertakesBit | HurriedBit;
+    // Set in the ID of an answer that the other side may get before what was sent earlier
+    // and is still on its way, so that it need not wait for a lost packet of another
+    // message. Those sent later and without this bit still wait for it.
+    static constexpr std::uint64_t AnyOrderBit = 1ULL << 60U;
+    static constexpr std::uint64_t FlagBits = RepeatedBit | OvertakesBit | HurriedBit | AnyOrderBit;
     // Of a message that is ready to be sent: its ID with the flags.
     [[nodiscard]] static std::uint64_t ReadId(IPacket& first);
     static void WriteId(IPacket& first, std::uint64_t messageId);

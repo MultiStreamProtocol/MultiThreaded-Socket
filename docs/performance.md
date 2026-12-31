@@ -451,6 +451,31 @@ have 256 MB on its way (`ReadAhead::Max`), not 205. MB/s, medians of 5 runs of a
 - A third copy of lost packets did not help reads. Copies of requests also while there is more to send made some runs collapse to 90 to 180 MB/s.
 - Loopback did not change (5 rounds, all within the noise).
 
+### 2026-12-31, reads that do not wait for a lost packet of another one
+
+`netem` on the loopback interface of one machine (see "Machine"), 10 Gbit/s, packets of 8 KB, a round trip of 100 ms, 2 % loss each way,
+`O_DIRECT`, default settings but `--cache-size=1G`, files and cache on a RAM disk, 8 s for each test with a new server and client. All bytes were
+compared with the server's file: no mistake. RelWithDebInfo, before: master `8a516d1`, after: `bd7ebf1`. Median (lowest-highest) of 5 rounds, taken in turn;
+MB/s are after the first 2 s:
+
+| | Before | After |
+|---|---|---|
+| Random reads of 4 KB, 16 threads, mean time | 129 ms (123-131) | 104 ms (102-105) |
+| The same, 95 % take less than | 230 ms (227-230) | 107 ms (106-110) |
+| 8 files of 384 MB at once, a process each | 683 MB/s (639-715) | 847 MB/s (756-887) |
+| Random reads of 4 KB, 4 threads, while a large file is read: mean time | 203 ms (178-234) | 173 ms (145-189) |
+| The same, 95 % take less than | 608 ms (562-785) | 457 ms (346-545) |
+| The large file meanwhile | 740 MB/s (679-853) | 718 MB/s (684-887) |
+| One file of 3 GB, one thread | 700 MB/s (627-819) | 763 MB/s (722-874) |
+
+- One reader in order gains nothing that can be told from the noise: it stands at the lost block anyway. Two runs of another script with 4 GB gave
+  651 and 681 MB/s before, 662 and 671 after (from the start).
+- Without loss, the same link, 3 rounds of the version before the next point: nothing changed (one file 1178 and 1219 MB/s, random reads 100 ms).
+- Loopback, 5 rounds: with packets of 1300 bytes `O_DIRECT` reads 2383 (2344-2391) before, 2330 (2313-2373) MB/s after; 9 rounds before
+  that 2349 (2308-2378) and 2330 (2304-2356). So it may cost 1 or 2 %. With 8 KB 2867 and 2865. The other tests are within the noise.
+  To look at every packet for a message out of order, and to count those of each message also when nothing was lost, cost 2.4 %.
+- A script that compares the data with Python's `memoryview` reads at most 400 MB/s: compare with `memcmp`.
+
 ### Small operations with delay and loss
 
 `netem` on one machine, packets of 1300 bytes, a round trip of 100 ms, 2 % lost each way; 20 to 30 operations in a run, 2 runs with

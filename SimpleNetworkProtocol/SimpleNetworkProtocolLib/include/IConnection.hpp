@@ -38,6 +38,9 @@ public:
     [[nodiscard]] virtual std::shared_ptr<SendPool> GetSendPool() = 0;
     virtual void Send(IPacket::List&& data) = 0;
     [[nodiscard]] virtual IPacket::List Send2(std::stop_token stop, IPacket::List&& data) = 0;
+    // First the messages that came before their turn (MessageWriter::AnyOrderBit), each whole:
+    // only their packets have an IPacket::GetMessagePlace. Then the packets that have their
+    // turn, in the order they were sent.
     [[nodiscard]] virtual IPacket::List Recv(std::stop_token stop, IPacket::List&& freePackets) = 0;
     [[nodiscard]] virtual IPacket::List Recv(std::size_t size, std::stop_token stop, IPacket::List&& freePackets) = 0;
 
