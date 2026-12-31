@@ -605,6 +605,7 @@ void Connection::SendUrgentDataPackets(IPacket::List&& packets, const std::vecto
 IPacket::Ptr Connection::RecvPacket(IPacket::Ptr&& packet)
 {
     ZoneScopedN("Connection::RecvPacket");
+    const std::size_t bytes = packet->GetPayload().size();
     auto [status, freePacket] = _recvQueue->AddPacket(std::move(packet));
     switch (status) {
     case RecvQueueStatus::Full: {
@@ -617,6 +618,7 @@ IPacket::Ptr Connection::RecvPacket(IPacket::Ptr&& packet)
     }
     case RecvQueueStatus::New: {
         _statistics.AddReceivedPackets();
+        _statistics.AddReceivedBytes(bytes);
         break;
     }
     default: {

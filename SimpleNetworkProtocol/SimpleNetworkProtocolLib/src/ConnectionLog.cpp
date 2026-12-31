@@ -52,7 +52,7 @@ std::string ConnectionLog::Take(const IStatistics& statistics, const SpeedContro
     const auto times = std::exchange(_times, {});
     const double time = std::max(Seconds(now - std::exchange(_begin, now)).count(), 1e-6);
 
-    const Counters counters { .sent = statistics.GetSendPackets(), .lost = statistics.GetLostPackets(), .received = statistics.GetReceivedPackets(), .duplicate = statistics.GetDuplicatePackets(), .overflow = statistics.GetOverflowPackets() };
+    const Counters counters { .sent = statistics.GetSendPackets(), .lost = statistics.GetLostPackets(), .received = statistics.GetReceivedPackets(), .bytes = statistics.GetReceivedBytes(), .duplicate = statistics.GetDuplicatePackets(), .overflow = statistics.GetOverflowPackets() };
     const Counters last = std::exchange(_last, counters);
     const std::uint64_t sent = counters.sent - last.sent;
     const std::uint64_t lost = counters.lost - last.lost;
@@ -66,11 +66,11 @@ std::string ConnectionLog::Take(const IStatistics& statistics, const SpeedContro
     };
     return std::format("sent {:.0f} packets/s, lost {:.1f} %, rtt {:.1f} ms (least {:.1f}), {} at {:.0f} packets/s, {} of {} on their way; "
                        "waited for data {:.0f} %, free packets {:.0f} %, receive window {:.0f} %, send window {:.0f} %, pace {:.0f} %; "
-                       "received {:.0f} packets/s, {} twice, {} refused, {} out of order",
+                       "received {:.0f} packets/s, {} new bytes, {} twice, {} refused, {} out of order",
         static_cast<double>(sent) / time, sent == 0 ? 0.0 : 100 * static_cast<double>(lost) / static_cast<double>(sent),
         ToMilliseconds(controller.GetSmoothRtt()), ToMilliseconds(controller.GetMinRtt()), controller.GetPhaseName(), controller.GetSpeed(), controller.GetInFlight(), controller.GetWindow(),
         share(Wait::Data), share(Wait::FreePackets), share(Wait::ReceiveWindow), share(Wait::SendWindow), share(Wait::Pace),
-        static_cast<double>(received) / time, counters.duplicate - last.duplicate, counters.overflow - last.overflow, outOfOrder);
+        static_cast<double>(received) / time, counters.bytes - last.bytes, counters.duplicate - last.duplicate, counters.overflow - last.overflow, outOfOrder);
 }
 
 } // namespace FastTransport::Protocol

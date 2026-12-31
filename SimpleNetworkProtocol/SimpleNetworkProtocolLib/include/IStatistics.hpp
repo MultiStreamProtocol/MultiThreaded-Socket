@@ -16,6 +16,8 @@ public:
     [[nodiscard]] virtual uint64_t GetLostPackets() const = 0;
     [[nodiscard]] virtual uint64_t GetSendPackets() const = 0;
     [[nodiscard]] virtual uint64_t GetReceivedPackets() const = 0;
+    // Payload of these packets: what was sent again counts once.
+    [[nodiscard]] virtual uint64_t GetReceivedBytes() const = 0;
     [[nodiscard]] virtual uint64_t GetDuplicatePackets() const = 0;
     [[nodiscard]] virtual uint64_t GetOverflowPackets() const = 0;
     // Not valid (IPacket::IsValid), from the address of the other side, or of no

@@ -37,6 +37,16 @@ uint64_t Statistics::GetReceivedPackets() const
     return _receivedPackets;
 }
 
+void Statistics::AddReceivedBytes(uint64_t bytes)
+{
+    _receivedBytes += bytes;
+}
+
+uint64_t Statistics::GetReceivedBytes() const
+{
+    return _receivedBytes;
+}
+
 void Statistics::AddDuplicatePackets()
 {
     _duplicatePackets += OnePacket;

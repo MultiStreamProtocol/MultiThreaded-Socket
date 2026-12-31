@@ -36,8 +36,11 @@ result is the median of the rounds, with the lowest and the highest value.
 | The same again | The same file once more: with 512 MB of cache in memory (500 MB before `543eac6`, 13 MB in `41b12c7`) a half comes from there, the rest from the cache file |
 | Read through the kernel's page cache | `dd bs=1M` of another file of 1 GB |
 | Write + `fsync` | `dd bs=1M conv=fsync` of 1 GB into a new file |
+| Write, `O_DIRECT` + `fsync` | The same with `oflag=direct`, since 2026-12-31 |
 | Create files of 4 KB | 10,000 new files in one folder, one after another, until the last `close`. The server may still write the last ones |
 | Random reads | 16 processes, 400 reads of 4 KB each, all in different blocks of 128 KB |
+| Through the connection, MB/s | Payload that `Connection` received for the first time, both directions: compressed and encrypted, without what came twice. It is summed up from the lines of `--log-connection=1s` |
+| On the network, MB/s; network bytes per byte | What went over `lo` in the same time, both directions with headers, acknowledgements and what was sent again. MB/s alone are bytes of the file: with compression fewer are sent |
 | RAM bytes per byte | Read and written by the whole machine, without what it does when idle, per byte of the file. Counters of the memory controller, only on the CPU below |
 
 ## Results

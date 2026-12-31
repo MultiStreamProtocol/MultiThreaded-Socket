@@ -4,6 +4,7 @@
 #
 # Usage: SimpleNetworkProtocol/bench/run.sh [--rounds N] [--packet-size SIZE] [--tests LIST]
 #                                              [--server-options OPTIONS] [--encryption]
+#                                              [--compression LIST] [--data text] [--network RATE]
 #   see bench.py for the options; the default is 5 rounds of all tests with 1300 bytes
 #
 # The server and client are built first in SimpleNetworkProtocol/build-bench: RelWithDebInfo,
