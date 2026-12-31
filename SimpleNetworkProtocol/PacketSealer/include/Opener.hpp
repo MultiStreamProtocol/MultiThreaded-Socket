@@ -3,15 +3,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <memory>
 #include <optional>
 #include <vector>
 
 #include "FrameCipher.hpp"
+#include "FrameKey.hpp"
 #include "IPacket.hpp"
 #include "PayloadParts.hpp"
 #include "SealedFrame.hpp"
-#include "SessionKeys.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -36,24 +35,24 @@ struct SealedInfo {
 // The reverse of Sealer, for one thread as well.
 class Opener {
 public:
-    explicit Opener(std::shared_ptr<const SessionKeys> keys);
+    Opener();
 
     // `sealed` is what one call of Seal made, without the reserved bytes. The data fills
     // the packets one after another, taken from `free`. After an error `free` has all of
     // its packets again.
     //
-    // It does not notice that the same data comes again: that is what ReplayWindow is for.
-    [[nodiscard]] std::expected<IPacket::List, OpenError> Open(const PayloadParts& sealed, const MessageContext& context, IPacket::List& free);
+    // `keys` are those that ReceivedKeys gave for the numbers in `sealed` (Inspect).
+    [[nodiscard]] std::expected<IPacket::List, OpenError> Open(const PayloadParts& sealed, const FrameKeys& keys, const MessageContext& context, IPacket::List& free);
 
     // Nothing if it is malformed. Cheap: it reads only the headers. `payloadSize` is that of
     // the packets it is opened into.
     [[nodiscard]] static std::optional<SealedInfo> Inspect(const PayloadParts& sealed, std::size_t payloadSize);
 
 private:
-    [[nodiscard]] std::optional<OpenError> OpenFrame(PartsReader& reader, PacketFiller& filler, const FrameHeader& header, const FrameHeader::Authenticated& authenticated);
+    [[nodiscard]] std::optional<OpenError> OpenFrame(FrameCipher& cipher, PartsReader& reader, PacketFiller& filler, const FrameHeader& header, const FrameHeader::Authenticated& authenticated);
     [[nodiscard]] bool Decompress(PacketFiller& filler, const FrameHeader& header);
 
-    FrameCipher _cipher;
+    std::vector<std::byte> _decrypted;
     std::vector<std::byte> _compressed;
     std::vector<std::byte> _plain;
 };

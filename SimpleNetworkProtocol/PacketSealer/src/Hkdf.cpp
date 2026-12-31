@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <memory>
 #include <openssl/core_names.h>
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/kdf.h>
 #include <openssl/params.h>
@@ -38,5 +39,7 @@ Secret DeriveSecret(std::span<const std::byte> secret, std::span<const std::byte
     }
     return derived;
 }
+
+void Wipe(Secret& secret) noexcept { OPENSSL_cleanse(secret.data(), secret.size()); }
 
 } // namespace FastTransport::Protocol

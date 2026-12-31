@@ -17,7 +17,7 @@ bool ReplayWindow::Accept(std::uint64_t first, std::uint64_t count)
         return false;
     }
     const std::uint64_t end = first + count;
-    if (_end > Size && first < _end - Size) {
+    if (first < GetOldest()) {
         return false;
     }
     for (std::uint64_t number = first; number < std::min(end, _end); ++number) {

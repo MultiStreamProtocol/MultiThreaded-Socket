@@ -4,30 +4,30 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <openssl/types.h>
-#include <optional>
 #include <span>
-#include <vector>
 
-#include "SessionKeys.hpp"
+#include "FrameKey.hpp"
 
 namespace FastTransport::Protocol {
 
-// AES-GCM for one frame after another, on one thread. It changes the key when the
-// number of a frame needs another one.
+// AES-GCM for the frames of one message, one after another, on one thread. It keeps nothing of the
+// keys once it is gone.
 class FrameCipher {
 public:
     static constexpr std::size_t TagSize = 16;
     using Tag = std::array<std::byte, TagSize>;
+    // Fits into the L1 cache with its input.
+    static constexpr std::size_t BufferSize = 8192;
 
-    enum class Mode : std::uint8_t {
-        Seal,
-        Open,
-    };
+    // `buffer` of BufferSize is for UpdatePastCache, and must outlive this.
+    FrameCipher(FrameKeys keys, std::span<std::byte> buffer);
+    FrameCipher(const FrameCipher&) = delete;
+    FrameCipher(FrameCipher&&) = delete;
+    FrameCipher& operator=(const FrameCipher&) = delete;
+    FrameCipher& operator=(FrameCipher&&) = delete;
+    ~FrameCipher();
 
-    FrameCipher(std::shared_ptr<const SessionKeys> keys, Mode mode);
-
-    // `authenticated` is not encrypted, but the tag covers it.
+    // `authenticated` is not encrypted, but the tag covers it. There must be a key for `number`.
     void Begin(std::uint64_t number, std::span<const std::byte> authenticated);
     // `output` has the size of `input`. The parts of a frame may have any size.
     void Update(std::span<const std::byte> input, std::span<std::byte> output);
@@ -38,20 +38,15 @@ public:
     [[nodiscard]] bool FinishOpened(Tag tag);
 
 private:
-    // Fits into the L1 cache with its input.
-    static constexpr std::size_t BufferSize = 8192;
     // Who gets a small message reads it at once.
     static constexpr std::size_t LeastPastCache = 1024;
 
-    struct FreeContext {
-        void operator()(EVP_CIPHER_CTX* context) const noexcept; // NOLINT(fuchsia-overloaded-operator)
-    };
+    void GiveBackContext();
 
-    std::shared_ptr<const SessionKeys> _keys;
-    std::unique_ptr<EVP_CIPHER_CTX, FreeContext> _context;
-    int _encrypts;
-    std::optional<std::uint64_t> _keyIndex;
-    std::vector<std::byte> _buffer;
+    FrameKeys _keys;
+    std::span<std::byte> _buffer;
+    std::shared_ptr<FrameKey> _key;
+    FrameKey::Context _context;
 };
 
 } // namespace FastTransport::Protocol

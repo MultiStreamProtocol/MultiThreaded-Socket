@@ -93,8 +93,11 @@ TEST(KeyedConnectionTest, BothSidesHaveTheSameSecret)
     const auto clientSide = AcceptFor(client, Timeout);
     ASSERT_NE(clientSide, nullptr);
     ASSERT_TRUE(WaitUntil([&] { return serverSide->IsConnected(); }));
-    ASSERT_TRUE(serverSide->GetSecret());
-    EXPECT_EQ(serverSide->GetSecret(), clientSide->GetSecret());
+    const auto secret = serverSide->TakeSecret();
+    ASSERT_TRUE(secret);
+    EXPECT_EQ(clientSide->TakeSecret(), secret);
+    EXPECT_FALSE(serverSide->TakeSecret()) << "it is kept, and opens all that was recorded";
+    EXPECT_FALSE(clientSide->TakeSecret());
 }
 
 TEST(KeyedConnectionTest, StrangersAreNotAccepted)
@@ -120,7 +123,7 @@ TEST(KeyedConnectionTest, AnAnswerWithoutTheKeyIsIgnored)
     ASSERT_NE(clientSide, nullptr);
     std::this_thread::sleep_for(NothingComes);
     EXPECT_FALSE(serverSide->IsConnected());
-    EXPECT_FALSE(serverSide->GetSecret());
+    EXPECT_FALSE(serverSide->TakeSecret());
 }
 
 // A program without the key must not end the session, one with it may.
@@ -134,7 +137,7 @@ TEST(KeyedConnectionTest, OnlyAProgramWithTheKeyBeginsANewSession)
     const auto clientSide = AcceptFor(client, Timeout);
     ASSERT_NE(clientSide, nullptr);
     clientSide->ExpectRestart();
-    const auto secret = clientSide->GetSecret();
+    const auto secret = clientSide->TakeSecret();
 
     serverSide.reset();
     server.reset();
@@ -151,9 +154,10 @@ TEST(KeyedConnectionTest, OnlyAProgramWithTheKeyBeginsANewSession)
     const std::stop_source stop;
     ASSERT_TRUE(clientSide->Restart(stop.get_token()));
     ASSERT_TRUE(WaitUntil([&] { return serverSide->IsConnected(); }));
-    ASSERT_TRUE(serverSide->GetSecret());
-    EXPECT_EQ(serverSide->GetSecret(), clientSide->GetSecret());
-    EXPECT_NE(clientSide->GetSecret(), secret);
+    const auto next = serverSide->TakeSecret();
+    ASSERT_TRUE(next);
+    EXPECT_EQ(clientSide->TakeSecret(), next);
+    EXPECT_NE(next, secret);
 }
 
 TEST(KeyedConnectionTest, TheAcceptingSideStartsAnew)
@@ -166,7 +170,7 @@ TEST(KeyedConnectionTest, TheAcceptingSideStartsAnew)
     auto clientSide = AcceptFor(*client, Timeout);
     ASSERT_NE(clientSide, nullptr);
     ASSERT_TRUE(WaitUntil([&] { return serverSide->IsConnected(); }));
-    const auto secret = serverSide->GetSecret();
+    const auto secret = serverSide->TakeSecret();
 
     clientSide.reset();
     client.reset();
@@ -174,12 +178,14 @@ TEST(KeyedConnectionTest, TheAcceptingSideStartsAnew)
     ASSERT_TRUE(WaitUntil([&] { return serverSide->IsLost(); }));
     const std::stop_source stop;
     ASSERT_TRUE(serverSide->Restart(stop.get_token()));
-    EXPECT_FALSE(serverSide->GetSecret()) << "not that of the last session";
+    EXPECT_FALSE(serverSide->TakeSecret()) << "not that of the last session";
     clientSide = AcceptFor(*client, Timeout);
     ASSERT_NE(clientSide, nullptr);
     ASSERT_TRUE(WaitUntil([&] { return serverSide->IsConnected(); }));
-    EXPECT_EQ(serverSide->GetSecret(), clientSide->GetSecret());
-    EXPECT_NE(serverSide->GetSecret(), secret);
+    const auto next = serverSide->TakeSecret();
+    ASSERT_TRUE(next);
+    EXPECT_EQ(clientSide->TakeSecret(), next);
+    EXPECT_NE(next, secret);
 }
 
 // The SYN-ACK got lost, the other side is connected and sends. Its packets do not have the
@@ -221,8 +227,9 @@ TEST(KeyedConnectionTest, ALostAnswerIsAskedForAgain)
     ASSERT_EQ(answer->GetPacketType(), PacketType::SynAck);
     (void)connection.OnRecvPackets(std::move(answer));
     EXPECT_TRUE(connection.IsConnected());
-    ASSERT_TRUE(connection.GetSecret());
-    EXPECT_EQ(connection.GetSecret(), accepted->GetSecret());
+    const auto secret = connection.TakeSecret();
+    ASSERT_TRUE(secret);
+    EXPECT_EQ(accepted->TakeSecret(), secret);
 }
 
 } // namespace FastTransport::Protocol

@@ -10,7 +10,6 @@
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <openssl/crypto.h>
 #include <optional>
 #include <stop_token>
 #include <thread>
@@ -18,13 +17,14 @@
 #include <vector>
 
 #include "CompressionRule.hpp"
+#include "FrameKey.hpp"
+#include "Hkdf.hpp"
 #include "IConnection.hpp"
 #include "IPacket.hpp"
 #include "Logger.hpp"
 #include "MessageWriter.hpp"
 #include "Opener.hpp"
 #include "PayloadParts.hpp"
-#include "ReplayWindow.hpp"
 #include "SealedFrame.hpp"
 #include "Sealer.hpp"
 #include "SessionKeys.hpp"
@@ -59,10 +59,9 @@ namespace {
     }
 } // namespace
 
-SealedConnection::Session::Session(std::uint32_t number, std::shared_ptr<SessionKeys> sent, std::shared_ptr<const SessionKeys> received)
+SealedConnection::Session::Session(std::uint32_t number, std::shared_ptr<SentKeys> sent)
     : _number(number)
     , _sent(std::move(sent))
-    , _received(std::move(received))
 {
 }
 
@@ -82,7 +81,7 @@ void SealedConnection::Session::GiveBack(std::unique_ptr<Sealer> sealer)
 std::unique_ptr<Opener> SealedConnection::Session::TakeOpener()
 {
     auto opener = TakeLast(_mutex, _openers);
-    return opener != nullptr ? std::move(opener) : std::make_unique<Opener>(_received);
+    return opener != nullptr ? std::move(opener) : std::make_unique<Opener>();
 }
 
 void SealedConnection::Session::GiveBack(std::unique_ptr<Opener> opener)
@@ -113,15 +112,14 @@ bool SealedConnection::BeginSession(const std::stop_token& stop)
 {
     using namespace std::chrono_literals;
     while (!stop.stop_requested() && !IsClosed() && !IsLost()) {
-        if (auto secret = _below->GetSecret()) {
+        if (auto secret = _below->TakeSecret()) {
             const bool connects = _side == Side::Connecting;
             // The server connects.
             const auto sent = connects ? Direction::ServerToClient : Direction::ClientToServer;
             const auto received = connects ? Direction::ClientToServer : Direction::ServerToClient;
-            _replay = ReplayWindow();
-            auto session = std::make_shared<Session>(_below->GetSession(), std::make_shared<SessionKeys>(*secret, sent, CipherType::Aes256Gcm, 0),
-                std::make_shared<const SessionKeys>(*secret, received, CipherType::Aes256Gcm, 0));
-            OPENSSL_cleanse(secret->data(), secret->size());
+            auto session = std::make_shared<Session>(_below->GetSession(), std::make_shared<SentKeys>(*secret, sent, CipherType::Aes256Gcm, 0));
+            _receivedKeys = std::make_unique<ReceivedKeys>(*secret, received, CipherType::Aes256Gcm, 0);
+            Wipe(*secret);
             const std::scoped_lock lock(_sessionMutex);
             _session = std::move(session);
             return true;
@@ -372,9 +370,13 @@ bool SealedConnection::BeginOpening(std::chrono::milliseconds patience)
         _refused = "it is not encrypted, or cut";
     } else {
         message->free = _plainReceived->Take({}, info->packets, info->packets, 0, patience);
-        if (!message->free.empty() && !_replay.Accept(info->firstNumber, info->frames)) {
-            _refused = "it came before";
-            AddFreeRecvPackets(std::move(message->free));
+        if (!message->free.empty()) {
+            if (auto keys = _receivedKeys->Accept(info->firstNumber, info->frames)) {
+                message->keys = std::move(*keys);
+            } else {
+                _refused = "it came before, or nobody can have sent it yet";
+                AddFreeRecvPackets(std::move(message->free));
+            }
         }
     }
     if (message->free.empty()) {
@@ -409,7 +411,8 @@ void SealedConnection::Open(Incoming& message)
     }
     ZoneScopedN("SealedConnection::Open");
     auto opener = message.session->TakeOpener();
-    auto opened = opener->Open(PayloadParts(message.sealed, MessageWriter::HeaderSize, Whole), GetContextOf(message.messageId), message.free);
+    auto opened = opener->Open(PayloadParts(message.sealed, MessageWriter::HeaderSize, Whole), message.keys, GetContextOf(message.messageId), message.free);
+    message.keys = FrameKeys();
     message.session->GiveBack(std::move(opener));
     AddFreeRecvPackets(std::move(message.free));
     if (!opened) {

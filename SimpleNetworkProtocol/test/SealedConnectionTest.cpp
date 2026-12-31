@@ -43,7 +43,7 @@ namespace {
         using IPacket = Protocol::IPacket;
 
     public:
-        [[nodiscard]] std::optional<Secret> GetSecret() override { return Secret { std::byte { 7 } }; }
+        [[nodiscard]] std::optional<Secret> TakeSecret() override { return Secret { std::byte { 7 } }; }
         [[nodiscard]] bool IsLost() const override { return false; }
         [[nodiscard]] bool Restart(std::stop_token /*stop*/) override { return true; }
         void SendInSession(std::uint32_t /*session*/, IPacket::List&& data) override { _sent.push_back(std::move(data)); }

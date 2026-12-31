@@ -19,9 +19,9 @@
 
 namespace FastTransport::Protocol {
 
-Sealer::Sealer(std::shared_ptr<SessionKeys> keys)
+Sealer::Sealer(std::shared_ptr<SentKeys> keys)
     : _keys(std::move(keys))
-    , _cipher(_keys, FrameCipher::Mode::Seal)
+    , _encrypted(FrameCipher::BufferSize)
     , _gathered(FrameHeader::MaxPlainSize)
     , _compressed(FrameHeader::MaxPlainSize)
     , _lz4State((static_cast<std::size_t>(LZ4_sizeofState()) + sizeof(std::uint64_t) - 1) / sizeof(std::uint64_t))
@@ -78,7 +78,8 @@ std::optional<IPacket::List> Sealer::Seal(const PayloadParts& plain, std::span<c
     _frames.clear();
     SplitIntoFrames(plain, ends, [this](const Frame& frame) { _frames.push_back(frame); });
 
-    const std::uint64_t first = _keys->TakeNumbers(_frames.size());
+    const auto [first, keys] = _keys->Take(_frames.size());
+    FrameCipher cipher(keys, _encrypted);
     PartsReader reader(plain);
     PacketFiller filler(free.TryGenerate(needed), reserved);
     for (std::uint32_t index = 0; index < _frames.size(); ++index) {
@@ -99,12 +100,12 @@ std::optional<IPacket::List> Sealer::Seal(const PayloadParts& plain, std::span<c
         }
 
         filler.Write(header.ToBytes());
-        _cipher.Begin(header.number, header.Authenticate(context, index, index + 1 == _frames.size()));
+        cipher.Begin(header.number, header.Authenticate(context, index, index + 1 == _frames.size()));
         for (std::size_t left = header.storedSize; left != 0;) {
             const auto input = piece.empty() ? reader.GetNext() : piece;
             const auto output = filler.GetNext();
             const std::size_t taken = std::min({ left, input.size(), output.size() });
-            _cipher.UpdatePastCache(input.first(taken), output.first(taken));
+            cipher.UpdatePastCache(input.first(taken), output.first(taken));
             filler.Advance(taken);
             left -= taken;
             if (piece.empty()) {
@@ -113,7 +114,7 @@ std::optional<IPacket::List> Sealer::Seal(const PayloadParts& plain, std::span<c
                 piece = piece.subspan(taken);
             }
         }
-        filler.Write(_cipher.FinishSealed());
+        filler.Write(cipher.FinishSealed());
     }
     return filler.Finish(free);
 }

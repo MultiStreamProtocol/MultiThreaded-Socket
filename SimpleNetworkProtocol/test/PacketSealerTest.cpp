@@ -7,7 +7,6 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -15,7 +14,6 @@
 #include <random>
 #include <span>
 #include <string>
-#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -43,12 +41,38 @@ namespace {
         return secret;
     }
 
-    std::shared_ptr<SessionKeys> MakeKeys(CipherType cipher, std::uint64_t first)
+    std::shared_ptr<SentKeys> MakeKeys(CipherType cipher, std::uint64_t first)
     {
-        return std::make_shared<SessionKeys>(MakeSecret(1), Direction::ServerToClient, cipher, first);
+        return std::make_shared<SentKeys>(MakeSecret(1), Direction::ServerToClient, cipher, first);
     }
 
-    std::shared_ptr<SessionKeys> MakeKeys() { return MakeKeys(CipherType::Aes256Gcm, 0); }
+    std::shared_ptr<SentKeys> MakeKeys() { return MakeKeys(CipherType::Aes256Gcm, 0); }
+
+    // Opens the same data as often as a test likes: each time as the first of a session.
+    class AnyOpener {
+    public:
+        AnyOpener() = default;
+        AnyOpener(const Secret& secret, Direction direction)
+            : _secret(secret)
+            , _direction(direction)
+        {
+        }
+
+        [[nodiscard]] std::expected<IPacket::List, OpenError> Open(const PayloadParts& sealed, const MessageContext& context, IPacket::List& free)
+        {
+            const auto info = Opener::Inspect(sealed, LargePayload);
+            if (!info) {
+                return std::unexpected(OpenError::Malformed);
+            }
+            const auto keys = ReceivedKeys(_secret, _direction, CipherType::Aes256Gcm, 0).Accept(info->firstNumber, info->frames);
+            return keys ? _opener.Open(sealed, *keys, context, free) : std::unexpected(OpenError::Forged);
+        }
+
+    private:
+        Secret _secret = MakeSecret(1);
+        Direction _direction = Direction::ServerToClient;
+        Opener _opener;
+    };
 
     Bytes MakeText(std::size_t size)
     {
@@ -105,7 +129,7 @@ namespace {
         return sealed ? ToBytes(AllOf(*sealed, 0)) : Bytes {};
     }
 
-    std::expected<Bytes, OpenError> OpenBytes(Opener& opener, std::span<const std::byte> sealed, const MessageContext& context)
+    std::expected<Bytes, OpenError> OpenBytes(AnyOpener& opener, std::span<const std::byte> sealed, const MessageContext& context)
     {
         constexpr std::size_t Free = 100;
         const auto packets = ToPackets(sealed, DefaultPayloadSize, 0);
@@ -137,9 +161,8 @@ TEST_P(PacketSealerTest, WhatIsOpenedIsWhatWasSealed)
     const auto acceleration = static_cast<Sealer::Acceleration>(accelerationParam);
     constexpr std::size_t Free = 260;
     constexpr std::size_t Reserved = 12;
-    const auto keys = MakeKeys();
-    Sealer sealer(keys);
-    Opener opener(keys);
+    Sealer sealer(MakeKeys());
+    AnyOpener opener;
     auto free = UDPQueue::CreateBuffers(Free, payloadSize);
 
     for (const std::size_t size : { std::size_t { 0 }, std::size_t { 1 }, std::size_t { 255 }, std::size_t { 4096 }, payloadSize, payloadSize + 1, FrameHeader::MaxPlainSize - 1, BlockSize, BlockSize + 77 }) {
@@ -170,9 +193,8 @@ TEST_P(PacketSealerTest, WhatIsOpenedIsWhatWasSealed)
 TEST_P(PacketSealerTest, PacketsEndWhereTheyDid)
 {
     const auto [payloadSize, accelerationParam] = GetParam();
-    const auto keys = MakeKeys();
-    Sealer sealer(keys);
-    Opener opener(keys);
+    Sealer sealer(MakeKeys());
+    AnyOpener opener;
     const std::size_t full = payloadSize;
     for (const std::vector<std::size_t>& sizes : { std::vector<std::size_t> { 20, full, full, 700 }, { 20, 30, 40 }, { full, 5, full }, { full - 1, full, full }, { 20, 0, 0, 30 }, { full, 0, 30 }, { 50, full, full, full, full, full, full, full, full, 1, full, 12 } }) {
         auto plain = UDPQueue::CreateBuffers(sizes.size(), payloadSize);
@@ -228,9 +250,8 @@ TEST(PacketSealerTest, TheDataCannotBeSeen)
 // Whatever byte somebody changes: the number, a size, the data or the tag.
 TEST(PacketSealerTest, AChangedByteIsNoticed)
 {
-    const auto keys = MakeKeys();
-    Sealer sealer(keys);
-    Opener opener(keys);
+    Sealer sealer(MakeKeys());
+    AnyOpener opener;
     for (const auto acceleration : { Sealer::NoCompression, Sealer::Acceleration { 1 } }) {
         const auto sealed = SealBytes(sealer, MakeText(600), Context, acceleration);
         ASSERT_TRUE(OpenBytes(opener, sealed, Context));
@@ -244,9 +265,8 @@ TEST(PacketSealerTest, AChangedByteIsNoticed)
 
 TEST(PacketSealerTest, CutDataIsNoticed)
 {
-    const auto keys = MakeKeys();
-    Sealer sealer(keys);
-    Opener opener(keys);
+    Sealer sealer(MakeKeys());
+    AnyOpener opener;
     const auto sealed = SealBytes(sealer, MakeText(BlockSize), Context, 1);
     for (const std::size_t size : { std::size_t { 0 }, std::size_t { 1 }, FrameHeader::Size, FrameHeader::Overhead, sealed.size() / 2, sealed.size() - 1 }) {
         EXPECT_EQ(OpenBytes(opener, std::span(sealed).first(size), Context), std::unexpected(OpenError::Malformed)) << size;
@@ -260,17 +280,16 @@ TEST(PacketSealerTest, CutDataIsNoticed)
 
 TEST(PacketSealerTest, DataOpensOnlyInItsPlaceAndWithItsKey)
 {
-    const auto keys = MakeKeys();
-    Sealer sealer(keys);
+    Sealer sealer(MakeKeys());
     const auto sealed = SealBytes(sealer, MakeText(5000), Context, 1);
 
-    Opener opener(keys);
+    AnyOpener opener;
     EXPECT_EQ(OpenBytes(opener, sealed, { .messageId = Context.messageId + 1, .part = Context.part }), std::unexpected(OpenError::Forged));
     EXPECT_EQ(OpenBytes(opener, sealed, { .messageId = Context.messageId, .part = Context.part + 1 }), std::unexpected(OpenError::Forged));
 
-    Opener otherSecret(std::make_shared<SessionKeys>(MakeSecret(2), Direction::ServerToClient, CipherType::Aes256Gcm, 0));
+    AnyOpener otherSecret(MakeSecret(2), Direction::ServerToClient);
     EXPECT_EQ(OpenBytes(otherSecret, sealed, Context), std::unexpected(OpenError::Forged));
-    Opener otherDirection(std::make_shared<SessionKeys>(MakeSecret(1), Direction::ClientToServer, CipherType::Aes256Gcm, 0));
+    AnyOpener otherDirection(MakeSecret(1), Direction::ClientToServer);
     EXPECT_EQ(OpenBytes(otherDirection, sealed, Context), std::unexpected(OpenError::Forged)) << "sent back to the one who made it";
 
     EXPECT_TRUE(OpenBytes(opener, sealed, Context)) << "it works again after an error";
@@ -278,7 +297,7 @@ TEST(PacketSealerTest, DataOpensOnlyInItsPlaceAndWithItsKey)
 
 TEST(PacketSealerTest, AnyBytesMayCome)
 {
-    Opener opener(MakeKeys());
+    AnyOpener opener;
     std::mt19937 random(3); // NOLINT(cert-msc32-c, cert-msc51-cpp, bugprone-random-generator-seed): the same each time
     for (std::size_t round = 0; round < 300; ++round) {
         Bytes bytes(random() % 200);
@@ -290,9 +309,8 @@ TEST(PacketSealerTest, AnyBytesMayCome)
 
 TEST(PacketSealerTest, TooFewPacketsAreGivenBack)
 {
-    const auto keys = MakeKeys();
-    Sealer sealer(keys);
-    Opener opener(keys);
+    Sealer sealer(MakeKeys());
+    AnyOpener opener;
     const auto bytes = MakeText(BlockSize);
     const auto plain = ToPackets(bytes, LargePayload, 0);
     const std::size_t needed = Sealer::CountPackets(AllOf(plain, 0), {}, LargePayload, 0);
@@ -317,9 +335,8 @@ TEST(PacketSealerTest, TooFewPacketsAreGivenBack)
 // The project's rule: packets are created only at start.
 TEST(PacketSealerTest, NoPacketIsCreatedOrDestroyed)
 {
-    const auto keys = MakeKeys();
-    Sealer sealer(keys);
-    Opener opener(keys);
+    Sealer sealer(MakeKeys());
+    AnyOpener opener;
     const auto plain = ToPackets(MakeText(BlockSize), LargePayload, 0);
     auto free = UDPQueue::CreateBuffers(60, LargePayload);
     const auto created = Packet::GetCreatedCount();
@@ -331,56 +348,6 @@ TEST(PacketSealerTest, NoPacketIsCreatedOrDestroyed)
     ASSERT_TRUE(opened);
     EXPECT_EQ(Packet::GetCreatedCount(), created);
     EXPECT_EQ(Packet::GetDestroyedCount(), destroyed);
-}
-
-// Within one message, too.
-TEST(PacketSealerTest, TheKeyChangesAfterManyFrames)
-{
-    for (const auto cipher : { CipherType::Aes256Gcm, CipherType::Aes128Gcm }) {
-        const auto keys = MakeKeys(cipher, SessionKeys::FramesPerKey - 3);
-        EXPECT_NE(keys->MakeKey(0), keys->MakeKey(1));
-        Sealer sealer(keys);
-        Opener opener(keys);
-        const auto bytes = MakeText(BlockSize);
-        const auto before = SealBytes(sealer, bytes, Context, 1);
-        const auto after = SealBytes(sealer, bytes, Context, 1);
-        EXPECT_EQ(OpenBytes(opener, after, Context), bytes);
-        EXPECT_EQ(OpenBytes(opener, before, Context), bytes) << "one that was overtaken";
-    }
-}
-
-TEST(PacketSealerTest, ThreadsWithTheSameKeysNeverShareANumber)
-{
-    constexpr std::size_t Threads = 4;
-    constexpr std::size_t Messages = 20;
-    const auto keys = MakeKeys();
-    const auto bytes = MakeText(BlockSize);
-    std::array<std::vector<Bytes>, Threads> sealed;
-    {
-        std::vector<std::jthread> threads;
-        threads.reserve(Threads);
-        for (auto& mine : sealed) {
-            threads.emplace_back([&] {
-                Sealer sealer(keys);
-                for (std::size_t i = 0; i < Messages; ++i) {
-                    mine.push_back(SealBytes(sealer, bytes, Context, 1));
-                }
-            });
-        }
-    }
-    ReplayWindow window;
-    Opener opener(keys);
-    for (const auto& mine : sealed) {
-        for (const auto& message : mine) {
-            const auto packets = ToPackets(message, DefaultPayloadSize, 0);
-            const auto info = Opener::Inspect(AllOf(packets, 0), LargePayload);
-            ASSERT_TRUE(info);
-            EXPECT_EQ(info->plainSize, BlockSize);
-            EXPECT_TRUE(window.Accept(info->firstNumber, info->frames));
-            EXPECT_FALSE(window.Accept(info->firstNumber, info->frames)) << "sent again by somebody";
-            EXPECT_EQ(OpenBytes(opener, message, Context), bytes);
-        }
-    }
 }
 
 TEST(ReplayWindowTest, ANumberIsAcceptedOnce)

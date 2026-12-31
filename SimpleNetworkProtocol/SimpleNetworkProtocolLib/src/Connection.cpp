@@ -245,26 +245,38 @@ bool Connection::AnswerHello(std::shared_ptr<const KeyRing> keys, const Handshak
 
 void Connection::BeginHandshake()
 {
-    _secret.reset();
+    ForgetSecret();
     _handshake.emplace(_keys);
     _handshakeMessage = _handshake->MakeHello({ .connecting = _key.GetID(), .instance = _instance });
 }
 
 bool Connection::Answer(ConnectionID peer, std::uint32_t instance, const Handshake::Message& hello)
 {
-    const auto answered = Handshake::Answer(*_keys, hello, { .connecting = peer, .accepting = _key.GetID(), .instance = instance });
+    auto answered = Handshake::Answer(*_keys, hello, { .connecting = peer, .accepting = _key.GetID(), .instance = instance });
     if (!answered) {
         return false;
     }
     _handshakeMessage = answered->answer;
+    ForgetSecret();
     _secret = answered->secret;
+    Wipe(answered->secret);
     return true;
 }
 
-std::optional<Secret> Connection::GetSecret()
+std::optional<Secret> Connection::TakeSecret()
 {
     const std::scoped_lock lock(_sessionMutex);
-    return _secret;
+    auto secret = _secret;
+    ForgetSecret();
+    return secret;
+}
+
+void Connection::ForgetSecret()
+{
+    if (_secret) {
+        Wipe(*_secret);
+        _secret.reset();
+    }
 }
 
 std::vector<std::byte> Connection::GetHandshakeMessage()
@@ -283,7 +295,12 @@ bool Connection::FinishHandshake(ConnectionID peer, std::span<const std::byte> a
         return false;
     }
     _secret = _handshake->Finish(answer, { .connecting = _key.GetID(), .accepting = peer, .instance = _instance });
-    return _secret.has_value();
+    if (!_secret) {
+        return false;
+    }
+    // With its X25519 key and what was recorded the secret could be made again.
+    _handshake.reset();
+    return true;
 }
 
 bool Connection::OnSyn(ConnectionID peer, std::uint32_t instance, const Handshake::Message& hello)

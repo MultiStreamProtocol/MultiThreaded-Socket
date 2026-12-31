@@ -12,11 +12,11 @@
 #include <vector>
 
 #include "CompressionRule.hpp"
+#include "FrameKey.hpp"
 #include "IConnection.hpp"
 #include "IPacket.hpp"
 #include "Opener.hpp"
 #include "OrderedLane.hpp"
-#include "ReplayWindow.hpp"
 #include "Sealer.hpp"
 #include "SendPool.hpp"
 #include "SessionKeys.hpp"
@@ -111,10 +111,10 @@ private:
     // The rest is for the application, the disk and the network.
     static constexpr double CoresToCompress = 2.0;
 
-    // The keys of one session. Any thread.
+    // What one session needs to seal and to open. Any thread.
     class Session {
     public:
-        Session(std::uint32_t number, std::shared_ptr<SessionKeys> sent, std::shared_ptr<const SessionKeys> received);
+        Session(std::uint32_t number, std::shared_ptr<SentKeys> sent);
         [[nodiscard]] std::uint32_t GetNumber() const noexcept { return _number; }
         // Each is for one thread at a time.
         [[nodiscard]] std::unique_ptr<Sealer> TakeSealer();
@@ -124,8 +124,7 @@ private:
 
     private:
         std::uint32_t _number;
-        std::shared_ptr<SessionKeys> _sent;
-        std::shared_ptr<const SessionKeys> _received;
+        std::shared_ptr<SentKeys> _sent;
         std::mutex _mutex;
         // Under _mutex.
         std::vector<std::unique_ptr<Sealer>> _sealers;
@@ -145,6 +144,7 @@ private:
         std::shared_ptr<Session> session;
         IPacket::List sealed;
         IPacket::List free; // for the plain message
+        FrameKeys keys;
         std::uint64_t messageId = 0;
         std::atomic<bool> isTaken { false };
         // The rest is for the receiving thread again once this is set.
@@ -202,7 +202,7 @@ private:
     IPacket::List _sealed;
     std::deque<std::shared_ptr<Incoming>> _incoming;
     const char* _refused = nullptr; // what is wrong with the message after _incoming
-    ReplayWindow _replay;
+    std::unique_ptr<ReceivedKeys> _receivedKeys; // of _session
 
     OrderedLane _lane; // only for SealOn::Workers
     // The last one: its threads use all the others.

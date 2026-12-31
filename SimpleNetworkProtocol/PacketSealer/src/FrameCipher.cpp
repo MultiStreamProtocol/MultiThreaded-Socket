@@ -5,15 +5,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <memory>
-#include <openssl/crypto.h>
 #include <openssl/evp.h>
-#include <openssl/types.h>
 #include <span>
 #include <stdexcept>
 #include <utility>
 
-#include "SessionKeys.hpp"
+#include "FrameKey.hpp"
 #include "StreamCopy.hpp"
 
 namespace FastTransport::Protocol {
@@ -34,36 +31,34 @@ namespace {
 
 } // namespace
 
-void FrameCipher::FreeContext::operator()(EVP_CIPHER_CTX* context) const noexcept // NOLINT(fuchsia-overloaded-operator)
+FrameCipher::FrameCipher(FrameKeys keys, std::span<std::byte> buffer)
+    : _keys(std::move(keys))
+    , _buffer(buffer)
 {
-    EVP_CIPHER_CTX_free(context);
 }
 
-FrameCipher::FrameCipher(std::shared_ptr<const SessionKeys> keys, Mode mode)
-    : _keys(std::move(keys))
-    , _context(EVP_CIPHER_CTX_new())
-    , _encrypts(mode == Mode::Seal ? 1 : 0)
-    , _buffer(BufferSize)
+FrameCipher::~FrameCipher() { GiveBackContext(); }
+
+void FrameCipher::GiveBackContext()
 {
-    if (_context == nullptr) {
-        throw std::runtime_error("FrameCipher: no context");
+    if (_context != nullptr) {
+        _key->GiveBack(std::move(_context));
     }
 }
 
 void FrameCipher::Begin(std::uint64_t number, std::span<const std::byte> authenticated)
 {
-    if (const auto keyIndex = SessionKeys::GetKeyIndex(number); _keyIndex != keyIndex) {
-        _keyIndex.reset();
-        auto key = _keys->MakeKey(keyIndex);
-        const EVP_CIPHER* const cipher = _keys->GetCipher() == CipherType::Aes128Gcm ? EVP_aes_128_gcm() : EVP_aes_256_gcm();
-        const int result = EVP_CipherInit_ex2(_context.get(), cipher, ToOpenSsl(key.data()), nullptr, _encrypts, nullptr);
-        OPENSSL_cleanse(key.data(), key.size());
-        Check(result);
-        _keyIndex = keyIndex;
+    if (_key == nullptr || _key->GetIndex() != FrameKey::GetIndex(number)) {
+        GiveBackContext();
+        _key = _keys.Find(number);
+        if (_key == nullptr) {
+            throw std::logic_error("FrameCipher: no key for this frame");
+        }
+        _context = _key->TakeContext();
     }
     std::array<std::byte, NonceSize> nonce {};
     std::memcpy(&nonce[NonceSize - sizeof(number)], &number, sizeof(number));
-    Check(EVP_CipherInit_ex2(_context.get(), nullptr, nullptr, ToOpenSsl(nonce.data()), _encrypts, nullptr));
+    Check(EVP_CipherInit_ex2(_context.get(), nullptr, nullptr, ToOpenSsl(nonce.data()), -1, nullptr));
     int written = 0;
     Check(EVP_CipherUpdate(_context.get(), nullptr, &written, ToOpenSsl(authenticated.data()), static_cast<int>(authenticated.size())));
 }
@@ -78,7 +73,7 @@ void FrameCipher::UpdatePastCache(std::span<const std::byte> input, std::span<st
 {
     while (CanStream && input.size() >= LeastPastCache) {
         const std::size_t size = std::min(input.size(), _buffer.size());
-        const auto part = std::span(_buffer).first(size);
+        const auto part = _buffer.first(size);
         Update(input.first(size), part);
         StreamCopy(part, output.first(size));
         input = input.subspan(size);

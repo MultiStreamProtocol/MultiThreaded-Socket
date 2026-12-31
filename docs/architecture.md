@@ -467,10 +467,16 @@ flowchart LR
   `ends`): `MessageReader` hands over whole packets, and the client's cache keeps them.
 - A message that was changed, or comes twice (`ReplayWindow`), closes the connection, as any
   message does that cannot be taken apart.
-- The keys change by themselves (`SessionKeys`): each direction has its own, and a new one every 2^22 frames, which is
+- The keys change by themselves: each direction has its own (`KeyChain`), and a new one every 2^22 frames, which is
   about 32 GB with packets of 8 KB and 128 GB with 1300 bytes. The number of a frame tells which key it needs, so nothing
-  is sent for that. The key of `--key-file` encrypts no data, it only proves who the other side is: who steals it later
-  cannot read what was recorded before.
+  is sent for that. As in TLS 1.3 each key comes from a secret that is then replaced by one made from it: who
+  reads the memory of a program later cannot read what was sent with earlier keys.
+- So nobody else may keep a key or a secret. A `FrameKey` holds all that OpenSSL made of it, and is wiped with the last
+  message that needs it. `SentKeys` gives a message its numbers and keys in one step, `ReceivedKeys` keeps the last key until
+  `ReplayWindow` refuses its frames, 2^18 frames later. `Connection` gives its secret away once (`TakeSecret`) and forgets its
+  X25519 key when the answer is there.
+- The key of `--key-file` encrypts no data, it only proves who the other side is: who steals it later cannot read what was
+  recorded before.
 - Each session has its own secret, and `SealedConnection::Restart` returns when the new one is there.
   What was made for an earlier session, or came in it and was not delivered, is dropped.
 
@@ -1042,8 +1048,9 @@ An application that calls `fsync` before it closes the file is not affected.
 | `PacketPools` | The packets an application gives its connection, created at start; the programs take `--network-memory` for them | At start | `SimpleNetworkProtocolLib/include/PacketPools.hpp` |
 | `SendPool` | The free packets for what the application sends | Any | `Packet/include/SendPool.hpp` |
 | `Sealer`, `Opener` | Compress (LZ4) and encrypt (AES-GCM) data in one pass, frame by frame, and the reverse. `SealedConnection` uses them | Each thread has its own | `PacketSealer/include/Sealer.hpp`, `Opener.hpp` |
-| `FrameCipher` | AES-GCM for one frame after another. Writes large parts past the CPU's cache on x86 (`StreamCopy`), as nobody reads them soon | Each thread has its own | `PacketSealer/include/FrameCipher.hpp`, `StreamCopy.hpp` |
-| `SessionKeys` | The keys of one session in one direction, a new one every 2^22 frames, and the numbers of the frames | Any | `PacketSealer/include/SessionKeys.hpp` |
+| `FrameCipher` | AES-GCM for the frames of one message. Writes large parts past the CPU's cache on x86 (`StreamCopy`), as nobody reads them soon | One for each message | `PacketSealer/include/FrameCipher.hpp`, `StreamCopy.hpp` |
+| `KeyChain`, `SentKeys`, `ReceivedKeys` | The keys of one session in one direction, one from the other, a new one every 2^22 frames. `SentKeys` also gives the frames their numbers, `ReceivedKeys` checks them (`ReplayWindow`) | `SentKeys` any, `ReceivedKeys` the network read queue | `PacketSealer/include/SessionKeys.hpp` |
+| `FrameKey` | One key with the contexts of OpenSSL that have it. Wiped with the last message that needs it | Any | `PacketSealer/include/FrameKey.hpp` |
 | `SealedConnection` | An `IConnection` that encrypts what goes through another one (`--key-file`) | Any thread sends; one receives | `SimpleNetworkProtocolLib/include/SealedConnection.hpp` |
 | `CompressionRule` | Decides whether `SealedConnection` compresses (`--compression=auto`) | Any thread | `SimpleNetworkProtocolLib/include/CompressionRule.hpp` |
 | `Handshake`, `KeyRing` | A new secret for each session (X25519) between two programs that have a key in common, and the file with such keys. `Connection` uses them | One; `Connection` locks it | `PacketSealer/include/Handshake.hpp`, `KeyRing.hpp` |

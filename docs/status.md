@@ -250,10 +250,10 @@ and no packets are created while running.
 - Compression lets the length of a message tell something of what is in it. Who can write
   files of their own to the export and watch the network may guess at others from it;
   `--compression=never` prevents that.
-- All keys of a session come from one secret, which stays in memory until the session ends. Who gets it reads
-  the whole session, also what was sent before. TLS 1.3 makes each secret from the one before and forgets the old one
-  (`KeyUpdate`); the same is possible here, with the last key kept a while for frames that come late. It changes the
-  protocol. Neither protects what is sent after the leak: that needs a new X25519 exchange within the session.
+- Who reads the memory of a program gets the current key and those after it: all that is sent from then on in this
+  session, and up to 128 GB sent before (what has the same key; the last one too, for 2^18 frames more). TLS 1.3 has the
+  first limit too. A new X25519 exchange within the session would end it, and a change of key after some time would help
+  connections that send little.
 - The protocol for the keys is our own, of standard parts (X25519, HKDF, AES-GCM of OpenSSL), and no
   specialist has reviewed it. That should come before it is used over the internet.
 - Compression without encryption is not possible: `Sealer` does both in one pass.

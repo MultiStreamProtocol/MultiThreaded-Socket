@@ -6,22 +6,21 @@
 #include <expected>
 #include <limits>
 #include <lz4.h>
-#include <memory>
 #include <optional>
 #include <span>
 #include <utility>
 
 #include "FrameCipher.hpp"
+#include "FrameKey.hpp"
 #include "IPacket.hpp"
 #include "PacketStream.hpp"
 #include "PayloadParts.hpp"
 #include "SealedFrame.hpp"
-#include "SessionKeys.hpp"
 
 namespace FastTransport::Protocol {
 
-Opener::Opener(std::shared_ptr<const SessionKeys> keys)
-    : _cipher(std::move(keys), FrameCipher::Mode::Open)
+Opener::Opener()
+    : _decrypted(FrameCipher::BufferSize)
     , _compressed(FrameHeader::MaxPlainSize)
     , _plain(FrameHeader::MaxPlainSize)
 {
@@ -59,7 +58,7 @@ std::optional<SealedInfo> Opener::Inspect(const PayloadParts& sealed, std::size_
     return info;
 }
 
-std::expected<IPacket::List, OpenError> Opener::Open(const PayloadParts& sealed, const MessageContext& context, IPacket::List& free)
+std::expected<IPacket::List, OpenError> Opener::Open(const PayloadParts& sealed, const FrameKeys& keys, const MessageContext& context, IPacket::List& free)
 {
     if (free.empty()) {
         return std::unexpected(OpenError::NotEnoughPackets);
@@ -72,13 +71,19 @@ std::expected<IPacket::List, OpenError> Opener::Open(const PayloadParts& sealed,
         return std::unexpected(OpenError::NotEnoughPackets);
     }
 
+    // Numbers in a row, so there is one for those between them too.
+    if (keys.Find(info->firstNumber) == nullptr || keys.Find(info->firstNumber + info->frames - 1) == nullptr) {
+        return std::unexpected(OpenError::Forged);
+    }
+
+    FrameCipher cipher(keys, _decrypted);
     PartsReader reader(sealed);
     PacketFiller filler(free.TryGenerate(info->packets), 0);
     std::optional<OpenError> error;
     for (std::uint32_t index = 0; index < info->frames && !error; ++index) {
         // Inspect has read it already.
         const auto header = FrameHeader::Read(reader).value_or(FrameHeader {});
-        error = OpenFrame(reader, filler, header, header.Authenticate(context, index, index + 1 == info->frames));
+        error = OpenFrame(cipher, reader, filler, header, header.Authenticate(context, index, index + 1 == info->frames));
         if (!error && header.endsPacket) {
             filler.EndPacket();
         }
@@ -92,18 +97,18 @@ std::expected<IPacket::List, OpenError> Opener::Open(const PayloadParts& sealed,
     return packets;
 }
 
-std::optional<OpenError> Opener::OpenFrame(PartsReader& reader, PacketFiller& filler, const FrameHeader& header, const FrameHeader::Authenticated& authenticated)
+std::optional<OpenError> Opener::OpenFrame(FrameCipher& cipher, PartsReader& reader, PacketFiller& filler, const FrameHeader& header, const FrameHeader::Authenticated& authenticated)
 {
-    _cipher.Begin(header.number, authenticated);
+    cipher.Begin(header.number, authenticated);
     auto compressed = std::span(_compressed).first(header.codec == Codec::None ? 0 : header.storedSize);
     for (std::size_t left = header.storedSize; left != 0;) {
         const auto input = reader.GetNext();
         const auto output = compressed.empty() ? filler.GetNext() : compressed;
         const std::size_t taken = std::min({ left, input.size(), output.size() });
         if (compressed.empty()) {
-            _cipher.UpdatePastCache(input.first(taken), output.first(taken));
+            cipher.UpdatePastCache(input.first(taken), output.first(taken));
         } else {
-            _cipher.Update(input.first(taken), output.first(taken)); // read at once
+            cipher.Update(input.first(taken), output.first(taken)); // read at once
         }
         reader.Skip(taken);
         left -= taken;
@@ -117,7 +122,7 @@ std::optional<OpenError> Opener::OpenFrame(PartsReader& reader, PacketFiller& fi
     if (!reader.Read(tag)) {
         return OpenError::Malformed;
     }
-    if (!_cipher.FinishOpened(tag)) {
+    if (!cipher.FinishOpened(tag)) {
         return OpenError::Forged;
     }
     // Only now: what LZ4 gets was made by the other side.

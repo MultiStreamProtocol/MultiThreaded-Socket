@@ -104,7 +104,7 @@ public:
     // The same for the side that accepts: answers `hello`. Returns false if that cannot
     // be answered.
     [[nodiscard]] bool AnswerHello(std::shared_ptr<const KeyRing> keys, const Handshake::Message& hello);
-    [[nodiscard]] std::optional<Secret> GetSecret() override;
+    [[nodiscard]] std::optional<Secret> TakeSecret() override;
     [[nodiscard]] std::vector<std::byte> GetHandshakeMessage() override;
     [[nodiscard]] bool FinishHandshake(ConnectionID peer, std::span<const std::byte> answer) override;
     [[nodiscard]] bool HasKeys() const override { return _keys != nullptr; }
@@ -234,6 +234,7 @@ private:
 
     // Under _sessionMutex, or before the connection is used.
     void BeginHandshake();
+    void ForgetSecret();
     [[nodiscard]] bool Answer(ConnectionID peer, std::uint32_t instance, const Handshake::Message& hello);
     // The queues hold nothing of the lost session: set by the send thread, then
     // by the receiver.

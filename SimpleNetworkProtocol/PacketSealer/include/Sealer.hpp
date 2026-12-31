@@ -7,7 +7,6 @@
 #include <span>
 #include <vector>
 
-#include "FrameCipher.hpp"
 #include "IPacket.hpp"
 #include "PacketStream.hpp"
 #include "PayloadParts.hpp"
@@ -20,7 +19,7 @@ namespace FastTransport::Protocol {
 // CPU's cache and encrypted from there into the packets that are sent. So what goes to
 // the memory is only the result.
 //
-// For one thread: each has its own, with the same SessionKeys. Frames do not depend on
+// For one thread: each has its own, with the same SentKeys. Frames do not depend on
 // each other, so several threads may work on different messages.
 class Sealer {
 public:
@@ -28,7 +27,7 @@ public:
     using Acceleration = std::uint8_t;
     static constexpr Acceleration NoCompression = 0;
 
-    explicit Sealer(std::shared_ptr<SessionKeys> keys);
+    explicit Sealer(std::shared_ptr<SentKeys> keys);
 
     // `plain` is only read: others may read it too. The result begins after `reserved`
     // bytes of its first packet, which are the caller's to fill and are not protected.
@@ -62,9 +61,9 @@ private:
     // Empty if it saves too little.
     [[nodiscard]] std::span<const std::byte> Compress(std::span<const std::byte> plain, Acceleration acceleration);
 
-    std::shared_ptr<SessionKeys> _keys;
-    FrameCipher _cipher;
+    std::shared_ptr<SentKeys> _keys;
     std::vector<Frame> _frames;
+    std::vector<std::byte> _encrypted;
     std::vector<std::byte> _gathered;
     std::vector<std::byte> _compressed;
     std::vector<std::uint64_t> _lz4State;

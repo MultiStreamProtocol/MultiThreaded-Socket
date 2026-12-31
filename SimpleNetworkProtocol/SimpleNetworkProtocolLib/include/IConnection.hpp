@@ -66,8 +66,9 @@ public:
     // Grows with each Restart. A message made for an earlier session is not sent.
     [[nodiscard]] virtual std::uint32_t GetSession() const { return 0; }
     // What only the two programs know, another one in each session. Nothing before the
-    // connection is there, or if the programs have no keys (KeyRing).
-    [[nodiscard]] virtual std::optional<Secret> GetSecret() { return std::nullopt; }
+    // connection is there, or if the programs have no keys (KeyRing). It is given once in each session
+    // and not kept: who takes it wipes it once the keys are made.
+    [[nodiscard]] virtual std::optional<Secret> TakeSecret() { return std::nullopt; }
     virtual void SendInSession(std::uint32_t /*session*/, IPacket::List&& data) { Send(std::move(data)); }
     // The same for a message that may arrive before those given earlier: it goes
     // ahead of what still waits to be sent, but not into the middle of what was
