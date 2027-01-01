@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory>
+#include <random>
 #include <string_view>
 
 #include "ConnectionContext.hpp"
@@ -19,15 +22,31 @@ namespace {
 
     // The lowest gain that lets the speed double each round (BBR).
     constexpr double StartupGain = 2.89;
-    constexpr double WindowGain = 2;
+    // Beyond what the link holds, the window has WindowExtra times the root of that: for
+    // one with a quarter of the speed of another it is half as much, not a quarter.
+    constexpr double WindowExtra = 20;
+    constexpr double MinWindowGain = 1.15;
+    constexpr double MaxWindowGain = 3;
     // Many lost packets do not make the window smaller than that: they take a part
     // of it until they are found missing, so with less the speed would sink.
-    constexpr double MinWindowGain = 1.25;
-    constexpr std::array CruiseGains { 1.25, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
+    constexpr double LossWindowGain = 1.25;
+    // With one the speed sinks if the link loses many packets by itself.
+    constexpr std::uint64_t CruiseTurns = 2;
+    constexpr double TryGain = 1.25;
+    constexpr double EmptyGain = 0.75;
+    // Of what the link holds, on its way: the link had its chance to show that it is faster.
+    constexpr double TryFull = 1.25;
+    // In round trips.
+    constexpr double MaxTry = 2;
+    constexpr double MaxEmpty = 20;
+    constexpr double MinPause = 3;
+    constexpr double MaxPause = 6;
+    // Of _inflightLimit, except while it tries for more: room for the others.
+    constexpr double Headroom = 0.85;
     constexpr double ProbeRttGain = 0.5;
     constexpr int StartupRounds = 3;
     constexpr double StartupFull = 1.5;
-    // In one turn of CruiseGains, which send up to 1.25 times the known speed.
+    // In one turn of CruiseStep, which sends up to TryGain times the known speed.
     constexpr double StillGrows = 1.15;
     constexpr double ClearGain = 1.25;
     // Startup sends up to twice what the link holds: a full one with a short queue
@@ -61,8 +80,14 @@ namespace {
 } // namespace
 
 SpeedController::SpeedController(const std::shared_ptr<ConnectionContext>& context)
+    : SpeedController(context, std::random_device {}())
+{
+}
+
+SpeedController::SpeedController(const std::shared_ptr<ConnectionContext>& context, std::uint32_t seed)
     : ConnectionContext::Subscriber(context)
     , _timeout(InitialTimeout)
+    , _random(seed)
     , _inflightLimit(std::numeric_limits<double>::infinity())
 {
     context->Subscribe(*this);
@@ -70,7 +95,7 @@ SpeedController::SpeedController(const std::shared_ptr<ConnectionContext>& conte
 
 double SpeedController::GetSpeed() const noexcept
 {
-    return std::ranges::max(_speeds, {}, &RoundSpeed::speed).speed;
+    return std::ranges::max(_speeds, {}, &TurnSpeed::speed).speed;
 }
 
 std::string_view SpeedController::GetPhaseName() const noexcept
@@ -96,7 +121,10 @@ double SpeedController::GetGain() const noexcept
     case Phase::Drain:
         return 1 / StartupGain;
     case Phase::Cruise:
-        return CruiseGains.at(_cruiseStep);
+        if (_cruiseStep != CruiseStep::Wait) {
+            return _cruiseStep == CruiseStep::Try ? TryGain : EmptyGain;
+        }
+        break;
     case Phase::ProbeRtt:
         break;
     }
@@ -121,6 +149,11 @@ double SpeedController::GetLinkPackets(clock::duration minLatency) const
     return _minRtt == clock::duration::max() ? 0 : GetSpeed() * Seconds(std::max(_minRtt, minLatency)).count();
 }
 
+double SpeedController::GetWindowGain(double link)
+{
+    return std::clamp(1 + (WindowExtra / std::sqrt(std::max(link, 1.0))), MinWindowGain, MaxWindowGain);
+}
+
 std::size_t SpeedController::GetWindow() const
 {
     double window = 0;
@@ -130,7 +163,8 @@ std::size_t SpeedController::GetWindow() const
         window = ProbeRttGain * GetLinkPackets(ProcessingTime);
     } else {
         const double link = GetLinkPackets(ProcessingTime);
-        window = std::min(WindowGain * link, std::max(_inflightLimit, MinWindowGain * link));
+        const bool waits = _phase == Phase::Cruise && _cruiseStep == CruiseStep::Wait;
+        window = std::min(GetWindowGain(link) * link, std::max(waits ? Headroom * _inflightLimit : _inflightLimit, LossWindowGain * link));
     }
     return std::max(static_cast<std::size_t>(window), MinWindow);
 }
@@ -244,13 +278,14 @@ void SpeedController::MeasureSpeed(clock::time_point now)
     if (_ackedStamp.idle && speed < GetSpeed()) {
         return;
     }
+    const std::uint64_t kept = _phase == Phase::Startup ? SpeedTurns : CruiseTurns;
     for (auto& old : _speeds) {
-        if (old.round + SpeedRounds <= _round) {
+        if (old.turn + kept <= _turn) {
             old = {};
         }
     }
-    auto& best = _speeds.at(_round % SpeedRounds);
-    best = { .round = _round, .speed = std::max(best.speed, speed) };
+    auto& best = _speeds.at(_turn % SpeedTurns);
+    best = { .turn = _turn, .speed = std::max(best.speed, speed) };
 }
 
 bool SpeedController::CheckManyLost()
@@ -261,7 +296,7 @@ bool SpeedController::CheckManyLost()
         _lossRates.at(_round % LossRounds) = lost / all;
     }
     // A full queue loses packets only while too many are sent, and some rounds send
-    // less (CruiseGains). A radio link loses about the same part in each round.
+    // less (CruiseStep::Empty). A radio link loses about the same part in each round.
     const double usual = std::ranges::min(_lossRates);
     return _roundLost >= MinLost && lost > (usual + ManyLost) * all;
 }
@@ -294,10 +329,13 @@ void SpeedController::EndRound()
     } else if (manyLost) {
         constexpr double Less = 0.85;
         _inflightLimit = Less * static_cast<double>(GetWindow());
-    } else if (_phase == Phase::Cruise && _cruiseStep == 0) {
+    } else if (_phase == Phase::Cruise && _cruiseStep == CruiseStep::Try) {
         _inflightLimit *= ClearGain;
     }
     ++_round;
+    if (_phase == Phase::Startup || _phase == Phase::Drain) {
+        ++_turn;
+    }
     _roundLost = 0;
     _roundDelivered = 0;
     _roundInFlight = _inFlight;
@@ -326,9 +364,43 @@ void SpeedController::StartAgain()
 void SpeedController::Cruise(clock::time_point now)
 {
     _phase = Phase::Cruise;
-    _cruiseStep = 2;
     _cruiseSpeed = GetSpeed();
+    Wait(now);
+}
+
+void SpeedController::Wait(clock::time_point now)
+{
+    _cruiseStep = CruiseStep::Wait;
     _stepStart = now;
+    _pause = std::uniform_real_distribution<double>(MinPause, MaxPause)(_random);
+}
+
+void SpeedController::UpdateCruise(clock::time_point now)
+{
+    const double link = GetLinkPackets(ProcessingTime);
+    const auto inFlight = static_cast<double>(_inFlight);
+    const double roundTrips = Seconds(now - _stepStart) / Seconds(std::max<clock::duration>(_minRtt, ProcessingTime));
+    switch (_cruiseStep) {
+    case CruiseStep::Try:
+        if (roundTrips > MaxTry || (roundTrips > 1 && inFlight >= std::min(TryFull * link, _inflightLimit))) {
+            _cruiseStep = CruiseStep::Empty;
+            _stepStart = now;
+        }
+        break;
+    case CruiseStep::Empty:
+        if (inFlight <= link || roundTrips > MaxEmpty) {
+            Wait(now);
+        }
+        break;
+    case CruiseStep::Wait:
+        if (roundTrips > _pause) {
+            _cruiseStep = CruiseStep::Try;
+            _stepStart = now;
+            _cruiseSpeed = GetSpeed();
+            ++_turn;
+        }
+        break;
+    }
 }
 
 void SpeedController::UpdatePhase(clock::time_point now)
@@ -336,12 +408,8 @@ void SpeedController::UpdatePhase(clock::time_point now)
     if (_phase == Phase::Drain && static_cast<double>(_inFlight) <= GetLinkPackets(ProcessingTime)) {
         Cruise(now);
     }
-    if (_phase == Phase::Cruise && now - _stepStart > std::max<clock::duration>(_minRtt, ProcessingTime)) {
-        _cruiseStep = (_cruiseStep + 1) % CruiseGains.size();
-        if (_cruiseStep == 0) {
-            _cruiseSpeed = GetSpeed();
-        }
-        _stepStart = now;
+    if (_phase == Phase::Cruise) {
+        UpdateCruise(now);
     }
     if (_phase == Phase::ProbeRtt && now >= _probeEnd) {
         EndProbeRtt(now);
