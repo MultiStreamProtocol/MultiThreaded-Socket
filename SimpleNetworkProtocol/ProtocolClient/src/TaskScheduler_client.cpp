@@ -87,6 +87,7 @@ ClientTaskScheduler::~ClientTaskScheduler() // NOLINT(bugprone-exception-escape)
     // Drain the common queues BEFORE returning so the vptr transition into
     // ~TaskSchedulerBase happens with no live workers that could observe a
     // half-changed vtable via virtual dispatch on `*this`.
+    Connection().StopSending();
     ShutdownCommonQueues();
     // After the shards, which fill them. A job left there replies with EIO.
     for (auto& queue : _replyQueues) {

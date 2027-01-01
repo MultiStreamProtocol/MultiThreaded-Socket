@@ -328,7 +328,7 @@ private:
 TEST(AnyOrderTest, EachMessageComesOnceAndWhole)
 {
     constexpr std::uint64_t Messages = 20000;
-    constexpr PacketNumber QueueSlots = 65536;
+    constexpr PacketNumber QueueSlots = FastTransport::Protocol::RecvQueue::DefaultSlots;
     constexpr std::size_t Credit = 3000;
     std::mt19937 random(1); // NOLINT(bugprone-random-generator-seed, cert-msc32-c, cert-msc51-cpp): the same each time
     const auto chance = [&random](unsigned percent) { return random() % 100 < percent; };

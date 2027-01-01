@@ -244,16 +244,43 @@ and no packets are created while running.
   others by the request ID (`ClientSession::SentRequest`).
 - A message carries the ID of its request (`MessageWriter::HeaderSize`), and
   `RepeatedBit` if the request is sent again.
-- No protocol version, no authentication, no encryption.
+- No protocol version. Without `--key-file` no authentication and no encryption either.
+- `--compression=auto` knows only how fast the data arrives. It does not see that writes gain a
+  little from compression on a fast link too, nor how busy the CPU is with other programs.
+- Compression lets the length of a message tell something of what is in it. Who can write
+  files of their own to the export and watch the network may guess at others from it;
+  `--compression=never` prevents that.
+- Who reads the memory of a program gets the current key and those after it: all that is sent from then on in this
+  session, and up to 128 GB sent before (what has the same key; the last one too, for 2^18 frames more). TLS 1.3 has the
+  first limit too. A new X25519 exchange within the session would end it, and a change of key after some time would help
+  connections that send little.
+- The protocol for the keys is our own, of standard parts (X25519, HKDF, AES-GCM of OpenSSL), and no
+  specialist has reviewed it. That should come before it is used over the internet.
+- Compression without encryption is not possible: `Sealer` does both in one pass.
+- `SealedConnection` is a part of the transport library, which therefore always links OpenSSL and LZ4. It could be a library
+  above both, with `CompressionRule`, `WorkerPool` and `OrderedLane`. `Connection` still needs `PacketSealer` for the handshake.
+- `--key-file` takes more memory: packets for sealed messages besides those of the application. With the defaults the client
+  has 1.8 GB of RSS instead of 1.4, the server 0.8 instead of 0.7 (8 KB: 1.5 instead of 1.2 and 0.7 instead of 0.6). What the client
+  sends is taken twice (`--max-unsynced`): half as much for the sealed messages saved 0.15 GB more and
+  was as fast with a round trip of 100 ms, but 128 MB is just what a link of 10 Gbit/s holds then, so a longer one would need more.
+- Who sees the packets and can send some in the name of a program can stop the work, though not read or
+  change anything. Wrong data and a wrong `Close` only end the session (`killtest/run.sh --forge`). But a forged `Sack` for
+  a packet that was lost stops the connection for ever: it is not sent again. With 2 % loss all writes hung after a few of them;
+  nothing happens without loss. A proof in each `Sack`, made with a key of the session, would close that. One in each packet
+  would also keep wrong data from ending a session.
+- What stays unprotected with keys: the headers of packets, the acknowledgements, the
+  `Close` packet and the mark of a write that an `fsync` took along (`HurriedBit`). Whoever recorded a SYN of an earlier program can also send it again from
+  the same address: the accepting side then gives up its session and answers. They learn
+  nothing, but the connection is gone. A number that only grows, or a question back before
+  the session is given up, would close that.
 - A name from the client must be one path component (`CheckEntryName`); a new handler
   that reads a name has to call it too. A client can still leave the export: symbolic
   links on the way to a file are followed, and neither the type of the parent nor the
   kind in `RequestReclaimLeaves` is checked, so it can make a link and use that as a
   directory. `openat2` with `RESOLVE_BENEATH` would close that.
 - The client asks `MessageReader::IsBad` only for the answer to a read. Any other cut answer is
-  read as zeros, and an error of 0 means success. Neither side recovers from a connection that was closed
-  because of a wrong message: the server stays up but serves nothing until it is started
-  again, and requests on the client may wait until the unmount.
+  read as zeros, and an error of 0 means success. A wrong message
+  ends only the session (`IConnection::Abandon`), and the requests are sent again in the next one.
 - The last packet of a message is sent untrimmed (`MessageWriter::GetWritedPackets`). If
   the other side leaves out fields there, old bytes are read and nobody notices.
 
@@ -322,13 +349,17 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
   (`SpeedControllerTest`) and with `netem`. Not done: how it shares a link with TCP or
   with a second connection was not measured, and after the round trip of the route
   grows a lot it needs up to 10 s to notice.
+- `SpeedController` takes the best speed of the last rounds for that of the link. A link that lets a burst pass faster
+  misleads it: with `tc tbf` at 1 Gbit/s and a burst of 1 MB it saw 20 times the speed, and up to 1.9 bytes were sent per
+  byte of the file. With a burst of 128 KB writes send nothing twice, but reads through the page cache still up to 1.4.
 - With loss and a long round trip the unsynced data limits a write if `--max-unsynced` is small: 32 MB gave 134 MB/s of
   10 Gbit/s at a loss of 2 % and 100 ms, the default of 256 MB 736 MB/s with a file of 4 GB ([performance.md](performance.md)). A lost packet
   holds back all after it for a round trip or two, so two or three times what the link holds must be on its way. For more,
   the server's `--network-memory` (256 MB) has to grow too. `--log-connection` shows who waits for what.
 - `--max-unsynced` does not depend on the link: at 100 Mbit/s the server may be 20 s behind, and an `fsync` of a large file
   waits for that.
-- The receive queue holds 65536 packets (`RecvQueue::QueueSize`): with 1300 bytes 85 MB, less than `--network-memory`.
+- With packets of 1300 bytes a link with loss is slower than with 8 KB: at 10 Gbit/s, 2 % and 50 ms 0.6 GB/s instead of 1.0. The sender
+  waits for data then, not for a window; why it does not come faster has not been looked into.
 - `SpeedController::CheckLost` waits a quarter of a round trip for a packet that others have overtaken. On links that keep
   the order less would do, but nothing measures that.
 - The size of a packet is a setting of both programs (`--packet-size`, 1300 bytes of data by

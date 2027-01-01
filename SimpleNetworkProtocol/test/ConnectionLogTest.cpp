@@ -35,16 +35,19 @@ TEST(ConnectionLogTest, TellsWhatTheSenderWaitedFor)
     log.Note(Wait::Data, begin + 9s);
     statistics.AddSendPackets(1000);
     statistics.AddLostPackets(20);
+    statistics.AddReceivedBytes(1300);
     EXPECT_FALSE(log.IsDue(10s, begin + 9s));
     EXPECT_TRUE(log.IsDue(10s, begin + 10s));
     const std::string line = log.Take(statistics, controller, 7, begin + 10s);
     EXPECT_NE(line.find("sent 100 packets/s, lost 2.0 %"), std::string::npos) << line;
     EXPECT_NE(line.find("data 10 %, free packets 0 %, receive window 60 %, send window 0 %, pace 30 %"), std::string::npos) << line;
+    EXPECT_NE(line.find(" 1300 new bytes,"), std::string::npos) << line;
     EXPECT_NE(line.find("7 out of order"), std::string::npos) << line;
 
     statistics.AddSendPackets(50);
     const std::string next = log.Take(statistics, controller, 0, begin + 20s);
     EXPECT_NE(next.find("sent 5 packets/s, lost 0.0 %"), std::string::npos) << "only what is new: " << next;
+    EXPECT_NE(next.find(" 0 new bytes,"), std::string::npos) << next;
     EXPECT_NE(next.find("data 100 %"), std::string::npos) << "it still waits: " << next;
 }
 

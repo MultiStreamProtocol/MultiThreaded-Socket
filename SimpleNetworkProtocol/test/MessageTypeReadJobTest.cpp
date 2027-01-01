@@ -101,6 +101,15 @@ IPacket::List MakeMessage(std::uint32_t count, MessageType type, std::size_t siz
 // The program on the other side may be started anew.
 class LosableConnection : public FakeConnection {
 public:
+    void ExpectRestart() override { _expectsRestart = true; }
+    void Abandon() override
+    {
+        if (_expectsRestart) {
+            isLost = true;
+        } else {
+            Close();
+        }
+    }
     [[nodiscard]] bool IsLost() const override { return isLost; }
     [[nodiscard]] bool Restart(std::stop_token /*stop*/) override
     {
@@ -108,10 +117,13 @@ public:
         return true;
     }
 
-    // NOLINTBEGIN(misc-non-private-member-variables-in-classes)
+    // NOLINTBEGIN(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
     bool isLost = false;
     int restarts = 0;
-    // NOLINTEND(misc-non-private-member-variables-in-classes)
+    // NOLINTEND(misc-non-private-member-variables-in-classes, cppcoreguidelines-non-private-member-variables-in-classes)
+
+private:
+    bool _expectsRestart = false;
 };
 
 class MessageTypeReadJobTest : public testing::Test {
@@ -267,6 +279,18 @@ TEST_F(MessageTypeReadJobTest, MessageBeforeItsTurnWithoutType)
     EXPECT_TRUE(connection.IsClosed());
     EXPECT_EQ(connection.CountReturned(), 2U);
     EXPECT_TRUE(dispatched.empty());
+}
+
+// Anyone who sees the packets can send one. The connection was closed, and every request
+// waited until the unmount.
+TEST_F(MessageTypeReadJobTest, AWrongMessageBeginsANewSession)
+{
+    connection.ExpectRestart();
+    Run(MakeMessage(0, KnownType, 3));
+    EXPECT_FALSE(connection.IsClosed());
+    EXPECT_EQ(connection.restarts, 1);
+    EXPECT_EQ(connection.CountReturned(), 3U);
+    EXPECT_EQ(scheduler.jobs.size(), 1U) << "the next session is read";
 }
 
 #endif // __linux__

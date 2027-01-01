@@ -14,7 +14,7 @@ SimpleNetworkProtocol/bench/run.sh --tests read,write --rounds 3
 # Against another commit. Its binaries can lie anywhere; they are measured in turn with these.
 COMPARE="41b12c7=/path/to/its/binaries" SimpleNetworkProtocol/bench/run.sh
 
-# The server's files on a disk, in a folder that is deleted afterwards.
+# The server's files and both caches on a disk, in folders that are deleted afterwards.
 SHARE_DIR=/a/folder SimpleNetworkProtocol/bench/run.sh --packet-size 8K --tests write --server-options=--direct-writes
 ```
 
@@ -36,9 +36,12 @@ result is the median of the rounds, with the lowest and the highest value.
 | The same again | The same file once more: with 512 MB of cache in memory (500 MB before `543eac6`, 13 MB in `41b12c7`) a half comes from there, the rest from the cache file |
 | Read through the kernel's page cache | `dd bs=1M` of another file of 1 GB |
 | Write + `fsync` | `dd bs=1M conv=fsync` of 1 GB into a new file |
+| Write, `O_DIRECT` + `fsync` | The same with `oflag=direct`, since 2026-12-31 |
 | Create files of 4 KB | 10,000 new files in one folder, one after another, until the last `close`. The server may still write the last ones |
 | Random reads | 16 processes, 400 reads of 4 KB each, all in different blocks of 128 KB |
-| RAM bytes per byte | Read and written by the whole machine, without what it does when idle, per byte of the file. Counters of the memory controller, only on the CPU below |
+| Through the connection, MB/s | Payload that `Connection` received for the first time, both directions: compressed and encrypted, without what came twice. It is summed up from the lines of `--log-connection=1s` |
+| On the network, MB/s; network bytes per byte | What went over `lo` in the same time, both directions with headers, acknowledgements and what was sent again. MB/s alone are bytes of the file: with compression fewer are sent |
+| RAM bytes per byte | Read and written by the whole machine, without what it does when idle, per byte of the file; then each of the two alone. Counters of the memory controller, only on the CPU below |
 
 ## Results
 
@@ -129,6 +132,137 @@ the other tests are the same.
 | Read through the kernel's page cache, RAM bytes per byte | 16.5 (16.3-16.6) | 16.2 (16.1-16.6) |
 | Write + fsync, MB/s | 1731 (1693-1767) | 1774 (1740-1787) |
 | Write + fsync, RAM bytes per byte | 15.6 (15.6-15.9) | 15.5 (15.4-15.6) |
+
+### 2026-12-31, compression, on loopback
+
+`22385f4`, tmpfs, no limit of the network, 3 rounds. In a cell: MB/s of the file / through the connection.
+Text is C++ headers, which LZ4 makes 2.4 (8 KB) to 2.7 (1300 bytes) times smaller.
+
+| Test | Packets | No key | Key, `never` | Key, `auto` | Key, `always` |
+|---|---|---|---|---|---|
+| Text: read, `O_DIRECT` | 8 KB | 2840 / 2843 | 2196 / 2208 | 2198 / 2169 | 1681 / 711 |
+| | 1300 | 2312 / 2317 | 1717 / 1725 | 1703 / 1676 | 1536 / 566 |
+| Text: read, page cache | 8 KB | 1659 / 1660 | 1508 / 1516 | 1545 / 1525 | 1567 / 663 |
+| | 1300 | 1619 / 1623 | 1383 / 1389 | 1389 / 1370 | 1443 / 532 |
+| Text: write + `fsync` | 8 KB | 1851 / 1851 | 1499 / 1505 | 1483 / 1463 | 1633 / 689 |
+| | 1300 | 1549 / 1549 | 1222 / 1224 | 1237 / 1192 | 1428 / 522 |
+| Random: read, `O_DIRECT` | 8 KB | 2858 / 2861 | 2208 / 2220 | 2209 / 2221 | |
+| | 1300 | 2299 / 2305 | 1717 / 1725 | 1725 / 1732 | |
+| Random: write + `fsync` | 8 KB | 1813 / 1813 | 1473 / 1479 | 1456 / 1462 | |
+| | 1300 | 1499 / 1499 | 1228 / 1230 | 1217 / 1219 | |
+
+- Next to nothing is sent twice: the network carries 0.5 % more than the connection with 8 KB, 2 % with 1300.
+- `auto` does not compress here and costs nothing measurable. `always` slows reads with `O_DIRECT` by 11 to 24 %, but
+  makes writes 9 to 17 % faster: fewer bytes go through the memory (18.4 for 23.7 with 1300).
+- `O_DIRECT` does not make a write faster (1828 for 1851 without a key): `dd` opens the file for writing only, and since
+  `3a447d1` such writes go past the page cache of the client anyway.
+- No earlier version wrote faster. Without a key, 3 rounds in turn, `O_DIRECT` + `fsync`: with 8 KB `4a152a2` 1707, `3126a86` 1702,
+  `4defaa4` 1684, `bbc533f` 1848, `22385f4` 1834; with 1300 bytes `41b12c7` 801, `60d7a60` 1452, `4a152a2` 1451, `bbc533f` 1550,
+  `22385f4` 1538.
+- At 1 Gbit/s (`--network 1gbit`, before the commit, the same code): text 100 to 117 with `never`, 270 to 278 with `auto`.
+
+### 2027-01-01, a receive queue sized in bytes
+
+`RecvQueue` had 65536 slots whatever a packet carries: with 1300 bytes 85 MB may be on their way, less than a link of
+10 Gbit/s needs with loss. `--log-connection` showed it: the sender waited for the receive window 98 to 100 % of the time. Now
+`--network-memory` gives the number of slots, rounded up to a power of two: 262144 with 1300 bytes, with 8 KB 65536 on the client and 32768 on the server. Before:
+`d3b3589`, after: the commit that adds this. RelWithDebInfo, 10 Gbit/s, 2 % loss each way, one file of 4 GB in memory, MB/s, median
+(lowest-highest) of 4 runs in turn:
+
+| Packets, round trip | Test | Before | After |
+|---|---|---|---|
+| 1300 bytes, 50 ms, with a key | Read, `O_DIRECT` | 471 (464-497) | 590 (572-607) |
+| | Write + fsync | 475 (458-502) | 605 (598-613) |
+| 1300 bytes, 100 ms | Read, `O_DIRECT` | 253 (226-268) | 466 (458-468) |
+| | Write + fsync | 272 (265-283) | 498 (497-533) |
+| 8 KB, 100 ms | Read, `O_DIRECT` | 667 (592-693) | 672 (627-685) |
+| | Write + fsync | 683 (597-777) | 755 (640-787): within the noise |
+
+- Trials with a fixed number, without a key, 50 ms, 5 runs: 65536 slots 474 and 489 (read and write), 131072 588 and 608, 262144 622 and
+  684. At 100 ms 273 and 269, 422 and 394, 462 and 513.
+- On loopback the trials were as fast as before with both sizes of packets (5 rounds): the longer queue costs the CPU's cache nothing that shows.
+- It takes 3 MB more on each side. The packets are the same.
+- Now the sender waits for data 66 to 100 % of the time, for the receive window at most 26 %.
+
+### 2027-01-01, fewer packets for opened messages
+
+With `--key-file` a program had as much memory for the messages it has opened as for those on their way
+(`--network-memory`: 320 MB on the client, 256 MB on the server). Now at most 64 MB (`PacketPools::GetOpenedMemory`).
+RelWithDebInfo, `f971de5` with the sizes set from outside, all with a key. RSS in MB after the mount:
+
+| Opened messages | Client, 1300 bytes | Client, 8 KB | Server, 1300 bytes | Server, 8 KB |
+|---|---|---|---|---|
+| As before | 2118 | 1807 | 1056 | 920 |
+| 64 MB | 1800 | 1542 | 818 | 721 |
+| 32 MB | 1761 | 1509 | 779 | 688 |
+| 64 MB, and the client has 128 MB for the sealed messages it sends | 1627 | 1397 | 818 | 721 |
+| No key | 1386 | 1195 | 657 | 586 |
+
+MB/s, median (lowest-highest). Loopback on tmpfs, 5 rounds; the long link has 10 Gbit/s, a round trip of 100 ms, packets of 8 KB
+and one file of 4 GB, 3 runs without loss and 6 with, the first seconds included:
+
+| Test | As before | 64 MB | 32 MB | 64 MB, less to send |
+|---|---|---|---|---|
+| Loopback, 8 KB: read, `O_DIRECT` | 2259 (2232-2267) | 2239 (2232-2276) | 2259 (2190-2313) | 2236 (2221-2262) |
+| Write + fsync | 1539 (1509-1581) | 1539 (1477-1563) | 1506 (1494-1548) | 1533 (1489-1539) |
+| Loopback, 1300 bytes: read, `O_DIRECT` | 1672 (1624-1707) | 1698 (1652-1714) | 1688 (1676-1725) | 1698 (1691-1709) |
+| Write + fsync | 1213 (1197-1226) | 1211 (1174-1227) | 1200 (1173-1216) | 1206 (1195-1230) |
+| Long link: read | 955 (942-955) | 952 (941-955) | 944 (942-955) | 954 (944-955) |
+| Write + fsync | 889 (880-949) | 889 (889-944) | 946 (946-957) | 941 (934-942) |
+| Long link, 2 % loss: read | 586 (570-677) | 614 (594-649) | 638 (585-669) | 605 (558-739) |
+| Write + fsync | 732 (707-790) | 732 (707-792) | 757 (736-788) | 764 (707-797) |
+
+- No size is slower beyond the noise, nor faster. The long link was not measured with 1300 bytes.
+- 32 MB would save 40 MB more, but the changes an `fsync` hurries take 16 of them on the server.
+
+### 2026-12-31, encrypted data written past the CPU's cache
+
+An ordinary write to memory that is not in the cache reads it first. `FrameCipher::UpdatePastCache` encrypts, and
+decrypts what was not compressed, into a buffer of 8 KB and copies it from there with `movntdq`, which does not
+(`StreamCopy`). RelWithDebInfo on loopback, `--key-file --compression=never`. Before: `335ed90`, after: the commit that
+adds this. Median (lowest-highest) of 5 rounds in turn on tmpfs, 3 on the disk (NVMe, btrfs with checksums):
+
+| Test | MB/s before | after | RAM bytes per byte before | after |
+|---|---|---|---|---|
+| tmpfs, 8 KB: read, `O_DIRECT` | 2208 (2193-2218) | 2300 (2285-2303) | 13.7 (13.5-13.8) | 12.2 (12.1-12.3) |
+| Read through the page cache | 1544 (1524-1552) | 1619 (1540-1636) | 18.0 (17.9-18.4) | 16.9 (16.7-18.7) |
+| Write + fsync | 1503 (1486-1550) | 1594 (1568-1611) | 18.5 (18.2-18.7) | 17.4 (17.3-17.6) |
+| tmpfs, 1300 bytes: read, `O_DIRECT` | 1726 (1706-1734) | 1728 (1705-1745) | 17.0 (16.9-17.2) | 16.5 (16.2-16.5) |
+| Read through the page cache | 1377 (1368-1391) | 1415 (1401-1428) | 22.6 (22.4-22.8) | 21.6 (21.5-21.7) |
+| Write + fsync | 1220 (1191-1238) | 1240 (1221-1247) | 23.4 (23.4-23.9) | 23.3 (23.1-23.5) |
+| Disk, 8 KB: read, `O_DIRECT` | 1692 (1689-1698) | 1809 (1803-1810) | 18.6 (18.3-18.6) | 17.0 (16.9-17.0) |
+| Read through the page cache | 1396 (1375-1415) | 1473 (1462-1479) | 22.3 (22.2-22.5) | 20.4 (20.4-20.5) |
+| Write + fsync | 1347 (1319-1350) | 1405 (1401-1406) | 19.5 (19.4-19.9) | 18.4 (18.4-18.5) |
+
+- With packets of 8 KB 4 to 7 % faster, with 1300 bytes only reads through the page cache (3 %). Small files and random reads
+  did not change (3 rounds, tmpfs, 8 KB).
+- What falls is what is read from RAM. The speed grows less than the traffic falls, see "What limits it".
+- Only on x86. On ARM the data is encrypted straight into the packets as before, and nothing was measured.
+
+### 2026-12-31, encryption, all files on a disk
+
+`--key-file` (AES-256-GCM, no compression) on one thread for each direction (`bbc533f`) and on several
+(`0330ab2`). The files of the server and both caches are on the disk above, 5 rounds, MB/s. `0330ab2` also has a
+merge of `master`; without a key both are the same.
+
+| Test | Packets | No key, `0330ab2` | Key, `bbc533f` | Key, `0330ab2` |
+|---|---|---|---|---|
+| Read, O_DIRECT | 1300 | 1884 (1869-1906) | 1220 (1196-1237) | 1450 (1443-1476) |
+| | 8 KB | 2094 (2078-2126) | 1588 (1577-1614) | 1717 (1643-1727) |
+| Read through the kernel's page cache | 1300 | 1455 (1443-1467) | 1008 (1006-1016) | 1215 (1195-1218) |
+| | 8 KB | 1542 (1519-1562) | 1381 (1364-1402) | 1395 (1371-1408) |
+| Write + fsync | 1300 | 1348 (1342-1373) | 974 (960-994) | 1112 (1106-1138) |
+| | 8 KB | 1640 (1583-1669) | 1324 (1307-1337) | 1314 (1306-1323) |
+
+The last row is of 6 rounds of their own: another container ran in some of the first ones. With other load on the
+machine `0330ab2` lost more than `bbc533f` in that test, down to 968 MB/s.
+
+`dd` with the same disk alone, one thread: 1780 MB/s to read (`O_DIRECT`), 1750 to write with `fsync`.
+
+**Reads are limited by the memory**, with a key or without: 31-33.5 GB/s of the 33-35 it gives, while no
+thread takes more than 65 % of a core. Encryption costs 4-5 bytes of traffic per byte of the file, so
+more threads will not help, fewer passes over the data would. Writes take 26-28.5 GB/s; with
+1300-byte packets and a key one queue of the server is at 87 % of a core.
 
 ### 2026-12-29, the server's files on a disk
 
@@ -664,9 +798,54 @@ with `O_DIRECT` and packets of 8 KB, files on tmpfs, with stages left out one af
 - Client and application on one half of the CPU and the server on the other: writes are about 18 %
   faster than with everything shared, since each half has an L3 cache of its own.
 
+### How many bytes of RAM a byte of the file takes
+
+`22385f4` without a key, 2026-12-31, read + written by the whole machine; how many rounds was not noted. On the disk
+(NVMe, btrfs with checksums) also both caches:
+
+| Test | tmpfs, 8 KB | tmpfs, 1300 | Disk, 8 KB | Disk, 1300 |
+|---|---|---|---|---|
+| Read, `O_DIRECT` | 11.2 | 13.1 | 14.4 | 17.2 |
+| Read through the page cache | 16.1 | 18.4 | 19.4 | 22.1 |
+| Write + `fsync` | 14.6 | 17.1 | 15.9 | 18.0 |
+
+- Encryption added 2.3 to 4.6 to reads and 3.8 to 6.5 to writes, before data was written past the cache.
+- 1.6 bytes of a write are `dd` itself, which reads the source file. From a buffer in the CPU's cache a write takes 13.0 (8 KB,
+  2318 MB/s) and 15.6 (1300 bytes, 1786 MB/s).
+- Checksums of btrfs cost some speed. Without them (`chattr +C`) and with, 8 KB: read `O_DIRECT` 2372 and 2063 MB/s, page cache
+  1615 and 1529, write 1728 and 1625. All other entries with btrfs have them.
+
+### With a key it is no longer only the memory
+
+`O_DIRECT` reads on tmpfs, 8 KB packets, `--compression=never`, 2 runs that differ by less than 2 %. "After" is a
+trial build: past the cache, and with the packets taken late (see "What did not help"), so the committed code is a
+little slower:
+
+| | MB/s | RAM, GB/s | RAM bytes per byte | CPU cycles per byte | Instructions per cycle |
+|---|---|---|---|---|---|
+| No key | 2760 | 33.8 | 11.7 | 13.5 | 0.29 |
+| Key, before | 2140 | 32.4 | 14.4 | 18.1 | 0.56 |
+| Key, after | 2290 | 29.9 | 12.4 | 16.9 | 0.63 |
+| Key, after, two readers together | 2230 | 34.5 | 14.7 | | 0.57 |
+
+- 14 % less traffic gave 7 % more speed. One reader no longer uses all the memory gives (33 to 35 GB/s).
+- The speed now follows the cycles per byte. The 12 hardware threads (6 cores) are about 80 % busy in all three cases,
+  and few instructions per cycle suggest that they mostly wait for the memory: its delay remains when there is less traffic.
+- No single thread is the limit: the busiest takes 64 % of a core, and a second reader does not add speed.
+- So the next gain has to save cycles too. A key adds 3.4 per byte: AES on both sides, the copy out of the buffer, passing work
+  between threads. How they share it was not measured.
+- With server and client on two machines each has a CPU and memory of its own, so none of this need hold there.
+
+### Mistakes when measuring
+
+- `tc tbf` with a `burst` of 1 MB lets `SpeedController` see 20 times the real speed, and most of what is sent twice comes
+  from that. With 128 KB it does not.
+- A comparison after a failed build measures the old program twice. Compare the binaries (`cmp`) first.
+- The same program measured against itself differed by up to 2 %.
+
 ## What did not help
 
-Trials that are not in the code, measured on the machine above between 2026-12-24 and 2026-12-29 with
+Trials that are not in the code, measured on the machine above between 2026-12-24 and 2026-12-31 with
 the code of that day. Compare only the numbers within one line.
 
 | Trial | Result |
@@ -684,12 +863,15 @@ the code of that day. Compare only the numbers within one line.
 | A futex of our own in `LockedList` and for `SendThread` instead of `std::condition_variable_any` | 222 instead of 240 system calls per MB, but the same CPU per byte: those calls wake nobody and cost little |
 | The shard replies to a read itself when nothing else waits for it | The client takes 3 % more CPU per byte at 10 Gbit/s with `O_DIRECT` and through the page cache, `O_DIRECT` at full speed 2582 against 2684 MB/s. It does not save sleeps |
 | Larger steps of glibc's heap (`top_pad`, `trim_threshold`) | The same CPU per byte, though the heap makes 6 `mprotect` calls per MB |
+| With a key, the server takes packets for the answer to a read just before it reads the file, so that they are still in the CPU's cache | 2.5 to 3.5 % faster `O_DIRECT` reads, 0.5 to 0.9 fewer bytes of RAM per byte (3 rounds). Left out: the scheduler would have to work in two ways |
 | The kernel's writeback cache | `basic.list` of xfstests took 225 instead of 183 s |
 
 `MSG_ZEROCOPY` cannot be judged here: over loopback the kernel copies anyway.
 
 ## Not measured
 
+- Writes past the CPU's cache on ARM (`STNP`, `DC ZVA`), and with compression.
+- Which stage of a write takes how much of its 17 to 18 bytes of RAM with a key.
 - Two machines with more than 12 Gbit/s and more than 2 CPUs.
 - A real network with delay or loss: all of that was `netem` on one computer.
 - NFS with files on a disk.

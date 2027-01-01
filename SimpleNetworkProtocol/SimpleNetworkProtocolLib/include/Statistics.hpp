@@ -22,6 +22,8 @@ public:
     [[nodiscard]] uint64_t GetSendPackets() const override;
     void AddReceivedPackets();
     [[nodiscard]] uint64_t GetReceivedPackets() const override;
+    void AddReceivedBytes(uint64_t bytes);
+    [[nodiscard]] uint64_t GetReceivedBytes() const override;
     void AddDuplicatePackets();
     [[nodiscard]] uint64_t GetDuplicatePackets() const override;
     void AddOverflowPackets();
@@ -44,6 +46,7 @@ private:
     std::atomic<uint64_t> _droppedPackets;
     std::atomic<uint64_t> _ackSendPackets;
     std::atomic<uint64_t> _ackReceivedPackets;
+    std::atomic<uint64_t> _receivedBytes { 0 };
 };
 
 } // namespace FastTransport::Protocol

@@ -3,7 +3,8 @@
 # How to read the results, and earlier ones: docs/performance.md.
 #
 # Usage: SimpleNetworkProtocol/bench/run.sh [--rounds N] [--packet-size SIZE] [--tests LIST]
-#                                              [--server-options OPTIONS]
+#                                              [--server-options OPTIONS] [--encryption]
+#                                              [--compression LIST] [--data text] [--network RATE]
 #   see bench.py for the options; the default is 5 rounds of all tests with 1300 bytes
 #
 # The server and client are built first in SimpleNetworkProtocol/build-bench: RelWithDebInfo,
@@ -14,7 +15,8 @@
 #   BUILD_DIR    use the binaries of this existing build dir instead, without building,
 #                relative to the repo root
 #   COMPARE      binaries of other commits, measured in turn with these: "name=dir name=dir"
-#   SHARE_DIR    keep the server's files in a folder snp-bench there, to measure with a disk
+#   SHARE_DIR    keep the files of the server and both caches in folders snp-bench* there, to
+#                measure with a disk; a file is not in the memory when it is read first
 #   BASE_IMAGE   toolchain image to build on (default: clang-tidy-image)
 set -euo pipefail
 

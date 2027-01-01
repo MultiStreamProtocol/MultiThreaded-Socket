@@ -45,6 +45,7 @@ using FastTransport::TaskQueue::RemoteFileSystem;
 using FastTransport::Test::Check;
 using FastTransport::Test::CreateWith;
 using FastTransport::Test::Finishes;
+using FastTransport::Test::Noise;
 using FastTransport::Test::OpenNew;
 using FastTransport::Test::Pattern;
 using FastTransport::Test::ReadWhole;
@@ -401,7 +402,7 @@ TEST(DelayedWriteTest, SmallRequestsOvertakeTheDataOfOtherFiles)
         setup.link.SetRate(2UL * 1024 * 1024);
         std::filesystem::create_directory(setup.server / "dir");
         bool result = Check(CreateWith(setup.server / "dir" / "file", "content") && CreateWith(setup.server / "dir" / "other", "other"), "create on the server");
-        const std::string text = Pattern(12UL * 1024 * 1024, 8);
+        const std::string text = Noise(12UL * 1024 * 1024, 8);
         const int big = OpenNew(setup.mount / "big");
         result = Check(big >= 0 && fsync(big) == 0, "the server has the file") && result;
         result = result && WriteBacklog(setup.link, big, text, setup.server / "big");
@@ -436,7 +437,7 @@ TEST(DelayedWriteTest, FsyncWaitsOnlyForItsOwnFile)
         // From the start: the client finds out how much the link holds.
         setup.link.SetRate(2UL * 1024 * 1024);
         bool result = Check(CreateWith(setup.server / "known", "old content"), "create on the server");
-        const std::string text = Pattern(12UL * 1024 * 1024, 11);
+        const std::string text = Noise(12UL * 1024 * 1024, 11);
         const int big = OpenNew(setup.mount / "big");
         const int known = open((setup.mount / "known").c_str(), O_RDWR | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg,hicpp-vararg,bugprone-signed-bitwise)
         result = Check(big >= 0 && known >= 0 && fsync(big) == 0, "the server has the file") && result;

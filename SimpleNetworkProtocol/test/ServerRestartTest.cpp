@@ -19,6 +19,7 @@
 #include "FileHelpers.hpp"
 #include "NameChanges.hpp"
 #include "RemoteServers.hpp"
+#include "TestConnection.hpp"
 
 using namespace std::chrono_literals;
 using FastTransport::Test::ChangeNames;
@@ -26,6 +27,7 @@ using FastTransport::Test::Check;
 using FastTransport::Test::Finishes;
 using FastTransport::Test::MadeAllChanges;
 using FastTransport::Test::NamesAreChanged;
+using FastTransport::Test::Noise;
 using FastTransport::Test::OpenNew;
 using FastTransport::Test::Pattern;
 using FastTransport::Test::PrepareNames;
@@ -204,6 +206,9 @@ TEST(ServerRestartTest, WhatWasDoneIsNotDoneTwice)
 // write it again, and fsync succeeded for a file without the data.
 TEST(ServerRestartTest, WriteLostWithTheServersSystemIsReported)
 {
+    if (FastTransport::Test::GetTestKeys() != nullptr) {
+        GTEST_SKIP() << "UdpProxy changes the boot ID on its way, which nobody can in an encrypted message";
+    }
     RunWithRestartableServer("server_reboot", 52600, {
                                                          [](RestartSetup& setup) {
                                                              const int file = OpenNew(setup.mount / "file");
@@ -240,7 +245,7 @@ TEST(ServerRestartTest, WhatAnFsyncHurriedIsNotDoneTwice)
                                                                const auto& mount = setup.mount;
                                                                const auto& server = setup.server;
                                                                setup.link.SetRate(2UL * 1024 * 1024);
-                                                               const std::string text = Pattern(8UL * 1024 * 1024, 12);
+                                                               const std::string text = Noise(8UL * 1024 * 1024, 12);
                                                                const int big = OpenNew(mount / "big");
                                                                bool result = Check(big >= 0 && fsync(big) == 0, "before");
                                                                result = result && WriteBacklog(setup.link, big, text, server / "big");

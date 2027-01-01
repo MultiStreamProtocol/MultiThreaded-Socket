@@ -4,9 +4,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <stop_token>
 #include <vector>
 
+#include "Hkdf.hpp"
 #include "IPacket.hpp"
 
 namespace FastTransport::Protocol {
@@ -63,6 +65,10 @@ public:
     [[nodiscard]] virtual bool Restart(std::stop_token /*stop*/) { return false; }
     // Grows with each Restart. A message made for an earlier session is not sent.
     [[nodiscard]] virtual std::uint32_t GetSession() const { return 0; }
+    // What only the two programs know, another one in each session. Nothing before the
+    // connection is there, or if the programs have no keys (KeyRing). It is given once in each session
+    // and not kept: who takes it wipes it once the keys are made.
+    [[nodiscard]] virtual std::optional<Secret> TakeSecret() { return std::nullopt; }
     virtual void SendInSession(std::uint32_t /*session*/, IPacket::List&& data) { Send(std::move(data)); }
     // The same for a message that may arrive before those given earlier: it goes
     // ahead of what still waits to be sent, but not into the middle of what was
@@ -73,6 +79,15 @@ public:
     // to arrive first: what of them still waits goes just before it, in the order
     // it was given, marked with MessageWriter::HurriedBit.
     virtual void SendHurrying(std::uint32_t session, IPacket::List&& data, std::vector<std::uint64_t>&& /*needed*/) { SendUrgent(session, std::move(data)); } // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
+
+    // The application ends: a Send that waits for the other side gives up, and its message
+    // is dropped. Most transports never wait there.
+    virtual void StopSending() noexcept { }
+
+    // The other side sent something nobody can read, or somebody else did in its name. The
+    // session ends as if the other side had been started anew: the connection is lost, and
+    // the application calls Restart. Without ExpectRestart it is closed.
+    virtual void Abandon() { Close(); }
 
     virtual void Close() = 0;
     [[nodiscard]] virtual bool IsClosed() const = 0;

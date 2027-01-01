@@ -21,6 +21,7 @@
 #include "Packet.hpp"
 #include "PacketNumber.hpp"
 #include "PacketPools.hpp"
+#include "PayloadSize.hpp"
 #include "RecvQueue.hpp"
 #include "RecvQueueStatus.hpp"
 #include "SendQueue.hpp"
@@ -277,6 +278,48 @@ TEST(PacketPoolTest, RepeatedPacketsKeepTheirOrderAcrossTheOverflow)
         order.push_back(packet.GetPacket()->GetSeqNumber());
     }
     EXPECT_EQ(order, (std::vector<SeqNumberType> { 0xFFFFFFFFU, 0 }));
+}
+
+// It had a fixed number of slots: with small packets a fast link with loss waited for them,
+// whatever memory the application gave.
+TEST(PacketPoolTest, TheWindowHoldsTheMemoryOfTheNetwork)
+{
+    constexpr std::uint64_t Memory = PacketPools::DefaultMemory;
+    for (const std::size_t payloadSize : { DefaultPayloadSize, std::size_t { 8192 }, LargestPayloadSize }) {
+        const std::size_t packets = Memory / payloadSize;
+        RecvQueue queue(FirstPacketNumber, RecvQueue::CountSlots(Memory, payloadSize));
+        queue.AddCredit(packets);
+        EXPECT_GE(queue.AnnounceWindow() - FirstPacketNumber, packets) << payloadSize;
+        queue.AddCredit(10 * packets);
+        EXPECT_LE((queue.AnnounceWindow() - FirstPacketNumber) * payloadSize, 2 * (Memory + payloadSize)) << payloadSize;
+    }
+}
+
+// The last packet of the window has a slot of its own, also where the slots begin again.
+TEST(PacketPoolTest, EachPacketOfTheWindowHasItsSlot)
+{
+    constexpr std::size_t Slots = 2048;
+    RecvQueue queue(FirstPacketNumber, Slots);
+    queue.AddCredit(10 * Slots);
+    PacketNumber next = FirstPacketNumber;
+    for (int round = 0; round < 3; ++round) {
+        // The first one comes last.
+        auto packets = FastTransport::Test::CreateBuffers(Slots);
+        PacketNumber number = next + Slots;
+        for (auto& packet : packets) {
+            packet->SetSeqNumber(ToWire(--number));
+            EXPECT_EQ(queue.AddPacket(std::move(packet)).first, RecvQueueStatus::New);
+        }
+        auto late = FastTransport::Test::CreateBuffers(1);
+        late.front()->SetSeqNumber(ToWire(next + Slots));
+        EXPECT_EQ(queue.AddPacket(std::move(late.front())).first, RecvQueueStatus::Full);
+        queue.ProccessUnorderedPackets();
+        next += Slots;
+        EXPECT_EQ(queue.GetLastAck(), next - 1);
+        IPacket::List received;
+        queue.GetUserData().LockedSwap(received);
+        EXPECT_EQ(received.size(), Slots);
+    }
 }
 
 TEST(PacketPoolTest, ReceiverOpensTheWindowAsPacketsComeBack)

@@ -90,10 +90,13 @@ flowchart TD
     FileSystemCommon --> Thread
 
     Lib --> Packet
+    Lib --> PacketSealer
     Lib --> LockedList
     Lib --> Logger
     Lib --> Thread
     Packet --> LockedList
+    PacketSealer --> Packet
+    PacketSealer --> crypto(["OpenSSL libcrypto, LZ4"])
     LockedList --> Thread
 ```
 
@@ -107,6 +110,7 @@ flowchart TD
 | `FileSystemServer` | inotify watcher |
 | `SimpleNetworkProtocolLib` | Reliable transport over UDP; knows nothing about files |
 | `Packet` | `IPacket` and the pool of packets to send |
+| `PacketSealer` | Compresses and encrypts data in packets, and the reverse; the handshake that makes the secret for it. Used with `--key-file` |
 | `LockedList` | List with constant-time splice, and its variant with a lock |
 | `Logger`, `Thread` | Logging, `SpinLock` |
 
@@ -260,6 +264,7 @@ flowchart LR
 | The receiver: the `ReadThread` that has `FastTransportContext::_receiving`, or `RecvThread` | Both | The transport's free receive packets; fills `RecvQueue` | Restores the order of the packets | The application, the disk |
 | `RecvThread` | Both | Nothing. 20 times a second it is the receiver, for what must happen when no packets come: closed connections, packets given back | None | As the receiver |
 | `WriteThread` x4, `ReadThread` x4 | Both | Each uses one socket (`SendThread` sends through all of them) | None between threads | Anything but the socket and `UDPQueue`. A `ReadThread` does not wait to be the receiver |
+| `SealThread` x4 (`WorkerPool`), with `--key-file` | Both | Nothing: each takes a message to seal or to open | Messages leave in the order they were sent (`OrderedLane`), and are delivered in the order they came | Free packets: the sender and the network read queue take them beforehand |
 
 Known exceptions and oddities:
 
@@ -406,14 +411,84 @@ stateDiagram-v2
   one sends a packet every 3 s (`IConnection::KeepAliveInterval`), and `GetSilence` tells how
   long nothing came.
 - Closing is a flag (`Connection::Close`), not a state. `ClosingState` and `ClosedState`
-  are declared, but no connection enters them. The receiver of a message it cannot take
-  apart closes the connection too (`MessageTypeReadJob`). What is sent after it goes back to
+  are declared, but no connection enters them. What is sent after it goes back to
   the free packets.
+- Who receives a message that cannot be taken apart or opened ends only the session
+  (`IConnection::Abandon`, called by `MessageTypeReadJob` and `SealedConnection`): anyone who sees the packets
+  can send such a message. The connection is lost then, on the other side too: it is sent a `Close` packet, and
+  another one for each packet it still sends in the old session.
+  Any thread may call `Abandon`, but only the receiver marks the connection as lost
+  (`ConnectionEvents::RunAsReceiver`): the send thread then takes away the queues that the receiver uses.
 - When the other side was started anew, the connection is lost (`IsLost`).
   `Connection::Restart` begins the next session with the same packets, at `SendingSyn` on
   the connecting side and at `SendingSynAck` on the accepting side.
+- Both programs may still be the same in the new session, with packets of the old one on their way. So the side that
+  connects takes another connection ID and another instance number in `Restart`, as if it had been started
+  anew: packets with the old ID belong to no connection.
 - `SendingSyn` ignores all packets: they are late, from the session before or from before the
   SYN is repeated.
+- With keys (`KeyRing`, given to `FastTransportContext`) the SYN and the SYN-ACK carry the
+  messages of `Handshake`, and `IConnection::GetSecret` gives the secret of the session. The
+  receiver drops a SYN without a proof before anything looks at it, so a stranger cannot
+  end a session with one. Then only a SYN-ACK leads from `WaitingSynAck` to `Data1`, not another packet
+  of the connection: without the answer there is no secret. A repeated SYN has the same
+  hello and gets the same answer.
+
+### Encryption
+
+With `--key-file` the programs put a `SealedConnection` over the `Connection`. It is an
+`IConnection` too, so the schedulers and jobs do not know of it.
+
+```mermaid
+flowchart LR
+    job["a job"] -->|"message in plain packets"| seal["SealedConnection::Send: Sealer"]
+    seal -->|"sealed packets"| below["Connection"]
+    seal -->|"at once"| plainSend(["plain packets to send"])
+    below2["Connection"] -->|"sealed packets"| open["SealedConnection::Recv: Opener"]
+    open -->|"message in plain packets"| read["MessageTypeReadJob"]
+    open -->|"at once"| recv(["receive packets"])
+```
+
+- On the server the thread that sends a message seals it: the disk thread, whose cache has
+  the data it has just read. The client sends all from its main queue, so there the
+  threads of a `WorkerPool` seal messages from 16 KB on, and an `OrderedLane` passes them
+  to the `Connection` in the order they were sent (`SealedConnection::SealOn`).
+- What came together is opened on several threads: the network read queue takes the first message, the
+  `WorkerPool` those behind it. They are delivered in their order. The numbers of frames
+  are checked before that, on the read queue.
+- Before it is encrypted a message is compressed (LZ4), if `--compression` says so. With `auto`,
+  the default, each side does it while the data it sends reaches the other side slower than two
+  cores can compress it (`CompressionRule`): on a slow link it arrives sooner then, on a fast one
+  compression would be the limit. `Sealer` leaves the rest of a message as it is once a frame
+  does not get smaller.
+- An answer that came before its turn (`MessageWriter::AnyOrderBit`) is put before the part of a
+  message that waits for the rest (`SealedConnection::Accept`), and is opened first.
+- The packets of the `Connection` hold only sealed data. The plain ones are pools of their own,
+  so what is encrypted cannot take the packets needed to open it. A plain packet to send
+  is free again once its message is sealed; only the sealed ones wait for the other side.
+  What is on its way is sealed, so those for opened messages are few: `PacketPools::GetOpenedMemory`, 64 MB, and on the
+  client `--cache-memory`.
+- A sender waits if there are no packets for the sealed message. It gives up when the
+  connection is lost or closed, or the program ends (`IConnection::StopSending`).
+- A sealed message begins with its number of packets and its ID in the clear: `SendQueue`
+  looks at the ID when an `fsync` takes writes along, and marks it (`HurriedBit`). Both are in the
+  message again, and another ID than the sealed one is refused.
+- The packets of a message end in the same places after it was opened (`Sealer::Seal`,
+  `ends`): `MessageReader` hands over whole packets, and the client's cache keeps them.
+- A message that was changed, or comes twice (`ReplayWindow`), ends the session, as any
+  message does that cannot be taken apart. The next one has new keys.
+- The keys change by themselves: each direction has its own (`KeyChain`), and a new one every 2^22 frames, which is
+  about 32 GB with packets of 8 KB and 128 GB with 1300 bytes. The number of a frame tells which key it needs, so nothing
+  is sent for that. As in TLS 1.3 each key comes from a secret that is then replaced by one made from it: who
+  reads the memory of a program later cannot read what was sent with earlier keys.
+- So nobody else may keep a key or a secret. A `FrameKey` holds all that OpenSSL made of it, and is wiped with the last
+  message that needs it. `SentKeys` gives a message its numbers and keys in one step, `ReceivedKeys` keeps the last key until
+  `ReplayWindow` refuses its frames, 2^18 frames later. `Connection` gives its secret away once (`TakeSecret`) and forgets its
+  X25519 key when the answer is there.
+- The key of `--key-file` encrypts no data, it only proves who the other side is: who steals it later cannot read what was
+  recorded before.
+- Each session has its own secret, and `SealedConnection::Restart` returns when the new one is there.
+  What was made for an earlier session, or came in it and was not delivered, is dropped.
 
 ## Flows
 
@@ -967,7 +1042,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `Connection` | State machine of one connection, with the three queues below | `SendThread`, the receiver | `SimpleNetworkProtocolLib/include/Connection.hpp` |
 | `SendQueue` | Messages and packets that wait to be sent | `SendThread` | `SimpleNetworkProtocolLib/include/SendQueue.hpp` |
 | `InFlightQueue` | Packets sent and not acknowledged | `SendThread`; acknowledgements come from the receiver | `SimpleNetworkProtocolLib/include/InFlightQueue.hpp` |
-| `RecvQueue` | Puts received packets in order, but hands over whole answers to reads ahead of a gap; its window follows the packets given back | The receiver | `SimpleNetworkProtocolLib/include/RecvQueue.hpp` |
+| `RecvQueue` | Puts received packets in order, but hands over whole answers to reads ahead of a gap; its window follows the packets given back, up to `--network-memory` | The receiver | `SimpleNetworkProtocolLib/include/RecvQueue.hpp` |
 | `SpeedController` | Congestion control after BBR: how many packets may go now, and which are lost | `SendThread` | `SimpleNetworkProtocolLib/include/SpeedController.hpp` |
 | `UDPQueue` | The sockets and their threads | `SendThread`, the receiver | `SimpleNetworkProtocolLib/include/UDPQueue.hpp` |
 | `SendErrors` | Part of `UDPQueue`: when to log that sending fails, and that it works again | `WriteThread` x4, `SendThread` | `SimpleNetworkProtocolLib/include/SendErrors.hpp` |
@@ -982,6 +1057,16 @@ An application that calls `fsync` before it closes the file is not affected.
 | `ConnectionLog` | With `--log-connection=10s` a line in the log each 10 s: speed, loss, round trip, and the share of time the sender waited for data, for the window of the receiver or for the speed of the link | `SendThread` | `SimpleNetworkProtocolLib/include/ConnectionLog.hpp` |
 | `PacketPools` | The packets an application gives its connection, created at start; the programs take `--network-memory` for them | At start | `SimpleNetworkProtocolLib/include/PacketPools.hpp` |
 | `SendPool` | The free packets for what the application sends | Any | `Packet/include/SendPool.hpp` |
+| `Sealer`, `Opener` | Compress (LZ4) and encrypt (AES-GCM) data in one pass, frame by frame, and the reverse. `SealedConnection` uses them | Each thread has its own | `PacketSealer/include/Sealer.hpp`, `Opener.hpp` |
+| `FrameCipher` | AES-GCM for the frames of one message. Writes large parts past the CPU's cache on x86 (`StreamCopy`), as nobody reads them soon | One for each message | `PacketSealer/include/FrameCipher.hpp`, `StreamCopy.hpp` |
+| `KeyChain`, `SentKeys`, `ReceivedKeys` | The keys of one session in one direction, one from the other, a new one every 2^22 frames. `SentKeys` also gives the frames their numbers, `ReceivedKeys` checks them (`ReplayWindow`) | `SentKeys` any, `ReceivedKeys` the network read queue | `PacketSealer/include/SessionKeys.hpp` |
+| `FrameKey` | One key with the contexts of OpenSSL that have it. Wiped with the last message that needs it | Any | `PacketSealer/include/FrameKey.hpp` |
+| `SealedConnection` | An `IConnection` that encrypts what goes through another one (`--key-file`) | Any thread sends; one receives | `SimpleNetworkProtocolLib/include/SealedConnection.hpp` |
+| `CompressionRule` | Decides whether `SealedConnection` compresses (`--compression=auto`) | Any thread | `SimpleNetworkProtocolLib/include/CompressionRule.hpp` |
+| `Handshake`, `KeyRing` | A new secret for each session (X25519) between two programs that have a key in common, and the file with such keys. `Connection` uses them | One; `Connection` locks it | `PacketSealer/include/Handshake.hpp`, `KeyRing.hpp` |
+| `ReplayWindow` | Which frames came already | One | `PacketSealer/include/ReplayWindow.hpp` |
+| `OrderedLane` | Passes on the results of several threads in the order the work was given out | Any | `SimpleNetworkProtocolLib/include/OrderedLane.hpp` |
+| `WorkerPool` | A few threads for short work, here to seal and open messages | Any | `SimpleNetworkProtocolLib/include/WorkerPool.hpp` |
 | `SharedPackets` | Packets of a message whose data is needed for more than sending it | Any | `Packet/include/SharedPackets.hpp` |
 | `MultiList` | List of chunks of 32 elements, for handing over packets: whole chunks change lists, and only at the ends of what is moved up to a chunk is moved one by one. Its chunks come from `NodeAllocator`: each thread keeps those it freed | One holder at a time | `LockedList/include/MultiList.hpp` |
 | `LockedList` | `MultiList` with a mutex and a condition variable | Any | `LockedList/include/LockedList.hpp` |
@@ -1023,7 +1108,7 @@ Only the lasting ones. The gaps that change as work goes on are in
 
 - It runs only on Linux.
 - One server process serves one client.
-- There is no encryption, no authentication and no protocol version.
+- There is no protocol version, and without `--key-file` no encryption and no authentication.
 - Messages carry raw structs such as `FileTree::ServerForget` and `fuse_direntplus`, so both sides
   must be builds with the same layout of these.
 - After a restart the server must have the same address and port.

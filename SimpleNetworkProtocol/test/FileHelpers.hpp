@@ -65,6 +65,8 @@ bool WaitFor(const Condition& condition)
 bool WaitForExists(const std::filesystem::path& path, bool expected);
 
 std::string Pattern(size_t size, unsigned seed);
+// Compression does not make it smaller: for tests in which a slow link has to hold it back.
+std::string Noise(size_t size, unsigned seed);
 
 int OpenNew(const std::filesystem::path& path);
 

@@ -4,6 +4,8 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <stop_token>
@@ -14,9 +16,11 @@
 #include "Connection.hpp"
 #include "ConnectionEvents.hpp"
 #include "ConnectionKey.hpp"
+#include "Handshake.hpp"
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
 #include "IncomingSyns.hpp"
+#include "KeyRing.hpp"
 #include "OutgoingPacket.hpp"
 #include "SpinLock.hpp"
 #include "UDPQueue.hpp"
@@ -31,6 +35,14 @@ namespace FastTransport::Protocol {
 class FastTransportContext : public ConnectionEvents, public UDPQueueEvents {
 public:
     FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize);
+    // Connects only with programs that have one of `keys`, if that is not null.
+    FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize, std::shared_ptr<const KeyRing> keys);
+    // `receiveMemory`: bytes of data that may be on their way to this side in a connection, if
+    // the application gives it enough packets. What comes after a lost packet waits for
+    // it, so with loss it is two or three times what the link holds.
+    FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize, std::shared_ptr<const KeyRing> keys, std::uint64_t receiveMemory);
+    // More than PacketPools::DefaultRecv packets carry.
+    static constexpr std::uint64_t DefaultReceiveMemory = 64ULL * 1024 * 1024;
     FastTransportContext(const FastTransportContext& that) = delete;
     FastTransportContext(FastTransportContext&& that) = delete;
     FastTransportContext& operator=(const FastTransportContext& that) = delete;
@@ -46,6 +58,9 @@ public:
     [[nodiscard]] std::size_t GetConnectionCount() const;
 
     void OnSendPacket() override;
+    void RunAsReceiver(const std::function<void()>& work) override;
+    void OnAbandoned(const ConnectionKey& key, ConnectionID peer) override;
+    [[nodiscard]] ConnectionID OnNewSession(const ConnectionKey& key) override;
     void OnOutgoingPackets() override;
     // The thread of a socket: processes what was received, unless another thread does. That
     // one takes the new packets too, so nobody waits.
@@ -101,6 +116,11 @@ private:
     std::vector<UnknownConnection> _resets;
     // Tells this context from the one that had the address before it.
     std::uint32_t _instance;
+    const std::shared_ptr<const KeyRing> _keys;
+    const std::size_t _receiveSlots;
+    // Receiver: when it last wrote that a SYN was refused.
+    static constexpr std::chrono::seconds RefusedLogInterval { 10 };
+    std::chrono::steady_clock::time_point _refusedLogged;
 
     // _udpQueue must be declared after _condition so it is destroyed first:
     // its internal threads call _condition.notify_all() via OnOutgoingPackets(),
@@ -116,6 +136,8 @@ private:
     // The connection the packet is for, unless it needs more than to be passed on.
     [[nodiscard]] Connection::Ptr FindReceiver(const IPacket& packet);
     [[nodiscard]] static bool IsFor(const IPacket& packet, const ConnectionKey& key);
+    // Whether whoever sent the SYN has a key, if one is needed.
+    [[nodiscard]] bool IsGenuineSyn(const IPacket& packet, const Handshake::Message& hello);
     // For the first connection with the address `packet` came from: its connection
     // ID cannot be trusted. One from another address is not counted.
     void CountDropped(const IPacket& packet);
@@ -141,6 +163,7 @@ private:
     // Tells the sender of `packet` that its connection is unknown here: this
     // program was started anew.
     void RequestReset(const IPacket& packet);
+    void RequestReset(const ConnectionAddr& address, ConnectionID peer, ConnectionID connection);
     [[nodiscard]] OutgoingPacket::List MakeResets();
 };
 } // namespace FastTransport::Protocol

@@ -32,9 +32,10 @@
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
 #include "InotifyWatcherJob.hpp"
+#include "SealedConnection.hpp"
 #include "ServerMessageTypeReadJob.hpp"
 #include "ServerTaskScheduler.hpp"
-#include "TestPacketBuffers.hpp"
+#include "TestConnection.hpp"
 
 namespace FastTransport::Test {
 
@@ -165,13 +166,11 @@ void PrepareTestDirectories(const char* mountPoint, const char* cacheDir)
 
 void RunServer(std::stop_token stop, uint16_t port, const char* root, const char* cacheDir)
 {
-    FastTransportContext src(ConnectionAddr("127.0.0.1", port), FastTransport::Test::PayloadSize());
-    const IConnection::Ptr srcConnection = src.Accept(stop);
+    FastTransportContext src(ConnectionAddr("127.0.0.1", port), FastTransport::Test::PayloadSize(), FastTransport::Test::GetTestKeys());
+    const IConnection::Ptr srcConnection = FastTransport::Test::Equip(src.Accept(stop), FastTransport::Protocol::SealedConnection::Side::Accepting, stop);
     if (srcConnection == nullptr) {
         return;
     }
-    srcConnection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount()));
-    srcConnection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount()));
     FileTree fileTree(root, cacheDir);
     ServerTaskScheduler scheduler(*srcConnection, fileTree);
     scheduler.Schedule(ServerMessageTypeReadJob::Create(fileTree, IPacket::List()));
@@ -180,13 +179,11 @@ void RunServer(std::stop_token stop, uint16_t port, const char* root, const char
 
 void RunServerWithInotify(std::stop_token stop, uint16_t port, const char* root, const char* cacheDir)
 {
-    FastTransportContext src(ConnectionAddr("127.0.0.1", port), FastTransport::Test::PayloadSize());
-    const IConnection::Ptr srcConnection = src.Accept(stop);
+    FastTransportContext src(ConnectionAddr("127.0.0.1", port), FastTransport::Test::PayloadSize(), FastTransport::Test::GetTestKeys());
+    const IConnection::Ptr srcConnection = FastTransport::Test::Equip(src.Accept(stop), FastTransport::Protocol::SealedConnection::Side::Accepting, stop);
     if (srcConnection == nullptr) {
         return;
     }
-    srcConnection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount()));
-    srcConnection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount()));
     FileTree fileTree(root, cacheDir);
     ServerTaskScheduler scheduler(*srcConnection, fileTree);
     // First: it gives the tree the watcher the requests need.
@@ -198,10 +195,11 @@ void RunServerWithInotify(std::stop_token stop, uint16_t port, const char* root,
 void RunClientWithNotify(std::stop_token stop, uint16_t port, const char* mountPoint, const char* cacheDir,
     const char* serverRoot, const std::stop_source& stopSource, std::atomic<bool>& result, const std::function<bool(std::stop_token, FileTree&, const char*)>& body)
 {
-    FastTransportContext dst(ConnectionAddr("127.0.0.1", port), FastTransport::Test::PayloadSize());
-    const IConnection::Ptr dstConnection = dst.Connect(ConnectionAddr("127.0.0.1", static_cast<uint16_t>(port - 100)));
-    dstConnection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount()));
-    dstConnection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount()));
+    FastTransportContext dst(ConnectionAddr("127.0.0.1", port), FastTransport::Test::PayloadSize(), FastTransport::Test::GetTestKeys());
+    const IConnection::Ptr dstConnection = FastTransport::Test::Equip(dst.Connect(ConnectionAddr("127.0.0.1", static_cast<uint16_t>(port - 100))), FastTransport::Protocol::SealedConnection::Side::Connecting, stop);
+    if (dstConnection == nullptr) {
+        return;
+    }
 
     FileTree fileTree(serverRoot, cacheDir);
     auto filesystem = std::make_unique<RemoteFileSystem>(mountPoint);

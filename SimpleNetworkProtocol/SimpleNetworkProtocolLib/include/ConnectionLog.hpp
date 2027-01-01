@@ -52,6 +52,7 @@ private:
         std::uint64_t sent = 0;
         std::uint64_t lost = 0;
         std::uint64_t received = 0;
+        std::uint64_t bytes = 0;
         std::uint64_t duplicate = 0;
         std::uint64_t overflow = 0;
     };

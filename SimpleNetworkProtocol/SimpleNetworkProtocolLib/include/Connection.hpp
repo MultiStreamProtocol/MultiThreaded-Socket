@@ -4,7 +4,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <unordered_map>
@@ -14,10 +16,13 @@
 #include "ConnectionKey.hpp"
 #include "ConnectionLog.hpp"
 #include "ConnectionState.hpp"
+#include "Handshake.hpp"
 #include "HeaderTypes.hpp"
+#include "Hkdf.hpp"
 #include "IConnectionInternal.hpp"
 #include "IPacket.hpp"
 #include "IStatistics.hpp"
+#include "KeyRing.hpp"
 #include "LockedList.hpp"
 #include "OutgoingPacket.hpp"
 #include "PacketNumber.hpp"
@@ -50,7 +55,8 @@ public:
     Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber);
     // For tests: the packets of the first session are numbered from `firstNumber` on,
     // in both directions. The other side must do the same.
-    Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber, PacketNumber firstNumber);
+    // `receiveSlots`: how many packets may be on their way to this side (RecvQueue::CountSlots).
+    Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber, PacketNumber firstNumber, std::size_t receiveSlots);
     Connection(const Connection& that) = delete;
     Connection(Connection&& that) = delete;
     Connection& operator=(const Connection& that) = delete;
@@ -83,6 +89,7 @@ public:
     void ExpectRestart() override { _expectsRestart = true; }
     [[nodiscard]] bool IsLost() const override { return _lost; }
     [[nodiscard]] bool Restart(std::stop_token stop) override;
+    void Abandon() override;
     [[nodiscard]] std::uint32_t GetSession() const override { return _session; }
     void SendInSession(std::uint32_t session, IPacket::List&& data) override;
     void SendUrgent(std::uint32_t session, IPacket::List&& data) override;
@@ -92,7 +99,17 @@ public:
     // is its connection, `instance` the FastTransportContext it belongs to.
     // Returns false if the SYN is not about this connection. Otherwise the caller
     // passes it on (OnRecvPackets).
-    [[nodiscard]] bool OnSyn(ConnectionID peer, std::uint32_t instance);
+    [[nodiscard]] bool OnSyn(ConnectionID peer, std::uint32_t instance, const Handshake::Message& hello);
+    // Before the connection is used, after SetInstance: the other side has to prove that
+    // it has one of them.
+    void SetKeys(std::shared_ptr<const KeyRing> keys);
+    // The same for the side that accepts: answers `hello`. Returns false if that cannot
+    // be answered.
+    [[nodiscard]] bool AnswerHello(std::shared_ptr<const KeyRing> keys, const Handshake::Message& hello);
+    [[nodiscard]] std::optional<Secret> TakeSecret() override;
+    [[nodiscard]] std::vector<std::byte> GetHandshakeMessage() override;
+    [[nodiscard]] bool FinishHandshake(ConnectionID peer, std::span<const std::byte> answer) override;
+    [[nodiscard]] bool HasKeys() const override { return _keys != nullptr; }
     // The other side does not know the connection `peer` of ours (receiver).
     void OnReset(ConnectionID peer);
     void SetPeerInstance(std::uint32_t instance) { _peerInstance = instance; }
@@ -105,7 +122,7 @@ public:
     [[nodiscard]] IPacket::List OnRecvPackets(IPacket::List&& packets);
     [[nodiscard]] IPacket::List OnRecvPackets(IPacket::Ptr&& packet);
 
-    [[nodiscard]] const ConnectionKey& GetConnectionKey() const override;
+    [[nodiscard]] ConnectionKey GetConnectionKey() const override;
     // Of the process, never used again.
     [[nodiscard]] std::uint32_t GetNumber() const noexcept { return _number; }
     [[nodiscard]] OutgoingPacket::List GetPacketsToSend();
@@ -156,7 +173,9 @@ private:
     inline static std::atomic<std::uint32_t> _lastNumber { 0 };
     const std::uint32_t _number = ++_lastNumber;
     std::shared_ptr<ConnectionContext> _context;
-    ConnectionKey _key;
+    const ConnectionAddr _address; // of the other side
+    // Another one in each session of the side that connects (Restart).
+    std::atomic<ConnectionID> _id;
 
     std::shared_ptr<IPacket::List> _servicePackets;
     LockedList<IPacket::Ptr> _freeRecvPackets;
@@ -193,12 +212,20 @@ private:
     // Send thread, for ConnectionLog: `sent` packets go of `allowed`.
     void WriteLog(std::size_t allowed, std::size_t sent);
     void OnLost();
+    // Under _sessionMutex. Nothing if it is lost already.
+    void MarkLost();
+    // After MarkLost, without the mutex.
+    void WakeAfterLoss();
+    // For Restart, while nothing is sent or received.
+    void DropReceived();
+    void BeginNewIdentity();
     void DrainSend();
 
     struct Peer {
         ConnectionID connection = 0; // 0: none
         std::uint32_t instance = 0;
-    } __attribute__((aligned(8)));
+        Handshake::Message hello {};
+    } __attribute__((aligned(128)));
     const bool _connects;
     std::uint32_t _instance = 0;
     std::atomic<bool> _expectsRestart { false };
@@ -209,6 +236,17 @@ private:
     std::atomic<std::uint32_t> _session { 0 };
     std::uint32_t _peerInstance = 0; // receiver, or under _sessionMutex
     Peer _nextPeer; // under _sessionMutex
+
+    std::shared_ptr<const KeyRing> _keys; // null: none
+    // Under _sessionMutex, for the current session.
+    std::optional<Handshake> _handshake; // only of the side that connects
+    std::optional<Handshake::Message> _handshakeMessage;
+    std::optional<Secret> _secret;
+
+    // Under _sessionMutex, or before the connection is used.
+    void BeginHandshake();
+    void ForgetSecret();
+    [[nodiscard]] bool Answer(ConnectionID peer, std::uint32_t instance, const Handshake::Message& hello);
     // The queues hold nothing of the lost session: set by the send thread, then
     // by the receiver.
     std::atomic<bool> _sendDrained { false };

@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 
+#include "CompressionRule.hpp"
 #include "PacketPools.hpp"
 #include "PayloadSize.hpp"
 #include "UnsyncedChanges.hpp"
@@ -38,6 +39,10 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     // Bytes of packets for data on its way from the server, taken at start. With the default
     // of cacheMemory it lets a read have ReadAhead::Max on its way.
     std::uint64_t networkMemory = 320ULL * 1024 * 1024;
+    // Of the keys the server has too (KeyRing); empty: nothing is encrypted.
+    std::string keyFile;
+    // Only of what is encrypted.
+    Protocol::Compression compression = Protocol::Compression::Auto;
     // Bytes of confirmed writes the server may not have yet; 0: writes wait for it.
     std::uint64_t maxUnsynced = FileSystem::UnsyncedChanges::DefaultLimit;
     // fsync fails when nothing came from the server for this long.
@@ -58,6 +63,13 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
                                               "                         on the whole way: 8K an MTU of at least 8240\n"
                                               "  --network-memory=SIZE  for data on its way from the server, at least 32M (default 320M), taken\n"
                                               "                         at start: a fast link with a long round trip or loss needs much\n"
+                                              "  --key-file=PATH        encrypt everything with a key the server has too, and connect to no\n"
+                                              "                         other. Each line has a number and a key of 64 hexadecimal digits,\n"
+                                              "                         such as openssl rand -hex 32 gives. Only its owner may read the\n"
+                                              "                         file. Takes more memory: that for writes twice, and up to 64M\n"
+                                              "  --compression=WHEN     with --key-file, what is sent is compressed before it is\n"
+                                              "                         encrypted: never, always, or auto (default): while the network\n"
+                                              "                         is slower than the compression\n"
                                               "  --max-unsynced=SIZE    writes confirmed before the server has them, 0K for none (default 256M),\n"
                                               "                         and the memory for them, taken at start: with a long round\n"
                                               "                         trip fewer make the writer wait, on a slow link fsync waits\n"
@@ -78,6 +90,9 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     [[nodiscard]] std::size_t GetSendPackets() const;
     // The same for what it receives: the cache in memory, and what is on its way.
     [[nodiscard]] std::size_t GetRecvPackets() const;
+    // With a key: those that carry sealed messages, and those for what was opened.
+    [[nodiscard]] std::size_t GetSealedRecvPackets() const;
+    [[nodiscard]] std::size_t GetOpenedRecvPackets() const;
     // How many blocks may be asked for at once.
     [[nodiscard]] int GetMaxFetches() const;
 };

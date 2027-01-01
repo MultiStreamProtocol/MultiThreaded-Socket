@@ -14,6 +14,7 @@
 #include <system_error>
 #include <vector>
 
+#include "CompressionRule.hpp"
 #include "ConnectionLog.hpp"
 #include "FileTree.hpp"
 #include "IConnection.hpp"
@@ -101,6 +102,17 @@ ClientSettings ClientSettings::Parse(std::span<const char* const> args)
                 throw std::invalid_argument("bad value of " + std::string(option) + ": '" + std::string(value) + "'");
             }
             settings.networkMemory = *memory;
+        } else if (option == "--key-file") {
+            if (value.empty()) {
+                throw std::invalid_argument("bad value of " + std::string(option) + ": '" + std::string(value) + "'");
+            }
+            settings.keyFile = value;
+        } else if (option == "--compression") {
+            const auto compression = Protocol::ParseCompression(value);
+            if (!compression) {
+                throw std::invalid_argument("bad value of " + std::string(option) + ": '" + std::string(value) + "'");
+            }
+            settings.compression = *compression;
         } else if (option == "--max-unsynced") {
             settings.maxUnsynced = ParseWithUnit(option, value, SizeUnits, 0, std::numeric_limits<std::uint64_t>::max());
         } else if (option == "--server-timeout") {
@@ -157,6 +169,16 @@ std::size_t ClientSettings::GetSendPackets() const
 std::size_t ClientSettings::GetRecvPackets() const
 {
     return static_cast<std::size_t>((networkMemory / payloadSize) + (cacheMemory / payloadSize));
+}
+
+std::size_t ClientSettings::GetSealedRecvPackets() const
+{
+    return static_cast<std::size_t>(networkMemory / payloadSize);
+}
+
+std::size_t ClientSettings::GetOpenedRecvPackets() const
+{
+    return static_cast<std::size_t>((Protocol::PacketPools::GetOpenedMemory(networkMemory) / payloadSize) + (cacheMemory / payloadSize));
 }
 
 int ClientSettings::GetMaxFetches() const

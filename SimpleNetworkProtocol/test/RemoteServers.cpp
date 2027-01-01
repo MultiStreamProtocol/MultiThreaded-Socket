@@ -33,7 +33,8 @@
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
 #include "MountHelpers.hpp"
-#include "TestPacketBuffers.hpp"
+#include "SealedConnection.hpp"
+#include "TestConnection.hpp"
 #include "TestTime.hpp"
 #include "UdpProxy.hpp"
 
@@ -177,13 +178,11 @@ void RunWithRestartableServer(const std::string& name, uint16_t clientPort, cons
         std::atomic<bool> result { false };
         std::atomic<bool> done { false };
         std::jthread client([&](std::stop_token stop) {
-            FastTransportContext context(ConnectionAddr("127.0.0.1", clientPort), FastTransport::Test::PayloadSize());
-            const IConnection::Ptr connection = context.Accept(stop);
+            FastTransportContext context(ConnectionAddr("127.0.0.1", clientPort), FastTransport::Test::PayloadSize(), FastTransport::Test::GetTestKeys());
+            const IConnection::Ptr connection = FastTransport::Test::Equip(context.Accept(stop), FastTransport::Protocol::SealedConnection::Side::Accepting, stop);
             if (connection == nullptr) {
                 return;
             }
-            connection->AddFreeRecvPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::RecvBufferCount()));
-            connection->AddFreeSendPackets(FastTransport::Test::CreateBuffers(FastTransport::Test::SendBufferCount()));
             // As main_client does.
             FastTransport::TaskQueue::ChangeJournal journal(journalDir, cacheDir);
             FastTransport::FileSystem::FileCache::FileCache::RemoveLeftovers(cacheDir, journal.GetCacheFiles());

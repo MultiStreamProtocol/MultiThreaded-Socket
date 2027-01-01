@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -138,6 +139,14 @@ std::string Pattern(size_t size, unsigned seed)
     for (size_t i = 0; i < size; ++i) {
         text[i] = static_cast<char>('a' + ((i + (i / 1000) + seed) % 26));
     }
+    return text;
+}
+
+std::string Noise(size_t size, unsigned seed)
+{
+    std::minstd_rand random(seed); // NOLINT(cert-msc32-c,cert-msc51-cpp,bugprone-random-generator-seed): the same each time
+    std::string text(size, '\0');
+    std::ranges::generate(text, [&random] { return static_cast<char>(random() >> 8U); });
     return text;
 }
 

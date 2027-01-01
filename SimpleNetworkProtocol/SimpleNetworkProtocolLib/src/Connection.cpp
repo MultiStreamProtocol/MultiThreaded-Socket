@@ -10,18 +10,22 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "ConnectionContext.hpp"
 #include "ConnectionEvents.hpp"
 #include "ConnectionKey.hpp"
 #include "ConnectionLog.hpp"
 #include "ConnectionState.hpp"
+#include "Handshake.hpp"
 #include "HeaderTypes.hpp"
+#include "Hkdf.hpp"
 #include "IConnectionState.hpp"
 #include "IInFlightQueue.hpp"
 #include "IPacket.hpp"
@@ -29,6 +33,7 @@
 #include "ISendQueue.hpp"
 #include "IStatistics.hpp"
 #include "InFlightQueue.hpp"
+#include "KeyRing.hpp"
 #include "Logger.hpp"
 #include "OutgoingPacket.hpp"
 #include "PacketNumber.hpp"
@@ -44,17 +49,18 @@ class ConnectionAddr;
 namespace FastTransport::Protocol {
 
 Connection::Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber)
-    : Connection(state, addr, myID, subscriber, FirstPacketNumber)
+    : Connection(state, addr, myID, subscriber, FirstPacketNumber, RecvQueue::DefaultSlots)
 {
 }
 
-Connection::Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber, PacketNumber firstNumber)
+Connection::Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber, PacketNumber firstNumber, std::size_t receiveSlots)
     : _context(std::make_shared<ConnectionContext>())
-    , _key(addr, myID)
+    , _address(addr)
+    , _id(myID)
     , _lastPacketReceive(clock::now())
     , _lastPacketSend(clock::now())
     , _inFlightQueue(std::make_unique<InFlightQueue>(_context, firstNumber))
-    , _recvQueue(std::make_unique<RecvQueue>(firstNumber))
+    , _recvQueue(std::make_unique<RecvQueue>(firstNumber, receiveSlots))
     , _sendQueue(std::make_unique<SendQueue>(firstNumber))
     , _closed(false)
     , _cleanRecvBuffers(false)
@@ -87,7 +93,11 @@ IPacket::List Connection::OnRecvPackets(IPacket::List&& packets) // NOLINT(cppco
     if (_lost) {
         return std::move(packets);
     }
-    _lastPacketReceive = clock::now();
+    // The SYN is repeated some time after the last one, whatever comes meanwhile: the other
+    // side may be connected and send, but its SYN-ACK got lost.
+    if (_connectionState != ConnectionState::WaitingSynAckState) {
+        _lastPacketReceive = clock::now();
+    }
 
     IPacket::List freePackets;
     ConnectionState known = _connectionState;
@@ -184,9 +194,9 @@ void Connection::AddUserData(std::uint32_t session, IPacket::List&& data, bool u
     UserData::Message message { .packets = std::move(data), .destination = _destinationId };
     for (auto& packet : message.packets) {
         packet->SetPacketType(PacketType::Data);
-        packet->SetSrcConnectionID(_key.GetID());
+        packet->SetSrcConnectionID(_id);
         packet->SetDstConnectionID(message.destination);
-        packet->SetAddr(_key.GetDestinaionAddr());
+        packet->SetAddr(_address);
     }
     {
         const std::scoped_lock lock(_sessionMutex);
@@ -207,20 +217,107 @@ void Connection::OnLost()
 {
     {
         const std::scoped_lock lock(_sessionMutex);
-        // Before _lost, and not in Restart: there the threads could still see
-        // the old _lost, drain again, and leave the flags set for the next loss.
-        _sendDrained = false;
-        _recvDrained = false;
-        _lost = true;
-        _connected = false;
+        MarkLost();
     }
+    WakeAfterLoss();
+}
+
+void Connection::MarkLost()
+{
+    if (_lost) {
+        return;
+    }
+    // Before _lost, and not in Restart: there the threads could still see
+    // the old _lost, drain again, and leave the flags set for the next loss.
+    _sendDrained = false;
+    _recvDrained = false;
+    _lost = true;
+    _connected = false;
+}
+
+void Connection::WakeAfterLoss()
+{
     // Once the mutex was free, a Recv about to wait has seen _lost or is waiting.
     (void)_recvQueue->GetUserData().LockedEmpty();
     _recvQueue->GetUserData().NotifyAll();
     NotifySendPacketsEvent();
 }
 
-bool Connection::OnSyn(ConnectionID peer, std::uint32_t instance)
+void Connection::SetKeys(std::shared_ptr<const KeyRing> keys)
+{
+    _keys = std::move(keys);
+    if (_keys != nullptr && _connects) {
+        BeginHandshake();
+    }
+}
+
+bool Connection::AnswerHello(std::shared_ptr<const KeyRing> keys, const Handshake::Message& hello)
+{
+    _keys = std::move(keys);
+    return _keys == nullptr || Answer(_destinationId, _peerInstance, hello);
+}
+
+void Connection::BeginHandshake()
+{
+    ForgetSecret();
+    _handshake.emplace(_keys);
+    _handshakeMessage = _handshake->MakeHello({ .connecting = _id, .instance = _instance });
+}
+
+bool Connection::Answer(ConnectionID peer, std::uint32_t instance, const Handshake::Message& hello)
+{
+    auto answered = Handshake::Answer(*_keys, hello, { .connecting = peer, .accepting = _id, .instance = instance });
+    if (!answered) {
+        return false;
+    }
+    _handshakeMessage = answered->answer;
+    ForgetSecret();
+    _secret = answered->secret;
+    Wipe(answered->secret);
+    return true;
+}
+
+std::optional<Secret> Connection::TakeSecret()
+{
+    const std::scoped_lock lock(_sessionMutex);
+    auto secret = _secret;
+    ForgetSecret();
+    return secret;
+}
+
+void Connection::ForgetSecret()
+{
+    if (_secret) {
+        Wipe(*_secret);
+        _secret.reset();
+    }
+}
+
+std::vector<std::byte> Connection::GetHandshakeMessage()
+{
+    const std::scoped_lock lock(_sessionMutex);
+    return _handshakeMessage ? std::vector<std::byte>(_handshakeMessage->begin(), _handshakeMessage->end()) : std::vector<std::byte>();
+}
+
+bool Connection::FinishHandshake(ConnectionID peer, std::span<const std::byte> answer)
+{
+    if (_keys == nullptr) {
+        return true;
+    }
+    const std::scoped_lock lock(_sessionMutex);
+    if (!_handshake) {
+        return false;
+    }
+    _secret = _handshake->Finish(answer, { .connecting = _id, .accepting = peer, .instance = _instance });
+    if (!_secret) {
+        return false;
+    }
+    // With its X25519 key and what was recorded the secret could be made again.
+    _handshake.reset();
+    return true;
+}
+
+bool Connection::OnSyn(ConnectionID peer, std::uint32_t instance, const Handshake::Message& hello)
 {
     if (IsClosed()) {
         return false;
@@ -232,12 +329,14 @@ bool Connection::OnSyn(ConnectionID peer, std::uint32_t instance)
         if (!_expectsRestart || _connects) {
             return false;
         }
-        LOGGER() << "[" << _key << "]: the other side was started anew";
+        LOGGER() << "[" << GetConnectionKey() << "]: the other side begins a new session";
         {
+            // Together: Restart in another thread may wait for both (Abandon).
             const std::scoped_lock lock(_sessionMutex);
-            _nextPeer = { .connection = peer, .instance = instance };
+            _nextPeer = { .connection = peer, .instance = instance, .hello = hello };
+            MarkLost();
         }
-        OnLost();
+        WakeAfterLoss();
         return true;
     }
     const std::scoped_lock lock(_sessionMutex);
@@ -247,7 +346,7 @@ bool Connection::OnSyn(ConnectionID peer, std::uint32_t instance)
     if (_nextPeer.connection != 0 && _nextPeer.instance == instance) {
         return _nextPeer.connection == peer;
     }
-    _nextPeer = { .connection = peer, .instance = instance };
+    _nextPeer = { .connection = peer, .instance = instance, .hello = hello };
     return true;
 }
 
@@ -257,7 +356,7 @@ void Connection::OnReset(ConnectionID peer)
     if (_lost || IsClosed() || peer == 0 || peer != _destinationId) {
         return;
     }
-    LOGGER() << "[" << _key << "]: the other side does not know the connection";
+    LOGGER() << "[" << GetConnectionKey() << "]: the other side does not know the connection, or has ended the session";
     if (_expectsRestart) {
         OnLost();
     } else {
@@ -265,13 +364,60 @@ void Connection::OnReset(ConnectionID peer)
     }
 }
 
+void Connection::Abandon()
+{
+    if (_lost || IsClosed()) {
+        return;
+    }
+    if (!_expectsRestart) {
+        Close();
+        return;
+    }
+    const ConnectionID peer = _destinationId;
+    for (ConnectionEvents& subscriber : _eventSubscribers) {
+        // Only the receiver ends a session: once it is lost, the send thread takes the
+        // queues away that the receiver uses while it takes packets.
+        subscriber.RunAsReceiver([this] { OnLost(); });
+        subscriber.OnAbandoned(GetConnectionKey(), peer);
+    }
+}
+
+void Connection::DropReceived()
+{
+    IPacket::List received;
+    _recvQueue->GetUserData().LockedSwap(received);
+    AddFreeRecvPackets(std::move(received));
+}
+
+void Connection::BeginNewIdentity()
+{
+    for (ConnectionEvents& subscriber : _eventSubscribers) {
+        _id = subscriber.OnNewSession(GetConnectionKey());
+    }
+    // The other side takes a SYN of the same instance for a repeated one.
+    ++_instance;
+}
+
 bool Connection::Restart(std::stop_token stop)
 {
     using namespace std::chrono_literals;
     while (!stop.stop_requested() && !IsClosed()) {
         if (_lost && _sendDrained && _recvDrained) {
+            // The application need not have taken all of it: it ends the session at a message it
+            // cannot read. The receiver adds nothing more.
+            DropReceived();
+            if (_connects) {
+                // Without the mutex: the receiver locks the one of the context first.
+                BeginNewIdentity();
+            }
             const std::scoped_lock lock(_sessionMutex);
+            if (!_connects && _nextPeer.connection != 0 && _keys != nullptr && !Answer(_nextPeer.connection, _nextPeer.instance, _nextPeer.hello)) {
+                _nextPeer = {};
+            }
             if (_connects || _nextPeer.connection != 0) {
+                if (_connects && _keys != nullptr) {
+                    BeginHandshake();
+                }
                 _destinationId = _connects ? 0 : _nextPeer.connection;
                 _peerInstance = _nextPeer.instance;
                 _nextPeer = {};
@@ -402,9 +548,9 @@ bool Connection::CanBeDeleted() const
     return _cleanRecvBuffers && _cleanSendBuffers;
 }
 
-const ConnectionKey& Connection::GetConnectionKey() const
+ConnectionKey Connection::GetConnectionKey() const
 {
-    return _key;
+    return { _address, _id };
 }
 
 OutgoingPacket::List Connection::GetPacketsToSend()
@@ -454,7 +600,7 @@ void Connection::WriteLog(std::size_t allowed, std::size_t sent)
     if (_log.IsDue(interval, now)) {
         const std::string line = _log.Take(_statistics, _inFlightQueue->GetSpeedController(), _recvQueue->CountOutOfOrder(), now);
         if (!line.empty()) {
-            LOGGER() << "[" << _key << "]: " << line;
+            LOGGER() << "[" << GetConnectionKey() << "]: " << line;
         }
     }
 }
@@ -533,6 +679,7 @@ void Connection::SendUrgentDataPackets(IPacket::List&& packets, const std::vecto
 IPacket::Ptr Connection::RecvPacket(IPacket::Ptr&& packet)
 {
     ZoneScopedN("Connection::RecvPacket");
+    const std::size_t bytes = packet->GetPayload().size();
     auto [status, freePacket] = _recvQueue->AddPacket(std::move(packet));
     switch (status) {
     case RecvQueueStatus::Full: {
@@ -545,6 +692,7 @@ IPacket::Ptr Connection::RecvPacket(IPacket::Ptr&& packet)
     }
     case RecvQueueStatus::New: {
         _statistics.AddReceivedPackets();
+        _statistics.AddReceivedBytes(bytes);
         break;
     }
     default: {

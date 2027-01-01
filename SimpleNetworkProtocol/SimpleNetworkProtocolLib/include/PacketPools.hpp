@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -30,6 +31,12 @@ public:
     // the packets after a lost one wait until it was sent again.
     static constexpr std::uint64_t DefaultMemory = 256ULL * 1024 * 1024;
     static constexpr std::uint64_t LeastMemory = 32ULL * 1024 * 1024;
+    // With a key, what is on its way is in the packets for sealed messages. These are for
+    // what was opened of it: a message goes on at once, but a server holds the changes an
+    // fsync hurries (RequestLog::MaxHurriedBytes) until that comes, and it must have
+    // room for the largest message besides, or the fsync would never arrive.
+    static constexpr std::uint64_t MostOpenedMemory = 64ULL * 1024 * 1024;
+    [[nodiscard]] static constexpr std::uint64_t GetOpenedMemory(std::uint64_t networkMemory) { return std::min(networkMemory, MostOpenedMemory); }
     // Such as 256M or 1G. Nothing if it is no size or out of range.
     [[nodiscard]] static std::optional<std::uint64_t> ParseMemory(std::string_view value);
 

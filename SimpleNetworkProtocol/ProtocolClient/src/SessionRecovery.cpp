@@ -53,7 +53,7 @@ void SessionRecovery::Start(const std::stop_token& stop)
 
 void SessionRecovery::OnServerRestarted(const std::stop_token& stop)
 {
-    LOGGER() << "[SessionRecovery] " << "the server was started anew, unanswered requests: " << _requestLog.get().Size();
+    LOGGER() << "[SessionRecovery] " << "a new session with the server begins, unanswered requests: " << _requestLog.get().Size();
     _recovering = true;
     _tree.get().GetClientSession().GetRequestOrder().BeginSession();
     if (_replay) {

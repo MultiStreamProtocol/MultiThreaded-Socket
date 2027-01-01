@@ -85,7 +85,7 @@ TEST(RecvQueueTest, PacketsAreTakenAcrossTheOverflow)
         return packet;
     };
     constexpr PacketNumber Overflow = PacketNumber { 1 } << 32U;
-    RecvQueue queue(Overflow - 2);
+    RecvQueue queue(Overflow - 2, RecvQueue::DefaultSlots);
     const std::vector<SeqNumberType> numbers { 0xFFFFFFFEU, 0xFFFFFFFFU, 0U, 1U };
     for (const SeqNumberType number : numbers) {
         EXPECT_EQ(queue.AddPacket(makePacket(number)).first, RecvQueueStatus::New) << number;
