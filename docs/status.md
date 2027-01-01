@@ -367,8 +367,10 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
   2 % and without, and no thread is busy all the time. What the programs reach on a real link has not been measured.
 - `SpeedController::CheckLost` waits a quarter of a round trip for a packet that others have overtaken. On links that keep
   the order less would do. What is learned (`OnLate`) only makes it longer, and only with a round trip below 10 ms.
-- A fast link with a short round trip gets a queue of several ms: the window comes from the best speed measured, which a burst
-  makes too high (two r6idn.4xlarge in EC2: a round trip of 0.1 ms grew to 2 to 9 ms).
+- A fast link with a short round trip gets a queue of several ms: the window holds at least 2 ms of data for
+  the threads (`ProcessingTime`) and the gain on top, and with small packets a burst makes the speed it comes from too high (two
+  r6idn.4xlarge in EC2: a round trip of 0.1 ms grew to 2 to 9 ms). What others send over the link waits too. Smaller windows cost
+  throughput or an even share, see "What did not help" in [performance.md](performance.md).
 - One thread of the client stores the blocks of one file in the cache (`DiskJob::GetWrittenInode`). On these machines it was busy for 93 % of the
   time at 3.2 GB/s with packets of 8 KB, and seems to be the limit of one file there.
 - The size of a packet is a setting of both programs (`--packet-size`, 1300 bytes of data by
