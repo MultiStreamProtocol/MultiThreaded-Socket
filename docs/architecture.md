@@ -428,7 +428,7 @@ stateDiagram-v2
 - `SendingSyn` ignores all packets: they are late, from the session before or from before the
   SYN is repeated.
 - With keys (`KeyRing`, given to `FastTransportContext`) the SYN and the SYN-ACK carry the
-  messages of `Handshake`, and `IConnection::GetSecret` gives the secret of the session. The
+  messages of `Handshake`, and `IConnection::TakeSecret` gives the secret of the session. The
   receiver drops a SYN without a proof before anything looks at it, so a stranger cannot
   end a session with one. Then only a SYN-ACK leads from `WaitingSynAck` to `Data1`, not another packet
   of the connection: without the answer there is no secret. A repeated SYN has the same

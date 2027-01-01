@@ -24,7 +24,7 @@ SHARE_DIR=/a/folder SimpleNetworkProtocol/bench/run.sh --packet-size 8K --tests 
 counts the memory traffic. Nothing else should run meanwhile, and 8 GB of memory must be free. One
 version takes about 20 s per round.
 
-Server and client run on one machine and talk over `127.0.0.1`. The exported files and both cache
+Server and client run on one machine and talk over `127.0.0.1`. (For a network with delay and loss see "Over a slow link".) The exported files and both cache
 folders are on tmpfs with huge pages (`huge=always`; for small files and the cache of random reads with
 normal ones), so neither a disk nor a network limits
 them, but they share the CPU and the memory. Each test starts with a new server and client. The
@@ -42,6 +42,27 @@ result is the median of the rounds, with the lowest and the highest value.
 | Through the connection, MB/s | Payload that `Connection` received for the first time, both directions: compressed and encrypted, without what came twice. It is summed up from the lines of `--log-connection=1s` |
 | On the network, MB/s; network bytes per byte | What went over `lo` in the same time, both directions with headers, acknowledgements and what was sent again. MB/s alone are bytes of the file: with compression fewer are sent |
 | RAM bytes per byte | Read and written by the whole machine, without what it does when idle, per byte of the file; then each of the two alone. Counters of the memory controller, only on the CPU below |
+
+### Over a slow link
+
+```bash
+SimpleNetworkProtocol/bench/run.sh link                    # read and write: 10 Gbit/s, 100 ms, 2 % loss each way, 3 rounds
+SimpleNetworkProtocol/bench/run.sh link --rtt 50 --loss 0 --packet-size 8K --tests share-read,share-write
+SimpleNetworkProtocol/bench/run.sh link --rate 1 --rtt 20 --loss 0 --tests tcp-first,tcp-late
+```
+
+Also on one machine, but server and client have a network namespace each, and `netem` between them delays and drops the packets.
+At most two round trips of packets are in the link, those that wait included (`link.py`, `make_link`). `COMPARE` works as above,
+`SHARE_DIR` does not. All files are on tmpfs, the client has `--cache-size=1G --cache-memory=256M`.
+
+| Test | What it does |
+|---|---|
+| `read`, `write` | `dd bs=1M` of one file of 1 GB, `O_DIRECT` or with `fsync`, the start of the transfer included. What was written is compared |
+| `share-read`, `share-write` | Two servers with a client each use the same link for 12 s, the second begins 4 s later: which part of the link it gets |
+| `tcp-first`, `tcp-late` | A write beside one TCP connection (`iperf3`) in the same direction for 16 s, which begins 1 s earlier or later: which part TCP gets in its second half |
+
+Entries before 2027-01-02 that mention `netem` were made with scripts that are not in the repository. They did the same, but not each with these
+settings, so measure the older version again (`COMPARE`) instead of comparing with their numbers.
 
 ## Results
 
@@ -180,12 +201,24 @@ its seconds 2 to 5, each run:
 
 Together 1180 to 1250 MB/s, before and after.
 
-Beside one TCP connection (cubic, `iperf3`) at 1 Gbit/s, 1300 bytes, a write, both begin together, 16 s. The part of TCP in the second half, two runs:
+Beside one TCP connection (cubic, `iperf3`) at 1 Gbit/s, 1300 bytes, a write, the other begins 1 s later. The part of TCP in its seconds 9 to 16
+(`run.sh link --tests tcp-first,tcp-late`, 3 rounds):
 
-| Round trip | Before | After |
-|---|---|---|
-| 20 ms | 28 and 30 %, at the end nothing | 67 and 44 % |
-| 50 ms | 38 and 38 % | 56 and 56 % |
+| Round trip | TCP first, before | after | TCP later, before | after |
+|---|---|---|---|---|
+| 20 ms | 19 % (18-20) | 32 % (32-33) | 38 % (37-38) | 62 % (61-63) |
+| 50 ms | 38 % (34-40) | 38 % (37-50) | 36 % (31-37) | 70 % (69-70) |
+
+- It depends much on who begins when. With 20 ms and both at almost the same time TCP got 67 and 44 % after the change and 28 and 30 % before if it was half a second
+  earlier, but 19 % after and 39 % before if it was a moment later (2 rounds each).
+
+On a link that lets bursts pass (`lo` with `tc tbf`, 1 Gbit/s, no delay, 1300 bytes, 512 MB, one run) much less is sent twice. MB/s, and bytes on the network per
+byte of the file:
+
+| Burst | Read, `O_DIRECT`, before | after | Write + fsync before | after | Write, `O_DIRECT` + fsync before | after |
+|---|---|---|---|---|---|---|
+| 128 KB | 54, 2.1 | 113, 1.0 | 113, 1.0 | 113, 1.0 | 113, 1.0 | 102, 1.1 |
+| 1 MB | 52, 2.2 | 85, 1.3 | 101, 1.1 | 57, 1.5 | 89, 1.3 | 102, 1.1 |
 
 One connection alone did not get slower. A file of 1 GB, 10 Gbit/s, 100 ms, the start included, MB/s, median (lowest-highest), one run without loss and 4 with:
 
@@ -229,7 +262,7 @@ Two pairs of programs on one such link with a round trip of 50 ms, 8 KB, 9 s eac
 | 2 %, read | 538 and 554 | 534 and 552, 557 and 533 |
 | 2 %, write | 498 and 698 | 569 and 620, 553 and 647 |
 
-- If the second one begins 4 s later and nothing is lost, it mostly gets only 90 to 350 MB/s for about 6 s, before and after this change. See `docs/status.md`.
+- If the second one begins 4 s later and nothing is lost, it mostly gets only 90 to 350 MB/s for about 6 s, before and after this change. The entry above this one is about the change that improved it.
 
 ### 2027-01-01, only the oldest packets are checked for loss
 
@@ -967,6 +1000,7 @@ the code of that day. Compare only the numbers within one line.
 - Two machines with more than 12 Gbit/s and more than 2 CPUs.
 - A real network with delay or loss: all of that was `netem` on one computer.
 - NFS with files on a disk.
+- How more than two connections share a link (only simulated), and the part of TCP at 10 Gbit/s or with BBR instead of cubic.
 - ZFS, and ext4 or XFS on a partition of their own.
 
 ## A new entry

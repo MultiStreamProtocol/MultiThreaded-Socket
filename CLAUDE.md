@@ -2,6 +2,7 @@
 
 
 High-performance custom transport protocol over UDP with a FUSE3-based remote filesystem (Linux). Written in C++23.
+Meant to replace NFS on networks with loss and a long round trip, and with a local cache: these two matter most.
 
 ## Repository Structure
 
@@ -26,7 +27,7 @@ All commands run inside the `clang-tidy-image` Docker container (repo root mount
 | Run tests | `/test` |
 | Lint & format | `/tidy` |
 | xfstests (FUSE fs) | `/xfstests [check args]` |
-| Measure the speed | `/bench [options]` |
+| Measure the speed | `/bench [options]`, with delay and loss `/bench link [options]` |
 | Kill the server while files are written | `SimpleNetworkProtocol/killtest/run.sh` |
 
 Run `/tidy` before committing — it auto-fixes clang-tidy warnings and applies clang-format.

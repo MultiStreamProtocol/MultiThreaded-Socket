@@ -2,6 +2,25 @@
 
 High-performance custom transport protocol over UDP with a FUSE3-based remote filesystem (Linux). Written in C++23.
 
+It is meant to replace NFS where the network is the problem:
+
+- **Networks with loss and a long round trip.** Lost packets alone do not slow it down.
+- **A local cache.** The client keeps the files used in the last 30 minutes. Writes, and most changes of names and attributes, are answered at once and sent in the background; `fsync` waits until the server has them on its disk.
+
+A round trip of 100 ms, 2 % of the packets lost each way, both on one computer with an emulated link (2026-12-30, one run each; `~`: estimated, as NFS was stopped after 25 s):
+
+| | This project | NFS 4.2 |
+|---|---|---|
+| Read 1000 files of 1 to 16 KB, 16 threads | 2.9 s | 20.9 s |
+| Read 1000 files again | 0.03 s | ~123 s |
+| `ls -l` of 15000 files | 0.85 s | ~2054 s |
+| 1000 random writes of 4 KB, then `fsync` | 1.3 s | 4.5 s |
+| 1000 random reads of 4 KB in a file of 256 MB, 16 threads | 11.1 s | 8.2 s |
+
+On a fast network without delay NFS is faster for most operations on small files and takes 2 to 5 times less CPU on the client. How it was measured, and all other results: [docs/performance.md](docs/performance.md).
+
+What is missing is in [docs/status.md](docs/status.md).
+
 [docs/architecture.md](docs/architecture.md) describes the modules, the threads, the main flows, the durability of writes, the key classes and the design decisions.
 
 ## Building with CMake
