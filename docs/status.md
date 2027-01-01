@@ -346,9 +346,10 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
 ## Transport
 
 - Congestion control (`SpeedController`) follows BBR, tested on simulated links
-  (`SpeedControllerTest`) and with `netem`. Not done: how it shares a link with TCP or
-  with a second connection was not measured, and after the round trip of the route
+  (`SpeedControllerTest`) and with `netem`. After the round trip of the route
   grows a lot it needs up to 10 s to notice.
+- A connection that begins while another one fills the link has 30 to 45 % of it after 1 to 2 s, and may need 10 s or more for the rest. In the simulation
+  one on a link with a queue of a third of a round trip gets less. Beside TCP only cubic at 1 Gbit/s was measured ([performance.md](performance.md)).
 - `SpeedController` takes the best speed of the last rounds for that of the link. A link that lets a burst pass faster
   misleads it: with `tc tbf` at 1 Gbit/s and a burst of 1 MB it saw 20 times the speed, and up to 1.9 bytes were sent per
   byte of the file. With a burst of 128 KB writes send nothing twice, but reads through the page cache still up to 1.4.
@@ -358,8 +359,6 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
   the server's `--network-memory` (256 MB) has to grow too. `--log-connection` shows who waits for what.
 - `--max-unsynced` does not depend on the link: at 100 Mbit/s the server may be 20 s behind, and an `fsync` of a large file
   waits for that.
-- A connection that begins while another one fills the link gets little of it at first: at 10 Gbit/s and 50 ms without loss mostly 7 to 30 % for about
-  6 s, once to the end of the test. Probably it ends its start too early, as the queue is full already; nothing has been tried against that.
 - With packets of 1300 bytes the emulated link of the tests seems to be the limit: at 10 Gbit/s and 50 ms about 680,000 packets/s leave with a loss of
   2 % and without, and no thread is busy all the time. What the programs reach on a real link has not been measured.
 - `SpeedController::CheckLost` waits a quarter of a round trip for a packet that others have overtaken. On links that keep

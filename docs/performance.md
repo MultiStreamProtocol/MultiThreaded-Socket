@@ -161,6 +161,47 @@ Text is C++ headers, which LZ4 makes 2.4 (8 KB) to 2.7 (1300 bytes) times smalle
   `22385f4` 1538.
 - At 1 Gbit/s (`--network 1gbit`, before the commit, the same code): text 100 to 117 with `never`, 270 to 278 with `auto`.
 
+### 2027-01-01, connections share a link
+
+Once the queue of a link is full, each connection gets a part of the link by what it has on its way, and that was twice what it had measured for itself: a fast
+one stayed fast and a slow one slow. Now a slower one may have relatively more on its way, each empties its part of the queue after it has tried for
+more, with random pauses between the tries, and remembers the speeds of two such turns, not of ten round trips (`SpeedController::UpdateCruise`,
+`GetWindowGain`). Before: `098c47a`, after: the commit that adds this. RelWithDebInfo, no key.
+
+Two pairs of programs on one link of 10 Gbit/s with a round trip of 50 ms, 8 KB, the second begins 4 s later. Its part of what both got in
+its seconds 2 to 5, each run:
+
+| Loss, test | Before | After |
+|---|---|---|
+| None, read | 17, 34, 19 % | 31, 36, 38 % |
+| None, write | 17, 14, 21 % | 42, 33, 34 % |
+| 2 %, read | 49, 50 % | 45, 45 % |
+| 2 %, write | 29, 33 % | 37, 43 % |
+
+Together 1180 to 1250 MB/s, before and after.
+
+Beside one TCP connection (cubic, `iperf3`) at 1 Gbit/s, 1300 bytes, a write, both begin together, 16 s. The part of TCP in the second half, two runs:
+
+| Round trip | Before | After |
+|---|---|---|
+| 20 ms | 28 and 30 %, at the end nothing | 67 and 44 % |
+| 50 ms | 38 and 38 % | 56 and 56 % |
+
+One connection alone did not get slower. A file of 1 GB, 10 Gbit/s, 100 ms, the start included, MB/s, median (lowest-highest), one run without loss and 4 with:
+
+| Packets, loss each way | Read, `O_DIRECT`, before | after | Write + fsync before | after |
+|---|---|---|---|---|
+| 1300 bytes, none | 463 | 464 | 494 | 496 |
+| 1300 bytes, 2 % | 353 (332-355) | 371 (325-381) | 412 (403-414) | 425 (398-430) |
+| 8 KB, none | 670 | 669 | 575 | 579 |
+| 8 KB, 2 % | 427 (405-440) | 478 (444-488) | 535 (513-539) | 530 (517-542) |
+
+- At 1 Gbit/s and 100 Mbit/s with 100 ms the time of a file is the same. Reads at 1 Gbit/s repeated 6400 packets instead of 4200 to 6100.
+- Did not help, in a simulation with 18 kinds of links: to lower the window to the own part once in a turn (with a short queue the second one got nothing), and only
+  a larger window for the slower one.
+- To remember only one turn shares a bit faster, but with a short queue and random loss of 5 to 10 % the speed sank to a third
+  (`ShortQueueWithRandomLoss` failed). So did a window that many lost packets may lower to what the link holds.
+
 ### 2027-01-01, the start doubles with each round trip
 
 With a round trip of 100 ms and 10 Gbit/s the speed grew 1.6 times each round trip, not twice: 60, 97, 157, 254, 416 MB/s. The window grew once in

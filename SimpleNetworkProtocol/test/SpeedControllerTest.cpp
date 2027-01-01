@@ -4,9 +4,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <memory>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include "ConnectionContext.hpp"
@@ -133,7 +135,7 @@ private:
 
     Properties _link;
     std::shared_ptr<ConnectionContext> _context = std::make_shared<ConnectionContext>();
-    SpeedController _controller { _context };
+    SpeedController _controller { _context, 1 };
     Clock::time_point _now { 1h };
     // When the link has sent all that waits for it.
     Clock::time_point _free;
@@ -146,6 +148,104 @@ private:
     std::size_t _maxQueue = 0;
     std::size_t _sent = 0;
     std::size_t _repeated = 0;
+};
+
+// Several senders on one link, each with a controller of its own, in simulated time. They
+// always have something to send.
+class SharedLink { // NOLINT(clang-analyzer-optin.performance.Padding)
+public:
+    // The queue is for `queue` round trips.
+    SharedLink(double speed, Clock::duration roundTrip, double queue, std::uint32_t seed)
+        : _speed(speed)
+        , _roundTrip(roundTrip)
+        , _queue(queue * std::chrono::duration<double>(roundTrip).count())
+        , _random(seed)
+    {
+    }
+
+    void AddSender()
+    {
+        auto context = std::make_shared<ConnectionContext>();
+        auto controller = std::make_unique<SpeedController>(context, static_cast<std::uint32_t>(_random()));
+        _senders.push_back({ .context = std::move(context), .controller = std::move(controller), .onWay = {}, .lost = {} });
+    }
+
+    // Returns how many packets of each sender arrived per second.
+    std::vector<double> Run(Clock::duration time)
+    {
+        for (auto& sender : _senders) {
+            sender.arrived = 0;
+        }
+        for (const auto end = _now + time; _now < end;) {
+            _now += Step;
+            for (auto& sender : _senders) {
+                Arrive(sender);
+                Send(sender);
+            }
+        }
+        std::vector<double> speeds;
+        speeds.reserve(_senders.size());
+        for (const auto& sender : _senders) {
+            speeds.push_back(static_cast<double>(sender.arrived) / std::chrono::duration<double>(time).count());
+        }
+        return speeds;
+    }
+
+private:
+    static constexpr auto Step = 500us;
+
+    struct Sent {
+        SpeedController::Stamp stamp;
+        Clock::time_point sent;
+        Clock::time_point acked;
+    } __attribute__((aligned(64)));
+
+    struct Sender { // NOLINT(altera-struct-pack-align,clang-analyzer-optin.performance.Padding)
+        std::shared_ptr<ConnectionContext> context;
+        std::unique_ptr<SpeedController> controller;
+        std::deque<Sent> onWay;
+        std::deque<Sent> lost;
+        std::size_t arrived = 0;
+    };
+
+    void Arrive(Sender& sender) const
+    {
+        for (auto& onWay = sender.onWay; !onWay.empty() && onWay.front().acked <= _now; onWay.pop_front()) {
+            sender.controller->OnAck(onWay.front().stamp, onWay.front().sent, _now);
+            ++sender.arrived;
+        }
+        sender.controller->OnAcksEnd(_now);
+        while (!sender.lost.empty() && sender.controller->CheckLost(sender.lost.front().sent, _now)) {
+            sender.lost.pop_front();
+        }
+        sender.controller->OnLostEnd();
+    }
+
+    void Send(Sender& sender)
+    {
+        const std::size_t count = sender.controller->GetAllowance(_now);
+        const auto stamp = sender.controller->OnSend(count, _now);
+        for (std::size_t i = 0; i < count; ++i) {
+            Sent packet { .stamp = stamp, .sent = _now, .acked = {} };
+            _free = std::max(_free, _now);
+            if (std::chrono::duration<double>(_free - _now).count() >= _queue) {
+                sender.lost.push_back(packet);
+                continue;
+            }
+            _free += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1 / _speed));
+            packet.acked = _free + _roundTrip;
+            sender.onWay.push_back(packet);
+        }
+    }
+
+    double _speed;
+    Clock::duration _roundTrip;
+    double _queue; // seconds
+    std::minstd_rand _random;
+    std::vector<Sender> _senders;
+    Clock::time_point _now { 1h };
+    // When the link has sent all that waits for it.
+    Clock::time_point _free;
 };
 
 constexpr double Speed = 10000;
@@ -220,6 +320,29 @@ TEST(SpeedControllerTest, StartDoublesWithEachRoundTrip)
         EXPECT_GE(next, window * 19 / 10) << round;
         EXPECT_LE(next, window * 21 / 10) << round;
         window = next;
+    }
+}
+
+// The queue is full when the second one begins. It got what it had on its way, and that
+// followed its own low speed: 15 to 30 % of the link for many seconds.
+TEST(SpeedControllerTest, LateOneGetsItsPartOfTheLink)
+{
+    for (const auto roundTrip : { 50ms, 100ms }) {
+        double part = 0;
+        constexpr std::uint32_t Runs = 8;
+        for (std::uint32_t seed = 1; seed <= Runs; ++seed) {
+            SharedLink link(Speed, roundTrip, 1, seed);
+            link.AddSender();
+            link.Run(3s + (seed * 130ms));
+            link.AddSender();
+            link.Run(2s);
+            const auto speeds = link.Run(4s);
+            const double all = speeds.at(0) + speeds.at(1);
+            EXPECT_GT(all, 0.97 * Speed);
+            part += speeds.at(1) / all / Runs;
+        }
+        EXPECT_GT(part, 0.26) << roundTrip.count();
+        EXPECT_LT(part, 0.6) << roundTrip.count();
     }
 }
 

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <random>
 #include <string_view>
 
 #include "ConnectionContext.hpp"
@@ -20,6 +21,12 @@ namespace FastTransport::Protocol {
 // holds. Lost packets alone do not slow it down, as a radio link loses some at any
 // speed; many more than the link loses anyway limit what is on its way
 // (_inflightLimit).
+//
+// Several of them share a link about evenly. On a full link each gets a part of it by
+// what it has on its way, so one that follows its own speed alone stays as fast or as slow
+// as it is. Hence three things: a slower one may have relatively more on its way
+// (GetWindowGain), each empties its part of the queue after it has tried for more, and each
+// soon forgets a speed that it no longer reaches.
 class SpeedController : private ConnectionContext::Subscriber {
 public:
     using clock = std::chrono::steady_clock;
@@ -36,6 +43,8 @@ public:
     } __attribute__((aligned(32)));
 
     explicit SpeedController(const std::shared_ptr<ConnectionContext>& context);
+    // The seed is for the pauses between the tries. Random without it.
+    SpeedController(const std::shared_ptr<ConnectionContext>& context, std::uint32_t seed);
     SpeedController(const SpeedController& that) = delete;
     SpeedController(SpeedController&& that) = delete;
     SpeedController& operator=(const SpeedController& that) = delete;
@@ -89,6 +98,15 @@ private:
         ProbeRtt,
     };
 
+    enum class CruiseStep : std::uint8_t {
+        // Sends more than the known speed: the link may have more to give.
+        Try,
+        // Sends less until the queue this has made is empty.
+        Empty,
+        // For a random time, so that connections do not try together.
+        Wait,
+    };
+
     void OnSettingsChanged(Settings key, std::size_t value) override;
     void MeasureRtt(clock::duration rtt, clock::time_point now);
     void MeasureSpeed(clock::time_point now);
@@ -100,10 +118,14 @@ private:
     [[nodiscard]] bool CheckManyLost();
     void StartAgain();
     void Cruise(clock::time_point now);
+    void UpdateCruise(clock::time_point now);
+    void Wait(clock::time_point now);
     void UpdatePhase(clock::time_point now);
     void EndProbeRtt(clock::time_point now);
     [[nodiscard]] double GetGain() const noexcept;
     [[nodiscard]] double GetPace() const;
+    // The window for a link that holds `link` packets, as a multiple of them.
+    [[nodiscard]] static double GetWindowGain(double link);
     // What the link holds at the measured speed.
     [[nodiscard]] double GetLinkPackets(clock::duration minLatency) const;
 
@@ -125,16 +147,19 @@ private:
     // _startupWindow when it began.
     std::size_t _roundWindow = InitialWindow;
 
-    // The best speed of each of the last rounds.
-    static constexpr std::size_t SpeedRounds = 10;
-    struct RoundSpeed {
-        std::uint64_t round = 0;
+    // The best speed of each of the last turns. A turn is a round at the start, and later
+    // the time from one CruiseStep::Try to the next: only the speeds of the last CruiseTurns
+    // count then.
+    static constexpr std::size_t SpeedTurns = 10;
+    struct TurnSpeed {
+        std::uint64_t turn = 0;
         double speed = 0;
     } __attribute__((aligned(16)));
-    std::array<RoundSpeed, SpeedRounds> _speeds {};
+    std::array<TurnSpeed, SpeedTurns> _speeds {};
+    std::uint64_t _turn = 0;
 
-    // The lost part of each of the last rounds. More rounds than CruiseGains has
-    // steps, so that one that sent less is among them.
+    // The lost part of each of the last rounds. About as many as a turn of CruiseStep
+    // has, so that one that sent less is among them.
     static constexpr std::size_t LossRounds = 10;
     std::array<double, LossRounds> _lossRates {};
 
@@ -161,10 +186,13 @@ private:
     int _roundsWithoutGain = 0;
     double _startupSpeed = 0;
     std::size_t _startupWindow = InitialWindow;
-    std::size_t _cruiseStep = 0;
+    CruiseStep _cruiseStep = CruiseStep::Wait;
     // At the beginning of this turn of the steps.
     double _cruiseSpeed = 0;
     clock::time_point _stepStart;
+    // Of CruiseStep::Wait, in round trips.
+    double _pause = 0;
+    std::minstd_rand _random;
     clock::time_point _probeEnd;
     double _inflightLimit;
 
