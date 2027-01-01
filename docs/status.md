@@ -358,6 +358,8 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
   the server's `--network-memory` (256 MB) has to grow too. `--log-connection` shows who waits for what.
 - `--max-unsynced` does not depend on the link: at 100 Mbit/s the server may be 20 s behind, and an `fsync` of a large file
   waits for that.
+- A connection that begins while another one fills the link gets little of it at first: at 10 Gbit/s and 50 ms without loss mostly 7 to 30 % for about
+  6 s, once to the end of the test. Probably it ends its start too early, as the queue is full already; nothing has been tried against that.
 - With packets of 1300 bytes the emulated link of the tests seems to be the limit: at 10 Gbit/s and 50 ms about 680,000 packets/s leave with a loss of
   2 % and without, and no thread is busy all the time. What the programs reach on a real link has not been measured.
 - `SpeedController::CheckLost` waits a quarter of a round trip for a packet that others have overtaken. On links that keep

@@ -161,6 +161,35 @@ Text is C++ headers, which LZ4 makes 2.4 (8 KB) to 2.7 (1300 bytes) times smalle
   `22385f4` 1538.
 - At 1 Gbit/s (`--network 1gbit`, before the commit, the same code): text 100 to 117 with `never`, 270 to 278 with `auto`.
 
+### 2027-01-01, the start doubles with each round trip
+
+With a round trip of 100 ms and 10 Gbit/s the speed grew 1.6 times each round trip, not twice: 60, 97, 157, 254, 416 MB/s. The window grew once in
+a round, when the first ack of the round came, and by then the acks of the round before had been counted: Fibonacci numbers. Now it grows with
+each ack (`SpeedController::GrowStartupWindow`): 46, 92, 183, 366, 731. Before: `cade328`, after: the commit that adds this.
+RelWithDebInfo, no key, one file of 1 GB in memory, the start included, MB/s, median (lowest-highest), in turn, 3 runs without loss and 6 with:
+
+| Packets, loss each way | Read, `O_DIRECT`, before | after | Write + fsync before | after |
+|---|---|---|---|---|
+| 1300 bytes, none | 394 (389-394) | 442 (353-459) | 413 (413-420) | 494 (494-496) |
+| 1300 bytes, 2 % | 309 (295-341) | 368 (353-386) | 348 (326-364) | 413 (395-430) |
+| 8 KB, none | 569 (554-569) | 670 (669-670) | 573 (476-573) | 576 (576-577) |
+| 8 KB, 2 % | 411 (366-443) | 433 (423-472) | 460 (421-477) | 509 (489-549) |
+
+- The start does not overflow slower links more. 1300 bytes, a queue of one round trip, 3 runs: at 1 Gbit/s writes of 256 MB reached 90 instead of 83 MB/s and
+  repeated 5700 packets instead of 8800; reads 84 instead of 82 and 9600 instead of 8900. At 100 Mbit/s both took 4.6 instead of 4.7 s and
+  repeated 410 to 470 packets instead of 570 to 660.
+
+Two pairs of programs on one such link with a round trip of 50 ms, 8 KB, 9 s each, MB/s from the third second on; one run before, two after:
+
+| Loss, test | Before | After |
+|---|---|---|
+| None, read | 447 and 792 | 591 and 649, 571 and 668 |
+| None, write | 545 and 696 | 584 and 657, 615 and 626 |
+| 2 %, read | 538 and 554 | 534 and 552, 557 and 533 |
+| 2 %, write | 498 and 698 | 569 and 620, 553 and 647 |
+
+- If the second one begins 4 s later and nothing is lost, it mostly gets only 90 to 350 MB/s for about 6 s, before and after this change. See `docs/status.md`.
+
 ### 2027-01-01, only the oldest packets are checked for loss
 
 The `SendThread` of the sender took 80 to 97 % of a core with packets of 1300 bytes, a round trip of 50 ms and 10 Gbit/s, 71 % of that in
