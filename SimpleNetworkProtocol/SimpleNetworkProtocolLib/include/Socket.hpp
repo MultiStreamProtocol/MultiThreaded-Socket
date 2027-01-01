@@ -83,6 +83,9 @@ public:
 #ifdef __linux__
     // What to log if the kernel gave the socket smaller buffers than asked for. After Init.
     [[nodiscard]] std::optional<std::string> GetBufferWarning() const;
+    // How many received packets the kernel dropped since Init, mostly because the receive
+    // buffer was full. Datagrams it had joined may count as one. Any thread, after Init.
+    [[nodiscard]] std::uint32_t GetDroppedPackets() const;
 #endif
 
     [[nodiscard]] std::size_t GetPacketSize() const { return static_cast<std::size_t>(_packetSize); }

@@ -74,6 +74,7 @@ void UDPQueue::Init()
             LOGGER() << *warning;
         }
     }
+    _socketsReady = true;
 #endif
 
     for (size_t i = 0; i < _threadCount; i++) {
@@ -145,6 +146,19 @@ OutgoingPacket::List UDPQueue::Send(std::stop_token /*stop*/, OutgoingPacket::Li
 }
 
 #ifdef __linux__
+void UDPQueue::CheckDrops(std::chrono::steady_clock::time_point now)
+{
+    if (!_socketsReady || !_drops.IsDue(now)) {
+        return;
+    }
+    for (std::size_t i = 0; i < _sockets.size(); i++) {
+        _drops.Note(i, _sockets[i]->GetDroppedPackets());
+    }
+    if (const auto line = _drops.Take(now); line.has_value()) {
+        LOGGER() << *line;
+    }
+}
+
 bool UDPQueue::TrySendNow(OutgoingPacket::List& packets)
 {
     std::size_t bytes = 0;

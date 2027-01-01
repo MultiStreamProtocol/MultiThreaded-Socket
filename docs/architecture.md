@@ -262,7 +262,7 @@ flowchart LR
 | Server inotify queue | Server | The watcher's event loop | As events arrived | The tree: it only schedules jobs for the main queue |
 | `SendThread` | Both | `SendQueue`, `SpeedController`, `InFlightQueue` except the acknowledgements that come in | Per connection | The application, the disk |
 | The receiver: the `ReadThread` that has `FastTransportContext::_receiving`, or `RecvThread` | Both | The transport's free receive packets; fills `RecvQueue` | Restores the order of the packets | The application, the disk |
-| `RecvThread` | Both | Nothing. 20 times a second it is the receiver, for what must happen when no packets come: closed connections, packets given back | None | As the receiver |
+| `RecvThread` | Both | Nothing. 20 times a second it is the receiver, for what must happen when no packets come: closed connections, packets given back. Once a second it asks the kernel for the packets it dropped (`UDPQueue::CheckDrops`) | None | As the receiver |
 | `WriteThread` x4, `ReadThread` x4 | Both | Each uses one socket (`SendThread` sends through all of them) | None between threads | Anything but the socket and `UDPQueue`. A `ReadThread` does not wait to be the receiver |
 | `SealThread` x4 (`WorkerPool`), with `--key-file` | Both | Nothing: each takes a message to seal or to open | Messages leave in the order they were sent (`OrderedLane`), and are delivered in the order they came | Free packets: the sender and the network read queue take them beforehand |
 
@@ -1054,6 +1054,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `SpeedController` | Congestion control after BBR: how many packets may go now, and which are lost | `SendThread` | `SimpleNetworkProtocolLib/include/SpeedController.hpp` |
 | `UDPQueue` | The sockets and their threads | `SendThread`, the receiver | `SimpleNetworkProtocolLib/include/UDPQueue.hpp` |
 | `SendErrors` | Part of `UDPQueue`: when to log that sending fails, and that it works again | `WriteThread` x4, `SendThread` | `SimpleNetworkProtocolLib/include/SendErrors.hpp` |
+| `ReceiveDrops` | Part of `UDPQueue`: when to log that the kernel dropped packets because the receive buffer of a socket was full. Once a second it is told the counters of the sockets, so the threads that receive do nothing for it | `RecvThread` | `SimpleNetworkProtocolLib/include/ReceiveDrops.hpp` |
 | `MessageWriter`, `MessageReader` | `<<` and `>>` over the packets of a message. Reading past the end gives zeros and sets `IsBad` | The job that has it | `SimpleNetworkProtocolLib/include/MessageWriter.hpp`, `MessageReader.hpp` |
 
 ### Packets and basics

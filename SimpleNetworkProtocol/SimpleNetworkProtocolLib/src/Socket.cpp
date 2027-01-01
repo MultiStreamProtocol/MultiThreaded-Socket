@@ -18,7 +18,9 @@
 #include <vector>
 
 #ifdef __linux__
+#include <array>
 #include <cerrno>
+#include <linux/sock_diag.h>
 #include <memory>
 #include <netinet/in.h>
 #include <netinet/udp.h>
@@ -191,6 +193,16 @@ std::optional<std::string> Socket::GetBufferWarning() const
     }
 
     return std::format("the kernel cut the socket buffers, which can slow the connection down: {}; see SimpleNetworkProtocol/sysctl.conf", cut);
+}
+
+std::uint32_t Socket::GetDroppedPackets() const
+{
+    std::array<std::uint32_t, SK_MEMINFO_VARS> info {};
+    socklen_t length = sizeof(info);
+    if (getsockopt(_socket, SOL_SOCKET, SO_MEMINFO, info.data(), &length) != 0) {
+        throw std::runtime_error("Socket: failed to get the number of dropped packets");
+    }
+    return info[SK_MEMINFO_DROPS];
 }
 
 Socket::SendResult Socket::SendMsg(const OutgoingPacket::List& packets, size_t index, SendBuffers& buffers) const

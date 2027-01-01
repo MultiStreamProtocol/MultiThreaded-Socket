@@ -383,8 +383,8 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
   MTU below the size of a packet (1348 bytes by default) or a bound address that is gone for good, is logged once
   (`SendErrors`), and the requests wait.
 - Socket buffers that the kernel cut are logged once at start (`Socket::GetBufferWarning`).
-  Packets dropped because the receive buffer is full are not counted: they look like loss
-  on the network.
+  Packets dropped because the receive buffer is full are counted and logged, every 10 s at most
+  (`ReceiveDrops`). `SpeedController` does not know of them: it takes them for loss on the network.
 
 ## File semantics
 

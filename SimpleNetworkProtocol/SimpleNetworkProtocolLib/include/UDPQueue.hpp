@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <stop_token>
@@ -10,6 +12,7 @@
 #include "IPacket.hpp"
 #include "LockedList.hpp"
 #include "OutgoingPacket.hpp"
+#include "ReceiveDrops.hpp"
 #include "SendErrors.hpp"
 #include "Socket.hpp"
 
@@ -51,6 +54,12 @@ public:
 
     void Subscribe(UDPQueueEvents& events);
 
+#ifdef __linux__
+    // One thread, now and then: logs if the kernel dropped packets because this program
+    // did not take them in time. Costs the threads of the sockets nothing.
+    void CheckDrops(std::chrono::steady_clock::time_point now);
+#endif
+
 private:
 #ifdef __linux__
     // Of Send.
@@ -84,6 +93,9 @@ private:
     std::vector<std::jthread> _readThreads;
 
 #ifdef __linux__
+    // CheckDrops may be called while Init still makes the sockets.
+    std::atomic<bool> _socketsReady { false };
+    ReceiveDrops _drops; // of CheckDrops
     std::size_t _nextSocket {};
 
     // Any thread. Notes the time in the packets, and logs when errors begin and end.
