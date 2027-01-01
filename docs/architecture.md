@@ -1041,7 +1041,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `IncomingSyns` | Part of `FastTransportContext`: the SYNs that wait for `Accept`, limited in number and age | The receiver adds, the thread in `Accept` takes | `SimpleNetworkProtocolLib/include/IncomingSyns.hpp` |
 | `Connection` | State machine of one connection, with the three queues below | `SendThread`, the receiver | `SimpleNetworkProtocolLib/include/Connection.hpp` |
 | `SendQueue` | Messages and packets that wait to be sent | `SendThread` | `SimpleNetworkProtocolLib/include/SendQueue.hpp` |
-| `InFlightQueue` | Packets sent and not acknowledged | `SendThread`; acknowledgements come from the receiver | `SimpleNetworkProtocolLib/include/InFlightQueue.hpp` |
+| `InFlightQueue` | Packets sent and not acknowledged. Also keeps them in the order of sending, so that only the oldest are checked for loss | `SendThread`; acknowledgements come from the receiver | `SimpleNetworkProtocolLib/include/InFlightQueue.hpp` |
 | `RecvQueue` | Puts received packets in order, but hands over whole answers to reads ahead of a gap; its window follows the packets given back, up to `--network-memory` | The receiver | `SimpleNetworkProtocolLib/include/RecvQueue.hpp` |
 | `SpeedController` | Congestion control after BBR: how many packets may go now, and which are lost | `SendThread` | `SimpleNetworkProtocolLib/include/SpeedController.hpp` |
 | `UDPQueue` | The sockets and their threads | `SendThread`, the receiver | `SimpleNetworkProtocolLib/include/UDPQueue.hpp` |

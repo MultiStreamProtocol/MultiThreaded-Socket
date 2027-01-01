@@ -75,6 +75,11 @@ std::pair<IPacket::List, IPacket::List> InFlightQueue::AddQueue(OutgoingPacket::
             freePackets.push_back(Acknowledge(packet, now));
             continue;
         }
+        const Sent sent { .number = number, .time = packet.GetSendTime() };
+        (packet.IsCopied() ? _sentTwice : _sent).push_back(sent);
+        if (packet.IsRepeatedOnce() || (packet.IsOnlyOnceSent() && packet.GetPacket()->GetPayload().size() <= SmallPayload)) {
+            _toCopy.push_back(sent);
+        }
         _places.packets[GetPlace(number)] = std::move(packet);
         ++_count;
     }
@@ -133,12 +138,52 @@ IPacket::List InFlightQueue::ProcessAcks()
     return freePackets;
 }
 
-IInFlightQueue::Repeated InFlightQueue::CheckTimeouts()
+OutgoingPacket* InFlightQueue::Find(const Sent& sent)
 {
-    Repeated result;
+    if (sent.number < _begin) {
+        return nullptr;
+    }
+    auto& packet = _places.packets[GetPlace(sent.number)];
+    return packet.GetPacket() != nullptr && packet.GetSendTime() == sent.time ? &packet : nullptr;
+}
 
-    const auto now = clock::now();
-    const bool few = _count <= FewPackets;
+void InFlightQueue::TakeLost(SendOrder& order, clock::time_point now, OutgoingPacket::List& lost)
+{
+    for (; !order.empty(); order.pop_front()) {
+        auto* const packet = Find(order.front());
+        if (packet == nullptr) {
+            continue;
+        }
+        if (!_speedController.CheckLost(packet->GetSendTime(), now)) {
+            return;
+        }
+        packet->SetLost();
+        lost.push_back(std::move(*packet));
+        --_count;
+    }
+}
+
+void InFlightQueue::TakeCopies(clock::time_point now, OutgoingPacket::List& copies)
+{
+    for (; !_toCopy.empty(); _toCopy.pop_front()) {
+        auto* const packet = Find(_toCopy.front());
+        // It may have gone twice while there were few.
+        if (packet == nullptr || packet->IsCopied()) {
+            continue;
+        }
+        if (!_speedController.CheckCopy(packet->GetSendTime(), now)) {
+            return;
+        }
+        if (packet->IsOnlyOnceSent()) {
+            packet->SetCopied();
+        }
+        copies.push_back(std::move(*packet));
+        --_count;
+    }
+}
+
+void InFlightQueue::TakeCopiesOfFew(clock::time_point now, OutgoingPacket::List& copies)
+{
     std::size_t left = _count;
     for (PacketNumber number = _begin; left > 0; ++number) {
         auto& packet = _places.packets[GetPlace(number)];
@@ -146,18 +191,29 @@ IInFlightQueue::Repeated InFlightQueue::CheckTimeouts()
             continue;
         }
         --left;
-        if (_speedController.CheckLost(packet.GetSendTime(), now)) {
-            packet.SetLost();
-            result.lost.push_back(std::move(packet));
-            --_count;
-        } else if (packet.IsOnlyOnceSent() && (few || packet.GetPacket()->GetPayload().size() <= SmallPayload) && _speedController.CheckCopy(packet.GetSendTime(), now)) {
-            packet.SetCopied();
-            result.copies.push_back(std::move(packet));
-            --_count;
-        } else if (packet.IsRepeatedOnce() && _speedController.CheckCopy(packet.GetSendTime(), now)) {
-            result.copies.push_back(std::move(packet));
+        const bool onlyOnce = packet.IsOnlyOnceSent();
+        if ((onlyOnce || packet.IsRepeatedOnce()) && _speedController.CheckCopy(packet.GetSendTime(), now)) {
+            if (onlyOnce) {
+                packet.SetCopied();
+            }
+            copies.push_back(std::move(packet));
             --_count;
         }
+    }
+}
+
+IInFlightQueue::Repeated InFlightQueue::CheckTimeouts()
+{
+    Repeated result;
+
+    const auto now = clock::now();
+    const bool few = _count <= FewPackets;
+    TakeLost(_sent, now, result.lost);
+    TakeLost(_sentTwice, now, result.lost);
+    if (few) {
+        TakeCopiesOfFew(now, result.copies);
+    } else {
+        TakeCopies(now, result.copies);
     }
     _speedController.OnLostEnd();
 
