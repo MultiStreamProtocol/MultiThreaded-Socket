@@ -23,6 +23,7 @@
 #include "IPacket.hpp"
 #include "IncomingSyns.hpp"
 #include "PacketNumber.hpp"
+#include "RecvQueue.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -205,7 +206,7 @@ TEST(KeyedConnectionTest, ALostAnswerIsAskedForAgain)
 
     IncomingSyn incoming { .address = address, .peer = Own, .instance = syn->GetSeqNumber() };
     std::ranges::copy(syn->GetPayload(), incoming.hello.begin());
-    const auto accepted = ListenState::Listen(incoming, Peer, events, FastTransport::Test::MakeKeys('a'));
+    const auto accepted = ListenState::Listen(incoming, Peer, events, FastTransport::Test::MakeKeys('a'), FastTransport::Protocol::RecvQueue::DefaultSlots);
     ASSERT_NE(accepted, nullptr);
     accepted->SetServicePackets(std::make_shared<IPacket::List>(FastTransport::Test::CreateBuffers(10)));
     ASSERT_NE(TakePacket(*accepted), nullptr) << "the SYN-ACK that gets lost";

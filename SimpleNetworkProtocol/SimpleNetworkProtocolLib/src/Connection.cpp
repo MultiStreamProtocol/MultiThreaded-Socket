@@ -49,18 +49,18 @@ class ConnectionAddr;
 namespace FastTransport::Protocol {
 
 Connection::Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber)
-    : Connection(state, addr, myID, subscriber, FirstPacketNumber)
+    : Connection(state, addr, myID, subscriber, FirstPacketNumber, RecvQueue::DefaultSlots)
 {
 }
 
-Connection::Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber, PacketNumber firstNumber)
+Connection::Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber, PacketNumber firstNumber, std::size_t receiveSlots)
     : _context(std::make_shared<ConnectionContext>())
     , _address(addr)
     , _id(myID)
     , _lastPacketReceive(clock::now())
     , _lastPacketSend(clock::now())
     , _inFlightQueue(std::make_unique<InFlightQueue>(_context, firstNumber))
-    , _recvQueue(std::make_unique<RecvQueue>(firstNumber))
+    , _recvQueue(std::make_unique<RecvQueue>(firstNumber, receiveSlots))
     , _sendQueue(std::make_unique<SendQueue>(firstNumber))
     , _closed(false)
     , _cleanRecvBuffers(false)

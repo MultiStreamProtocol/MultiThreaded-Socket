@@ -55,7 +55,8 @@ public:
     Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber);
     // For tests: the packets of the first session are numbered from `firstNumber` on,
     // in both directions. The other side must do the same.
-    Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber, PacketNumber firstNumber);
+    // `receiveSlots`: how many packets may be on their way to this side (RecvQueue::CountSlots).
+    Connection(ConnectionState state, const ConnectionAddr& addr, ConnectionID myID, ConnectionEvents& subscriber, PacketNumber firstNumber, std::size_t receiveSlots);
     Connection(const Connection& that) = delete;
     Connection(Connection&& that) = delete;
     Connection& operator=(const Connection& that) = delete;

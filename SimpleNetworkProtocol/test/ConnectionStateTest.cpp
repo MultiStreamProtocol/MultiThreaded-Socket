@@ -36,6 +36,7 @@
 #include "IncomingSyns.hpp"
 #include "LockedList.hpp"
 #include "PacketNumber.hpp"
+#include "RecvQueue.hpp"
 #include "UDPQueue.hpp"
 
 namespace FastTransport::Protocol {
@@ -103,7 +104,7 @@ TEST(ConnectionStateTest, ConnectionState)
     EXPECT_EQ(packets.front().GetPacket()->GetPacketType(), PacketType::Syn);
 
     const ConnectionID destinationID = 1;
-    const auto destinationConnection = ListenState::Listen(ToIncomingSyn(*packets.front().GetPacket()), destinationID, events, nullptr);
+    const auto destinationConnection = ListenState::Listen(ToIncomingSyn(*packets.front().GetPacket()), destinationID, events, nullptr, FastTransport::Protocol::RecvQueue::DefaultSlots);
     EXPECT_EQ(destinationConnection != nullptr, true);
     destinationConnection->SetServicePackets(std::make_shared<IPacket::List>(FastTransport::Test::CreateBuffers(10)));
     auto destinationState = ConnectionState::SendingSynAckState;
@@ -153,7 +154,7 @@ TEST(ConnectionStateTest, ConnectionStateDropSynPacket)
     }
 
     const ConnectionID destinationID = 1;
-    const auto destinationConnection = ListenState::Listen(ToIncomingSyn(*packets.front().GetPacket()), destinationID, events2, nullptr);
+    const auto destinationConnection = ListenState::Listen(ToIncomingSyn(*packets.front().GetPacket()), destinationID, events2, nullptr, FastTransport::Protocol::RecvQueue::DefaultSlots);
     EXPECT_EQ(destinationConnection != nullptr, true);
     destinationConnection->SetServicePackets(std::make_shared<IPacket::List>(FastTransport::Test::CreateBuffers(10)));
     auto destinationState = ConnectionState::SendingSynAckState;
@@ -467,7 +468,7 @@ TEST(ConnectionStateTest, DataDoesNotAcknowledge)
 {
     constexpr PacketNumber First = (PacketNumber { 1 } << 32U) - 10;
     NullConnectionEvents events;
-    Connection connection(ConnectionState::DataState, ConnectionAddr(), 1, events, First);
+    Connection connection(ConnectionState::DataState, ConnectionAddr(), 1, events, First, FastTransport::Protocol::RecvQueue::DefaultSlots);
     connection.SetServicePackets(std::make_shared<IPacket::List>(FastTransport::Test::CreateBuffers(10)));
     connection.SetDestinationID(2);
     connection.Send(FastTransport::Test::CreateBuffers(3));
@@ -498,7 +499,7 @@ TEST(ConnectionStateTest, DataDoesNotAcknowledge)
 TEST(ConnectionStateTest, RepeatedSynIsAnsweredAgain)
 {
     NullConnectionEvents events;
-    const auto connection = ListenState::Listen(ToIncomingSyn(*MakePacket(PacketType::Syn, 7, 0)), 1, events, nullptr);
+    const auto connection = ListenState::Listen(ToIncomingSyn(*MakePacket(PacketType::Syn, 7, 0)), 1, events, nullptr, FastTransport::Protocol::RecvQueue::DefaultSlots);
     connection->SetServicePackets(std::make_shared<IPacket::List>(FastTransport::Test::CreateBuffers(10)));
     for (int i = 0; i < 2; ++i) {
         connection->Run();

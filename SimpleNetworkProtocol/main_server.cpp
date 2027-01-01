@@ -57,7 +57,7 @@ void RunFileServer(std::stop_token stop, std::string_view srcAddress, uint16_t s
     const auto keys = keyFile ? std::make_shared<const KeyRing>(KeyRing::Load(*keyFile)) : nullptr;
     // An answer is in them only until it is encrypted.
     PacketPools plainPackets(keys ? PacketPools::GetOpenedMemory(networkMemory) / payloadSize : 0, keys ? networkMemory / 4 / payloadSize : 0, payloadSize);
-    FastTransportContext src(ConnectionAddr(srcAddress, srcPort), payloadSize, keys);
+    FastTransportContext src(ConnectionAddr(srcAddress, srcPort), payloadSize, keys, networkMemory);
     const ConnectionAddr dstAddr(dstAddress, dstPort);
 
     IConnection::Ptr srcConnection = src.Connect(dstAddr);

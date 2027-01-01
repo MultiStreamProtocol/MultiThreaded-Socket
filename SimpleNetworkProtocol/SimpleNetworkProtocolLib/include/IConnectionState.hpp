@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <memory>
 #include <tuple>
 
@@ -44,7 +45,7 @@ class ConnectionEvents;
 class ListenState {
 public:
     // The connection that answers `syn`. Null if there are `keys` and the SYN was made without them.
-    static std::shared_ptr<Connection> Listen(const IncomingSyn& syn, ConnectionID myID, ConnectionEvents& subscriber, std::shared_ptr<const KeyRing> keys);
+    static std::shared_ptr<Connection> Listen(const IncomingSyn& syn, ConnectionID myID, ConnectionEvents& subscriber, std::shared_ptr<const KeyRing> keys, std::size_t receiveSlots);
 };
 
 class SendingSynState final : public BasicConnectionState {

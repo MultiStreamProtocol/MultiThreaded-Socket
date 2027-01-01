@@ -358,7 +358,8 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
   the server's `--network-memory` (256 MB) has to grow too. `--log-connection` shows who waits for what.
 - `--max-unsynced` does not depend on the link: at 100 Mbit/s the server may be 20 s behind, and an `fsync` of a large file
   waits for that.
-- The receive queue holds 65536 packets (`RecvQueue::QueueSize`): with 1300 bytes 85 MB, less than `--network-memory`.
+- With packets of 1300 bytes a link with loss is slower than with 8 KB: at 10 Gbit/s, 2 % and 50 ms 0.6 GB/s instead of 1.0. The sender
+  waits for data then, not for a window; why it does not come faster has not been looked into.
 - `SpeedController::CheckLost` waits a quarter of a round trip for a packet that others have overtaken. On links that keep
   the order less would do, but nothing measures that.
 - The size of a packet is a setting of both programs (`--packet-size`, 1300 bytes of data by

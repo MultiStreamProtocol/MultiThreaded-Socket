@@ -37,6 +37,12 @@ public:
     FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize);
     // Connects only with programs that have one of `keys`, if that is not null.
     FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize, std::shared_ptr<const KeyRing> keys);
+    // `receiveMemory`: bytes of data that may be on their way to this side in a connection, if
+    // the application gives it enough packets. What comes after a lost packet waits for
+    // it, so with loss it is two or three times what the link holds.
+    FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize, std::shared_ptr<const KeyRing> keys, std::uint64_t receiveMemory);
+    // More than PacketPools::DefaultRecv packets carry.
+    static constexpr std::uint64_t DefaultReceiveMemory = 64ULL * 1024 * 1024;
     FastTransportContext(const FastTransportContext& that) = delete;
     FastTransportContext(FastTransportContext&& that) = delete;
     FastTransportContext& operator=(const FastTransportContext& that) = delete;
@@ -111,6 +117,7 @@ private:
     // Tells this context from the one that had the address before it.
     std::uint32_t _instance;
     const std::shared_ptr<const KeyRing> _keys;
+    const std::size_t _receiveSlots;
     // Receiver: when it last wrote that a SYN was refused.
     static constexpr std::chrono::seconds RefusedLogInterval { 10 };
     std::chrono::steady_clock::time_point _refusedLogged;

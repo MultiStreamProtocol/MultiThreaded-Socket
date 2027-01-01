@@ -24,6 +24,7 @@
 #include "IStatistics.hpp"
 #include "LockedList.hpp"
 #include "OutgoingPacket.hpp"
+#include "RecvQueue.hpp"
 #include "TestTime.hpp"
 #include "UDPQueue.hpp"
 
@@ -77,7 +78,7 @@ namespace {
     class Side {
     public:
         Side(ConnectionEvents& events, ConnectionID own, ConnectionID other)
-            : _connection(ConnectionState::DataState, ConnectionAddr(), own, events, FirstNumber)
+            : _connection(ConnectionState::DataState, ConnectionAddr(), own, events, FirstNumber, FastTransport::Protocol::RecvQueue::DefaultSlots)
         {
             _connection.SetDestinationID(other);
             _connection.SetServicePackets(std::make_shared<IPacket::List>(FastTransport::Test::CreateBuffers(100)));

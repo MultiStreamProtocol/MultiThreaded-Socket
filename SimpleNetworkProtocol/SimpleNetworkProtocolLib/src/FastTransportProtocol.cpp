@@ -31,7 +31,9 @@
 #include "KeyRing.hpp"
 #include "Logger.hpp"
 #include "OutgoingPacket.hpp"
+#include "PacketNumber.hpp"
 #include "PayloadSize.hpp"
+#include "RecvQueue.hpp"
 #include "ThreadName.hpp"
 #include "UDPQueue.hpp"
 
@@ -56,10 +58,16 @@ FastTransportContext::FastTransportContext(const ConnectionAddr& address, std::s
 }
 
 FastTransportContext::FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize, std::shared_ptr<const KeyRing> keys)
+    : FastTransportContext(address, payloadSize, std::move(keys), DefaultReceiveMemory)
+{
+}
+
+FastTransportContext::FastTransportContext(const ConnectionAddr& address, std::size_t payloadSize, std::shared_ptr<const KeyRing> keys, std::uint64_t receiveMemory)
     : _freeRecvPackets(UDPQueue::CreateBuffers(static_cast<std::size_t>(ThreadCount) * static_cast<std::size_t>(GetRecvPacketsPerThread(payloadSize)), payloadSize))
     , _servicePackets(std::make_shared<IPacket::List>(UDPQueue::CreateBuffers(ServicePackets, payloadSize)))
     , _instance(std::random_device {}())
     , _keys(std::move(keys))
+    , _receiveSlots(RecvQueue::CountSlots(receiveMemory, payloadSize))
     , _udpQueue(address, payloadSize, ThreadCount, SendPacketsPerThread, GetRecvPacketsPerThread(payloadSize))
     , _sendContextThread(SendThread, std::ref(*this))
     , _recvContextThread(RecvThread, std::ref(*this))
@@ -76,7 +84,7 @@ IConnection::Ptr FastTransportContext::Accept(std::stop_token stop)
             const std::scoped_lock lock(_connectionsMutex);
             // Nothing if another Accept was faster, or the SYN has just expired.
             if (const auto syn = _incomingSyns.Take(IncomingSyns::clock::now())) {
-                connection = ListenState::Listen(*syn, GenerateID(), *this, _keys);
+                connection = ListenState::Listen(*syn, GenerateID(), *this, _keys, _receiveSlots);
                 if (connection != nullptr) {
                     connection->SetServicePackets(_servicePackets);
                     connection->SetConnected(true);
@@ -95,7 +103,7 @@ IConnection::Ptr FastTransportContext::Accept(std::stop_token stop)
 
 IConnection::Ptr FastTransportContext::Connect(const ConnectionAddr& dstAddr)
 {
-    const Connection::Ptr& connection = std::make_shared<Connection>(ConnectionState::SendingSynState, dstAddr, GenerateID(), *this);
+    const Connection::Ptr& connection = std::make_shared<Connection>(ConnectionState::SendingSynState, dstAddr, GenerateID(), *this, FirstPacketNumber, _receiveSlots);
     connection->SetServicePackets(_servicePackets);
     connection->SetInstance(_instance);
     connection->SetKeys(_keys);

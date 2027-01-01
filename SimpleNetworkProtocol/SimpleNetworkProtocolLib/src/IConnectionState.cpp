@@ -32,9 +32,9 @@ using namespace std::literals::chrono_literals;
 
 namespace FastTransport::Protocol {
 
-Connection::Ptr ListenState::Listen(const IncomingSyn& syn, ConnectionID myID, ConnectionEvents& subscriber, std::shared_ptr<const KeyRing> keys)
+Connection::Ptr ListenState::Listen(const IncomingSyn& syn, ConnectionID myID, ConnectionEvents& subscriber, std::shared_ptr<const KeyRing> keys, std::size_t receiveSlots)
 {
-    const auto connection = std::make_shared<Connection>(ConnectionState::SendingSynAckState, syn.address, myID, subscriber);
+    const auto connection = std::make_shared<Connection>(ConnectionState::SendingSynAckState, syn.address, myID, subscriber, FirstPacketNumber, receiveSlots);
     connection->SetDestinationID(syn.peer);
     connection->SetPeerInstance(syn.instance);
     return connection->AnswerHello(std::move(keys), syn.hello) ? connection : nullptr;

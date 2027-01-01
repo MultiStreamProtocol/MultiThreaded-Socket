@@ -20,9 +20,15 @@ using FastTransport::Containers::LockedList;
 
 class RecvQueue final : public IRecvQueue {
 public:
+    // How many packets may be on their way, whatever a packet carries: `memory` bytes of data.
+    // A power of two, so up to twice as many.
+    [[nodiscard]] static std::size_t CountSlots(std::uint64_t memory, std::size_t payloadSize);
+    // Enough for tests, and for a connection of DefaultReceiveMemory.
+    static constexpr std::size_t DefaultSlots = 65536;
+
     RecvQueue();
     // `first` is the number of the first packet, until Reset.
-    explicit RecvQueue(PacketNumber first);
+    RecvQueue(PacketNumber first, std::size_t slots);
 
     [[nodiscard]] std::pair<RecvQueueStatus, IPacket::Ptr> AddPacket(IPacket::Ptr&& packet) override;
     void ProccessUnorderedPackets() override;
@@ -37,17 +43,18 @@ public:
     [[nodiscard]] std::size_t CountOutOfOrder() const override { return _held.load(std::memory_order_relaxed); }
 
 private:
-    static constexpr std::size_t QueueSize = 65536;
     // Not worth a packet of its own below this.
     static constexpr PacketNumber MinWindowUpdate = 500;
 
     [[nodiscard]] PacketNumber GetWindowEnd() const;
+    [[nodiscard]] std::size_t GetSlot(PacketNumber number) const noexcept { return number & (_queue.size() - 1); }
     // It is in the queue. If it may be handed over before its turn, it counts for its message.
     void NoteArrived(PacketNumber number);
     // Whether all packets of the message are in the queue that begins with this one.
     [[nodiscard]] bool IsWhole(PacketNumber first, std::uint32_t count) const;
     [[nodiscard]] IPacket::List TakeWholeMessages();
 
+    // Each has a power of two of slots.
     std::vector<IPacket::Ptr> _queue;
     // Since the last ProccessUnorderedPackets.
     std::vector<PacketNumber> _added;

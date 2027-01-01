@@ -161,6 +161,29 @@ Text is C++ headers, which LZ4 makes 2.4 (8 KB) to 2.7 (1300 bytes) times smalle
   `22385f4` 1538.
 - At 1 Gbit/s (`--network 1gbit`, before the commit, the same code): text 100 to 117 with `never`, 270 to 278 with `auto`.
 
+### 2027-01-01, a receive queue sized in bytes
+
+`RecvQueue` had 65536 slots whatever a packet carries: with 1300 bytes 85 MB may be on their way, less than a link of
+10 Gbit/s needs with loss. `--log-connection` showed it: the sender waited for the receive window 98 to 100 % of the time. Now
+`--network-memory` gives the number of slots, rounded up to a power of two: 262144 with 1300 bytes, with 8 KB 65536 on the client and 32768 on the server. Before:
+`d3b3589`, after: the commit that adds this. RelWithDebInfo, 10 Gbit/s, 2 % loss each way, one file of 4 GB in memory, MB/s, median
+(lowest-highest) of 4 runs in turn:
+
+| Packets, round trip | Test | Before | After |
+|---|---|---|---|
+| 1300 bytes, 50 ms, with a key | Read, `O_DIRECT` | 471 (464-497) | 590 (572-607) |
+| | Write + fsync | 475 (458-502) | 605 (598-613) |
+| 1300 bytes, 100 ms | Read, `O_DIRECT` | 253 (226-268) | 466 (458-468) |
+| | Write + fsync | 272 (265-283) | 498 (497-533) |
+| 8 KB, 100 ms | Read, `O_DIRECT` | 667 (592-693) | 672 (627-685) |
+| | Write + fsync | 683 (597-777) | 755 (640-787): within the noise |
+
+- Trials with a fixed number, without a key, 50 ms, 5 runs: 65536 slots 474 and 489 (read and write), 131072 588 and 608, 262144 622 and
+  684. At 100 ms 273 and 269, 422 and 394, 462 and 513.
+- On loopback the trials were as fast as before with both sizes of packets (5 rounds): the longer queue costs the CPU's cache nothing that shows.
+- It takes 3 MB more on each side. The packets are the same.
+- Now the sender waits for data 66 to 100 % of the time, for the receive window at most 26 %.
+
 ### 2027-01-01, fewer packets for opened messages
 
 With `--key-file` a program had as much memory for the messages it has opened as for those on their way

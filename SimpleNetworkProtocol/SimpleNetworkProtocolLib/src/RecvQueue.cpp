@@ -2,6 +2,7 @@
 
 #include <Tracy.hpp>
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -13,19 +14,25 @@
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
 #include "PacketNumber.hpp"
+#include "PayloadSize.hpp"
 #include "RecvQueueStatus.hpp"
 
 namespace FastTransport::Protocol {
 
 RecvQueue::RecvQueue()
-    : RecvQueue(FirstPacketNumber)
+    : RecvQueue(FirstPacketNumber, DefaultSlots)
 {
 }
 
-RecvQueue::RecvQueue(PacketNumber first)
-    : _queue(QueueSize)
-    , _arrived(QueueSize)
-    , _taken(QueueSize)
+std::size_t RecvQueue::CountSlots(std::uint64_t memory, std::size_t payloadSize)
+{
+    return std::bit_ceil(CountPackets(static_cast<std::size_t>(memory), payloadSize));
+}
+
+RecvQueue::RecvQueue(PacketNumber first, std::size_t slots)
+    : _queue(slots)
+    , _arrived(slots)
+    , _taken(slots)
     , _beginFullRecievedAck(first)
     , _creditEnd(first + InitialWindow)
     , _announcedEnd(first + InitialWindow)
@@ -56,8 +63,8 @@ std::pair<RecvQueueStatus, IPacket::Ptr> RecvQueue::AddPacket(IPacket::Ptr&& pac
         _selectiveAcks.push_back(packetNumber);
     }
 
-    auto& queuePacket = _queue[packetNumber % QueueSize];
-    if (queuePacket || _taken[packetNumber % QueueSize]) {
+    auto& queuePacket = _queue[GetSlot(packetNumber)];
+    if (queuePacket || _taken[GetSlot(packetNumber)]) {
         return { RecvQueueStatus::Duplicated, std::move(packet) };
     }
 
@@ -72,7 +79,7 @@ void RecvQueue::ProccessUnorderedPackets()
     ZoneScopedN("RecvQueue::ProccessUnorderedPackets");
     IPacket::List data;
     while (true) {
-        const std::size_t slot = _beginFullRecievedAck % QueueSize;
+        const std::size_t slot = GetSlot(_beginFullRecievedAck);
         if (auto& nextPacket = _queue[slot]; nextPacket) {
             if (const auto place = nextPacket->GetMessagePlace(); place != 0) {
                 if (place == 1) {
@@ -108,14 +115,14 @@ void RecvQueue::ProccessUnorderedPackets()
 
 void RecvQueue::NoteArrived(PacketNumber number)
 {
-    const PacketNumber place = _queue[number % QueueSize]->GetMessagePlace();
+    const PacketNumber place = _queue[GetSlot(number)]->GetMessagePlace();
     // If its message has begun to go to the application, the rest goes in order too.
     if (place == 0 || number - _beginFullRecievedAck < place - 1) {
         return;
     }
     const PacketNumber first = number - (place - 1);
-    const std::uint32_t arrived = ++_arrived[first % QueueSize];
-    const auto& begin = _queue[first % QueueSize];
+    const std::uint32_t arrived = ++_arrived[GetSlot(first)];
+    const auto& begin = _queue[GetSlot(first)];
     if (!begin || begin->GetPayload().size() < sizeof(std::uint32_t)) {
         return;
     }
@@ -130,7 +137,7 @@ void RecvQueue::NoteArrived(PacketNumber number)
 bool RecvQueue::IsWhole(PacketNumber first, std::uint32_t count) const
 {
     for (std::uint32_t place = 1; place <= count; ++place) {
-        const auto& packet = _queue[(first + place - 1) % QueueSize];
+        const auto& packet = _queue[GetSlot(first + place - 1)];
         if (!packet || packet->GetMessagePlace() != place) {
             return false;
         }
@@ -149,15 +156,15 @@ IPacket::List RecvQueue::TakeWholeMessages()
 
     IPacket::List data;
     for (const PacketNumber first : _whole) {
-        const std::uint32_t count = _arrived[first % QueueSize];
+        const std::uint32_t count = _arrived[GetSlot(first)];
         // The other side may have sent wrong places.
         if (!IsWhole(first, count)) {
             continue;
         }
-        _arrived[first % QueueSize] = 0;
+        _arrived[GetSlot(first)] = 0;
         for (PacketNumber number = first; number < first + count; ++number) {
-            data.push_back(std::move(_queue[number % QueueSize]));
-            _taken[number % QueueSize] = true;
+            data.push_back(std::move(_queue[GetSlot(number)]));
+            _taken[GetSlot(number)] = true;
         }
         _takenCount += count;
     }
@@ -188,7 +195,7 @@ IPacket::List RecvQueue::Reset()
     std::ranges::fill(_arrived, 0);
     _added.clear();
     _whole.clear();
-    _taken.assign(QueueSize, false);
+    _taken.assign(_taken.size(), false);
     _takenCount = 0;
     _beginFullRecievedAck = FirstPacketNumber;
     _announcedEnd = FirstPacketNumber + InitialWindow;
@@ -199,7 +206,7 @@ IPacket::List RecvQueue::Reset()
 
 PacketNumber RecvQueue::GetWindowEnd() const
 {
-    return std::min<PacketNumber>(_creditEnd, _beginFullRecievedAck + QueueSize);
+    return std::min<PacketNumber>(_creditEnd, _beginFullRecievedAck + _queue.size());
 }
 
 bool RecvQueue::NeedsWindowUpdate() const

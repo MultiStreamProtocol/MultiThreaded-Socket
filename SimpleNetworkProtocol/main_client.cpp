@@ -49,7 +49,7 @@ void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
     const auto keys = settings.keyFile.empty() ? nullptr : std::make_shared<const KeyRing>(KeyRing::Load(settings.keyFile));
     // Those above carry only encrypted messages then.
     PacketPools plainPackets(keys ? settings.GetOpenedRecvPackets() : 0, keys ? settings.GetSendPackets() : 0, settings.payloadSize);
-    FastTransportContext dst(ConnectionAddr(settings.bindAddress, settings.bindPort), settings.payloadSize, keys);
+    FastTransportContext dst(ConnectionAddr(settings.bindAddress, settings.bindPort), settings.payloadSize, keys, settings.networkMemory);
 
     IConnection::Ptr dstConnection = dst.Accept(stop);
     if (dstConnection == nullptr) {
