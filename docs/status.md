@@ -1,7 +1,7 @@
 # What is not implemented yet
 
-Snapshot of 2026-12-24, updated since where something changed, made by reading the code;
-the failures described were not reproduced. Remove an entry when it is done.
+Begun on 2026-12-24 by reading the code, and updated with each change since. Unless an entry says what was
+measured or seen, the failure it describes was not reproduced. Remove an entry when it is done.
 
 ## Suggested order
 
@@ -10,7 +10,11 @@ the failures described were not reproduced. Remove an entry when it is done.
 2. **CPU per byte.** The comparison with NFS ([performance.md](performance.md)) shows it as the
    largest gap: with packets of 8 KB the client takes 3.2 to 4.6 times as much for reads and twice
    as much for writes, which limits it on small machines.
-3. **Remaining file semantics and scaling.**
+3. **A forged `Sack`.** Together with loss it stops a connection for ever, also with a key (see "Protocol and security").
+   That matters as soon as others can send packets to the two programs.
+4. **A real network with delay and loss.** All measurements of that are `netem` on one computer, and the main purpose
+   of the project is such networks.
+5. **Remaining file semantics and scaling.**
 
 Encryption, authentication and server-side locks depend on the intended use,
 which the user has not decided: one machine on a trusted LAN can wait for them,
@@ -349,10 +353,10 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
   (`SpeedControllerTest`) and with `netem`. After the round trip of the route
   grows a lot it needs up to 10 s to notice.
 - A connection that begins while another one fills the link has 30 to 45 % of it after 1 to 2 s, and may need 10 s or more for the rest. In the simulation
-  one on a link with a queue of a third of a round trip gets less. Beside TCP only cubic at 1 Gbit/s was measured ([performance.md](performance.md)).
-- `SpeedController` takes the best speed of the last rounds for that of the link. A link that lets a burst pass faster
-  misleads it: with `tc tbf` at 1 Gbit/s and a burst of 1 MB it saw 20 times the speed, and up to 1.9 bytes were sent per
-  byte of the file. With a burst of 128 KB writes send nothing twice, but reads through the page cache still up to 1.4.
+  one on a link with a queue of a third of a round trip gets less. Beside TCP (only cubic at 1 Gbit/s was measured) the parts depend much on who begins when: TCP got 19 to 70 % ([performance.md](performance.md)).
+- `SpeedController` takes the best speed of its last two turns (`CruiseStep`) for that of the link. A link that lets a burst pass faster
+  misleads it: with `tc tbf` at 1 Gbit/s, no delay and a burst of 1 MB 1.1 to 1.5 bytes were sent per byte of the file. With a burst of 128 KB it
+  was 1.0 to 1.1 (`db8a605`, one run each).
 - With loss and a long round trip the unsynced data limits a write if `--max-unsynced` is small: 32 MB gave 134 MB/s of
   10 Gbit/s at a loss of 2 % and 100 ms, the default of 256 MB 736 MB/s with a file of 4 GB ([performance.md](performance.md)). A lost packet
   holds back all after it for a round trip or two, so two or three times what the link holds must be on its way. For more,

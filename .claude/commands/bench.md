@@ -21,6 +21,7 @@ Measure the speed of the filesystem with a server and a client on this machine, 
    - Commit, packet size, and where the files were (tmpfs or a disk).
 
 ## Notes
-- Options: `--rounds N`, `--packet-size 8K`, `--tests read,write,small,random`, `--server-options=--direct-writes`. `SHARE_DIR` puts the server's files on a disk.
+- `link` as the first argument measures over a link with delay and loss: `--rate GBIT`, `--rtt MS`, `--loss PERCENT`, `--tests read,write,share-read,share-write,tcp-first,tcp-late`. Use it for every change to the transport: loopback has neither.
+- Options without `link`: `--rounds N`, `--packet-size 8K`, `--tests read,write,small,random`, `--server-options=--direct-writes`. `SHARE_DIR` puts the server's files on a disk.
 - About 20 s per round and version for all tests, and the first build.
 - Add results to `docs/performance.md` only for a commit, not for a tree with changes (`-dirty`).

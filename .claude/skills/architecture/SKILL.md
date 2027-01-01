@@ -163,8 +163,8 @@ it an expectation.
   where time goes, not what a change would gain.
 - Check that the fast path is taken: btrfs accepts an `O_DIRECT` write and may
   quietly use the page cache.
-- For delay and loss use `tc netem` inside a container or network namespace, not
-  on the host's interfaces.
+- For delay and loss use `/bench link`, or `tc netem` inside a container or network
+  namespace, not on the host's interfaces.
 - NFS on the same machines and the same link is the reference for the goal.
   `mount-nfs.sh` mounts one. The first comparison is in
   `docs/performance.md`.
