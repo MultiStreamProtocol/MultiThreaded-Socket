@@ -207,6 +207,22 @@ TEST(SpeedControllerTest, RandomLossDoesNotStopTheStartOnALongLink)
     }
 }
 
+// The window grew once in a round, by what came in the round before: 1.6 times as much each
+// round trip, so that a fast and long link was full 0.4 s later.
+TEST(SpeedControllerTest, StartDoublesWithEachRoundTrip)
+{
+    Link link({ .speed = 1000000, .roundTrip = 100ms, .queue = 100000 });
+    link.Run(150ms);
+    std::size_t window = link.GetController().GetWindow();
+    for (int round = 0; round < 5; ++round) {
+        link.Run(100ms);
+        const std::size_t next = link.GetController().GetWindow();
+        EXPECT_GE(next, window * 19 / 10) << round;
+        EXPECT_LE(next, window * 21 / 10) << round;
+        window = next;
+    }
+}
+
 // The application waits now and then, so the rounds tell less of the link. The start
 // ends all the same: at its pace each burst would overflow the queue.
 TEST(SpeedControllerTest, StartEndsWhenThereAreBreaks)

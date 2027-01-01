@@ -93,6 +93,9 @@ private:
     void MeasureRtt(clock::duration rtt, clock::time_point now);
     void MeasureSpeed(clock::time_point now);
     void EndRound();
+    // By each packet that came: so it doubles with each round trip. Once in a round would be
+    // by those of the round before only, as their acks are what has come when it ends.
+    void GrowStartupWindow();
     // Whether the round lost more than the link loses at any speed.
     [[nodiscard]] bool CheckManyLost();
     void StartAgain();
@@ -119,6 +122,8 @@ private:
     std::uint64_t _roundLost = 0;
     // The most that was on its way.
     std::size_t _roundInFlight = 0;
+    // _startupWindow when it began.
+    std::size_t _roundWindow = InitialWindow;
 
     // The best speed of each of the last rounds.
     static constexpr std::size_t SpeedRounds = 10;
@@ -135,6 +140,7 @@ private:
 
     // The newest acked packet since OnAcksEnd.
     bool _acked = false;
+    std::size_t _ackedCount = 0;
     Stamp _ackedStamp;
     clock::time_point _ackedSent;
     // The latest departure that is known to have arrived, and its round trip.

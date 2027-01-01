@@ -173,6 +173,7 @@ void SpeedController::OnAck(const Stamp& stamp, clock::time_point sent, clock::t
     _inFlight -= std::min<std::size_t>(_inFlight, 1);
     ++_delivered;
     ++_roundDelivered;
+    ++_ackedCount;
     if (!_acked || stamp.delivered > _ackedStamp.delivered || (stamp.delivered == _ackedStamp.delivered && sent > _ackedSent)) {
         _acked = true;
         _ackedStamp = stamp;
@@ -223,6 +224,10 @@ void SpeedController::OnAcksEnd(clock::time_point now)
         EndRound();
         _roundEnd = _delivered;
     }
+    if (_phase == Phase::Startup) {
+        GrowStartupWindow();
+    }
+    _ackedCount = 0;
     UpdatePhase(now);
 }
 
@@ -268,7 +273,7 @@ void SpeedController::EndRound()
     if (_phase == Phase::Startup) {
         const bool faster = GetSpeed() >= _startupSpeed * ClearGain;
         // Tells also in a round with breaks, when the application had no more to send.
-        const bool full = !faster && 2 * all > static_cast<double>(_startupWindow)
+        const bool full = !faster && 2 * all > static_cast<double>(_roundWindow)
             && (static_cast<double>(_roundLost) > StartupLost * all
                 || Seconds(_smoothRtt) > (StartupRttGain * Seconds(_minRtt)) + Seconds(MinReordering));
         if (faster) {
@@ -278,12 +283,9 @@ void SpeedController::EndRound()
             // With less on its way the speed could not grow, whatever the link can do.
             ++_roundsWithoutGain;
         }
-        // Fewer lost packets do not end it: the link may lose them by itself. The window grows
-        // after a round that filled it, even if there was nothing to send later in the round.
+        // Fewer lost packets do not end it: the link may lose them by itself.
         if (_roundsWithoutGain >= StartupRounds || full) {
             _phase = Phase::Drain;
-        } else if ((!_ackedStamp.idle || _roundInFlight >= _startupWindow) && static_cast<double>(_startupWindow) < StartupGain * GetLinkPackets(ProcessingTime)) {
-            _startupWindow += _roundDelivered;
         }
     } else if (_phase == Phase::Cruise && !_ackedStamp.idle && GetSpeed() > StillGrows * _cruiseSpeed) {
         // A full link has no more to give: the start ended too early, e.g. there were
@@ -299,11 +301,22 @@ void SpeedController::EndRound()
     _roundLost = 0;
     _roundDelivered = 0;
     _roundInFlight = _inFlight;
+    _roundWindow = _startupWindow;
+}
+
+void SpeedController::GrowStartupWindow()
+{
+    // If it was of use, even if there was nothing to send later in the round.
+    const bool used = !_ackedStamp.idle || 2 * _roundInFlight > _startupWindow;
+    if (used && static_cast<double>(_startupWindow) < StartupGain * GetLinkPackets(ProcessingTime)) {
+        _startupWindow += _ackedCount;
+    }
 }
 
 void SpeedController::StartAgain()
 {
     _startupWindow = std::max(InitialWindow, GetWindow());
+    _roundWindow = _startupWindow;
     _startupSpeed = 0;
     _roundsWithoutGain = 0;
     _inflightLimit = std::numeric_limits<double>::infinity();
