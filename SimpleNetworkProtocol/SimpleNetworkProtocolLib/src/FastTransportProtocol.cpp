@@ -341,11 +341,8 @@ void FastTransportContext::ConnectionsRun(std::stop_token stop)
 void FastTransportContext::SendQueueStep(std::stop_token stop)
 {
     ZoneScopedN("SendQueueStep");
-    {
-        std::unique_lock<Mutex> lock(_mutex);
-        _condition.wait_for(lock, stop, _waitsForTime ? SpeedController::PaceInterval : 10ms, [this] { return static_cast<bool>(_readySend); });
-        _readySend = false;
-    }
+    // Also without a reason: packets may be late.
+    (void)_sendSignal.Wait(stop, _waitsForTime ? SpeedController::PaceInterval : 10ms);
 
     OutgoingPacket::List packets = MakeResets();
 
@@ -360,8 +357,7 @@ void FastTransportContext::SendQueueStep(std::stop_token stop)
     }
 
     if (!packets.empty()) {
-        const std::scoped_lock lock(_mutex);
-        _readySend = true;
+        _sendSignal.Notify();
     }
 
     OutgoingPacket::List sentPackets = Send(stop, packets);
@@ -529,20 +525,17 @@ IPacket::List FastTransportContext::GetConnectionsFreeRecvPackets()
 
 void FastTransportContext::OnSendPacket()
 {
-    {
-        const std::scoped_lock lock(_mutex);
-        _readySend = true;
-    }
-    _condition.notify_all();
+    _sendSignal.Notify();
+}
+
+void FastTransportContext::OnSendAck()
+{
+    _sendSignal.NotifyAck();
 }
 
 void FastTransportContext::OnOutgoingPackets()
 {
-    {
-        const std::scoped_lock lock(_mutex);
-        _readySend = true;
-    }
-    _condition.notify_all();
+    _sendSignal.Notify();
 }
 
 ConnectionID FastTransportContext::GenerateID()

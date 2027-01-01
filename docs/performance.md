@@ -182,6 +182,42 @@ Text is C++ headers, which LZ4 makes 2.4 (8 KB) to 2.7 (1300 bytes) times smalle
   `22385f4` 1538.
 - At 1 Gbit/s (`--network 1gbit`, before the commit, the same code): text 100 to 117 with `never`, 270 to 278 with `auto`.
 
+### 2027-01-01, fewer acknowledgements
+
+A receiver sent an acknowledgement for about every third packet, and each woke threads on both sides. They now leave at most once in 200 µs
+(`SendSignal::AckInterval`), and the read threads wait in `recvmmsg` instead of calling `select` before it. Before: `b2034e7`, after: the
+commit that adds this, no key. The link of `bench/link.py`, all files in memory, 1 CPU second per GB is one core at 1 GB/s.
+
+10 Gbit/s, a round trip of 0.1 ms, no loss, 3 rounds, CPU seconds per GB. The speed was that of the link with 8 KB:
+
+| Test | Client, before | Client, after | Server, before | Server, after |
+|---|---|---|---|---|
+| 8 KB, read, `O_DIRECT` | 2.44 | 2.12 | 1.63 | 1.26 |
+| 8 KB, write + `fsync` | 1.90 | 1.38 | 1.65 | 1.27 |
+| 1300 bytes, read, `O_DIRECT` | 5.38 | 4.74 | 2.75 | 2.58 |
+| 1300 bytes, write + `fsync` | 3.10 | 2.86 | 4.57 | 3.91 |
+
+The link joins no packets, so 1300 bytes cost more here than on a real network.
+
+The rest was measured with a trial of the same change. With 2 % loss each way, a file of 1 GB, MB/s:
+
+| Round trip, packets | Test | Before | After | Rounds |
+|---|---|---|---|---|
+| 50 ms, 1300 bytes | read | 457 (435-505) | 477 (405-526) | 9 |
+| | write + `fsync` | 544 (536-607) | 551 (548-593) | 3 |
+| 50 ms, 8 KB | read | 574 (546-684) | 637 (539-693) | 9 |
+| | write + `fsync` | 819 (782-831) | 818 (719-830) | 10 |
+| 100 ms, 1300 bytes | read | 252 (247-274) | 256 (255-262) | 4 |
+| | write + `fsync` | 381 (350-410) | 367 (330-399) | 4 |
+| 100 ms, 8 KB | read | 344 (279-369) | 320 (295-367) | 5 |
+| | write + `fsync` | 541 (528-578) | 540 (528-544) | 5 |
+
+- No difference beyond the noise, which would hide a few percent. The CPU time fell there too: writes with 8 KB and 50 ms from 1.89 to 1.33 on
+  the client and from 1.52 to 1.08 on the server.
+- Small operations, 8 KB, 0.1 ms, 4 rounds: a random read of 4 KB 329 and 323 µs, a write of 4 KB with `fsync` 307 and 300 µs, a file of 4 KB created in 165 and 158 µs.
+- Loopback without a limit, 5 rounds, did not get slower: with 8 KB a read 2773 (2736-2790) and 2850 (2776-2891), a write 1826 (1773-1903) and 1900 (1842-1940) MB/s.
+- 400 µs instead of 200 saved 1 or 2 % more at most, measured with 1300 bytes.
+
 ### 2027-01-01, packets that others overtake
 
 Two machines in EC2 (r6idn.4xlarge: 16 CPUs, Xeon 8375C, 25 Gbit/s steady and more in bursts, a round trip of 0.1 ms, kernel 7.3.11), all

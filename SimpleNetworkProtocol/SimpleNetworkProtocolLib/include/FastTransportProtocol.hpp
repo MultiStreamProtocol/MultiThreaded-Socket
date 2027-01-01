@@ -1,7 +1,6 @@
 #pragma once
 
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -22,7 +21,7 @@
 #include "IncomingSyns.hpp"
 #include "KeyRing.hpp"
 #include "OutgoingPacket.hpp"
-#include "SpinLock.hpp"
+#include "SendSignal.hpp"
 #include "UDPQueue.hpp"
 #include "UDPQueueEvents.hpp"
 
@@ -58,6 +57,7 @@ public:
     [[nodiscard]] std::size_t GetConnectionCount() const;
 
     void OnSendPacket() override;
+    void OnSendAck() override;
     void RunAsReceiver(const std::function<void()>& work) override;
     void OnAbandoned(const ConnectionKey& key, ConnectionID peer) override;
     [[nodiscard]] ConnectionID OnNewSession(const ConnectionKey& key) override;
@@ -99,12 +99,9 @@ private:
 
     OutgoingPacket::List Send(std::stop_token stop, OutgoingPacket::List& packets);
 
-    std::atomic_bool _readySend { true };
+    SendSignal _sendSignal;
     // Send thread: a connection may send more without a new event.
     bool _waitsForTime = false;
-    using Mutex = FastTransport::Thread::SpinLock;
-    mutable Mutex _mutex;
-    std::condition_variable_any _condition;
 
     struct UnknownConnection {
         ConnectionAddr address;
@@ -122,9 +119,9 @@ private:
     static constexpr std::chrono::seconds RefusedLogInterval { 10 };
     std::chrono::steady_clock::time_point _refusedLogged;
 
-    // _udpQueue must be declared after _condition so it is destroyed first:
-    // its internal threads call _condition.notify_all() via OnOutgoingPackets(),
-    // so they must stop before _condition is destroyed.
+    // _udpQueue must be declared after _sendSignal so it is destroyed first:
+    // its internal threads call _sendSignal.Notify() via OnOutgoingPackets(),
+    // so they must stop before _sendSignal is destroyed.
     // _sendContextThread/_recvContextThread must be destroyed before _udpQueue
     // because SendThread/RecvThread use _udpQueue.
     UDPQueue _udpQueue;

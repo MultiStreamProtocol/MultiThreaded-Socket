@@ -656,6 +656,22 @@ TEST(SocketTest, JoinedShortDatagramsAreTakenApart)
     EXPECT_FALSE(dst.WaitRead());
 }
 
+// The read thread asks nothing else before, so it would spin if the call did not wait.
+TEST(SocketTest, RecvMsgWaitsForTheFirstDatagram)
+{
+    Socket dst(ConnectionAddr("127.0.0.1", 13210), FastTransport::Test::WireSize(), Socket::DefaultBufferSize);
+    dst.Init();
+    auto buffers = FastTransport::Test::CreateBuffers(dst.GetMaxSegments());
+
+    const auto start = std::chrono::steady_clock::now();
+    const auto freePackets = dst.RecvMsg(buffers, 0);
+
+    // The kernel counts in ticks, so it may end a little early.
+    EXPECT_GE(std::chrono::steady_clock::now() - start, Socket::ReceivePatience / 2);
+    EXPECT_TRUE(buffers.empty());
+    EXPECT_EQ(freePackets.size(), dst.GetMaxSegments());
+}
+
 // A packet took its full size on the network, whatever was in it.
 TEST(SocketTest, OnlyWhatAPacketHoldsIsSent)
 {

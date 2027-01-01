@@ -227,12 +227,8 @@ void UDPQueue::ReadThread(std::stop_token stop, UDPQueue& udpQueue, RecvThreadQu
             continue;
         }
 
-        if (!socket.WaitRead()) {
-            continue;
-        }
-
 #ifdef __linux__
-
+        // It waits for the first one.
         IPacket::List freePackets = socket.RecvMsg(recvQueue, index);
         {
             ZoneScopedN("ReadThread::SpliceToThreadQueue");
@@ -240,6 +236,9 @@ void UDPQueue::ReadThread(std::stop_token stop, UDPQueue& udpQueue, RecvThreadQu
         }
         recvQueue = std::move(freePackets);
 #else
+        if (!socket.WaitRead()) {
+            continue;
+        }
 
         for (auto it = recvQueue.begin(); it != recvQueue.end();) {
             ZoneScopedN("RecvQueueLoop");
