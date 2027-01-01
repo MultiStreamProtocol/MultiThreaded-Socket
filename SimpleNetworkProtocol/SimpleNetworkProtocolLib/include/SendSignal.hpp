@@ -42,7 +42,8 @@ private:
     bool _ackReady = false;
     // The thread waits for the end of the interval: an acknowledgement need not wake it.
     bool _waitsForInterval = false;
-    clock::time_point _ackTime;
+    // Of the last acknowledgement. Before the first one: long ago.
+    clock::time_point _ackTime = clock::time_point::min();
 };
 
 } // namespace FastTransport::Protocol

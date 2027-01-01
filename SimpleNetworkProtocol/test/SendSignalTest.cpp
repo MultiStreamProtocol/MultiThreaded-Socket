@@ -10,7 +10,9 @@ namespace FastTransport::Protocol {
 using namespace std::chrono_literals;
 
 namespace {
-    constexpr auto Never = 1h;
+    // Longer than any computer runs: the clock counts from its start, and the first acknowledgement
+    // waited on one that had just started.
+    constexpr auto Never = std::chrono::years(100);
     constexpr auto Long = 10s;
 
     // Takes the reason of the first step, and sends the first acknowledgement.
