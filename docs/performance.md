@@ -992,7 +992,7 @@ little slower:
 
 ## What did not help
 
-Trials that are not in the code, measured on the machine above between 2026-12-24 and 2026-12-31 with
+Trials that are not in the code, measured on the machine above between 2026-12-24 and 2027-01-01 with
 the code of that day. Compare only the numbers within one line.
 
 | Trial | Result |
@@ -1004,6 +1004,7 @@ the code of that day. Compare only the numbers within one line.
 | `O_DIRECT` for the client's cache file | The first read of 2 GB 10 to 30 % faster on ext4, XFS and btrfs without checksums, the same with them. Reading again falls from 10,700 to between 2300 and 3800 MB/s |
 | `RWF_DONTCACHE` for the server's writes on btrfs | 1092 against 1602 MB/s |
 | Several threads writing one file through the page cache | The same: the kernel lets in one at a time |
+| Blocks that wait for the cache file and follow each other, written with one call of up to 1 MB | 1015 instead of 128 KB per call, but the same speed (`O_DIRECT` 2747 against 2768 MB/s with 8 KB, 2265 against 2286 with 1300 bytes) and the same load of the thread, about 49 % of a CPU. The copy costs, not the calls. The disk gets the same requests, 125 KB each (btrfs) |
 | The client's cache of one file in several files | At most 11 % faster, for a rework of journal, recovery and eviction |
 | Less read-ahead, so that the data stays in the CPU's cache | 4 MB instead of up to 24: 6 to 7 % less traffic to the memory, the same speed. 1 or 2 MB are slower |
 | Requests and blocks of 1 MB | 1534 against 1359 MB/s in order, but random reads took 2.4 times as long |
