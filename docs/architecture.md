@@ -374,6 +374,14 @@ window; the side that gets them takes the number closest to the last one it know
 (`FromWire`). Only a `Sack` acknowledges: the acknowledgement number of a `Data` packet means
 nothing.
 
+**Overtaken packets:** a packet counts as lost when one that left later has arrived and it is itself later than that one
+by a margin: a quarter of the round trip, at least `SpeedController::MinReordering`. A network may have a queue for each
+pair of ports, so what goes by one socket can wait while the others pass. On a short way (`LearnRtt`) the margin is
+therefore learned from the packets that come late (`SpeedController::OnLate`): their delay and `MinReordering` more, up to
+`MaxReordering`, and half of it is forgotten each `ReorderingLifetime`. Only packets that an acknowledgement names count. One
+below the number up to which all have arrived may have come long before, its acknowledgement was lost. A packet
+that was sent again tells nothing either: nobody knows which of the two has arrived.
+
 **Lost packets:** everything after a lost packet waits for it, one more round trip each time it
 gets lost. So one that is sent again goes twice, `CopyDelay` apart (`SpeedController::CheckCopy`),
 unless the round trip is short or many packets are lost. So does each packet of a small message: with

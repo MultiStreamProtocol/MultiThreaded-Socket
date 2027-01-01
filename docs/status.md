@@ -366,7 +366,11 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
 - With packets of 1300 bytes the emulated link of the tests seems to be the limit: at 10 Gbit/s and 50 ms about 680,000 packets/s leave with a loss of
   2 % and without, and no thread is busy all the time. What the programs reach on a real link has not been measured.
 - `SpeedController::CheckLost` waits a quarter of a round trip for a packet that others have overtaken. On links that keep
-  the order less would do, but nothing measures that.
+  the order less would do. What is learned (`OnLate`) only makes it longer, and only with a round trip below 10 ms.
+- A fast link with a short round trip gets a queue of several ms: the window comes from the best speed measured, which a burst
+  makes too high (two r6idn.4xlarge in EC2: a round trip of 0.1 ms grew to 2 to 9 ms).
+- One thread of the client stores the blocks of one file in the cache (`DiskJob::GetWrittenInode`). On these machines it was busy for 93 % of the
+  time at 3.2 GB/s with packets of 8 KB, and seems to be the limit of one file there.
 - The size of a packet is a setting of both programs (`--packet-size`, 1300 bytes of data by
   default, 8K for jumbo frames), and nothing agrees on it: with different sizes both sides
   drop the first packet of the other, the connection does not come up, and each socket logs that once. Nothing
@@ -460,6 +464,8 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
   `--network-memory` for each direction, on the client `--cache-memory`, `--network-memory` and those to send. Each
   further connection needs its own, created at start, so the number of clients must
   be known then, or they have to share. Nothing decides that yet.
+- `--direct-writes` is slow on a disk with a long delay: on a network volume of AWS (EBS gp3) a file was written with 12 MB/s, without it
+  with 123 (three runs each, `281927f`). The reason is not known.
 - `--direct-writes` of the server is off by default. It needs `--packet-size=8K` and takes
   only whole pages: if the memory an application writes from does not begin at a page, the
   kernel cuts its writes at odd places, and they go through the page cache as before. A file

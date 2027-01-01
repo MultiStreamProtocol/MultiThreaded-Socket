@@ -67,6 +67,8 @@ TEST(DelayedWriteTest, WritesDoNotWaitForTheServer)
         std::filesystem::create_directory(setup.mount / "d");
         const int gone = OpenNew(setup.mount / "d" / "gone");
         bool result = Check(file >= 0 && gone >= 0, "create");
+        // A create does not wait for the server either.
+        result = Check(fsync(file) == 0, "fsync of the new file") && result;
 
         setup.link.Hold();
         auto writes = std::async(std::launch::async, [&] {
@@ -89,7 +91,11 @@ TEST(DelayedWriteTest, WritesDoNotWaitForTheServer)
         result = Check(fsync(file) == 0, "fsync") && result;
         result = result && SameContent(ReadWhole(setup.server / "file"), expected, "server");
         result = result && SameContent(ReadWhole(setup.mount / "file"), expected, "mount");
-        result = result && Check(!std::filesystem::exists(setup.server / "d" / "gone"), "the unlinked file is gone on the server");
+        // The fsync of a file overtakes the changes of others: the unlink needs that of its directory.
+        const int directory = open((setup.mount / "d").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); // NOLINT(hicpp-vararg, cppcoreguidelines-pro-type-vararg, bugprone-signed-bitwise)
+        result = Check(directory >= 0 && fsync(directory) == 0, "fsync of the directory") && result;
+        result = Check(!std::filesystem::exists(setup.server / "d" / "gone"), "the unlinked file is gone on the server") && result;
+        close(directory);
         close(file);
         return result;
     });

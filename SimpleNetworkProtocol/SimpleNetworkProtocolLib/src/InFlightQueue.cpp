@@ -129,7 +129,13 @@ IPacket::List InFlightQueue::ProcessAcks()
     for (const SeqNumberType wire : _acks) {
         const PacketNumber number = FromWire(wire, _begin);
         // Nothing was sent past the end: the other side is wrong.
-        if (number >= _begin && number < _end && !free(GetPlace(number))) {
+        if (number < _begin || number >= _end) {
+            continue;
+        }
+        if (const auto& packet = _places.packets[GetPlace(number)]; packet.GetPacket() != nullptr) {
+            _speedController.OnLate(packet.GetStamp(), packet.GetSendTime(), now);
+        }
+        if (!free(GetPlace(number))) {
             _places.acked[GetPlace(number)] = 1;
         }
     }

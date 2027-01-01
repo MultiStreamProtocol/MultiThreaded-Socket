@@ -182,6 +182,28 @@ Text is C++ headers, which LZ4 makes 2.4 (8 KB) to 2.7 (1300 bytes) times smalle
   `22385f4` 1538.
 - At 1 Gbit/s (`--network 1gbit`, before the commit, the same code): text 100 to 117 with `never`, 270 to 278 with `auto`.
 
+### 2027-01-01, packets that others overtake
+
+Two machines in EC2 (r6idn.4xlarge: 16 CPUs, Xeon 8375C, 25 Gbit/s steady and more in bursts, a round trip of 0.1 ms, kernel 7.3.11), all
+files in memory. Every second packet came twice: the network held back what went by one socket while the others passed, and the
+server took those packets for lost. It now learns how late they come (`SpeedController::OnLate`), and the acknowledgement of a repeated
+packet no longer counts as a fast round trip. Before: `281927f`, after: the commit that adds this, no key. A file of 4 GB, `O_DIRECT`, MiB/s,
+each run:
+
+| Packets | Before | After | NFS 4.2, `nconnect=8` |
+|---|---|---|---|
+| 8 KB | 2437, 2111 | 3171, 3221 | 2249, 2222 |
+| 1300 bytes | 1486, 1442, 1810 | 1561, 1348, 2581 | |
+| Came twice, all runs | 2.8 million | 25 thousand | |
+
+- Packets of 1300 bytes show no clear gain, the runs differ too much.
+- On the emulated link (10 Gbit/s, 50 ms, 2 % loss each way, 1300 bytes, 1 GB, 3 rounds) nothing changed beyond the noise: read 492 (435-517) before
+  and 465 (413-511) after, write + fsync 586 (579-587) and 609 (587-610) MB/s.
+- Did not help: to learn with a long round trip too (reads on that link 390 to 440 instead of 480 to 510 MB/s), and to count two
+  acknowledgements of a packet as a sign that it was repeated in vain. The receiver tells each ack behind a gap twice, so the margin
+  grew with every lost packet, and a read with 1300 bytes sank to 601 MB/s.
+- All tests on this and three smaller types of machines are in the private repository `ec2-performance-tests`, in `results/`.
+
 ### 2027-01-01, connections share a link
 
 Once the queue of a link is full, each connection gets a part of the link by what it has on its way, and that was twice what it had measured for itself: a fast
@@ -970,7 +992,7 @@ little slower:
 
 ## What did not help
 
-Trials that are not in the code, measured on the machine above between 2026-12-24 and 2026-12-31 with
+Trials that are not in the code, measured on the machine above between 2026-12-24 and 2027-01-01 with
 the code of that day. Compare only the numbers within one line.
 
 | Trial | Result |
@@ -982,6 +1004,7 @@ the code of that day. Compare only the numbers within one line.
 | `O_DIRECT` for the client's cache file | The first read of 2 GB 10 to 30 % faster on ext4, XFS and btrfs without checksums, the same with them. Reading again falls from 10,700 to between 2300 and 3800 MB/s |
 | `RWF_DONTCACHE` for the server's writes on btrfs | 1092 against 1602 MB/s |
 | Several threads writing one file through the page cache | The same: the kernel lets in one at a time |
+| Blocks that wait for the cache file and follow each other, written with one call of up to 1 MB | 1015 instead of 128 KB per call, but the same speed (`O_DIRECT` 2747 against 2768 MB/s with 8 KB, 2265 against 2286 with 1300 bytes) and the same load of the thread, about 49 % of a CPU. The copy costs, not the calls. The disk gets the same requests, 125 KB each (btrfs) |
 | The client's cache of one file in several files | At most 11 % faster, for a rework of journal, recovery and eviction |
 | Less read-ahead, so that the data stays in the CPU's cache | 4 MB instead of up to 24: 6 to 7 % less traffic to the memory, the same speed. 1 or 2 MB are slower |
 | Requests and blocks of 1 MB | 1534 against 1359 MB/s in order, but random reads took 2.4 times as long |
@@ -997,9 +1020,7 @@ the code of that day. Compare only the numbers within one line.
 
 - Writes past the CPU's cache on ARM (`STNP`, `DC ZVA`), and with compression.
 - Which stage of a write takes how much of its 17 to 18 bytes of RAM with a key.
-- Two machines with more than 12 Gbit/s and more than 2 CPUs.
 - A real network with delay or loss: all of that was `netem` on one computer.
-- NFS with files on a disk.
 - How more than two connections share a link (only simulated), and the part of TCP at 10 Gbit/s or with BBR instead of cubic.
 - ZFS, and ext4 or XFS on a partition of their own.
 

@@ -328,16 +328,21 @@ TEST_F(FileReadAheadTest, NoFilesAfterTheKnownNames)
     directory.Directory().SetChildrenKnown(false);
     (void)directory.Directory().TakeNextPart();
     const auto late = AddFiles(directory, 60, 10);
-    OpenInNoOrder(late, 10);
+    auto opened = OpenInNoOrder(late, 10);
     EXPECT_TRUE(Take().empty()) << "nothing is known for sure";
+    // Not the next one by address either: that would be read in order.
+    const auto openAnother = [&] {
+        opened.push_back(UnrelatedToAll(late, late, opened));
+        Open(*opened.back());
+    };
 
     AddFile(directory, "a", 10);
     AddFile(directory, "b", 10);
     (void)directory.Directory().NotePart({ .after = "", .next = "b", .more = true, .all = true }, false);
-    Open(*late.at(50));
+    openAnother();
     EXPECT_EQ(Take(), (Names { "a", "b" }));
     directory.Directory().SetChildrenKnown(true);
-    Open(*late.at(30));
+    openAnother();
     EXPECT_FALSE(Take().empty());
 }
 
