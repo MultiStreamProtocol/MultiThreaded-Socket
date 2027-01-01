@@ -102,6 +102,8 @@ IPacket::List Connection::OnRecvPackets(IPacket::List&& packets) // NOLINT(cppco
     IPacket::List freePackets;
     ConnectionState known = _connectionState;
     IConnectionState* state = _states.at(known).get();
+    // Anything else may let this side send more, or asks for an answer.
+    const bool onlyData = std::ranges::all_of(packets, [](const IPacket::Ptr& packet) { return packet->GetPacketType() == PacketType::Data; });
     for (auto& packet : packets) {
         // The send thread may have changed it.
         if (const ConnectionState current = _connectionState; current != known) {
@@ -124,7 +126,13 @@ IPacket::List Connection::OnRecvPackets(IPacket::List&& packets) // NOLINT(cppco
     // In this order, and once for all: one acknowledgement tells of all packets that
     // are in order. With one for each packet, the send thread did nothing else.
     ProcessRecvPackets();
-    NotifySendPacketsEvent();
+    if (onlyData) {
+        for (ConnectionEvents& subscriber : _eventSubscribers) {
+            subscriber.OnSendAck();
+        }
+    } else {
+        NotifySendPacketsEvent();
+    }
     return freePackets;
 }
 

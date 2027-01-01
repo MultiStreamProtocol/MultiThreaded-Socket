@@ -331,7 +331,9 @@ shorter than its header, or whose payload is larger than what arrived (`IPacket:
 counts it for the connection with that address (`IStatistics::GetDroppedPackets`) and frees it.
 The packets of a truncated message get the size 0, so they are dropped the same way. The kernel
 may join several short datagrams into one buffer (`UDP_GRO`): `Socket` copies them into packets
-of their own (`TakeApart`), and gives those for which it has no packet with the next call. A receive
+of their own (`TakeApart`), and gives those for which it has no packet with the next call. `ReadThread` waits for packets in `recvmmsg`
+itself, as `select` before each call costs CPU time. So the socket blocks, and every send says that it must not wait
+(`MSG_DONTWAIT`). A receive
 error that may pass returns all buffers, and `ReadThread` goes on; one that means a bug in the
 process, e.g. `EBADF`, ends it.
 A packet the connection does not expect in its state is counted there too and freed. Nothing
@@ -389,6 +391,10 @@ nothing more to send and at most `InFlightQueue::FewPackets` on their way, a los
 and the copies are little traffic. Those of at most `InFlightQueue::SmallPayload` bytes go twice however many there are: a client
 that reads a large file has hundreds of requests on their way. An ack counts from the first time then, so that round trips are still measured. An ack behind a gap is told in two `Sack`s
 (`RecvQueue::TakeSelectiveAcks`), as one of them may get lost.
+
+Each `Sack` wakes threads on both sides, so while only data comes, they leave at most once in
+`SendSignal::AckInterval`; the first one after a pause does not wait. Packets to send, requests too, end the wait
+(`SendSignal::Notify`), and so does any packet but data, as it may let this side send more.
 
 A file operation is a chain of jobs, e.g. for create: `RequestCreateJob` (client, sends) →
 `ResponseCreateJob` (server, does it and answers) → `ResponseCreateInJob` (client, applies
@@ -1052,6 +1058,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | `InFlightQueue` | Packets sent and not acknowledged. Also keeps them in the order of sending, so that only the oldest are checked for loss | `SendThread`; acknowledgements come from the receiver | `SimpleNetworkProtocolLib/include/InFlightQueue.hpp` |
 | `RecvQueue` | Puts received packets in order, but hands over whole answers to reads ahead of a gap; its window follows the packets given back, up to `--network-memory` | The receiver | `SimpleNetworkProtocolLib/include/RecvQueue.hpp` |
 | `SpeedController` | Congestion control after BBR: how many packets may go now, and which are lost | `SendThread` | `SimpleNetworkProtocolLib/include/SpeedController.hpp` |
+| `SendSignal` | What `SendThread` waits for: packets to send at once, acknowledgements once in an interval | Any thread notifies, `SendThread` waits | `SimpleNetworkProtocolLib/include/SendSignal.hpp` |
 | `UDPQueue` | The sockets and their threads | `SendThread`, the receiver | `SimpleNetworkProtocolLib/include/UDPQueue.hpp` |
 | `SendErrors` | Part of `UDPQueue`: when to log that sending fails, and that it works again | `WriteThread` x4, `SendThread` | `SimpleNetworkProtocolLib/include/SendErrors.hpp` |
 | `MessageWriter`, `MessageReader` | `<<` and `>>` over the packets of a message. Reading past the end gives zeros and sets `IsBad` | The job that has it | `SimpleNetworkProtocolLib/include/MessageWriter.hpp`, `MessageReader.hpp` |

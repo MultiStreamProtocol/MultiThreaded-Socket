@@ -16,6 +16,8 @@ public:
     ConnectionEvents& operator=(ConnectionEvents&&) = default;
     virtual ~ConnectionEvents() = default;
     virtual void OnSendPacket() = 0;
+    // There are only acknowledgements to send: they may wait a little for others.
+    virtual void OnSendAck() { OnSendPacket(); }
     // Calls `work` while no other thread receives for the connection. Not for the receiver itself.
     virtual void RunAsReceiver(const std::function<void()>& work) { work(); }
     // The connection `key` has ended its session with `peer`, which must learn of it.

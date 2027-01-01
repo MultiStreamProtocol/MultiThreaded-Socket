@@ -120,8 +120,10 @@ public:
     // returns the others. It drops nothing: IsValid tells which ones are bad.
     // After an error that may pass it returns all packets and leaves none in `packets`.
     // Datagrams for which there are not enough packets are given by the next call.
+    // It waits for the first one, up to ReceivePatience: to ask with WaitRead before costs a call more.
     // It throws only for a bug in the process.
     [[nodiscard]] IPacket::List RecvMsg(IPacket::List& packets, size_t index) const;
+    static constexpr std::chrono::milliseconds ReceivePatience { 100 };
 #endif
 
     // Also false if a signal ended the wait: the caller asks again.

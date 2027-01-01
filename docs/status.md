@@ -9,7 +9,9 @@ measured or seen, the failure it describes was not reproduced. Remove an entry w
    Keepalive, a restart of either side and repeated requests work for one client.
 2. **CPU per byte.** The comparison with NFS ([performance.md](performance.md)) shows it as the
    largest gap: with packets of 8 KB the client takes 3.2 to 4.6 times as much for reads and twice
-   as much for writes, which limits it on small machines.
+   as much for writes, which limits it on small machines. Fewer acknowledgements have since saved 13 % for
+   reads and 27 % for writes, not compared with NFS again. What is left of a read is mostly copies, and
+   the threads a block passes through: they sleep about 55 times for each MB.
 3. **A forged `Sack`.** Together with loss it stops a connection for ever, also with a key (see "Protocol and security").
    That matters as soon as others can send packets to the two programs.
 4. **A real network with delay and loss.** All measurements of that are `netem` on one computer, and the main purpose

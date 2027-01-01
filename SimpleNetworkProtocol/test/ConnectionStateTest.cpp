@@ -792,6 +792,40 @@ TEST(ConnectionStateTest, OnlyTheReceiverEndsAnAbandonedSession)
     EXPECT_TRUE(connection.IsLost());
 }
 
+// An acknowledgement may let this side send more, so only data may wait for its own.
+TEST(ConnectionStateTest, OnlyTheAcknowledgementOfDataMayWait)
+{
+    class Counter final : public ConnectionEvents {
+    public:
+        void OnSendPacket() override { ++_packets; }
+        void OnSendAck() override { ++_acks; }
+        [[nodiscard]] int GetPackets() const { return _packets; }
+        [[nodiscard]] int GetAcks() const { return _acks; }
+
+    private:
+        int _packets = 0;
+        int _acks = 0;
+    };
+    Counter events;
+    Connection connection(ConnectionState::DataState, ConnectionAddr(), 1, events);
+    const auto receive = [&connection](const std::vector<PacketType>& types) {
+        auto packets = FastTransport::Test::CreateBuffers(types.size());
+        auto type = types.begin();
+        for (auto& packet : packets) {
+            packet->SetPacketType(*type++);
+        }
+        (void)connection.OnRecvPackets(std::move(packets));
+    };
+
+    receive({ PacketType::Data, PacketType::Data });
+    EXPECT_EQ(events.GetAcks(), 1);
+    EXPECT_EQ(events.GetPackets(), 0);
+
+    receive({ PacketType::Data, PacketType::Sack, PacketType::Data });
+    EXPECT_EQ(events.GetAcks(), 1);
+    EXPECT_EQ(events.GetPackets(), 1);
+}
+
 TEST(ConnectionStateTest, AbandonClosesAConnectionThatDoesNotExpectARestart)
 {
     NullConnectionEvents events;

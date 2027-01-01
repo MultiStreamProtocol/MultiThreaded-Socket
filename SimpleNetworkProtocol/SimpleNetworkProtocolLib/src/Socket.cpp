@@ -70,8 +70,11 @@ void Socket::Init()
 #elif __APPLE__
     fcntl(_socket, F_SETFL, O_NONBLOCK); // NOLINT
 #else
-    uint32_t mode = 1; // 1 to enable non-blocking socket
-    ioctl(_socket, FIONBIO, &mode); // NOLINT
+    // It waits only to receive (RecvMsg).
+    const timeval patience { .tv_sec = 0, .tv_usec = std::chrono::microseconds(ReceivePatience).count() };
+    if (setsockopt(_socket, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof(patience)) != 0) {
+        throw std::runtime_error("Socket: failed to set SO_RCVTIMEO");
+    }
 #endif
 
     int result = setsockopt(_socket, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&_bufferSize), sizeof(_bufferSize)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
@@ -242,7 +245,7 @@ Socket::SendResult Socket::SendMsg(const OutgoingPacket::List& packets, size_t i
     std::size_t messageIndex = 0;
     while (messageIndex < buffers.messages.size()) {
         ZoneScopedN("sendmmsg");
-        const int result = sendmmsg(_socket, &buffers.messages[messageIndex], buffers.messages.size() - messageIndex, /*MSG_CONFIRM*/ 0);
+        const int result = sendmmsg(_socket, &buffers.messages[messageIndex], buffers.messages.size() - messageIndex, MSG_DONTWAIT);
         if (result < 0) {
             const int error = errno;
             if (error == EINTR) {
@@ -364,7 +367,7 @@ void Socket::LogOtherSize(std::size_t size) const
         if (IsProcessBug(error)) {
             throw std::system_error(error, std::generic_category(), "recvmmsg");
         }
-        // This is normal: select may report data that is gone by the time of the call.
+        // This is normal: nothing has come.
         freePackets.splice(std::move(packets));
         return freePackets;
     }
