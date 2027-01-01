@@ -64,6 +64,9 @@ public:
     // An ack came for a packet that left at `sent`. Then, for all of them, OnAcksEnd.
     void OnAck(const Stamp& stamp, clock::time_point sent, clock::time_point now);
     void OnAcksEnd(clock::time_point now);
+    // Before OnAck, if the other side named this packet among those that came. One that it only counts
+    // among all up to some number may have come long before: an ack was lost.
+    void OnLate(const Stamp& stamp, clock::time_point sent, clock::time_point now);
     // Whether to send it again; it is no longer on its way then.
     [[nodiscard]] bool CheckLost(clock::time_point sent, clock::time_point now);
     // Whether a packet sent at `sent`, again after it was lost or as one of few, goes once more, though nobody
@@ -81,10 +84,16 @@ public:
     // The usual round trip and the shortest one; 0 if not measured yet.
     [[nodiscard]] clock::duration GetSmoothRtt() const noexcept { return _smoothRtt; }
     [[nodiscard]] clock::duration GetMinRtt() const noexcept { return _minRtt == clock::duration::max() ? clock::duration::zero() : _minRtt; }
+    // By how much packets may overtake each other.
+    [[nodiscard]] clock::duration GetReordering() const noexcept { return _reordering; }
     // For the log.
     [[nodiscard]] std::string_view GetPhaseName() const noexcept;
 
     static constexpr std::size_t InitialWindow = 128;
+    static constexpr std::chrono::milliseconds MinReordering { 5 };
+    static constexpr std::chrono::milliseconds MaxReordering { 50 };
+    // Half of it is forgotten when packets were not so late for that long.
+    static constexpr std::chrono::seconds ReorderingLifetime { 1 };
 
 private:
     enum class Phase : std::uint8_t {
@@ -179,6 +188,10 @@ private:
     // The shortest since the last ProbeRtt began.
     clock::duration _probedRtt = clock::duration::max();
     clock::duration _timeout;
+    // Packets go through several sockets and threads and overtake each other. Much more where the
+    // network has a queue for each socket: one is empty while another holds back its packets.
+    clock::duration _reordering = MinReordering;
+    clock::time_point _reorderingTime;
     // Packets were lost for `_timeout`, and nothing new arrived since.
     bool _timedOut = false;
 

@@ -462,6 +462,76 @@ TEST(SpeedControllerTest, PacketThatWasOvertakenIsLost)
     EXPECT_EQ(controller.GetInFlight(), 0U);
 }
 
+// A network with a queue for each socket holds some packets back while others pass: up to half of
+// all packets went twice, and the copies took the link (c6id.2xlarge and r6idn.4xlarge on AWS).
+TEST(SpeedControllerTest, LearnsHowLatePacketsAre)
+{
+    SpeedController controller(std::make_shared<ConnectionContext>());
+    Clock::time_point now { 1h };
+    // The queue grows up to 20 ms.
+    for (int i = 0; i < 200; ++i) {
+        const auto queue = std::min<Clock::duration>(i * 200us, 20ms);
+        (void)controller.GetAllowance(now);
+        const auto slow = controller.OnSend(1, now);
+        const auto fast = controller.OnSend(1, now + 100us);
+        controller.OnAck(fast, now + 100us, now + 300us);
+        controller.OnAcksEnd(now + 300us);
+        ASSERT_FALSE(controller.CheckLost(now, now + 200us + queue)) << "turn " << i;
+        controller.OnLate(slow, now, now + 200us + queue);
+        controller.OnAck(slow, now, now + 200us + queue);
+        controller.OnAcksEnd(now + 200us + queue);
+        now += 25ms;
+    }
+    EXPECT_GT(controller.GetReordering(), 20ms);
+    EXPECT_LE(controller.GetReordering(), SpeedController::MaxReordering);
+
+    // Later they come in order, and a lost one is known soon again.
+    for (int i = 0; i < 10; ++i) {
+        now += SpeedController::ReorderingLifetime + 1ms;
+        (void)controller.GetAllowance(now);
+        const auto stamp = controller.OnSend(1, now);
+        controller.OnAck(stamp, now, now + 200us);
+        controller.OnAcksEnd(now + 200us);
+    }
+    EXPECT_EQ(controller.GetReordering(), SpeedController::MinReordering);
+}
+
+// There it only made the repetition of the lost ones later.
+TEST(SpeedControllerTest, LatePacketsDoNotCountOverALongWay)
+{
+    SpeedController controller(std::make_shared<ConnectionContext>());
+    const Clock::time_point start { 1h };
+    (void)controller.GetAllowance(start);
+    const auto slow = controller.OnSend(1, start);
+    const auto fast = controller.OnSend(1, start + 1ms);
+    controller.OnAck(fast, start + 1ms, start + 51ms);
+    controller.OnAcksEnd(start + 51ms);
+    controller.OnLate(slow, start, start + 60ms);
+    EXPECT_EQ(controller.GetReordering(), SpeedController::MinReordering);
+}
+
+// The ack of the first one was taken for a fast answer to the second. Then all that waited in the same
+// queue seemed lost too.
+TEST(SpeedControllerTest, AckOfARepeatedPacketDoesNotMakeOthersLost)
+{
+    SpeedController controller(std::make_shared<ConnectionContext>());
+    const Clock::time_point start { 1h };
+    (void)controller.GetAllowance(start);
+    const auto first = controller.OnSend(1, start);
+    controller.OnAck(first, start, start + 200us);
+    controller.OnAcksEnd(start + 200us);
+
+    // Both wait in a queue for 20 ms. One of them was repeated too early.
+    const auto sent = start + 1ms;
+    (void)controller.GetAllowance(sent);
+    (void)controller.OnSend(2, sent);
+    auto repeated = controller.OnSend(1, sent + 19ms);
+    repeated.repeated = true;
+    controller.OnAck(repeated, sent + 19ms, sent + 20ms);
+    controller.OnAcksEnd(sent + 20ms);
+    EXPECT_FALSE(controller.CheckLost(sent, sent + 20ms));
+}
+
 TEST(SpeedControllerTest, MaxSpeedIsKept)
 {
     Link link({ .speed = Speed, .roundTrip = RoundTrip, .queue = 1000 });

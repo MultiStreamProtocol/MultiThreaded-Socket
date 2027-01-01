@@ -72,7 +72,8 @@ namespace {
     constexpr auto MaxTimeout = 2s;
     constexpr auto TimeoutMargin = 50ms;
     // Packets go through several sockets and threads and overtake each other.
-    constexpr SpeedController::clock::duration MinReordering = 5ms;
+    // With a longer round trip they are not learned.
+    constexpr auto LearnRtt = 10ms;
     // Links lose packets that go one after another together.
     constexpr auto CopyDelay = 2ms;
     // With a shorter round trip a copy saves little.
@@ -219,9 +220,12 @@ void SpeedController::OnAck(const Stamp& stamp, clock::time_point sent, clock::t
     if (stamp.repeated && rtt < _minRtt) {
         return;
     }
-    if (!stamp.repeated) {
-        MeasureRtt(rtt, now);
+    // Nobody knows which one of a repeated packet has arrived. If it was the first one, the round trip of
+    // the second seems short, and all that wait in a queue of the network would seem lost.
+    if (stamp.repeated) {
+        return;
     }
+    MeasureRtt(rtt, now);
     if (sent > _latestArrived) {
         _latestArrived = sent;
         _latestRtt = rtt;
@@ -247,6 +251,19 @@ void SpeedController::MeasureRtt(clock::duration rtt, clock::time_point now)
     }
 }
 
+void SpeedController::OnLate(const Stamp& stamp, clock::time_point sent, clock::time_point now)
+{
+    // Over a longer way a quarter of the round trip is enough, and a lost packet costs more there.
+    if (stamp.repeated || sent >= _latestArrived || _minRtt >= LearnRtt) {
+        return;
+    }
+    // It was nearly taken for lost, and the next one may be later still.
+    if (const auto needed = now - sent - _latestRtt + MinReordering; needed >= _reordering) {
+        _reordering = std::min<clock::duration>(needed, MaxReordering);
+        _reorderingTime = now;
+    }
+}
+
 void SpeedController::OnAcksEnd(clock::time_point now)
 {
     if (!_acked) {
@@ -262,6 +279,10 @@ void SpeedController::OnAcksEnd(clock::time_point now)
         GrowStartupWindow();
     }
     _ackedCount = 0;
+    if (_reordering > MinReordering && now - _reorderingTime > ReorderingLifetime) {
+        _reordering = std::max<clock::duration>(_reordering / 2, MinReordering);
+        _reorderingTime = now;
+    }
     UpdatePhase(now);
 }
 
@@ -441,7 +462,7 @@ bool SpeedController::CheckLost(clock::time_point sent, clock::time_point now)
 {
     const auto age = now - sent;
     // One that left later has arrived (RACK, RFC 8985).
-    const bool overtaken = sent < _latestArrived && age > _latestRtt + std::max(MinReordering, _smoothRtt / 4);
+    const bool overtaken = sent < _latestArrived && age > _latestRtt + std::max(_reordering, _smoothRtt / 4);
     // While acks come, a packet is not late: maybe the queue of the link grows.
     const bool late = age > _timeout && now - _deliveredTime > _timeout;
     if (!overtaken && !late) {
