@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <deque>
 #include <memory>
 #include <span>
 #include <utility>
@@ -62,6 +63,22 @@ private:
     [[nodiscard]] IPacket::Ptr Acknowledge(OutgoingPacket& packet, clock::time_point now);
     void GrowUpTo(PacketNumber end);
 
+    // So many packets are on their way on a fast and long link that to look at each of them for
+    // the lost ones took most of the send thread's time. What was sent first is late first,
+    // so only the oldest are looked at.
+    struct Sent {
+        PacketNumber number = 0;
+        clock::time_point time;
+    } __attribute__((aligned(16)));
+    using SendOrder = std::deque<Sent>;
+    // Nothing if that packet was acknowledged or sent again, or is away.
+    [[nodiscard]] OutgoingPacket* Find(const Sent& sent);
+    // Takes the lost ones out.
+    void TakeLost(SendOrder& order, clock::time_point now, OutgoingPacket::List& lost);
+    void TakeCopies(clock::time_point now, OutgoingPacket::List& copies);
+    // Looks at all, also at the large ones that were sent while there was no more to send.
+    void TakeCopiesOfFew(clock::time_point now, OutgoingPacket::List& copies);
+
     Thread::SpinLock _receivedAcksMutex;
     // As they came: ProcessAcks rebuilds the numbers, _begin is of its thread.
     std::vector<SeqNumberType> _receivedAcks;
@@ -75,6 +92,12 @@ private:
     // After the last one sent.
     PacketNumber _end;
     std::size_t _count = 0;
+    // Several threads send, so the times are in order but for a moment.
+    SendOrder _sent;
+    // Those whose copy went too: they come back later, with the time of the first one.
+    SendOrder _sentTwice;
+    // Those that go twice however many are on their way.
+    SendOrder _toCopy;
 
     std::atomic<PacketNumber> _lastAckNumber;
 };

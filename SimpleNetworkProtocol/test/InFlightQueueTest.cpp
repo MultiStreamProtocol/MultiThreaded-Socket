@@ -245,6 +245,48 @@ TEST_F(InFlightQueueTest, NoCopiesOnAShortLink)
     EXPECT_TRUE(queue.CheckTimeouts().copies.empty());
 }
 
+// Each look for lost packets went through all on their way: on a fast and long link that took
+// most of the send thread's time.
+TEST_F(InFlightQueueTest, ManyPacketsOnTheirWayCostNoTime)
+{
+    constexpr SeqNumberType Many = 100000;
+    constexpr int Looks = 200;
+    auto packets = Send(MakePackets(1, Many));
+    const auto begin = Clock::now();
+    EXPECT_EQ(Return(std::move(packets)), Numbers {});
+    const auto added = Clock::now();
+    for (int i = 0; i < Looks; ++i) {
+        (void)queue.CheckTimeouts();
+    }
+    EXPECT_LT(Clock::now() - added, added - begin) << "less than to add each of them once";
+}
+
+// A copy comes back with the time of the first one, after packets that left later.
+TEST_F(InFlightQueueTest, LostWithItsCopy)
+{
+    // A round trip of 100 ms.
+    EXPECT_EQ(Return(SendBefore(100ms, MakePackets(1, 1))), Numbers {});
+    EXPECT_EQ(Ack({ 1 }), Numbers { 1 });
+    auto small = MakePackets(2, 2);
+    small.front().GetPacket()->SetPayloadSize(InFlightQueue::SmallPayload);
+    ASSERT_GT(queue.GetNumberPacketToSend(), 1U) << "there was no more to send";
+    EXPECT_EQ(Return(SendBefore(50ms, std::move(small))), Numbers {});
+    constexpr SeqNumberType Last = 3 + (2 * InFlightQueue::FewPackets);
+    EXPECT_EQ(Return(Send(MakePackets(3, Last))), Numbers {});
+    auto copies = queue.CheckTimeouts();
+    EXPECT_TRUE(copies.lost.empty());
+    ASSERT_EQ(copies.copies.size(), 1U);
+    EXPECT_EQ(Return(Send(std::move(copies.copies))), Numbers {});
+
+    EXPECT_EQ(Ack({ Last }), Numbers { Last }) << "it left later and was fast";
+    auto repeated = queue.CheckTimeouts();
+    ASSERT_EQ(repeated.lost.size(), 1U);
+    EXPECT_EQ(repeated.lost.front().GetPacket()->GetSeqNumber(), 2U);
+    EXPECT_TRUE(repeated.copies.empty());
+    EXPECT_EQ(Return(Send(std::move(repeated.lost))), Numbers {});
+    EXPECT_TRUE(queue.CheckTimeouts().lost.empty()) << "only once";
+}
+
 // Numbers nobody has sent: they must not take memory, nor count later.
 TEST_F(InFlightQueueTest, AcksOfPacketsNotSentAreIgnored)
 {

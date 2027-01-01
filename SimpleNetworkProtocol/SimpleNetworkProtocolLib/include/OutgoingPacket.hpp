@@ -40,6 +40,8 @@ public:
     // The next time it goes as a copy, though it may have arrived: an ack counts from the
     // first time.
     void SetCopied() noexcept { _copied = true; }
+    // A copy is on its way: the time of sending is that of the first one.
+    [[nodiscard]] bool IsCopied() const noexcept { return _copied; }
     // It is lost, with its copy if it had one.
     void SetLost() noexcept { _copied = false; }
     // Remembers that the packet was sent before.

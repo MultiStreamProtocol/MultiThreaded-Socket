@@ -161,6 +161,28 @@ Text is C++ headers, which LZ4 makes 2.4 (8 KB) to 2.7 (1300 bytes) times smalle
   `22385f4` 1538.
 - At 1 Gbit/s (`--network 1gbit`, before the commit, the same code): text 100 to 117 with `never`, 270 to 278 with `auto`.
 
+### 2027-01-01, only the oldest packets are checked for loss
+
+The `SendThread` of the sender took 80 to 97 % of a core with packets of 1300 bytes, a round trip of 50 ms and 10 Gbit/s, 71 % of that in
+`InFlightQueue::CheckTimeouts` (`perf`): each time it looked at all packets on their way. Now they are kept in the order of sending, and the
+search ends at the first that is not late. Before: `a6a6464`, after: the commit that adds this. RelWithDebInfo, 10 Gbit/s, 2 % loss
+each way, no key, one file of 4 GB in memory, median (lowest-highest) of 4 runs in turn:
+
+| Packets, round trip | Test | MB/s before | after | CPU s of the sender before | after |
+|---|---|---|---|---|---|
+| 1300 bytes, 50 ms | Read, `O_DIRECT` | 642 (634-652) | 698 (671-723) | 16.7 | 12.9 |
+| | Write + fsync | 706 (680-716) | 763 (749-769) | 18.2 | 14.3 |
+| 1300 bytes, 100 ms | Read, `O_DIRECT` | 464 (438-472) | 500 (489-512) | 18.8 | 13.9 |
+| | Write + fsync | 549 (498-555) | 579 (563-613) | 19.5 | 14.6 |
+| 8 KB, 100 ms | Read, `O_DIRECT` | 654 (578-714) | 651 (609-671) | 10.2 | 7.7 |
+| | Write + fsync | 759 (737-788) | 747 (734-775) | 11.4 | 8.8 |
+
+- The thread takes about a third of a core now.
+- On loopback nothing changed (5 rounds, both sizes): few packets are on their way there.
+- At 50 ms as many packets leave with 2 % loss as without, about 680,000/s, and no thread is busy all the time: the emulated link, which
+  shares the processor with both programs, seems to be the limit with 1300 bytes. `iperf3` got 5.6 Gbit/s of UDP through it without loss, the
+  programs 6.1.
+
 ### 2027-01-01, a receive queue sized in bytes
 
 `RecvQueue` had 65536 slots whatever a packet carries: with 1300 bytes 85 MB may be on their way, less than a link of
