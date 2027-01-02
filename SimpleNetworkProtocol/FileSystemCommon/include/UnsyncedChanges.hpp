@@ -37,10 +37,20 @@ public:
         bool mustWait = false;
     } __attribute__((aligned(128)));
 
-    static constexpr std::uint64_t DefaultLimit = 256ULL * 1024 * 1024;
+    static constexpr std::uint64_t DefaultLimit = 512ULL * 1024 * 1024;
+    // Further than that only as far as the way to the server needs: an fsync has to wait for
+    // all of it, and it takes memory.
+    static constexpr std::uint64_t MaxNear = 256ULL * 1024 * 1024;
+    // So many times what the way holds. A lost packet holds back all after it for one or two
+    // round trips, as the server answers in order, and the writer must not stop meanwhile.
+    static constexpr std::uint64_t LinkTimes = 4;
     // Bytes of confirmed writes. Past it a write is confirmed only when the
     // server has caught up; with 0 every write waits for its answer. Set before use.
     void SetLimit(std::uint64_t bytes) noexcept { _limit = bytes; }
+    // What the way to the server holds, 0 if that is not known.
+    void SetLinkBytes(std::uint64_t bytes) noexcept { _linkBytes = bytes; }
+    // What is allowed now.
+    [[nodiscard]] std::uint64_t GetLimit() const noexcept;
 
     // False while the journal cannot take changes (ChangeJournal::IsReady): they
     // wait for the server then.
@@ -93,6 +103,7 @@ private:
 
     bool _durable = true;
     std::uint64_t _limit = DefaultLimit;
+    std::uint64_t _linkBytes = 0;
     std::uint64_t _lastId = 0;
     std::uint64_t _bytes = 0;
     std::uint64_t _others = 0;

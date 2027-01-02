@@ -50,7 +50,7 @@ TEST(ClientSettingsTest, Defaults)
     EXPECT_EQ(settings.cacheLifetime, 30min);
     EXPECT_EQ(settings.cacheSize, 10ULL << 30U);
     EXPECT_EQ(settings.cacheMemory, 512ULL << 20U);
-    EXPECT_EQ(settings.maxUnsynced, 256ULL << 20U);
+    EXPECT_EQ(settings.maxUnsynced, 512ULL << 20U);
     EXPECT_EQ(settings.payloadSize, 1300U);
     EXPECT_EQ(settings.networkMemory, 320ULL << 20U);
     EXPECT_EQ(settings.serverTimeout, 30s);
@@ -106,7 +106,7 @@ TEST(ClientSettingsTest, Units)
 // Every packet is created at start, so the limit decides how many.
 TEST(ClientSettingsTest, PacketsForUnsyncedWrites)
 {
-    EXPECT_EQ(Parse({}).GetSendPackets(), 10000U + ((256U << 20U) / 1300U));
+    EXPECT_EQ(Parse({}).GetSendPackets(), 10000U + ((512U << 20U) / 1300U));
     EXPECT_EQ(Parse({ "--max-unsynced=0K" }).GetSendPackets(), 30000U);
     EXPECT_EQ(Parse({ "--max-unsynced=130M" }).GetSendPackets(), 10000U + ((130U << 20U) / 1300U));
     // No more than 286 MB were taken, so the writer waited for packets with less confirmed than it may.

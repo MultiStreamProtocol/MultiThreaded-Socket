@@ -139,6 +139,7 @@ void ClientTaskScheduler::ScheduleFuseNetworkJob(std::unique_ptr<FuseNetworkJob>
             }
             writerPackets = FreeSendPackets().TryGenerate(MaxWriterPackets);
         }
+        Tree().GetClientSession().GetUnsyncedChanges().SetLinkBytes(std::uint64_t { Connection().GetLinkPackets() } * writerPackets.front()->GetCapacity());
         Protocol::MessageWriter writer(std::move(writerPackets));
         const auto requestId = _requestLog.NextId();
         writer.SetId(requestId);

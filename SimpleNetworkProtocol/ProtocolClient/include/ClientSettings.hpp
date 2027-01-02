@@ -43,7 +43,8 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     std::string keyFile;
     // Only of what is encrypted.
     Protocol::Compression compression = Protocol::Compression::Auto;
-    // Bytes of confirmed writes the server may not have yet; 0: writes wait for it.
+    // Bytes of confirmed writes the server may not have yet; 0: writes wait for it. Above
+    // UnsyncedChanges::MaxNear only as far as the link needs.
     std::uint64_t maxUnsynced = FileSystem::UnsyncedChanges::DefaultLimit;
     // fsync fails when nothing came from the server for this long.
     std::chrono::seconds serverTimeout { 30 };
@@ -70,7 +71,7 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
                                               "  --compression=WHEN     with --key-file, what is sent is compressed before it is\n"
                                               "                         encrypted: never, always, or auto (default): while the network\n"
                                               "                         is slower than the compression\n"
-                                              "  --max-unsynced=SIZE    writes confirmed before the server has them, 0K for none (default 256M),\n"
+                                              "  --max-unsynced=SIZE    writes confirmed before the server has them, 0K for none (default 512M),\n"
                                               "                         and the memory for them, taken at start: with a long round\n"
                                               "                         trip fewer make the writer wait, on a slow link fsync waits\n"
                                               "                         until all of them are sent\n"

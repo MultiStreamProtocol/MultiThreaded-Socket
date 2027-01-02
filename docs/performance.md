@@ -182,6 +182,34 @@ Text is C++ headers, which LZ4 makes 2.4 (8 KB) to 2.7 (1300 bytes) times smalle
   `22385f4` 1538.
 - At 1 Gbit/s (`--network 1gbit`, before the commit, the same code): text 100 to 117 with `never`, 270 to 278 with `auto`.
 
+### 2027-01-02, more unsynced writes on a link that holds much
+
+The defaults of `--max-unsynced` and of the server's `--network-memory` are 512 MB instead of 256. Above 256 MB a writer gets only four times what the link holds
+(`UnsyncedChanges::SetLinkBytes`). Before: `11b63ee`, after: the commit that adds this. The link of `bench/link.py`, files on tmpfs, one file written 1 MB
+after the other, packets of 8 KB unless said otherwise, default options. MB/s, median (lowest-highest):
+
+| Link, loss each way | First 3 s, before | after | Then, before | after | Rounds |
+|---|---|---|---|---|---|
+| 10 Gbit/s, 100 ms, 2 % | 734 (683-807) | 1016 (970-1017) | 955 (955-1009) | 1185 (1168-1189) | 3 |
+| 10 Gbit/s, 50 ms, 2 % | 1118 (1116-1127) | 1109 (1034-1127) | 1192 (1190-1195) | 1188 (1082-1194) | 3 |
+| 10 Gbit/s, 100 ms, 2 %, 1300 bytes | 406 (383-429) | 409 (391-427) | 624 (617-632) | 624 (624-624) | 2 |
+| 1 Gbit/s, 20 ms, no loss | 211 | 211 | 123 | 123 | 1 |
+
+Which of the two limits matters, with options of `11b63ee`, 10 Gbit/s, 100 ms, 2 %, 4 rounds:
+
+| `--max-unsynced` / `--network-memory` of the server | First 3 s | Then |
+|---|---|---|
+| 256M / 256M | 743 (638-790) | 961 (828-1009) |
+| 512M / 256M | 894 (826-898) | 986 (950-991) |
+| 256M / 512M | 787 (747-820) | 945 (903-1036) |
+| 512M / 512M | 956 (921-988) | 1186 (1181-1198) |
+| 1G / 1G | 1180 (1110-1197) | 1194 (1163-1211) |
+
+- With 1 Gbit/s the `fsync` at the end took 2.2 s before and after. With a fixed limit of 512 MB it took 4.4 s, and the client 585 MB of memory instead of 326.
+- With packets of 1300 bytes the emulated link seems to be the limit, see `docs/status.md`.
+- Loopback, 8 KB, 4 rounds: read 2555 and 2573, write with `fsync` 1818 and 1812. A read with 100 ms and 2 %: 813 (741-865) and 863 (820-888), 3 rounds.
+- The price is memory for more packets. Idle client / server: 44 / 22 to 53 / 41 MB with 8 KB, 260 / 125 to 318 / 245 MB with 1300 bytes.
+
 ### 2027-01-02, packets take memory only when they are used
 
 Before, all packets had their memory from the start. Now a packet gets it when it is first used, and gives it back after a minute without need
