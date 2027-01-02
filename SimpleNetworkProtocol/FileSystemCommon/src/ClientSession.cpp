@@ -75,7 +75,7 @@ void ClientSession::NoteNameChanged(const Leaf& directory, const std::string& na
 
 FileHandle* ClientSession::NewFileHandle(RemoteFileId remoteFile, std::uint64_t failedWritesSeen)
 {
-    auto handle = std::make_unique<FileHandle>(FileHandle { .localFile = {}, .remoteFile = remoteFile, .failedWritesSeen = failedWritesSeen });
+    auto handle = std::make_unique<FileHandle>(FileHandle { .remoteFile = remoteFile, .failedWritesSeen = failedWritesSeen });
     auto* const key = handle.get();
     _fileHandles.emplace(key, std::move(handle));
     return key;

@@ -10,7 +10,6 @@ class Job;
 class WriteNetworkJob;
 class ReadNetworkJob;
 class DiskJob;
-class MainJob;
 class MainReadJob;
 class CacheTreeJob;
 
@@ -26,7 +25,6 @@ public:
     virtual void Schedule(std::unique_ptr<Job>&& job) = 0;
     virtual void Wait(std::stop_token stop) = 0;
 
-    virtual void ScheduleMainJob(std::unique_ptr<MainJob>&& job) = 0;
     virtual void ScheduleMainReadJob(std::unique_ptr<MainReadJob>&& job) = 0;
     virtual void ScheduleWriteNetworkJob(std::unique_ptr<WriteNetworkJob>&& job) = 0;
     virtual void ScheduleReadNetworkJob(std::unique_ptr<ReadNetworkJob>&& job) = 0;

@@ -5,13 +5,11 @@
 #include <string>
 #include <vector>
 
-#include "LocalFileHandle.hpp"
 #include "RemoteFileHandle.hpp"
 
 namespace FastTransport::FileSystem {
 
 struct FileHandle {
-    LocalFileHandle localFile {};
     RemoteFileId remoteFile { RemoteFileId::Invalid };
     // Client, main queue: see ClientMetadata::TakeWriteError.
     std::uint64_t failedWritesSeen = 0;
