@@ -29,7 +29,8 @@ MB = 1_000_000
 WRITTEN_MIB = 1024
 CLIENT, SERVER = "client", "server"
 ADDRESSES = {CLIENT: "10.0.1.2", SERVER: "10.0.2.2"}
-CLIENT_OPTIONS = ("--cache-size=1G", "--cache-memory=256M")
+# Not less --cache-memory than the default: it limits how far ahead a read asks.
+CLIENT_OPTIONS = ("--cache-size=1G",)
 # When the second of two begins, and what its part of the link is measured over.
 LATE = 4
 SHARE_SECONDS = 12
