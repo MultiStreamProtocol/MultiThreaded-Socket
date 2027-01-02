@@ -177,7 +177,4 @@ endif()
 if(ENABLE_PRECOMPILE_HEADERS)
     target_precompile_headers(SimpleNetworkProtocolTest PRIVATE pch.hpp)
 endif()
-
-# include(GoogleTest)
-# gtest_discover_tests(SimpleNetworkProtocolTest)
 endif()

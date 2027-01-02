@@ -6,7 +6,7 @@
 namespace FastTransport::FileSystem {
 
 // The largest read the kernel sends: the mount sets max_read to it
-// (FileSystem::Start). Without it the kernel reads up to max_pages (1 MiB
+// (FileSystem::Init). Without it the kernel reads up to max_pages (1 MiB
 // and more with libfuse 3.18).
 inline constexpr std::size_t MaxKernelReadSize = 128UL * 1024;
 // The unit the client fetches, caches and evicts, whatever the size of a packet: the

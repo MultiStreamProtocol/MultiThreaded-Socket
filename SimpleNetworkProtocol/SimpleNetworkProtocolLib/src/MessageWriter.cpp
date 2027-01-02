@@ -23,7 +23,7 @@ MessageWriter::MessageWriter(IPacket::List&& packets)
 {
     // The writer treats every packet under its iterator (`_packet`) as if it
     // has its full buffer to write into. Callers can hand
-    // us packets that arrived with a shorter `payload_size` stored in the
+    // us packets that arrived with a shorter payload size in the
     // header (e.g. the trailing short-read packet from a previous response was
     // returned to the free pool without a reset). Normalise here so the
     // invariant `_offset <= GetPayload().size()` holds for every packet we
@@ -236,12 +236,9 @@ IPacket::List MessageWriter::GetDataPackets(std::size_t size)
         _packets.splice(std::move(freePackets));
     }
 
-    // Callers (ResponseReadFileJob) compute available capacity as
-    // `result.size() * result.front()->GetPayload().size()` and assert against
-    // it. The header-stored payload size on a "free" packet should always be
-    // its capacity, but stale values can leak in from any path that returns
-    // a packet to the send pool without resetting. Normalise here so the
-    // contract — "data packets are empty and full-sized" — holds.
+    // Callers (ResponseReadFileJob) read into the whole payload of each. A free
+    // packet should have its full size, but a path that returned it may have
+    // left a shorter one.
     for (auto& packet : result) {
         packet->SetPayloadSize(packet->GetCapacity());
     }

@@ -42,7 +42,7 @@ FileTree::FileTree(std::filesystem::path&& name, std::filesystem::path&& cacheFo
 FileTree::~FileTree()
 {
     // Safety net for shutdown: if FUSE forgets arrived after the scheduler
-    // was already torn down, their ReleaseLeafRefJobs never ran and the
+    // was already torn down, their RequestForgetMultiJobs never ran and the
     // matching _selfPin'd Leaves would still hold themselves alive. Walk
     // the tree and force the pins down so the cascading shared_ptr
     // destruction frees everything.

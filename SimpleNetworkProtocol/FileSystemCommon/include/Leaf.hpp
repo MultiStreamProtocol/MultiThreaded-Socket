@@ -141,8 +141,8 @@ public:
     [[nodiscard]] bool IsDetached() const noexcept { return _detached; }
     void SetServerInode(std::uint64_t inode);
     // Returns the inode this Leaf has on the remote server.
-    // On the server itself _serverInode is never set, so it falls back to
-    // reinterpret_cast<uint64_t>(this) — the same value GetINode() would return.
+    // Without one, such as for a file the client has not told the server of, or on the server one
+    // no client heard of (ServerFiles::IssueServerInode), it is the address of this Leaf.
     std::uint64_t GetServerInode() const noexcept
     {
         if (_serverInode != 0) {
@@ -181,8 +181,8 @@ public:
     [[nodiscard]] bool IsFresh(std::chrono::steady_clock::time_point received) const noexcept;
 
     // Drop _selfPin on this Leaf and every descendant. Called from ~FileTree
-    // as a safety net: in normal flow each kernel forget routes through
-    // ReleaseLeafRefJob and drains _selfPin, but if the scheduler is already
+    // as a safety net: in normal flow RequestForgetMultiJob releases what the
+    // kernel forgets and drains _selfPin, but if the scheduler is already
     // gone by the time the FUSE worker delivers forget, those releases are
     // dropped and _selfPin would otherwise leak on shutdown.
     void DropPinsRecursively() noexcept;

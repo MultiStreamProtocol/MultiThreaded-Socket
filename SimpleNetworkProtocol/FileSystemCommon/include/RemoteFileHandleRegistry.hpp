@@ -12,8 +12,8 @@ namespace FastTransport::FileSystem {
 
 // Server-side ownership registry for RemoteFileHandle.
 //
-// The wire protocol identifies an open file/dir by a RemoteFileId the server
-// issued in ResponseOpenJob/ResponseOpenDirJob and the client echoes back.
+// The wire protocol identifies an open file/dir by a RemoteFileId. The server issues it
+// in the answer to an open, or the client chose it if it did not wait for one (RegisterAs).
 // Two hazards drive the design:
 //
 // 1. Read jobs hop to the disk thread while Release jobs run on the main
@@ -24,9 +24,8 @@ namespace FastTransport::FileSystem {
 //
 // 2. A stale ID must never resolve to a *different* handle. IDs therefore
 //    come from a monotonically increasing 64-bit counter and are never
-//    reused (an earlier version keyed by the raw pointer, and the allocator
-//    could hand a released handle's address to the next Open, so a late Read
-//    for file A would silently read file B).
+//    reused, as the address of a handle would be: a late Read for file A
+//    would then silently read file B.
 //
 // Owned per-instance by ServerFiles — no global state, so multiple servers in
 // the same process (e.g. tests) keep their handle namespaces isolated.

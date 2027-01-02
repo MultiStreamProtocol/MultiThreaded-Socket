@@ -261,7 +261,7 @@ TEST_F(MetadataCacheTest, OwnChangesOfTheMtimeKeepTheData)
     AskAttributes(file, Attributes(FileMode, DataSize, 3));
     EXPECT_TRUE(HasBlock(file, 0)) << "touch";
 
-    // the times of the writeback cache
+    // times the client keeps for a while
     const timespec mtime { .tv_sec = 9, .tv_nsec = 1 };
     file.Client().SetTimesLocally(nullptr, &mtime, mtime);
     ASSERT_TRUE(Send(FlushTimesJob(tree)));
@@ -447,8 +447,8 @@ TEST_F(MetadataCacheTest, ReadAfterAnOwnTruncateDoesNotWaitForTheServer)
     std::filesystem::remove_all(tree.GetCache().GetCacheFolder());
 }
 
-// The answer names the file by its address. It was freed when it was deleted
-// and forgotten while a block read ahead was on its way.
+// Regression: the file was freed when it was deleted and forgotten while a block read
+// ahead was on its way, and the answer named it by its address.
 TEST_F(MetadataCacheTest, DeletedFileLivesUntilItsBlocksArrive)
 {
     auto& file = AddKnown("file", std::filesystem::file_type::regular, Attributes(FileMode, DataSize, 1));

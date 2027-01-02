@@ -27,10 +27,8 @@
 namespace FastTransport::TaskQueue {
 
 namespace {
-    // The times the kernel's writeback cache keeps for a written file: it
-    // sends them before close, on fsync and on its writeback timer, most of
-    // all setattr requests. utimensat(2) and touch also set the access time
-    // or ask for the current time, and stay synchronous.
+    // What the kernel's writeback cache sends for a written file. The client does not ask
+    // for that cache (FileSystem::FuseInit): other kernels may send it all the same.
     constexpr int KernelTimes = FUSE_SET_ATTR_MTIME | FUSE_SET_ATTR_CTIME; // NOLINT(bugprone-signed-bitwise)
 
     // `toSet` goes to the server as FUSE gave it.

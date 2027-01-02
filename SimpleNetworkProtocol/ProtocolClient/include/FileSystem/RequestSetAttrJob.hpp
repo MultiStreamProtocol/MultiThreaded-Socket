@@ -17,16 +17,15 @@ using Writer = Protocol::MessageWriter;
 
 // Changes mode, owner, size and times (FUSE_SET_ATTR_* in `toSet`). The
 // server replies with a ResponseGetAttr message. The client answers at once if
-// it knows the attributes and the server will not refuse. The mtime and ctime the kernel's
-// writeback cache sends for a regular file whose attributes the client knows
-// are answered by the client:
-// the times go to the server later (FlushTimesJob), or with the next setattr.
+// it knows the attributes and the server will not refuse (SetLocally).
 class RequestSetAttrJob : public FuseNetworkJob {
 public:
     RequestSetAttrJob(FileSystem::WaitingRequest request, fuse_ino_t inode, const struct stat& attr, int toSet, FileSystem::RemoteFileId remoteFile, ITaskScheduler* scheduler);
     Message ExecuteMain(std::stop_token stop, Writer& writer) override;
 
 private:
+    // The mtime and ctime of a regular file whose attributes the client knows: they go to the
+    // server later (FlushTimesJob), or with the next setattr.
     bool SetTimesLocally(FileSystem::Leaf& leaf);
     // Any change the client may make itself (LocalChanges::CanSetAttributes):
     // answers it. The request is still sent, with `_request` null.

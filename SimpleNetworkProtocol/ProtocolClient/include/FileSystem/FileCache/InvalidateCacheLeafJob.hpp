@@ -14,7 +14,7 @@ namespace FastTransport::TaskQueue {
 
 // Clears a Leaf's block cache and queues a FUSE kernel notification to evict
 // its page cache (via FuseNotifier — never inline, see FuseNotifier.hpp).
-// Runs on the _cacheTreeQueue (same thread as all other Leaf data operations) so no
+// Runs on the shard of _cacheTreeQueues (same thread as all other Leaf data operations) so no
 // mutex is needed on BlockCache::_data.
 //
 // Lifetime: holds the Leaf alive via a shared_ptr for the duration of the job —

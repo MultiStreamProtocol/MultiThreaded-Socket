@@ -266,9 +266,7 @@ bool ReadReleaseRaceBody(const char* mountPoint)
     for (auto& thread : workers) {
         thread.join();
     }
-    // Drain any in-flight Release responses still being routed back through
-    // the client → unmount before they land would trip FUSE_ASSERT_REPLY on
-    // an already-torn-down session.
+    // Let the answers to the releases arrive: the race is about them too.
     std::this_thread::sleep_for(500ms);
     return failures.load(std::memory_order_relaxed) == 0;
 }

@@ -112,7 +112,7 @@ void Leaf::RemoveChild(const std::string& name)
     }
     // Drop the parent's shared_ptr. If the kernel still holds nlookup
     // references (_selfPin set), the Leaf survives until the last ReleaseRef
-    // (routed via FuseForget → ReleaseLeafRefJob) releases the pin. Otherwise
+    // (RequestForgetMultiJob) releases the pin. Otherwise
     // the Leaf is destroyed here.
     children.erase(entry);
 }

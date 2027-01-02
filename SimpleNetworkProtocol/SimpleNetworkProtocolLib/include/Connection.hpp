@@ -127,10 +127,10 @@ public:
     [[nodiscard]] std::uint32_t GetNumber() const noexcept { return _number; }
     [[nodiscard]] OutgoingPacket::List GetPacketsToSend();
 
-    // The packets for SYN and acknowledgements, shared by all connections of a
-    // FastTransportContext. Used only in its send thread.
     // Send thread: GetPacketsToSend may give more after SpeedController::PaceInterval.
     [[nodiscard]] bool WaitsForTime() const;
+    // The packets for SYN and acknowledgements, shared by all connections of a
+    // FastTransportContext. Used only in its send thread.
     void SetServicePackets(std::shared_ptr<IPacket::List> servicePackets);
 
     void ProcessSentPackets(OutgoingPacket::List&& packets);

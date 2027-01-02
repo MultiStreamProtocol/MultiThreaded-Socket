@@ -546,7 +546,7 @@ ConnectionID FastTransportContext::GenerateID()
     // Not from 0: a restarted process must not take the IDs of its last run,
     // which the other side may still use.
     static std::atomic<ConnectionID> _nextID = static_cast<ConnectionID>(std::random_device {}());
-    // TODO: Check after overflow
+    // An ID comes again after 2^32 connections; whether it is still in use is not checked.
     const ConnectionID connectionID = ++_nextID;
     // 0 is the destination of a SYN.
     return connectionID != 0 ? connectionID : ++_nextID;

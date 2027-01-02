@@ -34,11 +34,11 @@ public:
     // back: that many more may be received ahead of it. Any thread.
     virtual void AddCredit(std::size_t packets) = 0;
 
-    // The other side should hear of the window though there is nothing to acknowledge.
     // Begins a new stream of packets (receiver, while nothing is sent).
     // Returns those that arrived out of order. The credit the application gave
     // and has not used stays.
     [[nodiscard]] virtual IPacket::List Reset() = 0;
+    // The other side should hear of the window though there is nothing to acknowledge.
     [[nodiscard]] virtual bool NeedsWindowUpdate() const = 0;
     // The first sequence number that is refused, to send to the other side.
     [[nodiscard]] virtual PacketNumber AnnounceWindow() = 0;

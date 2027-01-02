@@ -234,7 +234,7 @@ void FileSystem::FuseInit(void* userdata, struct fuse_conn_info* conn)
     // the server reports for a file, and a change made there stays hidden.
 
     conn->max_readahead = 4 * 1024 * 1024;
-    // Must match the max_read mount option (FileSystem::Start).
+    // Must match the max_read mount option (FileSystem::Init).
     conn->max_read = BlockCache::MaxKernelRead;
 
     // Reads through the page cache count as background requests. The kernel's default is 12

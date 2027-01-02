@@ -264,8 +264,8 @@ TEST(RemoteFileHandleRegistryTest, ReadOfAPartTakesPacketsForThePart)
 }
 
 // A failed preadv used to `return {}`, destroying the ~1000 data packets taken
-// from the send pool. A few such reads shrink the pool below the 1100 packets
-// ScheduleResponseDiskJob waits for, and every later read blocks forever.
+// from the send pool. A few such reads left fewer than a read waits for, and
+// every later one blocked forever.
 TEST(RemoteFileHandleRegistryTest, FailedReadReturnsAllPackets)
 {
     const TempDir dir;
