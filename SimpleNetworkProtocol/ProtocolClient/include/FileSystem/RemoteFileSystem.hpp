@@ -8,6 +8,7 @@
 #include "FuseNotifier.hpp"
 #include "IPacket.hpp"
 #include "ITaskScheduler.hpp"
+#include "KernelReadAhead.hpp"
 #include "SendPool.hpp"
 
 namespace FastTransport::TaskQueue {
@@ -21,6 +22,8 @@ public:
     // Set to the mounted filesystem's notifier after Init(); jobs use it to
     // queue kernel cache invalidations (never notify from a job queue directly).
     static std::atomic<FastTransport::FileSystem::FuseNotifier*> notifier; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+    // The same for its KernelReadAhead.
+    static std::atomic<FastTransport::FileSystem::KernelReadAhead*> kernelReadAhead; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
 private:
     // See IClientTaskScheduler::ScheduleFlushTimes.

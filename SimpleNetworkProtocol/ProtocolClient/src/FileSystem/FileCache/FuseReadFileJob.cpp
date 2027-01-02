@@ -17,6 +17,7 @@
 #include "FuseReadFilePendingJob.hpp"
 #include "FuseRequestTracker.hpp"
 #include "ITaskScheduler.hpp"
+#include "KernelReadAheadJob.hpp"
 #include "Leaf.hpp"
 #include "Logger.hpp"
 #include "NativeFile.hpp"
@@ -146,6 +147,15 @@ void FuseReadFileJob::RequestRest(FileSystem::Leaf& leaf, size_t blockIndex, con
     }
 }
 
+void FuseReadFileJob::ReadAheadInKernel(FileSystem::Leaf& leaf, TaskQueue::ITaskScheduler& scheduler) const
+{
+    auto& window = leaf.Blocks().GetReadAhead().GetKernelWindow();
+    window.NoteReader(_offset, _size);
+    while (const auto part = window.TakeNext(leaf.GetSize())) {
+        scheduler.Schedule(std::make_unique<TaskQueue::KernelReadAheadJob>(leaf.shared_from_this(), _inode, _remoteFile, part->first, part->second));
+    }
+}
+
 void FuseReadFileJob::TriggerPrefetch(FileSystem::Leaf& leaf, size_t blockIndex, const FileTree& tree, TaskQueue::ITaskScheduler& scheduler) const
 {
     // Nothing for random reads, which would only fetch blocks nobody reads.
@@ -196,8 +206,12 @@ void FuseReadFileJob::ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, st
         _size = leaf.GetSize() - _offset;
     }
     auto& blocks = leaf.Blocks();
-    _sequential = !_runsAgain && blocks.GetReadAhead().NoteRead(_offset, _size);
+    // What reads ahead comes on several threads, each at its own place.
+    _sequential = !_runsAgain && (_reader == Reader::KernelReadAhead || blocks.GetReadAhead().NoteRead(_offset, _size));
     tree.GetCache().NoteDataUsed(leaf, std::chrono::steady_clock::now());
+    if (_sequential && _reader == Reader::PageCache) {
+        ReadAheadInKernel(leaf, scheduler);
+    }
 
     const size_t blockIndex = static_cast<size_t>(_offset) / static_cast<size_t>(Leaf::BlockSize);
     blocks.StoreZeros(_offset, _size);

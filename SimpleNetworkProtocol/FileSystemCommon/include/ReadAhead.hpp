@@ -6,6 +6,8 @@
 #include <optional>
 #include <sys/types.h>
 
+#include "KernelWindow.hpp"
+
 namespace FastTransport::FileSystem {
 
 // How the client reads a file: in order or not, and how far ahead of the reader
@@ -58,12 +60,15 @@ public:
     // doubles when WidenAfter of them came and the reader still waits, so that a longer
     // round trip gets more blocks on their way, and starts again when the reader jumps.
     [[nodiscard]] std::size_t GetBlocks() const noexcept { return _blocks; }
+    // What the kernel has of the file before the application asks for it.
+    [[nodiscard]] KernelWindow& GetKernelWindow() noexcept { return _kernelWindow; }
 
 private:
     void Widen() noexcept;
 
     // Where the last read ended.
     off_t _readEnd = 0;
+    KernelWindow _kernelWindow;
     // Read in order since the last jump, up to MinRun.
     std::size_t _run = 0;
     std::size_t _blocks = Min;

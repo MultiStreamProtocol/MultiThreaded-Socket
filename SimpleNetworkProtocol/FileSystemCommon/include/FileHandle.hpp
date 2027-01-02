@@ -11,6 +11,8 @@ namespace FastTransport::FileSystem {
 
 struct FileHandle {
     RemoteFileId remoteFile { RemoteFileId::Invalid };
+    // Client: KernelReadAhead has it, nobody else may change it.
+    bool readsAhead = false;
     // Client, main queue: see ClientMetadata::TakeWriteError.
     std::uint64_t failedWritesSeen = 0;
     // Client, main queue, a directory: the names in it when the listing began, if the client
