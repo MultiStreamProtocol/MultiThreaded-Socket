@@ -178,6 +178,20 @@ public:
         return list;
     }
 
+    // Whole chunks from the end, with at most `most` elements together.
+    MultiList TakeBack(std::size_t most)
+    {
+        MultiList list;
+        auto begin = _chunks.end();
+        while (begin != _chunks.begin() && list._size + std::prev(begin)->size() <= most) {
+            --begin;
+            list._size += begin->size();
+        }
+        list._chunks.splice(list._chunks.end(), _chunks, begin, _chunks.end());
+        _size -= list._size;
+        return list;
+    }
+
     void push_back(T&& element)
     {
         if (_chunks.empty() || _chunks.back().GetSpace() == 0) {

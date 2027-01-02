@@ -262,7 +262,7 @@ flowchart LR
 | Server inotify queue | Server | The watcher's event loop | As events arrived | The tree: it only schedules jobs for the main queue |
 | `SendThread` | Both | `SendQueue`, `SpeedController`, `InFlightQueue` except the acknowledgements that come in | Per connection | The application, the disk |
 | The receiver: the `ReadThread` that has `FastTransportContext::_receiving`, or `RecvThread` | Both | The transport's free receive packets; fills `RecvQueue` | Restores the order of the packets | The application, the disk |
-| `RecvThread` | Both | Nothing. 20 times a second it is the receiver, for what must happen when no packets come: closed connections, packets given back. Once a second it asks the kernel for the packets it dropped (`UDPQueue::CheckDrops`) | None | As the receiver |
+| `RecvThread` | Both | Nothing. 20 times a second it is the receiver, for what must happen when no packets come: closed connections, packets given back, and the memory of packets nobody needs (`FreePackets::ReleaseUnused`). Once a second it asks the kernel for the packets it dropped (`UDPQueue::CheckDrops`) | None | As the receiver |
 | `WriteThread` x4, `ReadThread` x4 | Both | Each uses one socket (`SendThread` sends through all of them) | None between threads | Anything but the socket and `UDPQueue`. A `ReadThread` does not wait to be the receiver |
 | `SealThread` x4 (`WorkerPool`), with `--key-file` | Both | Nothing: each takes a message to seal or to open | Messages leave in the order they were sent (`OrderedLane`), and are delivered in the order they came | Free packets: the sender and the network read queue take them beforehand |
 
@@ -290,9 +290,16 @@ the packets when they are sent. After the socket has taken them they come back f
 and wait in `InFlightQueue` until they are acknowledged or sent again. Then they are free,
 and return to the `SendPool`.
 
-Free packets are used again in the reverse order (`LockedList::LockedSpliceFront`), in the
-`SendPool`, among those the main queue keeps (`TaskSchedulerBase::AddFreeSendPackets`) and among
-the free receive packets of the `UDPQueue`: those used last are likely still in the CPU's cache. In turn, each one would come from memory.
+Free packets are used again in the reverse order (`FreePackets`), in the
+`SendPool`, among the few the client's main queue keeps (`TaskSchedulerBase::AddFreeSendPackets`) and among
+the free receive packets of the `UDPQueue`: those used last are likely still in the CPU's cache, and as few as possible are in use. In turn, each one would come from memory.
+The server keeps none outside of the pool (`ServerTaskScheduler::TakeSendPackets`): only those in a pool can give their memory back.
+
+**Unused memory:** a packet takes memory from the system when it is first used. `FreePackets` counts how many of its packets nobody
+needed for a minute: the last ones of the list. `RecvThread` gives their memory back, except for 64 MB, 20 times a second at most 4 MB from each pool, and
+puts them into a second list, which is used only when the first one is empty. The packets stay. Several packets of 1300 bytes share a page: it goes back when all on it are released,
+and who takes one of them at that moment waits for it (`PacketMemory`). With `--key-file` the same happens to the pools for plain packets
+(`IConnection::ReleaseUnusedOf`).
 
 The four send threads of the `UDPQueue` take at most `SendPacketsPerThread` packets at a
 time, so that all of them have work. `SendThread` wakes only as many as its packets need.
@@ -350,10 +357,9 @@ an unknown type is only skipped. The server drops the requests that wait
 when the connection is closed. They are not counted as done, so the client sends them again
 to the next run of the server.
 
-**Memory:** the header and the payload of a packet lie in a row, unless the payload holds whole
-pages (8K). Then the payloads of all packets that are created together lie one after another in
-one block, each from the start of a page, and the headers in the `Packet` objects
-(`UDPQueue::CreateBuffers`). So a disk can take the data from a packet itself, and no memory is
+**Memory:** packets that are created together lie one after another in one block (`PacketMemory`,
+`UDPQueue::CreateBuffers`). The header and the payload of a packet lie in a row, unless the payload holds whole
+pages (8K). Then each payload begins at the start of a page, and the headers are in the `Packet` objects. So a disk can take the data from a packet itself, and no memory is
 lost between them. `Socket` gives the kernel such a packet in two parts; what is sent is the
 same. Only `GetHeader` and `GetPayload` tell where they are.
 
@@ -1074,6 +1080,8 @@ An application that calls `fsync` before it closes the file is not affected.
 | `ConnectionLog` | With `--log-connection=10s` a line in the log each 10 s: speed, loss, round trip, and the share of time the sender waited for data, for the window of the receiver or for the speed of the link | `SendThread` | `SimpleNetworkProtocolLib/include/ConnectionLog.hpp` |
 | `PacketPools` | The packets an application gives its connection, created at start; the programs take `--network-memory` for them | At start | `SimpleNetworkProtocolLib/include/PacketPools.hpp` |
 | `SendPool` | The free packets for what the application sends | Any | `Packet/include/SendPool.hpp` |
+| `FreePackets` | Free packets, the last used first; gives back the memory of those nobody needed for a minute. In `SendPool` and `UDPQueue` | Any, `ReleaseUnused`: `RecvThread` | `Packet/include/FreePackets.hpp` |
+| `PacketMemory` | The memory of the packets created together; which of its pages the system may take | Any, each packet by one | `SimpleNetworkProtocolLib/include/PacketMemory.hpp` |
 | `Sealer`, `Opener` | Compress (LZ4) and encrypt (AES-GCM) data in one pass, frame by frame, and the reverse. `SealedConnection` uses them | Each thread has its own | `PacketSealer/include/Sealer.hpp`, `Opener.hpp` |
 | `FrameCipher` | AES-GCM for the frames of one message. Writes large parts past the CPU's cache on x86 (`StreamCopy`), as nobody reads them soon | One for each message | `PacketSealer/include/FrameCipher.hpp`, `StreamCopy.hpp` |
 | `KeyChain`, `SentKeys`, `ReceivedKeys` | The keys of one session in one direction, one from the other, a new one every 2^22 frames. `SentKeys` also gives the frames their numbers, `ReceivedKeys` checks them (`ReplayWindow`) | `SentKeys` any, `ReceivedKeys` the network read queue | `PacketSealer/include/SessionKeys.hpp` |
@@ -1117,6 +1125,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | The server connects, the client accepts | Rationale not recorded | - |
 | A FUSE daemon instead of a kernel module | Rationale not recorded | - |
 | Packets are created only at start | Rationale not recorded | The rule: "File data and packets" in [status.md](status.md) |
+| Their memory comes when it is first used, and goes back after a minute | The pools are made for the worst link; most use a small part of them | [Packets and memory](performance.md) |
 
 ## Known limitations
 

@@ -104,6 +104,8 @@ SealedConnection::~SealedConnection() = default;
 bool SealedConnection::Begin(const std::stop_token& stop)
 {
     _sealedPackets = _below->GetSendPool()->CountFree();
+    _below->ReleaseUnusedOf(_plainToSend);
+    _below->ReleaseUnusedOf(_plainReceived);
     ExpectRestart();
     return BeginSession(stop) || (IsLost() && Restart(stop));
 }

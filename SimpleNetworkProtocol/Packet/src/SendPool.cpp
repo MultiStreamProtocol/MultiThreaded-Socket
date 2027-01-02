@@ -16,9 +16,7 @@ namespace FastTransport::Protocol {
 
 IPacket::List SendPool::TakeAll()
 {
-    IPacket::List packets;
-    _packets.LockedSwap(packets);
-    return packets;
+    return _packets.TakeAll();
 }
 
 IPacket::List SendPool::WaitAndTakeAll(const std::stop_token& stop, const std::function<bool()>& giveUp)
@@ -28,7 +26,7 @@ IPacket::List SendPool::WaitAndTakeAll(const std::stop_token& stop, const std::f
 
 IPacket::List SendPool::Take(const std::stop_token& stop, std::size_t least, std::size_t most, std::size_t leave, std::chrono::milliseconds patience)
 {
-    return _packets.WaitAndGenerate(stop, least, most, leave, patience);
+    return _packets.WaitAndTake(stop, least, most, leave, patience);
 }
 
 void SendPool::GiveBack(IPacket::List&& packets) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
@@ -48,13 +46,12 @@ void SendPool::GiveBack(IPacket::List&& packets) // NOLINT(cppcoreguidelines-rva
         return;
     }
     for (auto& packet : packets) {
-        packet->SetPayloadSize(packet->GetCapacity());
+        packet->SetWholePayload();
     }
     if (const auto payloadSize = packets.front()->GetCapacity(); payloadSize != GetPayloadSize()) {
         _payloadSize.store(payloadSize, std::memory_order_relaxed);
     }
-    _packets.LockedSpliceFront(std::move(packets));
-    _packets.NotifyAll();
+    _packets.GiveBack(std::move(packets));
 }
 
 std::shared_ptr<SharedPackets> SendPool::Share(IPacket::List& packets, std::size_t offset, std::size_t size)
@@ -62,6 +59,8 @@ std::shared_ptr<SharedPackets> SendPool::Share(IPacket::List& packets, std::size
     auto shared = std::make_shared<SharedPackets>(shared_from_this(), packets, offset, size);
     std::size_t index = 0;
     for (auto& packet : packets) {
+        // Writes its size there now: later others read the packet while it is sent.
+        (void)packet->GetHeader();
         packet->SetShared(shared, index++);
     }
     return shared;

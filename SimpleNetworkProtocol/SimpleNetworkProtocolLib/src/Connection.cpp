@@ -513,12 +513,30 @@ void Connection::AddFreeRecvPackets(IPacket::List&& freePackets)
 {
     if (!freePackets.empty()) {
         for (auto& packet : freePackets) {
-            packet->SetPayloadSize(packet->GetCapacity());
+            packet->SetWholePayload();
         }
         const std::size_t count = freePackets.size();
         _freeRecvPackets.LockedSplice(std::move(freePackets));
         _recvQueue->AddCredit(count);
     }
+}
+
+void Connection::ReleaseUnusedOf(const std::shared_ptr<SendPool>& pool)
+{
+    _otherPools.LockedPushBack(std::weak_ptr<SendPool>(pool));
+}
+
+void Connection::ReleaseUnused(clock::time_point now)
+{
+    _sendPool->ReleaseUnused(now);
+    Containers::MultiList<std::weak_ptr<SendPool>> pools;
+    _otherPools.LockedSwap(pools);
+    for (const auto& other : pools) {
+        if (const auto pool = other.lock()) {
+            pool->ReleaseUnused(now);
+        }
+    }
+    _otherPools.LockedSplice(std::move(pools));
 }
 
 void Connection::AddFreeSendPackets(IPacket::List&& freePackets)

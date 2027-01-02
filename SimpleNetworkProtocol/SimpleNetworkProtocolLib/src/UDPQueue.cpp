@@ -2,7 +2,6 @@
 
 #include <Tracy.hpp>
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -16,6 +15,7 @@
 #include "Logger.hpp"
 #include "OutgoingPacket.hpp"
 #include "Packet.hpp"
+#include "PacketMemory.hpp"
 #include "PayloadSize.hpp"
 #include "RecvThreadQueue.hpp"
 #include "SendThreadQueue.hpp"
@@ -37,10 +37,6 @@ namespace {
     // costs more. Acknowledgements and requests are far smaller. A packet of data of 8 KB fits,
     // but more would keep that thread from its other work.
     constexpr std::size_t SendNowBytes = 16UL * 1024;
-
-    struct Page {
-        std::array<std::byte, PageSize> bytes;
-    } __attribute__((aligned(PageSize)));
 
 } // namespace
 UDPQueue::UDPQueue(const ConnectionAddr& address, std::size_t payloadSize, int threadCount, int sendQueueSizePerThread, int recvQueueSizePerThread)
@@ -112,10 +108,7 @@ bool UDPQueue::HasReceived() const
 
 void UDPQueue::AddFreeBuffers(IPacket::List&& freeBuffers)
 {
-    if (!freeBuffers.empty()) {
-        _recvFreeQueue.LockedSpliceFront(std::move(freeBuffers));
-        _recvFreeQueue.NotifyAll();
-    }
+    _recvFreeQueue.GiveBack(std::move(freeBuffers));
 }
 
 OutgoingPacket::List UDPQueue::Send(std::stop_token /*stop*/, OutgoingPacket::List&& data)
@@ -200,17 +193,9 @@ void UDPQueue::SendOn(const Socket& socket, std::size_t index, OutgoingPacket::L
 IPacket::List UDPQueue::CreateBuffers(std::size_t count, std::size_t payloadSize)
 {
     IPacket::List buffers;
-    if (HoldsWholePages(payloadSize)) {
-        // One after another in memory of all these packets: apart, each would need a page more.
-        const std::size_t pages = payloadSize / PageSize;
-        const auto memory = std::make_shared<std::vector<Page>>(count * pages);
-        for (std::size_t i = 0; i < count; i++) {
-            buffers.push_back(std::make_unique<Packet>(memory, std::as_writable_bytes(std::span(*memory).subspan(i * pages, pages))));
-        }
-        return buffers;
-    }
-    for (size_t i = 0; i < count; i++) {
-        buffers.push_back(std::make_unique<Packet>(GetPacketSize(payloadSize)));
+    const auto memory = std::make_shared<PacketMemory>(count, payloadSize);
+    for (std::size_t i = 0; i < count; i++) {
+        buffers.push_back(std::make_unique<Packet>(memory, i));
     }
 
     return buffers;
@@ -233,11 +218,11 @@ void UDPQueue::ReadThread(std::stop_token stop, UDPQueue& udpQueue, RecvThreadQu
         if (recvQueue.size() < socket.GetMaxSegments()) {
             ZoneScopedN("RecvQueueEmpty");
 
-            if (!udpQueue._recvFreeQueue.Wait(stop)) {
+            if (!udpQueue._recvFreeQueue.Wait(stop, [] { return false; })) {
                 continue;
             }
 
-            recvQueue.splice(udpQueue._recvFreeQueue.LockedTryGenerate(std::min(udpQueue._recvQueueSizePerThread, RecvRefill * socket.GetMaxSegments())));
+            recvQueue.splice(udpQueue._recvFreeQueue.Take(std::min(udpQueue._recvQueueSizePerThread, RecvRefill * socket.GetMaxSegments())));
             continue;
         }
 

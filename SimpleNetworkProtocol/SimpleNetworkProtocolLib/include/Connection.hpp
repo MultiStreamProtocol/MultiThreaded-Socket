@@ -78,6 +78,9 @@ public:
     [[nodiscard]] IPacket::List Recv(std::stop_token stop, IPacket::List&& freePackets) override;
     [[nodiscard]] IPacket::List Recv(std::size_t size, std::stop_token stop, IPacket::List&& freePackets) override;
 
+    void ReleaseUnusedOf(const std::shared_ptr<SendPool>& pool) override;
+    // The thread that receives.
+    void ReleaseUnused(clock::time_point now);
     void AddFreeRecvPackets(IPacket::List&& freePackets) override;
     void AddFreeSendPackets(IPacket::List&& freePackets) override;
 
@@ -179,6 +182,7 @@ private:
 
     std::shared_ptr<IPacket::List> _servicePackets;
     LockedList<IPacket::Ptr> _freeRecvPackets;
+    LockedList<std::weak_ptr<SendPool>> _otherPools; // of ReleaseUnusedOf
 
     std::atomic<clock::time_point> _lastPacketReceive;
     static_assert(decltype(_lastPacketReceive)::is_always_lock_free);

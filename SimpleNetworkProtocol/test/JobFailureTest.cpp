@@ -6,10 +6,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <fuse3/fuse_lowlevel.h>
 #include <gtest/gtest.h>
 #include <memory>
 #include <mutex>
+#include <semaphore>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
@@ -348,6 +350,65 @@ TEST(ClientJobFailureTest, RequestThatThrowsGetsOneReply)
         EXPECT_EQ(sent.back().type, MessageType::RequestUnlink);
     }
     EXPECT_EQ(session.Replies(), 3);
+}
+
+namespace {
+
+// Keeps a disk thread and its packet for a while after the server was told to stop.
+class SlowDiskRequest : public FailingRequest<ResponseDiskJob> {
+public:
+    explicit SlowDiskRequest(std::counting_semaphore<>& begun)
+        : FailingRequest(Failure::None, false)
+        , _begun(begun)
+    {
+    }
+    void ReadRequest() override { }
+    [[nodiscard]] std::size_t GetWriterPacketsNeeded(std::size_t /*payloadSize*/) const override { return 1; }
+    IPacket::List ExecuteResponse(std::stop_token stop, MessageWriter& writer, FileTree& fileTree) override // NOLINT(performance-unnecessary-value-param)
+    {
+        _begun.get().release();
+        while (!stop.stop_requested()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        return FailingRequest::ExecuteResponse(stop, writer, fileTree);
+    }
+
+private:
+    std::reference_wrapper<std::counting_semaphore<>> _begun;
+};
+
+} // namespace
+
+// Regression: the server stopped while a request waited for packets and the connection was still open. A disk thread
+// that was busy took it all the same, wrote the answer into no packets, and the server crashed.
+TEST(ServerJobWithoutPacketsTest, IsDroppedWhenTheServerStops)
+{
+    constexpr std::size_t DiskThreads = 4;
+    const TempDir dir;
+    FileTree tree { std::filesystem::path(dir.Path()), dir.Path() / "cache" };
+    RecordingConnection connection(nullptr);
+    connection.AddFreeSendPackets(CreateBuffers(DiskThreads));
+    auto scheduler = std::make_unique<ServerTaskScheduler>(connection, tree);
+    std::uint64_t last = 0;
+    const auto send = [&](std::unique_ptr<ResponseDiskJob> job) {
+        MessageWriter message(CreateBuffers(1));
+        message.SetId(++last);
+        message << last;
+        job->InitReader(MessageReader(message.GetWritedPackets()));
+        scheduler->Schedule(std::move(job));
+    };
+    std::counting_semaphore<> begun { 0 };
+    for (std::size_t i = 0; i < DiskThreads; ++i) {
+        send(std::make_unique<SlowDiskRequest>(begun));
+    }
+    for (std::size_t i = 0; i < DiskThreads; ++i) {
+        ASSERT_TRUE(begun.try_acquire_for(FastTransport::Test::TimeLimit(Patience)));
+    }
+    send(std::make_unique<FailingDiskRequest>(Failure::None, false));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    scheduler.reset();
+    EXPECT_EQ(connection.CountReturned(), last);
 }
 
 // All packets were on their way when the client ended: the job ran without any, and the

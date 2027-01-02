@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "ConnectionAddr.hpp"
+#include "FreePackets.hpp"
 #include "IPacket.hpp"
 #include "LockedList.hpp"
 #include "OutgoingPacket.hpp"
@@ -46,6 +47,8 @@ public:
     [[nodiscard]] bool HasReceived() const;
     // Any thread: to receive with.
     void AddFreeBuffers(IPacket::List&& freeBuffers);
+    // One thread, now and then (FreePackets::ReleaseUnused).
+    void ReleaseUnused(std::chrono::steady_clock::time_point now) { _recvFreeQueue.ReleaseUnused(now); }
     // One thread. Few bytes are sent at once, the rest by the write threads. Returns
     // packets that were sent, those of now or of before.
     OutgoingPacket::List Send(std::stop_token stop, OutgoingPacket::List&& data);
@@ -72,7 +75,7 @@ private:
     LockedList<IPacket::Ptr> _recvQueue;
 
     LockedList<OutgoingPacket> _sendFreeQueue;
-    LockedList<IPacket::Ptr> _recvFreeQueue;
+    FreePackets _recvFreeQueue;
 
     static void ReadThread(std::stop_token stop, UDPQueue& udpQueue, RecvThreadQueue& recvThreadQueue, const Socket& socket, size_t index);
 

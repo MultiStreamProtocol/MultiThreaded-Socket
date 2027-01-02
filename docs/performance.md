@@ -182,6 +182,35 @@ Text is C++ headers, which LZ4 makes 2.4 (8 KB) to 2.7 (1300 bytes) times smalle
   `22385f4` 1538.
 - At 1 Gbit/s (`--network 1gbit`, before the commit, the same code): text 100 to 117 with `never`, 270 to 278 with `auto`.
 
+### 2027-01-02, packets take memory only when they are used
+
+Before, all packets had their memory from the start. Now a packet gets it when it is first used, and gives it back after a minute without need
+(`FreePackets`, `PacketMemory`). Before: master with "a read that asks further ahead", after: the commit that adds this. `RssAnon` in MB, client / server, the default
+options, `bench/link.py` with 10 Gbit/s, one file for 8 s, one run each. "Before" was measured with `b787b63`, which takes the same memory, and "150 s later" with four
+copies at the same time.
+
+| | Before, 8 KB | After, 8 KB | Before, 1300 bytes | After, 1300 bytes |
+|---|---|---|---|---|
+| Idle | 1189 / 580 | 44 / 22 | 1382 / 654 | 260 / 125 |
+| Read, no delay | 1212 / 600 | 583 / 70 | 1408 / 680 | 824 / 179 |
+| Write, no delay | 1197 / 589 | 311 / 36 | 1399 / 663 | 546 / 146 |
+| Read, 100 ms, 2 % loss | 1220 / 607 | 665 / 312 | 1411 / 703 | 976 / 423 |
+| Write, 100 ms, 2 % loss | 1202 / 588 | 315 / 287 | 1421 / 666 | 569 / 404 |
+| 150 s after that read | | 617 / 108 | | 871 / 268 |
+| 150 s after that write | | 126 / 94 | | 353 / 236 |
+
+- After a read the client keeps the data (`--cache-memory`), so this memory stays until `--cache-lifetime` ends.
+- A writer takes the 256 MB of `--max-unsynced` on any link.
+- The speed with 100 ms and 2 % loss is the same: read 823 (640-909) and 847 (732-885), 10 rounds, write 922 (733-990) and 970 (961-995), 4 rounds.
+- **The first use of the memory now costs time during the transfer**, about 0.06 s for the first 0.5 GB: on loopback, where nothing else limits, the first GB of a
+  file is read with 2674 instead of 3233 MB/s (8 KB, `O_DIRECT`, 8 rounds), the following six with the same speed. So the read of 1 GB in `bench/run.sh`
+  falls from 2874 to 2458 (8 KB) and from 2294 to 2204 (1300 bytes). At 10 Gbit/s only the CPU time shows it: 2.02 to 2.13 s/GB on the client for a short file.
+- Large pages (`MADV_HUGEPAGE`) did not help: 2648 against 2570 with 8 KB, 2175 against 2301 with 1300 bytes.
+- When the disk of the cache was full (`ENOSPC` for each block), some long reads fell to 1200 MB/s for 3 GB, others to 1900, as before the change all did.
+  The reason is not known. With room on the disk there is no difference.
+- The server must not keep free packets outside of the pool: the first version did, and then used those before the ones that had just come back
+  (`ServerOrderTest.PacketsUsedLastAreTakenFirst`).
+
 ### 2027-01-02, memory for more than 286 MB of writes
 
 The client took at most 286 MB for what it sends, whatever `--max-unsynced` said. Before: `b787b63`, after: the commit that adds this. The link of

@@ -170,7 +170,7 @@ try {
                   << "                      use the same. More than 1452 bytes need jumbo frames on the whole\n"
                   << "                      way: 8K an MTU of at least 8240\n"
                   << "  --network-memory=SIZE  for data on its way to the client, and as much for what comes\n"
-                  << "                      from it, at least 32M (default 256M), taken at start: a fast link\n"
+                  << "                      from it, at least 32M (default 256M), taken when needed: a fast link\n"
                   << "                      with a long round trip or loss needs much\n"
                   << "  --key-file=PATH     encrypt everything with a key the client has too. Each line has a\n"
                   << "                      number and a key of 64 hexadecimal digits, such as openssl rand -hex 32\n"
