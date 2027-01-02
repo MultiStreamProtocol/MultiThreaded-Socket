@@ -16,7 +16,11 @@ public:
 
     // In blocks.
     static constexpr std::size_t Min = 32;
-    static constexpr std::size_t Max = 2048;
+    static constexpr std::size_t Max = 4096;
+    // Further than that only as far as a few round trips need: a reader that waits for a packet
+    // lost twice needs them, and more made reads slower. Without more memory than by default
+    // it is also the most for all files together (ClientSettings::GetMaxFetches).
+    static constexpr std::size_t MaxNear = 2048;
     // It grows up to that without a measurement, and further only as far as the way to the
     // server holds: what was asked for still comes when the reader has stopped, and
     // everything else waits behind it.

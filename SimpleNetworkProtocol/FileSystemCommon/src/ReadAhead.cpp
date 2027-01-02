@@ -89,7 +89,9 @@ void ReadAhead::NoteArrival(std::size_t blockIndex, clock::time_point now) noexc
     // lost packet a block takes three or four times as long, and the window must be able to
     // double then.
     constexpr double Times = 8;
-    const double limit = Times * static_cast<double>(_arrived) * (static_cast<double>(_leastTime.count()) / static_cast<double>(time.count()));
+    constexpr double TimesFar = 4;
+    const double held = static_cast<double>(_arrived) * (static_cast<double>(_leastTime.count()) / static_cast<double>(time.count()));
+    const double limit = std::min(Times * held, std::max(TimesFar * held, static_cast<double>(MaxNear)));
     // One block that was lost several times says little: the best of the last ones.
     _limits.at(_nextLimit) = limit;
     _nextLimit = (_nextLimit + 1) % _limits.size();

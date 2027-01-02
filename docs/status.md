@@ -61,8 +61,9 @@ done in the client's tree, answered at once and sent without waiting
   because the new mtime reaches it with the next getattr (`AUTO_INVAL_DATA`).
 - Reading ahead starts at 4 MB and grows to 24 MB with the blocks that arrive while the reader waits (at most 8 times what it has read), and to 256 MB if the way to the server holds that much
   (`ReadAhead::NoteReaderWaits`). `ClientSettings::GetMaxFetches` limits it for all files together,
-  so that the packets in the pools suffice: all 256 MB by default, less with a small
-  `--network-memory` or `--cache-memory`. The client does not know the server's `--network-memory`.
+  so that the packets in the pools suffice: 256 MB by default, less with a small
+  `--network-memory` or `--cache-memory`, up to 512 MB with more of both (640 MB and 1 GB). A file needs that much
+  with a round trip of 100 ms and loss at 10 Gbit/s, but nothing tells the user so. The client does not know the server's `--network-memory`.
 - A small read out of order fetches only 32 KB (`BlockCache::GetNeeded`), but the
   limit of the cache on disk counts a whole block for them (`CacheIndex::NoteBlockOnDisk`):
   with random reads all over a huge file it holds about 4 times less than it may.

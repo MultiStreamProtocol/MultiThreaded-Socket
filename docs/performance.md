@@ -182,6 +182,28 @@ Text is C++ headers, which LZ4 makes 2.4 (8 KB) to 2.7 (1300 bytes) times smalle
   `22385f4` 1538.
 - At 1 Gbit/s (`--network 1gbit`, before the commit, the same code): text 100 to 117 with `never`, 270 to 278 with `auto`.
 
+### 2027-01-02, a read that asks further ahead
+
+The link of `bench/link.py` (10 Gbit/s, packets of 8 KB, files on tmpfs), one file read with `O_DIRECT`, 1 MB after the other. MB/s after the first 3 s,
+median (lowest-highest). Before: `b787b63`, after: the commit that adds this. "More memory": the client with `--network-memory=640M --cache-memory=1G`,
+the server with `--network-memory=512M`.
+
+| Round trip, loss each way | Memory | Before | After | Rounds |
+|---|---|---|---|---|
+| 100 ms, 2 % | default | 857 (828-910) | 862 (846-882) | 5 |
+| | more | 842 (811-880) | 1016 (996-1020) | 5 |
+| | more, only the client | | 990 (953-1014) | 5 |
+| 50 ms, 2 % | more | 1190 (1181-1196) | 1185 (1184-1192) | 5 |
+| 100 ms, no loss | more | 1239 | 1239 | 3 |
+
+- The server waited for requests half of the time: a reader that waits for a lost packet used up the 256 MB asked for ahead. More memory did not help, the
+  limit was a constant. It is 512 MB now, and beyond 256 MB at most four times what the link holds.
+- Without that second limit a read with 50 ms fell from 1190 to 1107. With three times instead of four it was the same.
+- No thread was busy for more than 41 % of the time, and `iperf3` with UDP got 1254 MB/s through the same link with 2 % loss.
+- Did not help: to repeat a packet after a 16th of a round trip instead of a quarter (842 and 814, 6 rounds, with 100 ms; 1195 and 1185 with 50 ms), or after
+  a time that follows the deviation of the round trip.
+- Writes with 100 ms and 2 % loss (954 and 972, 8 rounds) and loopback did not change.
+
 ### 2027-01-01, fewer acknowledgements
 
 A receiver sent an acknowledgement for about every third packet, and each woke threads on both sides. They now leave at most once in 200 µs

@@ -568,6 +568,7 @@ flowchart TD
   every request would wake all threads on its way, on both sides. The number grows with the blocks that arrive while the
   reader waits, not with the reader's progress: a lost packet holds the reader for a round trip or more, and
   `ApplyBlockCacheJob` asks for more meanwhile (`FetchAhead`), or the server would have nothing to send.
+  Beyond 256 MB (`ReadAhead::MaxNear`) it is at most four times what the link holds, as more made reads slower.
 - A small read (up to `BlockCache::MaxPartialRead`) out of order asks only for 32 KB from its
   start on (`BlockCache::GetNeeded`), not for a block of 128 KB. They go to the cache file, like the
   ranges the client wrote (`BlockCache::MergeBlock`). The second read that misses in the
