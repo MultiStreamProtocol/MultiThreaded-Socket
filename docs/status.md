@@ -42,7 +42,7 @@ done in the client's tree, answered at once and sent without waiting
   message being sent, up to 1 MB: 80 ms at 100 Mbit/s for each round trip. Writes
   split into smaller messages would shorten that. Changes keep the common order,
   save for those an `fsync` needs.
-- Past `--max-unsynced` (256 MB) of confirmed bytes the writer waits.
+- Past 256 MB of confirmed bytes the writer waits, on a link that holds more than 64 MB later, at most at `--max-unsynced` (512 MB).
 - `fsync` waits until the file is on the server's disk. A confirmed write that
   fails later is reported once by `fsync` or `close` of every handle open at the
   time (`ClientMetadata::TakeWriteError`); `close` does not wait, so an error that comes after
@@ -267,7 +267,8 @@ and no packets are created while running.
 - `SealedConnection` is a part of the transport library, which therefore always links OpenSSL and LZ4. It could be a library
   above both, with `CompressionRule`, `WorkerPool` and `OrderedLane`. `Connection` still needs `PacketSealer` for the handshake.
 - `--key-file` takes more memory: packets for sealed messages besides those of the application. With the defaults the client
-  has 1.8 GB of RSS instead of 1.4, the server 0.8 instead of 0.7 (8 KB: 1.5 instead of 1.2 and 0.7 instead of 0.6). What the client
+  has 1.8 GB of RSS instead of 1.4, the server 0.8 instead of 0.7 (8 KB: 1.5 instead of 1.2 and 0.7 instead of 0.6), with 256 MB each
+  for `--max-unsynced` and the server's `--network-memory`; the default is 512 MB now. What the client
   sends is taken twice (`--max-unsynced`): half as much for the sealed messages saved 0.15 GB more and
   was as fast with a round trip of 100 ms, but 128 MB is just what a link of 10 Gbit/s holds then, so a longer one would need more.
 - Who sees the packets and can send some in the name of a program can stop the work, though not read or
@@ -361,11 +362,11 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
   misleads it: with `tc tbf` at 1 Gbit/s, no delay and a burst of 1 MB 1.1 to 1.5 bytes were sent per byte of the file. With a burst of 128 KB it
   was 1.0 to 1.1 (`db8a605`, one run each).
 - With loss and a long round trip the unsynced data limits a write if `--max-unsynced` is small: 32 MB gave 134 MB/s of
-  10 Gbit/s at a loss of 2 % and 100 ms, the default of 256 MB 736 MB/s with a file of 4 GB ([performance.md](performance.md)). A lost packet
-  holds back all after it for a round trip or two, so two or three times what the link holds must be on its way. For more,
-  the server's `--network-memory` (256 MB) has to grow too: either alone does not help. `--log-connection` shows who waits for what.
-- `--max-unsynced` does not depend on the link: at 100 Mbit/s the server may be 20 s behind, and an `fsync` of a large file
-  waits for that.
+  10 Gbit/s at a loss of 2 % and 100 ms, 256 MB 736 MB/s with a file of 4 GB ([performance.md](performance.md)). A lost packet
+  holds back all after it for a round trip or two, so two or three times what the link holds must be on its way. The defaults of
+  512 MB, of `--max-unsynced` and the server's `--network-memory`, suffice for 10 Gbit/s and 100 ms. For more both have to grow: either alone helps little. `--log-connection` shows who waits for what.
+- 256 MB may be unsynced on any link (`UnsyncedChanges::MaxNear`), so that a short write need not wait: at 100 Mbit/s the server may be 20 s
+  behind, and an `fsync` of a large file waits for that.
 - With packets of 1300 bytes the emulated link of the tests seems to be the limit: at 10 Gbit/s and 50 ms about 680,000 packets/s leave with a loss of
   2 % and without, and no thread is busy all the time. What the programs reach on a real link has not been measured.
 - `SpeedController::CheckLost` waits a quarter of a round trip for a packet that others have overtaken. On links that keep
@@ -464,15 +465,15 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
 - Metadata of all files shares the server's one main queue, and the writes of
   one file one thread (up to four with `--direct-writes`); reads and `fsync` go to the disk queues. A change of a name waits for the writes
   before it, whatever files they are for.
-- The packets for one connection may take most of the memory: with the defaults 0.7 GB on the server and 1.4 GB on the client,
-  with packets of 8 KB 0.6 and 1.2 GB. Nearly all are the application's (`PacketPools`): on the server
+- The packets for one connection may take most of the memory: with the defaults 1.3 GB on the server and 1.7 GB on the client,
+  with packets of 8 KB 1.1 and 1.4 GB. Nearly all are the application's (`PacketPools`): on the server
   `--network-memory` for each direction, on the client `--cache-memory`, `--network-memory` and those to send. They take memory
   only once they are used (`PacketMemory`), and give back what nobody needed for a minute, except 64 MB in each pool (`FreePackets`).
   Each further connection needs its own, created at start, so the number of clients must
   be known then, or they have to share. Nothing decides that yet.
-- A packet takes about 0.25 KB besides its data, always. With packets of 1300 bytes that is 0.26 GB on the idle client and 0.12 GB on the server,
-  with 8 KB 44 and 22 MB. Most of it is the address and the two places a header may be in.
-- The client fills all of `--max-unsynced` on any link if the application writes faster than the link, also where far less would keep
+- A packet takes about 0.25 KB besides its data, always. With packets of 1300 bytes that is 0.32 GB on the idle client and 0.25 GB on the server,
+  with 8 KB 53 and 41 MB. Most of it is the address and the two places a header may be in.
+- The client fills 256 MB on any link if the application writes faster than the link, also where far less would keep
   the link busy. So that memory is used, and an `fsync` at the end waits longer.
 - `--direct-writes` is slow on a disk with a long delay: on a network volume of AWS (EBS gp3) a file was written with 12 MB/s, without it
   with 123 (three runs each, `281927f`). The reason is not known.

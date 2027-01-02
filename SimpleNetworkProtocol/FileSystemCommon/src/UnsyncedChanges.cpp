@@ -12,12 +12,17 @@
 
 namespace FastTransport::FileSystem {
 
+std::uint64_t UnsyncedChanges::GetLimit() const noexcept
+{
+    return std::min(_limit, std::max(MaxNear, LinkTimes * _linkBytes));
+}
+
 std::uint64_t UnsyncedChanges::AddWrite(std::shared_ptr<Leaf> leaf, off_t offset, std::size_t length, Reply& reply)
 {
     NoteChange();
     const std::uint64_t writeId = ++_lastId;
     _bytes += length;
-    if (_bytes > _limit || !_durable) {
+    if (_bytes > GetLimit() || !_durable) {
         _waiting.push_back({ .id = writeId, .leaf = leaf, .offset = offset, .length = length, .reply = std::exchange(reply, nullptr), .mustWait = !_durable });
     }
     _writes.push_back({ .id = writeId, .leaf = std::move(leaf), .offset = offset, .length = length, .reply = nullptr, .mustWait = false });
@@ -44,7 +49,7 @@ std::optional<UnsyncedChanges::Write> UnsyncedChanges::TakeWrite(std::uint64_t w
 
 std::optional<UnsyncedChanges::Write> UnsyncedChanges::TakeConfirmed()
 {
-    if (_waiting.empty() || _bytes > _limit || _waiting.front().mustWait) {
+    if (_waiting.empty() || _bytes > GetLimit() || _waiting.front().mustWait) {
         return std::nullopt;
     }
     std::optional<Write> write = std::move(_waiting.front());

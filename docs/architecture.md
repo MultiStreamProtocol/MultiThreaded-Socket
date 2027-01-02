@@ -784,8 +784,10 @@ sequenceDiagram
   truncate and answer first, while the `Leaf`'s size changes later, on the shard. The size in an answer
   counts only if it answers the newest change (`GetSizeAfter`): an `fsync` has later changes
   done and answered ahead of the answers to earlier ones.
-- Past `--max-unsynced` the reply is held back (`UnsyncedChanges::AddWrite`) until the
-  server has caught up (`TakeConfirmed`).
+- Past the limit the reply is held back (`UnsyncedChanges::AddWrite`) until the
+  server has caught up (`TakeConfirmed`). The limit is 256 MB on any link, and above that four times
+  what the link holds (`IConnection::GetLinkPackets`: its speed times the shortest round trip, measured by
+  `SpeedController`), at most `--max-unsynced`. The main queue reads it with each request.
 - A `copy_file_range` of up to 128 KB is such a write too if the client has all the bytes
   (`CopyCachedRangeJob`, on the shard of the file they come from): `ReadCopiedRangeJob` reads them into free packets on
   a disk queue, and `RequestWriteJob` goes on as with an application's write. The bytes travel, though the server has them,

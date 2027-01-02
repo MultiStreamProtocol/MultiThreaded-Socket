@@ -50,6 +50,10 @@ public:
     virtual void AddFreeRecvPackets(IPacket::List&& freePackets) = 0;
     virtual void AddFreeSendPackets(IPacket::List&& freePackets) = 0;
 
+    // How many full packets the way to the other side holds: its speed times the shortest round
+    // trip. 0 if that is not known. Any thread.
+    [[nodiscard]] virtual std::size_t GetLinkPackets() const { return 0; }
+
     // How long nothing has come from the other side. While it is alive and
     // reachable, this stays below a few KeepAliveInterval.
     [[nodiscard]] virtual std::chrono::steady_clock::duration GetSilence() const = 0;

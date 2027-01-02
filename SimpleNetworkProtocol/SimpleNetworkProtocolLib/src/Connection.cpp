@@ -731,7 +731,9 @@ IPacket::Ptr Connection::RecvPacket(IPacket::Ptr&& packet)
 
 IPacket::List Connection::ProcessAcks()
 {
-    return _inFlightQueue->ProcessAcks();
+    IPacket::List freePackets = _inFlightQueue->ProcessAcks();
+    _linkPackets = _inFlightQueue->GetSpeedController().GetLinkPackets();
+    return freePackets;
 }
 
 IInFlightQueue::Repeated Connection::CheckTimeouts()

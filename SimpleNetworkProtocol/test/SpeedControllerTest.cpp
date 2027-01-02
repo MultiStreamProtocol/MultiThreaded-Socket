@@ -262,6 +262,7 @@ TEST(SpeedControllerTest, FillsTheLinkButNotItsQueue)
     EXPECT_GT(link.Run(5s), 0.9 * Speed);
     EXPECT_LT(link.GetMaxQueue(), LinkPackets);
     EXPECT_EQ(link.GetRepeated(), 0);
+    EXPECT_NEAR(static_cast<double>(link.GetController().GetLinkPackets()), static_cast<double>(LinkPackets), 0.1 * LinkPackets);
 }
 
 TEST(SpeedControllerTest, FindsTheSpeedFast)

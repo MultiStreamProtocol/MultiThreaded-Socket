@@ -1,5 +1,6 @@
 #ifdef __linux__
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
@@ -120,6 +121,8 @@ public:
         _sent.push_back(answer);
         _changed.notify_all();
     }
+    void SetLinkPackets(std::size_t packets) { _linkPackets = packets; }
+    [[nodiscard]] std::size_t GetLinkPackets() const override { return _linkPackets; }
     // Returns after a while with fewer if no more come.
     [[nodiscard]] std::vector<Answer> WaitForSent(std::size_t count)
     {
@@ -132,6 +135,7 @@ private:
     std::mutex _mutex;
     std::condition_variable _changed;
     std::vector<Answer> _sent;
+    std::atomic<std::size_t> _linkPackets { 0 };
 };
 
 enum class Failure : std::uint8_t {
@@ -424,6 +428,27 @@ TEST(ClientJobFailureTest, RequestWithoutPacketsFailsWhenTheClientEnds)
     }
     EXPECT_EQ(session.Replies(), 1);
     EXPECT_EQ(session.LastError(), -EIO);
+}
+
+// The limit of unsynced writes follows what the connection has measured.
+TEST(ClientJobFailureTest, UnsyncedWritesKnowTheLink)
+{
+    using FastTransport::FileSystem::UnsyncedChanges;
+    FakeSession session;
+    RecordingConnection connection;
+    connection.SetLinkPackets(1000000);
+    FileTree tree("/", std::filesystem::temp_directory_path());
+    constexpr std::size_t Size = 4096;
+    const auto& read = tree.GetRoot().AddChild("read", std::filesystem::file_type::regular, Size);
+    const auto& unsynced = tree.GetClientSession().GetUnsyncedChanges();
+    EXPECT_EQ(unsynced.GetLimit(), UnsyncedChanges::MaxNear);
+    {
+        ClientTaskScheduler scheduler(connection, tree);
+        scheduler.Schedule(std::make_unique<FuseReadFileJob>(session.NewRequest(), InodeOf(read), Size, 0, RemoteFileId::Invalid));
+        // With the RequestHello.
+        EXPECT_EQ(connection.WaitForSent(2).size(), 2U);
+    }
+    EXPECT_EQ(unsynced.GetLimit(), UnsyncedChanges::DefaultLimit);
 }
 
 // These do not wait in PendingRequests.

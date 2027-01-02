@@ -29,7 +29,7 @@ public:
     // What the programs take for data on its way (--network-memory). A link holds its
     // speed times the round trip, and with loss two or three times that is on its way:
     // the packets after a lost one wait until it was sent again.
-    static constexpr std::uint64_t DefaultMemory = 256ULL * 1024 * 1024;
+    static constexpr std::uint64_t DefaultMemory = 512ULL * 1024 * 1024;
     static constexpr std::uint64_t LeastMemory = 32ULL * 1024 * 1024;
     // With a key, what is on its way is in the packets for sealed messages. These are for
     // what was opened of it: a message goes on at once, but a server holds the changes an

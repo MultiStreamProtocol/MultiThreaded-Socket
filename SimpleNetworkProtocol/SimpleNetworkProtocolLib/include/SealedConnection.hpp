@@ -83,6 +83,7 @@ public:
     void AddFreeSendPackets(IPacket::List&& freePackets) override { _plainToSend->GiveBack(std::move(freePackets)); }
 
     [[nodiscard]] std::chrono::steady_clock::duration GetSilence() const override { return _below->GetSilence(); }
+    [[nodiscard]] std::size_t GetLinkPackets() const override { return _below->GetLinkPackets(); }
     void ExpectRestart() override { _below->ExpectRestart(); }
     [[nodiscard]] bool IsLost() const override { return _below->IsLost(); }
     [[nodiscard]] bool Restart(std::stop_token stop) override;

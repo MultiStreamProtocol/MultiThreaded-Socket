@@ -81,6 +81,9 @@ public:
     [[nodiscard]] std::size_t GetInFlight() const noexcept { return _inFlight; }
     [[nodiscard]] clock::duration GetTimeout() const noexcept { return _timeout; }
 
+    // What the link holds: the speed times the shortest round trip. 0 if not measured yet.
+    [[nodiscard]] std::size_t GetLinkPackets() const { return static_cast<std::size_t>(GetLinkPackets(clock::duration::zero())); }
+
     // The usual round trip and the shortest one; 0 if not measured yet.
     [[nodiscard]] clock::duration GetSmoothRtt() const noexcept { return _smoothRtt; }
     [[nodiscard]] clock::duration GetMinRtt() const noexcept { return _minRtt == clock::duration::max() ? clock::duration::zero() : _minRtt; }

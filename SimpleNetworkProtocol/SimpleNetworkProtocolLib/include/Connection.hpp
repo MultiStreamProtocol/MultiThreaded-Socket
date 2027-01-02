@@ -85,6 +85,7 @@ public:
     void AddFreeSendPackets(IPacket::List&& freePackets) override;
 
     [[nodiscard]] clock::duration GetSilence() const override;
+    [[nodiscard]] std::size_t GetLinkPackets() const override { return _linkPackets; }
     void Close() override;
     [[nodiscard]] bool IsClosed() const override;
     [[nodiscard]] bool CanBeDeleted() const;
@@ -189,6 +190,8 @@ private:
     clock::time_point _lastPacketSend; // send thread
 
     std::unique_ptr<IInFlightQueue> _inFlightQueue;
+    // Of its SpeedController, which is for the send thread only.
+    std::atomic<std::size_t> _linkPackets { 0 };
     std::unique_ptr<IRecvQueue> _recvQueue;
     std::unique_ptr<ISendQueue> _sendQueue;
 

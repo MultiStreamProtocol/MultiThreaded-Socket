@@ -133,6 +133,7 @@ namespace {
         [[nodiscard]] std::uint32_t GetReceived() const { return _received; }
         [[nodiscard]] std::size_t GetAcknowledged() const { return _acknowledged; }
         [[nodiscard]] std::uint64_t GetLost() const { return _connection.GetStatistics().GetLostPackets(); }
+        [[nodiscard]] std::size_t GetLinkPackets() const { return _connection.GetLinkPackets(); }
 
     private:
         Connection _connection;
@@ -166,6 +167,7 @@ TEST(PacketNumberOverflowTest, DataGoesOnInBothDirections)
         EXPECT_EQ(side->GetReceived(), PacketCount);
         EXPECT_EQ(side->GetAcknowledged(), PacketCount);
         EXPECT_GT(side->GetLost(), 0U);
+        EXPECT_GT(side->GetLinkPackets(), 0U) << "the application is told what was measured";
     }
 }
 
