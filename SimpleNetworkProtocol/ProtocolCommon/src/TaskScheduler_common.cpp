@@ -1,7 +1,6 @@
 #include "TaskScheduler.hpp"
 #include <Tracy.hpp>
 
-#include <cassert>
 #include <condition_variable>
 #include <exception>
 #include <functional>
@@ -14,7 +13,6 @@
 #include "ITaskScheduler.hpp"
 #include "Job.hpp"
 #include "Logger.hpp"
-#include "MainJob.hpp"
 #include "MainReadJob.hpp"
 #include "ReadNetworkJob.hpp"
 #include "RunJob.hpp"
@@ -107,19 +105,6 @@ void TaskSchedulerBase::AddFreeSendPackets(Message&& packets)
 {
     packets.splice(std::move(_freeSendPackets));
     _freeSendPackets = std::move(packets);
-}
-
-void TaskSchedulerBase::ScheduleMainJob(std::unique_ptr<MainJob>&& job)
-{
-    _mainQueue.Async([job = std::move(job), this](std::stop_token stop) mutable {
-        ZoneScopedN("TaskScheduler::ScheduleMainJob");
-        auto freePackets = _connection.get().Send2(stop, IPacket::List());
-        AddFreeSendPackets(std::move(freePackets));
-
-        TRACER() << "3freePackets.size(): " << _freeSendPackets.size();
-        _freeSendPackets = RunJob(*job, [&] { return job->ExecuteMain(stop, *this, std::move(_freeSendPackets)); });
-        assert(!_freeSendPackets.empty());
-    });
 }
 
 void TaskSchedulerBase::ScheduleMainReadJob(std::unique_ptr<MainReadJob>&& job)
