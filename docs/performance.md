@@ -53,7 +53,7 @@ SimpleNetworkProtocol/bench/run.sh link --rate 1 --rtt 20 --loss 0 --tests tcp-f
 
 Also on one machine, but server and client have a network namespace each, and `netem` between them delays and drops the packets.
 At most two round trips of packets are in the link, those that wait included (`link.py`, `make_link`). `COMPARE` works as above,
-`SHARE_DIR` does not. All files are on tmpfs, the client has `--cache-size=1G --cache-memory=256M`.
+`SHARE_DIR` does not. All files are on tmpfs, the client has `--cache-size=1G`. Up to `b787b63` it also had `--cache-memory=256M`, see "Mistakes when measuring".
 
 | Test | What it does |
 |---|---|
@@ -1025,6 +1025,18 @@ little slower:
   from that. With 128 KB it does not.
 - A comparison after a failed build measures the old program twice. Compare the binaries (`cmp`) first.
 - The same program measured against itself differed by up to 2 %.
+- Up to `b787b63` the client of `link.py` ran with `--cache-memory=256M`, half the default, and a read asks for at most half of that
+  ahead. So it measured reads with a long round trip too slow: both versions of a comparison alike, but not what a user gets. Writes do not
+  depend on it. The same program (`b787b63`), 10 Gbit/s, 2 % loss each way, a file of 1 GB with the start, MB/s, 5 rounds:
+
+  | Round trip, packets | With 256 MB | With the default of 512 MB |
+  |---|---|---|
+  | 50 ms, 8 KB | 671 (549-692) | 734 (714-804) |
+  | 50 ms, 1300 bytes | 528 (477-535) | 539 (475-584) |
+  | 100 ms, 8 KB | 340 (319-363) | 446 (427-482) |
+  | 100 ms, 1300 bytes | 294 (282-310) | 377 (361-382) |
+
+  Without the first 3 s a read with 8 KB and 100 ms gives about 830 MB/s with the default (6 rounds), and about 430 with 256 MB (one run).
 
 ## What did not help
 
