@@ -77,12 +77,12 @@ protected:
     int ReadEntry(FileTree& fileTree, const FileSystem::ClientSession::SentRequest& sent, fuse_entry_param& entry);
     // ReadEntry returned ENOENT: the client keeps that too.
     void NoteMissing(FileTree& fileTree);
-    // Sends `reply` for an entry ReadEntry filled in. If the client's cache of
-    // the file is out of date, the reply goes out after it was put right.
     // The answer to a create, mkdir or mknod: whether the client did not wait for
     // it (LocalChanges::Create). Then it is read, and the client's file takes
     // what the server says.
     bool TakeLocalAnswer(ITaskScheduler& scheduler, FileTree& fileTree, std::uint64_t requestId);
+    // Sends `reply` for an entry ReadEntry filled in. If the client's cache of
+    // the file is out of date, the reply goes out after it was put right.
     void ReplyEntry(ITaskScheduler& scheduler, FileSystem::WaitingRequest request, const fuse_entry_param& entry, std::move_only_function<int(fuse_req_t)> reply);
 
     // What a file's attributes from the server mean for its cached data.

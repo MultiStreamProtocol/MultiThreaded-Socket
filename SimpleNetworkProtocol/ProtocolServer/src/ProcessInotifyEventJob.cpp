@@ -23,8 +23,7 @@ namespace FastTransport::TaskQueue {
 
 namespace {
 
-    // Walk path components from root downwards. O(depth * log(width)) instead of
-    // the O(tree size) DFS that the previous FindLeafByPath did.
+    // Walks the path's components from the root downwards.
     // The paths are compared as text: a symbolic link is an entry of its own,
     // wherever it leads. That needs the watcher and the tree to be given the
     // same path of the root, which both then begin their paths with.

@@ -6,11 +6,9 @@
 
 namespace FastTransport::TaskQueue {
 
-// Decrements nlookup on the client-side Leaf identified by `clientInode`
-// (= reinterpret_cast<fuse_ino_t>(Leaf*)). Scheduled by RemoteFileSystem's
-// FUSE forget callback so the actual ReleaseRef call runs on _mainQueue
-// rather than on the FUSE worker thread, preserving the single-thread
-// invariant on Leaf::_nlookup / Leaf::_selfPin.
+// Releases the references the kernel forgets of the root; RequestForgetMultiJob does it
+// for all others. A job, since the references belong to the main queue and the FUSE
+// callback runs on another thread.
 class ReleaseLeafRefJob : public ResponseInFuseNetworkJob {
 public:
     ReleaseLeafRefJob(fuse_ino_t clientInode, std::uint64_t nlookup);

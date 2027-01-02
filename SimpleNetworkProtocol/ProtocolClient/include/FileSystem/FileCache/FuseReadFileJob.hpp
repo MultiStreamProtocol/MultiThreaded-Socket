@@ -17,7 +17,7 @@ public:
     FuseReadFileJob(FileSystem::WaitingRequest request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileId remoteFile);
     FuseReadFileJob(FileSystem::WaitingRequest request, fuse_ino_t inode, size_t size, off_t offset, FileSystem::RemoteFileId remoteFile,
         FileSystem::FileCache::RangePin arrivedBlockPin, FileSystem::FileCache::RangePin requestBlockPin);
-    // The read waited for a block: the Leaf has already noted it (BlockCache::NoteRead).
+    // The read waited for a block: it is noted already (ReadAhead::NoteRead).
     void SetRunsAgain() noexcept { _runsAgain = true; }
     void ExecuteCachedTree(TaskQueue::ITaskScheduler& scheduler, std::stop_token stop, FileTree& tree) override;
     [[nodiscard]] std::uint64_t GetInode() const noexcept override { return _inode; }
@@ -36,7 +36,7 @@ private:
     size_t _size;
     off_t _offset;
     FileSystem::RemoteFileId _remoteFile;
-    // The read continues the previous one (BlockCache::NoteRead): read ahead.
+    // The read continues the previous one (ReadAhead::NoteRead): read ahead.
     bool _sequential = false;
     bool _runsAgain = false;
     // Pins to prevent eviction before ExecuteCachedTree runs.

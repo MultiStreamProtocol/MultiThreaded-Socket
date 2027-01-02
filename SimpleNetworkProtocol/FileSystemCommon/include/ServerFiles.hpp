@@ -64,7 +64,7 @@ public:
     // Releases references of the client. Without any left the Leaf leaves the
     // tree, and then its parents. May destroy it.
     void ReleaseReferences(Leaf& leaf, std::uint64_t nlookup);
-    // The directory's listing is closed (Leaf::NoteListing).
+    // The directory's listing is closed (ServerFileState::NoteListing).
     static void DropUnreferencedChildren(Leaf& directory);
 
     // The files the client has open.

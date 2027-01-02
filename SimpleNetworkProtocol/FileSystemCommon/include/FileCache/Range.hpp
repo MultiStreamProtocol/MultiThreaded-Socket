@@ -50,9 +50,8 @@ private:
 
 // RAII handle that unpins a set of Ranges when destroyed.
 // Constructed on the cached-tree thread (via BlockCache::GetData), destroyed on the
-// disk thread when the owning ReadFileCacheJob finishes. Owns shared_ptr to
-// keep the Range alive even if BlockCache::ExtractBlock evicts the cache entry while
-// the disk thread still holds the pin.
+// thread that sent the reply, which may be another one. Owns shared_ptr to keep the
+// Range alive even if BlockCache::ExtractBlock evicts the cache entry meanwhile.
 class RangePin {
 public:
     RangePin() = default;

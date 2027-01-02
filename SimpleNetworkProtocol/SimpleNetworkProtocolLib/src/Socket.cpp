@@ -440,8 +440,7 @@ void Socket::LogOtherSize(std::size_t size) const
             packetIterator++;
         }
 
-        // Move the unused buffers of this message out with one splice instead of
-        // a push_back + erase (list node malloc/free) per packet.
+        // The unused buffers of this message leave together.
         const size_t unusedNumber = segments - packetNumber;
         if (unusedNumber > 0) {
             auto unusedEnd = packetIterator;

@@ -50,7 +50,7 @@ TaskQueue::DiskJob::Data PrefixDiskReadFileCacheJob::ExecuteDisk(TaskQueue::ITas
     combined->buf[prefixCount].pos = _diskOffset; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
 
     // Splice like ReadFileCacheJob: the disk part goes file -> pipe -> /dev/fuse
-    // without passing through user space. NO_SPLICE made libfuse allocate a
+    // without passing through user space. With NO_SPLICE libfuse would allocate a
     // bounce buffer for the whole reply, pread the disk part into it and memcpy
     // the memory parts after it.
     FUSE_REPLY_SHUTDOWN(fuse_reply_data(FUSE_UNTRACK(_request), combined.get(), FUSE_BUF_SPLICE_MOVE));

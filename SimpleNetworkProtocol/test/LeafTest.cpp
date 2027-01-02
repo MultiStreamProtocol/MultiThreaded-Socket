@@ -64,25 +64,24 @@ TEST(LeafTest, LeafGetDataTest)
     EXPECT_EQ(buffer2.spans.size(), 1U);
     std::span<const std::byte> span(buffer2.spans[0].data, buffer2.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(buffer.begin(), buffer.end())); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-                                                                                  // j
-                                                                                  //
+
     auto buffer3 = root.Blocks().GetData(1, 1399);
     EXPECT_EQ(buffer3.spans.size(), 1U);
     span = std::span<const std::byte>(buffer3.spans[0].data, buffer3.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(std::next(buffer.begin()), buffer.end()));
-    //
+
     auto buffer4 = root.Blocks().GetData(0, 1399);
     EXPECT_EQ(buffer4.spans.size(), 1U);
     span = std::span<const std::byte>(buffer4.spans[0].data, buffer4.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(buffer.begin(), std::prev(buffer.end())));
-    //
+
     auto buffer5 = root.Blocks().GetData(1, 2798);
     EXPECT_EQ(buffer5.spans.size(), 2U);
     span = std::span<const std::byte>(buffer5.spans[0].data, buffer5.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(std::next(buffer.begin()), buffer.end()));
     span = std::span<const std::byte>(buffer5.spans[1].data, buffer5.spans[1].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     EXPECT_THAT(span, ::testing::ElementsAreArray(buffer.begin(), std::prev(buffer.end())));
-    //
+
     auto buffer6 = root.Blocks().GetData(1401, 2798);
     EXPECT_EQ(buffer6.spans.size(), 2U);
     span = std::span<const std::byte>(buffer6.spans[0].data, buffer6.spans[0].size); // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
@@ -170,8 +169,8 @@ TEST(LeafTest, AddOrReplaceChildReplacesLeafWhenServerInodeChanges)
 }
 
 // Regression: on the client a Leaf without a server inode is indexed by its own
-// address, which can equal the server inode of another Leaf (server inodes are
-// server-process addresses). Removing the address-keyed Leaf erased the other
+// address, which can equal the server inode of another Leaf (they were addresses in
+// the server's process then). Removing the address-keyed Leaf erased the other
 // Leaf's index entry, so replies for its children failed with ENOENT
 // (xfstests generic/471: "Failed to create file number 460: 2").
 TEST(LeafTest, ServerInodeIndexSurvivesAddressKeyCollision)

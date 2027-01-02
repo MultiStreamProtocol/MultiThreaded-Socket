@@ -39,7 +39,7 @@ FuseNetworkJob::Message RequestLookupJob::ExecuteMain(std::stop_token /*stop*/, 
              << " request: " << _request;
     NoteUsed(_parent);
 
-    // A name the client knows is missing (Leaf::IsKnownMissing):
+    // A name the client knows is missing (ClientDirectory::IsKnownMissing):
     // the same negative entry the server's ENOENT gives (ResponseLookupInJob).
     // Longer names go to the server, which answers ENAMETOOLONG.
     auto* const parent = GetTree() != nullptr ? LocalChanges::ToLeaf(GetTree(), _parent) : ToClientLeaf(_parent);

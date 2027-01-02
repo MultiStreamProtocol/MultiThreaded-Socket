@@ -150,8 +150,6 @@ public:
     void NoteNameChanged(const Leaf& directory, const std::string& name);
     [[nodiscard]] bool IsNameChanging(const Leaf& directory, const std::string& name) const { return _changingNames.contains({ &directory, name }); }
 
-    // The handles the kernel holds (its file handle). The session owns them:
-    // the answer to a release, which deletes one, may never come.
     // A page of a listing that waits for the next part of its directory (RequestReadDirPlusJob).
     // The application's request is in PendingRequests.
     struct ListingWait {
@@ -166,6 +164,8 @@ public:
     // Of this listing only.
     [[nodiscard]] std::vector<ListingWait> TakeListingWaits(const FileHandle* handle);
 
+    // The handles the kernel holds (its file handle). The session owns them:
+    // the answer to a release, which deletes one, may never come.
     [[nodiscard]] FileHandle* NewFileHandle(RemoteFileId remoteFile, std::uint64_t failedWritesSeen);
 
     // How long the server may be silent before fsync gives up. Any thread.

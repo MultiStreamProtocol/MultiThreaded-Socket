@@ -64,7 +64,6 @@ public:
         return _dstAddr;
     }
 
-    // TODO: remove and use GetDstAddr for assign
     void SetAddr(const ConnectionAddr& addr) override
     {
         _dstAddr = addr;

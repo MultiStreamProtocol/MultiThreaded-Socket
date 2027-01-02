@@ -2,9 +2,8 @@
 
 namespace FastTransport::FileSystem {
 
-// Wire-protocol enum shared between the server (which produces these from
-// inotify events) and the client (which receives them via the network as
-// NotifyInvalEntry/NotifyInvalInode messages). Keep additions append-only.
+// What InotifyWatcher reports to ProcessInotifyEventJob. Only on the server: the client
+// gets NotifyInvalEntry and NotifyInvalInode messages.
 enum class WatchEventType {
     Modified,
     Created,
