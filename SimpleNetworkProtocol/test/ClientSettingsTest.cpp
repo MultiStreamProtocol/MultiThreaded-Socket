@@ -148,7 +148,8 @@ TEST(ClientSettingsTest, NetworkMemory)
 {
     using FastTransport::FileSystem::CacheIndex;
     EXPECT_EQ(Parse({ "--network-memory=1G" }).networkMemory, 1ULL << 30U);
-    EXPECT_EQ(static_cast<std::size_t>(Parse({}).GetMaxFetches()), FastTransport::FileSystem::ReadAhead::Max) << "the defaults do not limit a read";
+    EXPECT_EQ(static_cast<std::size_t>(Parse({}).GetMaxFetches()), FastTransport::FileSystem::ReadAhead::MaxNear) << "the defaults limit only a read over a long fast link";
+    EXPECT_EQ(static_cast<std::size_t>(Parse({ "--network-memory=640M", "--cache-memory=1G" }).GetMaxFetches()), FastTransport::FileSystem::ReadAhead::Max);
     EXPECT_EQ(Parse({ "--network-memory=32M" }).GetMaxFetches(), 204) << "four fifths of it";
     EXPECT_EQ(Parse({ "--cache-memory=13M" }).GetMaxFetches(), CacheIndex::MaxFetches) << "it would leave the memory unread";
 }
@@ -165,7 +166,7 @@ TEST(ClientSettingsTest, PacketSize)
 TEST(ClientSettingsTest, FullCacheLeavesPacketsToReceiveWith)
 {
     using FastTransport::FileSystem::CacheIndex;
-    for (const char* memory : { "--cache-memory=13M", "--cache-memory=512M" }) {
+    for (const char* memory : { "--cache-memory=13M", "--cache-memory=512M", "--cache-memory=2G" }) {
         for (const char* size : { "--packet-size=1300", "--packet-size=8K", "--packet-size=8872" }) {
             const auto settings = Parse({ memory, size });
             const std::size_t cached = settings.cacheMemory / settings.payloadSize;

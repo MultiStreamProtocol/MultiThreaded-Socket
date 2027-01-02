@@ -158,7 +158,17 @@ TEST(ReadAheadTest, GrowsWithTheLink)
 {
     // 128 KB in 1.1 ms are 1 Gbit/s: in 100 ms 91 blocks, in 350 ms 318.
     EXPECT_GT(ReadOver(100ms, 1100us, 250ms), 400U);
-    EXPECT_EQ(ReadOver(100ms, 110us, 250ms), ReadAhead::Max);
+    EXPECT_GE(ReadOver(100ms, 110us, 250ms), ReadAhead::MaxNear);
+}
+
+// With 2 % loss and a round trip of 100 ms 256 MB ran out while the reader waited for a lost
+// packet, however much memory the client had. Twice as much made reads slower with 50 ms.
+TEST(ReadAheadTest, GoesFurtherOnlyIfTheLinkHoldsThatMuch)
+{
+    // 128 KB in 110 us are 10 Gbit/s.
+    EXPECT_GT(ReadOver(100ms, 110us, 0ms), ReadAhead::MaxNear * 3 / 2);
+    EXPECT_EQ(ReadOver(50ms, 110us, 0ms), ReadAhead::MaxNear);
+    EXPECT_EQ(ReadOver(200ms, 110us, 0ms), ReadAhead::Max);
 }
 
 // A block that was lost four times made the client ask for a quarter of what the link holds.

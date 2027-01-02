@@ -37,7 +37,7 @@ struct ClientSettings { // NOLINT(altera-struct-pack-align)
     // Bytes of data in a packet: the same as the server's.
     std::size_t payloadSize = Protocol::DefaultPayloadSize;
     // Bytes of packets for data on its way from the server, taken at start. With the default
-    // of cacheMemory it lets a read have ReadAhead::Max on its way.
+    // of cacheMemory it lets a read have ReadAhead::MaxNear on its way.
     std::uint64_t networkMemory = 320ULL * 1024 * 1024;
     // Of the keys the server has too (KeyRing); empty: nothing is encrypted.
     std::string keyFile;
