@@ -505,6 +505,9 @@ void FastTransportContext::RecvThread(std::stop_token stop, FastTransportContext
         }
         // Packets that came meanwhile: their thread did not wait for the lock.
         context.OnIncomingPackets();
+#ifdef __linux__
+        context._udpQueue.CheckDrops(std::chrono::steady_clock::now());
+#endif
 
         std::unique_lock lock(mutex);
         never.wait_for(lock, stop, HousekeepingInterval, [] { return false; });
