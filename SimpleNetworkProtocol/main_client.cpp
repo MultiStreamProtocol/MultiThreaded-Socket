@@ -86,6 +86,7 @@ void RunFuseClient(std::stop_token stop, const ClientSettings& settings)
     RemoteFileSystem::scheduler = &destinationScheduler;
     filesystem.Init();
     RemoteFileSystem::notifier = filesystem.GetNotifier();
+    RemoteFileSystem::kernelReadAhead = filesystem.GetKernelReadAhead();
     filesystem.Start(stop);
 
     filesystem.WaitUntilUnmounted();

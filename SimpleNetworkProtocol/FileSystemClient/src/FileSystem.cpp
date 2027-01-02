@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <fuse3/fuse_common.h>
 #include <fuse3/fuse_lowlevel.h>
@@ -137,6 +138,7 @@ void FileSystem::Init()
     }
 
     _notifier = std::make_unique<FuseNotifier>(_session);
+    _kernelReadAhead = std::make_unique<KernelReadAhead>(std::filesystem::absolute(_mountpoint));
 }
 
 void FileSystem::Start(std::stop_token stop)
@@ -175,6 +177,9 @@ FileSystem::~FileSystem()
     // The notifier uses _session, so it has to stop before the session is
     // destroyed.
     _notifier.reset();
+    if (_kernelReadAhead != nullptr) {
+        _kernelReadAhead->RequestStop();
+    }
     if (_session != nullptr) {
         // Not when the session ends: a signal must not kill the client while
         // it still sends its last changes.
@@ -182,6 +187,8 @@ FileSystem::~FileSystem()
         fuse_session_unmount(_session);
         // Its last steps are with the session too.
         RequestStopAndWait();
+        // Its threads wait for no answer any more, and nobody asks it.
+        _kernelReadAhead.reset();
         fuse_session_destroy(_session);
     }
 }

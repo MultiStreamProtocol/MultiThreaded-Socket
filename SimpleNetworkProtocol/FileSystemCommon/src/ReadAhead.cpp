@@ -16,11 +16,16 @@ bool ReadAhead::NoteRead(off_t offset, std::size_t size)
 {
     // One that is not known to read in order yet leaves out no more than it reads.
     const off_t maxGap = _run >= MinRun ? CacheBlockSize : std::min(static_cast<off_t>(size), CacheBlockSize);
-    const bool continues = offset >= _readEnd && offset - _readEnd <= maxGap;
+    // The client does not see reads of what the kernel has.
+    const off_t expected = _kernelWindow.Covers(_readEnd, offset) ? offset : _readEnd;
+    const bool continues = offset >= expected && offset - expected <= maxGap;
     // The kernel sends the reads of its own read-ahead together, and they may
     // come in another order: only a jump past those is another place to read.
     constexpr off_t Jump = static_cast<off_t>(Min) * CacheBlockSize;
-    const bool jumps = offset != 0 && std::abs(offset - _readEnd) > Jump;
+    const bool jumps = offset != 0 && std::abs(offset - expected) > Jump;
+    if (!continues && std::abs(offset - expected) > KernelWindow::Lead) {
+        _kernelWindow = {};
+    }
     if (jumps) {
         _blocks = Min;
         _begin = static_cast<std::size_t>(offset / CacheBlockSize);

@@ -441,6 +441,11 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
   the client's own requests about the file are unanswered it does not keep them and asks (`IsStatusCurrent`).
 - The small files read one after another are guessed too (`FileReadAhead`): at most 4 MB are fetched for nothing. The
   first two files of a run and files over 128 KB are not.
+- The kernel reads ahead of the application on threads of the client (`KernelReadAhead`), which open the file by its path.
+  They cannot if the user of the client may not read the file, if it was removed while it is open, or if something else is
+  mounted over it: then it is read as fast as before, and no error is told. The open lasts about a millisecond for 4 MB:
+  an unmount just after a reader stopped in the middle of a file may find the mount busy. At most 16 MB are read for
+  nothing when the reader stops.
 - If the files of a directory are read in no order (`WholeDirectories`), the first 4 of them, or one of 32, wait for the
   server. The others are fetched then, 4 MB at a time, also if the application needs no more of them: up to 32 files for each one it
   opened. The client has to know the names: a directory with more than 20000 entries is not sent in advance, so without

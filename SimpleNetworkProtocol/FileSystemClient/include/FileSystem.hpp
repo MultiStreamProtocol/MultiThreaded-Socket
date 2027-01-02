@@ -13,6 +13,7 @@
 #include <thread>
 
 #include "FuseNotifier.hpp"
+#include "KernelReadAhead.hpp"
 
 struct stat;
 
@@ -49,6 +50,8 @@ public:
     // fuse_lowlevel_notify_* from a job queue — see FuseNotifier.hpp).
     // Valid after Init(); nullptr before.
     [[nodiscard]] FuseNotifier* GetNotifier() const noexcept { return _notifier.get(); }
+    // Valid after Init(); nullptr before.
+    [[nodiscard]] KernelReadAhead* GetKernelReadAhead() const noexcept { return _kernelReadAhead.get(); }
     // Stop the FUSE session loop and wait for the fuse thread to exit.
     // Must be called before destroying the scheduler that handles FUSE callbacks,
     // otherwise the fuse_session_loop thread races against the scheduler's destructor
@@ -101,6 +104,7 @@ private:
     std::string _mountOptions;
     fuse_session* _session = nullptr;
     std::unique_ptr<FuseNotifier> _notifier;
+    std::unique_ptr<KernelReadAhead> _kernelReadAhead;
     std::jthread _fuseThread;
 };
 

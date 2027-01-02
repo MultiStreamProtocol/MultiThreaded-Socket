@@ -208,6 +208,7 @@ void RunClientWithNotify(std::stop_token stop, uint16_t port, const char* mountP
     RemoteFileSystem::scheduler = scheduler.get();
     filesystem->Init();
     RemoteFileSystem::notifier = filesystem->GetNotifier();
+    RemoteFileSystem::kernelReadAhead = filesystem->GetKernelReadAhead();
     filesystem->Start(stop);
 
     result = body(stop, fileTree, mountPoint);
@@ -218,6 +219,7 @@ void RunClientWithNotify(std::stop_token stop, uint16_t port, const char* mountP
     scheduler->Wait(stop);
     scheduler.reset();
     filesystem.reset();
+    RemoteFileSystem::kernelReadAhead = nullptr; // it answered the releases until now
 }
 
 } // namespace FastTransport::Test

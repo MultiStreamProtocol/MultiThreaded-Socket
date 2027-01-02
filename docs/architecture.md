@@ -170,6 +170,7 @@ flowchart LR
     journal["Journal"]
     house["Housekeeper"]
     notifier["FuseNotifier"]
+    ahead["KernelReadAhead x4"]
     read["Network read queue"]
     transport["Transport threads"]
     kernel(["Kernel"])
@@ -189,6 +190,8 @@ flowchart LR
     house --> main
     house --> shards
     main --> notifier
+    main -->|"parts to read ahead"| ahead
+    ahead -->|"readahead()"| kernel
     shards --> notifier
     notifier -->|"invalidations"| kernel
 ```
@@ -249,6 +252,7 @@ flowchart LR
 |---|---|---|---|---|
 | FUSE threads, up to 100 (`FileSystem::Start`) | Client | Nothing: they make jobs, and answer a few requests themselves. `FileSystem::Start` does not change the working directory of the process | None between threads. It begins at the queue the job goes to | The server. A write may wait here for free packets (`RemoteFileSystem::FuseWriteBuf`) |
 | `FuseNotifier` | Client | Its queue of notifications | As they were queued | May block in the kernel; that is why it exists. No job queue may make these calls itself |
+| `KernelReadAhead`, 4 | Client | Nothing but the list of parts to read and the handles of its own opens, behind a lock | None between threads | They wait in the kernel for answers of this client, so no queue may make these calls itself. Destroyed only after the session is unmounted |
 | Main queue | Client | `Leaf` tree, `ClientMetadata`, `ClientDirectory`, `ClientSession`, `SessionRecovery`, `RequestLog`, `PendingRequests` | As scheduled. This is the order in which changes get their request IDs | Kernel notifications, file data on the disk, packets that only a later job of this queue gives back |
 | Main queue | Server | `Leaf` tree, `ServerFiles`, `ServerFileState`, `RequestLane` | As scheduled; the lane keeps the client's order | File data on the disk, packets that only a later job of this queue gives back |
 | `cacheTreeQueue`, 4 shards | Client | `BlockCache` with its parts and the entries of `CacheIndex`, for the inodes of the shard | As scheduled for one inode; none between shards | The server. It does write the client's own bytes to the cache file |
@@ -575,6 +579,16 @@ flowchart TD
   reader waits, not with the reader's progress: a lost packet holds the reader for a round trip or more, and
   `ApplyBlockCacheJob` asks for more meanwhile (`FetchAhead`), or the server would have nothing to send.
   Beyond 256 MB (`ReadAhead::MaxNear`) it is at most four times what the link holds, as more made reads slower.
+- The pages of the kernel's page cache are made by the thread that reads, one of 4 KB after another, and this was the limit
+  of a reader that goes through a file in order. So the client has the kernel read ahead on other threads: from
+  `KernelWindow::MinRun` on, `FuseReadFileJob` takes the next parts of 4 MB from `KernelWindow`, up to 16 MB ahead,
+  `KernelReadAheadJob` finds the path of the file on the main queue, and a thread of `KernelReadAhead` opens it in the
+  client's own mount, calls `readahead()` and closes it. The kernel then sends reads as for any application. Their data
+  comes the usual way, so writes and truncates meanwhile are in order with them.
+  - The FUSE thread answers that open itself, with a handle of the application's `RemoteFileId`: the server does not hear
+    of it. It refuses if the path leads to another file by now.
+  - The client does not see reads of what the kernel has. One page at the start of each part is left out, and the kernel
+    asks for it when the application gets there: then the next part follows.
 - A small read (up to `BlockCache::MaxPartialRead`) out of order asks only for 32 KB from its
   start on (`BlockCache::GetNeeded`), not for a block of 128 KB. They go to the cache file, like the
   ranges the client wrote (`BlockCache::MergeBlock`). The second read that misses in the
@@ -1034,6 +1048,8 @@ An application that calls `fsync` before it closes the file is not affected.
 | `FileSystem` | FUSE daemon: mounts the given directory and runs the FUSE threads | - | `FileSystemClient/include/FileSystem.hpp` |
 | `RemoteFileSystem` | Its operations: each makes a job | FUSE threads | `ProtocolClient/include/FileSystem/RemoteFileSystem.hpp` |
 | `FuseNotifier` | Tells the kernel what to drop from its caches | Own thread; any may queue | `FileSystemClient/include/FuseNotifier.hpp` |
+| `KernelReadAhead` | Has the kernel read parts of files before the application asks | Own threads; any may queue | `FileSystemClient/include/KernelReadAhead.hpp` |
+| `KernelWindow` | Part of `ReadAhead`: which parts | Shard | `FileSystemCommon/include/KernelWindow.hpp` |
 | `LocalChanges` | Changes of names and attributes made in the client's tree, without waiting | Main | `ProtocolClient/include/LocalChanges.hpp` |
 | `RequestLog` | The requests the server has not answered, to send them again | Main | `ProtocolClient/include/RequestLog.hpp` |
 | `WaitingRequest` | A request of the kernel without a reply yet. Destroyed with it, it replies `EIO` | That of its owner | `FileSystemClient/include/WaitingRequest.hpp` |
@@ -1115,6 +1131,7 @@ An application that calls `fsync` before it closes the file is not affected.
 | The server writes files on threads of their own, one file on one of them unless its writes go to the disk at once | The disk may be slow, and the main queue must not wait for it. Writing one file from several threads gains nothing through the page cache: the kernel locks it. If each write waits for the disk (`--direct-writes`) it does | [RequestLane](../SimpleNetworkProtocol/ProtocolServer/include/RequestLane.hpp) |
 | A journal for another share, or of a client the server has forgotten, is kept but not sent | Changes made twice, or in another directory, could destroy files | [ResponseHelloJob](../SimpleNetworkProtocol/ProtocolServer/src/FileSystem/ResponseHelloJob.cpp) |
 | Kernel notifications have their own thread | The kernel may block them until a job queue has sent a reply | [FuseNotifier](../SimpleNetworkProtocol/FileSystemClient/include/FuseNotifier.hpp) |
+| The client opens its own files to fill the page cache, instead of putting the data there (`fuse_lowlevel_notify_store`) | That call overwrites what an application has just written and the client does not know of yet: writes were lost. It also waits for pages that are being read, and a client killed meanwhile never ended | [KernelReadAhead](../SimpleNetworkProtocol/FileSystemClient/include/KernelReadAhead.hpp) |
 | The kernel's writeback cache is off | With it the kernel ignores the size the server reports. It was also slower: 225 s against 183 s | `FuseInit` in [FileSystem](../SimpleNetworkProtocol/FileSystemClient/src/FileSystem.cpp); [SKILL.md, Measuring](../.claude/skills/architecture/SKILL.md#measuring) |
 | Only write-only files are written directly | Nobody reads through them. A file open for reading too gains from the page cache, and may be mapped | [DirectWrites](../SimpleNetworkProtocol/ProtocolClient/include/FileSystem/DirectWrites.hpp) |
 | Congestion control follows BBR | Lost packets alone must not slow it down: a radio link loses some at any speed. Only what a round loses beyond the least of the last rounds counts, the start goes on while the speed grows, and begins again if it grows later. Several connections share a link about evenly: a slower one may have relatively more on its way, each empties its part of the queue after it has tried for more, and soon forgets a speed that it no longer reaches | [SpeedController](../SimpleNetworkProtocol/SimpleNetworkProtocolLib/include/SpeedController.hpp) |

@@ -147,6 +147,9 @@ void RemoteFileSystem::FuseOpen(fuse_req_t request, fuse_ino_t inode, fuse_file_
              << " inode: " << inode
              << " fileInfo: " << fileInfo;
 
+    if (auto* const kernel = kernelReadAhead.load(); kernel != nullptr && kernel->ReplyToOpen(request, inode, *fileInfo)) {
+        return;
+    }
     scheduler->Schedule(std::make_unique<RequestOpenJob>(request, inode, fileInfo));
 }
 
@@ -197,6 +200,11 @@ void RemoteFileSystem::FuseRelease(fuse_req_t request, fuse_ino_t inode, fuse_fi
              << " inode: " << inode
              << " fileInfo: " << fileInfo;
 
+    if (GetFileHandle(fileInfo).readsAhead) {
+        kernelReadAhead.load()->ReplyToRelease(request, &GetFileHandle(fileInfo));
+        return;
+    }
+
     // The times set on the client reach the server with the next periodic
     // flush (eventual consistency), or before a forget, unlink or rename.
     scheduler->Schedule(std::make_unique<RequestReleaseJob>(request, inode, &GetFileHandle(fileInfo)));
@@ -223,7 +231,15 @@ void RemoteFileSystem::FuseRead(fuse_req_t request, fuse_ino_t inode, size_t siz
              << " off: " << offset
              << " fileInfo: " << fileInfo;
 
-    scheduler->Schedule(std::make_unique<FileCache::FuseReadFileJob>(request, inode, size, offset, GetFileHandle(fileInfo).remoteFile));
+    using Reader = FileCache::FuseReadFileJob::Reader;
+    const auto& handle = GetFileHandle(fileInfo);
+    auto reader = (fileInfo->flags & O_DIRECT) != 0 ? Reader::Direct : Reader::PageCache; // NOLINT(bugprone-signed-bitwise)
+    if (handle.readsAhead) {
+        reader = Reader::KernelReadAhead;
+    }
+    auto job = std::make_unique<FileCache::FuseReadFileJob>(request, inode, size, offset, handle.remoteFile);
+    job->SetReader(reader);
+    scheduler->Schedule(std::move(job));
 }
 
 void RemoteFileSystem::FuseReadDir(fuse_req_t request, fuse_ino_t inode, size_t size, off_t offset, fuse_file_info* fileInfo)
@@ -254,6 +270,7 @@ void RemoteFileSystem::FuseReadDirPlus(fuse_req_t request, fuse_ino_t inode, siz
 
 ITaskScheduler* RemoteFileSystem::scheduler = nullptr; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 std::atomic<FastTransport::FileSystem::FuseNotifier*> RemoteFileSystem::notifier = nullptr; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+std::atomic<FastTransport::FileSystem::KernelReadAhead*> RemoteFileSystem::kernelReadAhead = nullptr; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
 void RemoteFileSystem::FuseSetattr(fuse_req_t request, fuse_ino_t inode, struct stat* attr, int toSet, fuse_file_info* fileInfo)
 {

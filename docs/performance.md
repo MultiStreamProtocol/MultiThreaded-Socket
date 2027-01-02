@@ -211,6 +211,29 @@ copies at the same time.
 - The server must not keep free packets outside of the pool: the first version did, and then used those before the ones that had just come back
   (`ServerOrderTest.PacketsUsedLastAreTakenFirst`).
 
+### 2027-01-02, the kernel reads ahead on other threads
+
+Before and after `KernelReadAhead`, on loopback, packets of 8 KB and 1300 bytes, a file of 400 MB on tmpfs, MB/s with the
+lowest and highest of 5 rounds. "The client has it": the file was read before, and the kernel's pages were dropped.
+
+| Read through the page cache | Before | After |
+|---|---|---|
+| From the server, 8 KB | 1726 (1720-1766) | 1953 (1928-1983) |
+| The client has it, 8 KB | 2262 (2167-2428) | 5918 (5682-6021) |
+| From the server, 1300 bytes | 1683 (1653-1704) | 1888 (1843-1895) |
+| The client has it, 1300 bytes | 2355 (2251-2435) | 5860 (5765-6089) |
+
+- The thread that reads was busy 98 % of the time before, also with everything in the client's memory: 34 % of it for adding
+  pages to the cache one by one, 27 % for getting them (the kernel clears each, `init_on_alloc`), 18 % for copying. Now it
+  is busy 46 to 51 %, and waits for the data. With `O_DIRECT` the client gives what it has at about 9200 MB/s.
+- The client takes more CPU for it: 2.91 instead of 1.91 s per GB from the server with 8 KB, 3.24 instead of 2.24 with
+  1300 bytes. The application takes less: together about a quarter more.
+- At 10 Gbit/s nothing changes: 1239 MB/s with a round trip of 1 ms. With 2 % loss each way, the first 3 s and then, 8 and
+  4 rounds: 100 ms 479 and 796 before, 503 and 852 after; 50 ms 956 and 1201, 970 and 1188. All within the noise.
+- Writes, `O_DIRECT` reads, small files and random reads are as before. The first version began with the first read of a file, and
+  random reads were 4 % slower (23992 against 24995 per second). Now it waits for 1 MB read in order: 25034 against 24946.
+- A larger read-ahead of the kernel itself (`read_ahead_kb` of 512 KB to 16 MB instead of 128 KB) did not help: the same thread does the work.
+
 ### 2027-01-02, memory for more than 286 MB of writes
 
 The client took at most 286 MB for what it sends, whatever `--max-unsynced` said. Before: `b787b63`, after: the commit that adds this. The link of
@@ -1044,8 +1067,8 @@ with `O_DIRECT` and packets of 8 KB, files on tmpfs, with stages left out one af
 
 - The kernel of this CPU copies with `rep movsq`, which writes freshly written data to RAM even if
   it fits the CPU's cache.
-- Through the page cache the kernel gives one reader of a FUSE file about 2300 MB/s at most: it adds
-  pages of 4 KB one by one.
+- Through the page cache the kernel gives one thread of a FUSE file about 2300 MB/s at most: it adds
+  pages of 4 KB one by one. `KernelReadAhead` does it on other threads for a reader that goes through a file in order.
 - Client and application on one half of the CPU and the server on the other: writes are about 18 %
   faster than with everything shared, since each half has an L3 cache of its own.
 
@@ -1113,6 +1136,7 @@ the code of that day. Compare only the numbers within one line.
 
 | Trial | Result |
 |---|---|
+| Data put into the page cache by 4 threads of the client (`fuse_lowlevel_notify_store`) | 4396 against 2365 MB/s if the client has the data, 2059 against 1828 from the server. But 2 of 32,000 writes beside a reader were lost, and 6 of 16 clients killed while a file was read hung in the kernel |
 | FUSE over io_uring (libfuse built with liburing) | One file about 1410 against 1450 MB/s, read again from the client's cache 1463 against 2355 MB/s, small files 4489 against 4822 per second. Each CPU has a thread and buffer of its own, and the scheduler moves the application |
 | Reading from `/dev/fuse` straight into the packets (`readv`) | 1091 against 1340 MB/s with a buffer; with packets of 8 KB 1806 against 1964. It saves a copy, but the kernel pins the memory of each piece anew, and the buffer is warm |
 | Replies straight from packets of 8 KB, not gathered first | 2092 against 2359 MB/s with `O_DIRECT` |
