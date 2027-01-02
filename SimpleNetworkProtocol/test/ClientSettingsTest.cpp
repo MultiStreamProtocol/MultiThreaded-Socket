@@ -109,7 +109,8 @@ TEST(ClientSettingsTest, PacketsForUnsyncedWrites)
     EXPECT_EQ(Parse({}).GetSendPackets(), 10000U + ((256U << 20U) / 1300U));
     EXPECT_EQ(Parse({ "--max-unsynced=0K" }).GetSendPackets(), 30000U);
     EXPECT_EQ(Parse({ "--max-unsynced=130M" }).GetSendPackets(), 10000U + ((130U << 20U) / 1300U));
-    EXPECT_EQ(Parse({ "--max-unsynced=1T" }).GetSendPackets(), 220000U);
+    // No more than 286 MB were taken, so the writer waited for packets with less confirmed than it may.
+    EXPECT_EQ(Parse({ "--max-unsynced=2G" }).GetSendPackets(), 10000U + ((2ULL << 30U) / 1300U));
 }
 
 // What fills the cache cannot be received into: the network memory is left for that.
@@ -203,6 +204,7 @@ TEST(ClientSettingsTest, MistakesAreRefused)
              "--packet-size=18446744073709551615K",
              "--cache-memory=2T",
              "--max-unsynced=0",
+             "--max-unsynced=65G",
              "--server-timeout=9s",
              "--log-connection=0s",
              "--network-memory=31M",
