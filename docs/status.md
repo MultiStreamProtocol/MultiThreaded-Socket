@@ -363,7 +363,7 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
 - With loss and a long round trip the unsynced data limits a write if `--max-unsynced` is small: 32 MB gave 134 MB/s of
   10 Gbit/s at a loss of 2 % and 100 ms, the default of 256 MB 736 MB/s with a file of 4 GB ([performance.md](performance.md)). A lost packet
   holds back all after it for a round trip or two, so two or three times what the link holds must be on its way. For more,
-  the server's `--network-memory` (256 MB) has to grow too. `--log-connection` shows who waits for what.
+  the server's `--network-memory` (256 MB) has to grow too: either alone does not help. `--log-connection` shows who waits for what.
 - `--max-unsynced` does not depend on the link: at 100 Mbit/s the server may be 20 s behind, and an `fsync` of a large file
   waits for that.
 - With packets of 1300 bytes the emulated link of the tests seems to be the limit: at 10 Gbit/s and 50 ms about 680,000 packets/s leave with a loss of
@@ -481,5 +481,5 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
 - The receiver announces its window in the sequence number of a `Sack`, and the
   sender keeps to it (`SendQueue::GetAllowedPackets`). A slow application on one side
   so stops the sender instead of using up the packets for acknowledgements.
-- `--max-unsynced` above 25 MB adds to the client's packets, up to 286 MB.
+- `--max-unsynced` above 25 MB adds as much to the client's packets, at most 64 GB. All of it is taken at start, whether the link needs it or not.
 - Compared with NFS on two small machines without delay or loss, and with them only on one computer (`netem`). Always with files in memory.

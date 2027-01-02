@@ -69,6 +69,8 @@ ClientSettings ClientSettings::Parse(std::span<const char* const> args)
     // Blocks read ahead must not leave the memory before they are used.
     constexpr std::uint64_t SmallestCacheMemory = 13ULL << 20U;
     constexpr std::uint64_t LargestCacheMemory = 1ULL << 40U;
+    // Also taken at start.
+    constexpr std::uint64_t LargestUnsynced = 64ULL << 30U;
     static_assert(LargestCacheMemory / Protocol::DefaultPayloadSize <= std::numeric_limits<int>::max());
     // A healthy server sends something every KeepAliveInterval; some of it gets lost.
     constexpr std::uint64_t ShortestServerTimeout = 10;
@@ -114,7 +116,7 @@ ClientSettings ClientSettings::Parse(std::span<const char* const> args)
             }
             settings.compression = *compression;
         } else if (option == "--max-unsynced") {
-            settings.maxUnsynced = ParseWithUnit(option, value, SizeUnits, 0, std::numeric_limits<std::uint64_t>::max());
+            settings.maxUnsynced = ParseWithUnit(option, value, SizeUnits, 0, LargestUnsynced);
         } else if (option == "--server-timeout") {
             settings.serverTimeout = std::chrono::seconds(ParseWithUnit(option, value, TimeUnits, ShortestServerTimeout, LongestLifetime));
         } else if (option == "--log-connection") {
@@ -160,10 +162,8 @@ std::size_t ClientSettings::GetSendPackets() const
     // More than --max-unsynced: the application waits for the server then, with
     // the data here. A few of the largest writes, of 1 MB.
     constexpr std::size_t ForWaitingWrites = 6000;
-    constexpr std::size_t Most = 220000; // 286 MB
-    const std::size_t most = Protocol::ScalePackets(Most, payloadSize);
-    const auto forWrites = std::min<std::uint64_t>(maxUnsynced / payloadSize, most);
-    return std::clamp<std::size_t>(forWrites + Protocol::ScalePackets(PacketsForOtherRequests + ForWaitingWrites, payloadSize), Protocol::ScalePackets(Protocol::PacketPools::DefaultSend, payloadSize), most);
+    const auto forWrites = static_cast<std::size_t>(maxUnsynced / payloadSize);
+    return std::max(forWrites + Protocol::ScalePackets(PacketsForOtherRequests + ForWaitingWrites, payloadSize), Protocol::ScalePackets(Protocol::PacketPools::DefaultSend, payloadSize));
 }
 
 std::size_t ClientSettings::GetRecvPackets() const

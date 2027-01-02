@@ -182,6 +182,23 @@ Text is C++ headers, which LZ4 makes 2.4 (8 KB) to 2.7 (1300 bytes) times smalle
   `22385f4` 1538.
 - At 1 Gbit/s (`--network 1gbit`, before the commit, the same code): text 100 to 117 with `never`, 270 to 278 with `auto`.
 
+### 2027-01-02, memory for more than 286 MB of writes
+
+The client took at most 286 MB for what it sends, whatever `--max-unsynced` said. Before: `b787b63`, after: the commit that adds this. The link of
+`bench/link.py`, 10 Gbit/s, packets of 8 KB, one file written 1 MB after the other. `--max-unsynced` of the client and `--network-memory` of the server were the same:
+
+| Round trip, loss each way | Each | Before, MB/s | After, MB/s | |
+|---|---|---|---|---|
+| 1 s, no loss | 2 GB | 277 | 1126 | the last 20 of 40 s, 1 run |
+| 1 s, 2 % | 2 GB | 127, 127, 127 | 420, 433, 637 | the same, each run |
+| 100 ms, 2 % | 1 GB | 1186 (1185-1190) | 1186 (1180-1189) | after the first 3 s, 4 rounds |
+| 50 ms, 2 % | 1 GB | 1191 (1190-1195) | 1194 (1190-1194) | the same, 3 rounds |
+
+- So it matters only for very long round trips: up to 100 ms 286 MB are enough.
+- With 100 ms and 2 % loss 512 MB on both sides gave 1184 instead of 933 even before (4 rounds). On the server alone they gave nothing (971 and 966, 5 rounds).
+- With 1 s and loss the speed jumps between 0 and the full link: a packet lost twice holds back all after it for some seconds.
+- The speed of the link is reached after about 11 s with a round trip of 1 s.
+
 ### 2027-01-02, a read that asks further ahead
 
 The link of `bench/link.py` (10 Gbit/s, packets of 8 KB, files on tmpfs), one file read with `O_DIRECT`, 1 MB after the other. MB/s after the first 3 s,
