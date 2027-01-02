@@ -59,6 +59,13 @@ public:
     virtual std::span<ElementType> GetPayload() = 0;
     virtual void SetPayload(std::span<const ElementType> payload) = 0;
     virtual void SetPayloadSize(std::size_t size) = 0;
+    // The same with its capacity, for a free packet. It does not touch the memory of the packet, which
+    // may take none yet (PacketMemory).
+    virtual void SetWholePayload() = 0;
+    // For a free packet that is not needed for now: what it holds is lost, and the system may have its
+    // memory until ClaimMemory. Nobody may use it in between.
+    virtual void ReleaseMemory() = 0;
+    virtual void ClaimMemory() = 0;
     // The most it can carry. All packets of a connection have the same.
     [[nodiscard]] virtual std::size_t GetCapacity() const = 0;
 

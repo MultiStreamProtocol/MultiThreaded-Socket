@@ -147,6 +147,8 @@ private:
     // The receiver.
     void Receive();
     void CheckRecvQueue();
+    // The memory of packets nobody needs.
+    void ReleaseUnused(std::chrono::steady_clock::time_point now);
 
     void RemoveRecvClosedConnections();
     void RemoveSendClosedConnections();

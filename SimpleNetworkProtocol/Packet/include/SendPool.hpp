@@ -6,9 +6,10 @@
 #include <functional>
 #include <memory>
 #include <stop_token>
+#include <utility>
 
+#include "FreePackets.hpp"
 #include "IPacket.hpp"
-#include "LockedList.hpp"
 #include "PayloadSize.hpp"
 
 namespace FastTransport::Protocol {
@@ -26,13 +27,17 @@ public:
     // to `most`. Nothing after `patience`.
     [[nodiscard]] IPacket::List Take(const std::stop_token& stop, std::size_t least, std::size_t most, std::size_t leave, std::chrono::milliseconds patience);
     // Those that are shared go to their SharedPackets first. The others are the next to be
-    // taken (LockedList::LockedSpliceFront).
+    // taken (FreePackets).
     void GiveBack(IPacket::List&& packets);
-    [[nodiscard]] std::size_t CountFree() const { return _packets.LockedSize(); }
+    // The same for those that were taken and never written to.
+    void GiveBackUnused(IPacket::List&& packets) { _packets.GiveBack(std::move(packets)); } // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
+    [[nodiscard]] std::size_t CountFree() const { return _packets.Count(); }
+    // One thread, now and then (FreePackets::ReleaseUnused).
+    void ReleaseUnused(std::chrono::steady_clock::time_point now) { _packets.ReleaseUnused(now); }
     // How much each packet carries: known since the pool got its packets, at start.
     [[nodiscard]] std::size_t GetPayloadSize() const noexcept { return _payloadSize.load(std::memory_order_relaxed); }
     // Those that wait look at their `giveUp`.
-    void WakeAll() noexcept { _packets.NotifyAll(); }
+    void WakeAll() noexcept { _packets.WakeAll(); }
 
     // `packets` are a message, or will be, with `size` bytes of data at `offset`
     // of the first payload. Others may read the data as long as they hold the
@@ -40,7 +45,7 @@ public:
     [[nodiscard]] std::shared_ptr<SharedPackets> Share(IPacket::List& packets, std::size_t offset, std::size_t size);
 
 private:
-    Containers::LockedList<IPacket::Ptr> _packets;
+    FreePackets _packets;
     std::atomic<std::size_t> _payloadSize { DefaultPayloadSize };
 };
 

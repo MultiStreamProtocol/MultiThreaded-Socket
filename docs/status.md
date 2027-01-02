@@ -145,7 +145,7 @@ done in the client's tree, answered at once and sent without waiting
   block fetched again is read after them.
 - The limit of the data in memory is `--cache-memory` (512 MB by default). Reading a file again
   with `O_DIRECT` is about 20 % slower from there than from the kernel's page cache of the cache file. The packets for
-  it are created at start, so the client takes about 1.2 times that also when it is idle, besides the packets for the network.
+  it keep their memory as long as the data is cached (`--cache-lifetime`).
   A file that does not fit still goes through the memory to the disk while it is read.
 - A block that leaves the memory is written to the cache file by a disk thread
   (`StoreBlockJob`), always the same one for a file. Until then reads of it wait, and nothing else writes that block to
@@ -464,11 +464,16 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
 - Metadata of all files shares the server's one main queue, and the writes of
   one file one thread (up to four with `--direct-writes`); reads and `fsync` go to the disk queues. A change of a name waits for the writes
   before it, whatever files they are for.
-- The packets for one connection take most of the memory, also when nothing happens: at start the server has 0.7 GB of RSS,
-  the client 1.4 GB, with packets of 8 KB 0.6 and 1.2 GB. Nearly all are the application's (`PacketPools`): on the server
-  `--network-memory` for each direction, on the client `--cache-memory`, `--network-memory` and those to send. Each
-  further connection needs its own, created at start, so the number of clients must
+- The packets for one connection may take most of the memory: with the defaults 0.7 GB on the server and 1.4 GB on the client,
+  with packets of 8 KB 0.6 and 1.2 GB. Nearly all are the application's (`PacketPools`): on the server
+  `--network-memory` for each direction, on the client `--cache-memory`, `--network-memory` and those to send. They take memory
+  only once they are used (`PacketMemory`), and give back what nobody needed for a minute, except 64 MB in each pool (`FreePackets`).
+  Each further connection needs its own, created at start, so the number of clients must
   be known then, or they have to share. Nothing decides that yet.
+- A packet takes about 0.25 KB besides its data, always. With packets of 1300 bytes that is 0.26 GB on the idle client and 0.12 GB on the server,
+  with 8 KB 44 and 22 MB. Most of it is the address and the two places a header may be in.
+- The client fills all of `--max-unsynced` on any link if the application writes faster than the link, also where far less would keep
+  the link busy. So that memory is used, and an `fsync` at the end waits longer.
 - `--direct-writes` is slow on a disk with a long delay: on a network volume of AWS (EBS gp3) a file was written with 12 MB/s, without it
   with 123 (three runs each, `281927f`). The reason is not known.
 - `--direct-writes` of the server is off by default. It needs `--packet-size=8K` and takes
@@ -481,5 +486,5 @@ Every exception is logged with the name of the job, and the request gets `EIO` (
 - The receiver announces its window in the sequence number of a `Sack`, and the
   sender keeps to it (`SendQueue::GetAllowedPackets`). A slow application on one side
   so stops the sender instead of using up the packets for acknowledgements.
-- `--max-unsynced` above 25 MB adds as much to the client's packets, at most 64 GB. All of it is taken at start, whether the link needs it or not.
+- `--max-unsynced` above 25 MB adds as much to the client's packets, at most 64 GB.
 - Compared with NFS on two small machines without delay or loss, and with them only on one computer (`netem`). Always with files in memory.

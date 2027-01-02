@@ -44,6 +44,9 @@ private:
     void AddToLane(const std::stop_token& stop, const Protocol::MessageReader& reader, RequestLane::Request&& request);
     void RunRequest(const std::stop_token& stop, ResponseFuseNetworkJob& job, std::uint32_t session, Mode mode);
     // Of a disk job, which does the rest elsewhere.
+    // Main queue. Fewer only on `stop` or if the connection is closed. None are kept here: what
+    // nobody needs can give back its memory only in the pool.
+    Message TakeSendPackets(const std::stop_token& stop, std::size_t count);
     Message TakeReplyPackets(const std::stop_token& stop, const ResponseDiskJob& job);
     void StartDiskJob(const std::stop_token& stop, std::unique_ptr<ResponseDiskJob>&& job, std::uint32_t session);
     // On a thread that may wait for the disk.

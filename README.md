@@ -99,7 +99,7 @@ To replace the key, add a line with another number to the client's file and star
 
 What is encrypted is compressed before, while the network is slower than the compression. `--compression=never` or `always` (both programs, each for what it sends) changes that.
 
-At start the server takes about 0.7 GB of memory and the client 1.4 GB. `--network-memory` (both), `--cache-memory` and `--max-unsynced` (client) change that; `--key-file` takes the memory for the network twice. A fast network with a long round trip or loss needs much of it: with 10 Gbit/s, 100 ms and 2 % loss reads got 19 % faster with `--network-memory=640M --cache-memory=1G` on the client and `--network-memory=512M` on the server.
+The server takes up to about 0.7 GB of memory and the client 1.4 GB, but only when they need it; what was not used for a minute goes back to the system, except for a part and the data in the cache. Idle they take 0.13 and 0.26 GB, with packets of 8 KB far less. `--network-memory` (both), `--cache-memory` and `--max-unsynced` (client) set the limit; `--key-file` takes the memory for the network twice. A fast network with a long round trip or loss needs much of it: with 10 Gbit/s, 100 ms and 2 % loss reads got 19 % faster with `--network-memory=640M --cache-memory=1G` on the client and `--network-memory=512M` on the server.
 
 The directories may be relative to the directory the program is started in.
 

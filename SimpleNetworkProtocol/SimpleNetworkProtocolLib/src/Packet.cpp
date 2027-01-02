@@ -11,6 +11,7 @@
 #include "HeaderBuffer.hpp"
 #include "HeaderTypes.hpp"
 #include "IPacket.hpp"
+#include "PacketMemory.hpp"
 
 namespace FastTransport::Protocol {
 
@@ -23,10 +24,11 @@ Packet::Packet(int size)
     _created.fetch_add(1, std::memory_order_relaxed);
 }
 
-Packet::Packet(std::shared_ptr<void> memory, std::span<ElementType> payload)
+Packet::Packet(std::shared_ptr<PacketMemory> memory, std::size_t index)
     : _memory(std::move(memory))
-    , _header(_apart.data())
-    , _payload(payload)
+    , _index(index)
+    , _header(_memory->HasHeaders() ? _memory->Get(index).data() : _apart.data())
+    , _payload(_memory->Get(index).subspan(_memory->HasHeaders() ? HeaderSize : 0))
     , _receivedSize(GetSize())
 {
     _created.fetch_add(1, std::memory_order_relaxed);
@@ -114,7 +116,7 @@ bool Packet::IsValid() const
 
 std::span<IPacket::ElementType> Packet::GetPayload()
 {
-    return { _payload.data(), Header(_header, HeaderSize).GetPayloadSize() };
+    return _isWhole ? _payload : std::span(_payload.data(), Header(_header, HeaderSize).GetPayloadSize());
 }
 
 void Packet::SetPayload(std::span<const IPacket::ElementType> payload)
@@ -125,11 +127,36 @@ void Packet::SetPayload(std::span<const IPacket::ElementType> payload)
 
 void Packet::SetPayloadSize(std::size_t size)
 {
+    _isWhole = false;
     Header(_header, HeaderSize).SetPayloadSize(size);
+}
+
+std::span<IPacket::ElementType> Packet::GetHeader()
+{
+    if (_isWhole) {
+        SetPayloadSize(_payload.size());
+    }
+    return { _header, HeaderSize };
+}
+
+void Packet::ReleaseMemory()
+{
+    SetWholePayload();
+    if (_memory) {
+        _memory->Release(_index);
+    }
+}
+
+void Packet::ClaimMemory()
+{
+    if (_memory) {
+        _memory->Claim(_index);
+    }
 }
 
 void Packet::SetDatagram(std::span<const IPacket::ElementType> datagram)
 {
+    _isWhole = false;
     const auto taken = datagram.first(std::min(datagram.size(), GetSize()));
     const auto header = taken.first(std::min(taken.size(), HeaderSize));
     std::ranges::copy(header, _header);

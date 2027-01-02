@@ -36,6 +36,9 @@ public:
     [[nodiscard]] virtual IPacket::List TryGetFreeSendPackets() = 0;
     // Where the free send packets are. It may outlive the connection.
     [[nodiscard]] virtual std::shared_ptr<SendPool> GetSendPool() = 0;
+    // It goes through what nobody needs of `pool`, as through its own (SendPool::ReleaseUnused). For one
+    // that uses this connection and has packets besides.
+    virtual void ReleaseUnusedOf(const std::shared_ptr<SendPool>& /*pool*/) { }
     virtual void Send(IPacket::List&& data) = 0;
     [[nodiscard]] virtual IPacket::List Send2(std::stop_token stop, IPacket::List&& data) = 0;
     // First the messages that came before their turn (MessageWriter::AnyOrderBit), each whole:

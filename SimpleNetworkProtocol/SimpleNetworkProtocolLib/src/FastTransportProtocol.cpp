@@ -415,6 +415,15 @@ void FastTransportContext::Receive()
     _udpQueue.AddFreeBuffers(std::move(freePackets));
 }
 
+void FastTransportContext::ReleaseUnused(std::chrono::steady_clock::time_point now)
+{
+    _udpQueue.ReleaseUnused(now);
+    const std::shared_lock lock(_connectionsMutex);
+    for (auto& [key, connection] : _connections) {
+        connection->ReleaseUnused(now);
+    }
+}
+
 void FastTransportContext::CheckRecvQueue()
 {
     ZoneScopedN("CheckRecvQueue");
@@ -505,6 +514,7 @@ void FastTransportContext::RecvThread(std::stop_token stop, FastTransportContext
         }
         // Packets that came meanwhile: their thread did not wait for the lock.
         context.OnIncomingPackets();
+        context.ReleaseUnused(std::chrono::steady_clock::now());
 #ifdef __linux__
         context._udpQueue.CheckDrops(std::chrono::steady_clock::now());
 #endif
